@@ -8,12 +8,12 @@ import os
 import re
 import shutil
 import stat
-import tempfile
 import zipfile
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Literal
+from uuid import uuid4
 
 import commentjson
 import portalocker
@@ -262,7 +262,10 @@ class PluginPackageStore:
             if commit_publication is not None and not commit_publication(lambda: None):
                 raise PluginInstallCancelled("插件安装已取消")
             return installed
-        staging = Path(tempfile.mkdtemp(prefix=".install-", dir=package_dir))
+        staging = package_dir / f".install-{uuid4().hex}"
+        # Windows 的 0700 会创建仅所有者和管理员可访问的 ACL，发布时仍会保留。
+        # 插件属于用户 Home，继承包目录的 ACL 使普通桌面进程可以读取提升权限时安装的插件。
+        staging.mkdir(mode=0o777 if os.name == "nt" else 0o700)
         try:
             prepare(staging)
             staged_entries = _directory_entries(staging)

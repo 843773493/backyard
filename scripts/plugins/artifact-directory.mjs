@@ -25,9 +25,10 @@ export function pluginDirectoryDigest(root) {
   return hash.digest("hex");
 }
 
-export async function archivePluginDirectory(directory, output) {
+export async function archivePluginDirectory(projectRoot, directory, output) {
   const zip = new yazl.ZipFile();
   const mtime = new Date("2000-01-01T00:00:00Z");
+  zip.addBuffer(readFileSync(path.join(projectRoot, "LICENSE")), "LICENSE", { mtime });
   for (const [file, relative] of pluginFiles(directory)) zip.addFile(file, relative, { compress: true, mtime });
   const stream = createWriteStream(output, { flags: "wx" });
   const closed = finished(stream);

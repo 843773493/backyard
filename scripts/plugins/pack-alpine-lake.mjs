@@ -6,7 +6,10 @@ import { parse } from 'jsonc-parser';
 import { archivePluginDirectory, pluginDirectoryDigest } from './artifact-directory.mjs';
 
 const valleyBackground = 'snowy-valley.webp';
-export const ALPINE_LAKE_FILES = ['plugin.jsonc', 'alpine-lake.webp', valleyBackground, 'foliage-center.png', 'foliage-vine-cap.png', 'foliage-vine-body.png', 'foliage-corner.png', 'foliage-edging.png'];
+export const ALPINE_LAKE_FILES = [
+  'plugin.jsonc', 'ASSET-NOTICE.md', 'alpine-lake.webp', valleyBackground,
+  'foliage-center.png', 'foliage-vine-cap.png', 'foliage-vine-body.png', 'foliage-corner.png', 'foliage-edging.png',
+];
 
 /** 纯声明主题不准备依赖，开发与发行共用同一文件清单。 */
 export function buildAlpineLakeDirectory({ projectRoot, output, development = false, packageVersion }) {
@@ -40,7 +43,7 @@ export async function packAlpineLake({ projectRoot, output, packageVersion }) {
   const stage = mkdtempSync(path.join(path.dirname(output), '.alpine-lake-zip-'));
   try {
     const directory = buildAlpineLakeDirectory({ projectRoot, output: path.join(stage, 'package'), packageVersion });
-    await archivePluginDirectory(directory, output);
+    await archivePluginDirectory(projectRoot, directory, output);
   } finally { rmSync(stage, { recursive: true, force: true }); }
 }
 

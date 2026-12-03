@@ -209,7 +209,7 @@ export async function packDeveloperTools(options) {
   const stage = mkdtempSync(path.join(path.dirname(output), ".developer-tools-zip-"));
   try {
     const directory = await buildDeveloperToolsDirectory({ ...options, output: path.join(stage, "package") });
-    await archivePluginDirectory(directory, output);
+    await archivePluginDirectory(options.projectRoot, directory, output);
   } finally { rmSync(stage, { recursive: true, force: true }); }
 }
 

@@ -197,7 +197,7 @@ export async function packGatewayChannels(options) {
   const stage = mkdtempSync(path.join(path.dirname(output), ".gateway-channels-zip-"));
   try {
     const directory = await buildGatewayChannelsDirectory({ ...options, output: path.join(stage, "package") });
-    await archivePluginDirectory(directory, output);
+    await archivePluginDirectory(options.projectRoot, directory, output);
   } finally {
     rmSync(stage, { recursive: true, force: true });
   }

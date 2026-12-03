@@ -73,9 +73,11 @@
     "yazl": "3.3.1"
   },
   "dependencies": {
-    "@boxteam/plugin-sdk": "workspace:*"
+    "@boxteam/plugin-sdk": "workspace:*",
+    "@boxteam/ui": "workspace:*"
   },
   "workspaces": [
-    "sdk/node"
+    "sdk/node",
+    "packages/ui"
   ]
 }

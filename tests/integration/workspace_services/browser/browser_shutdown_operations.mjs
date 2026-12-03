@@ -4,7 +4,7 @@ import { cp, mkdir, readFile, rmdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { BrowserManager } from "../../../../src/workspace-services/browser/server/browserManager.js";
+import { BrowserManager } from "../../../../plugins/developer-tools/src/browser/server/browserManager.js";
 import { TestRunContext } from "../../../harness/js/run-context.mjs";
 
 const run = await TestRunContext.fromTestFile(fileURLToPath(import.meta.url)).prepare();

@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
-import { BrowserSession } from "../../../../src/workspace-services/browser/server/browserSession.js";
+import { BrowserSession } from "../../../../plugins/developer-tools/src/browser/server/browserSession.js";
 import {
   captureBrowserCheckpoint,
   restoreBrowserCheckpoint,
-} from "../../../../src/workspace-services/browser/server/resources/browserCheckpoint.js";
-import { BrowserRuntimePool } from "../../../../src/workspace-services/browser/server/resources/browserRuntimePool.js";
+} from "../../../../plugins/developer-tools/src/browser/server/resources/browserCheckpoint.js";
+import { BrowserRuntimePool } from "../../../../plugins/developer-tools/src/browser/server/resources/browserRuntimePool.js";
 import { TestRunContext } from "../../../harness/js/run-context.mjs";
 
 const run = await TestRunContext.fromTestFile(fileURLToPath(import.meta.url)).prepare();

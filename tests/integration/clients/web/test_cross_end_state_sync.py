@@ -18,6 +18,9 @@ from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.performance.report import distribution
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
+    source_workbench_assets,
+)
+from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
 from tests.support.communication.federation import open_communication_triad
@@ -55,7 +58,7 @@ def _prepare_workspace(context: TestRunContext, model_port: int, gateway_port: i
 @pytest.fixture
 def state_sync_web_assets(request: pytest.FixtureRequest) -> Path:
     prepared = os.getenv("BOXTEAM_SOURCE_WEB_ASSETS")
-    assets = Path(prepared).resolve(strict=True) if prepared else request.getfixturevalue("web_workbench_assets")
+    assets = source_workbench_assets(request, prepared)
     assert (assets / "version.json").is_file() and (assets / "out/main.js").is_file(), assets
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     with (assets / "out/main.js").open("rb") as source:

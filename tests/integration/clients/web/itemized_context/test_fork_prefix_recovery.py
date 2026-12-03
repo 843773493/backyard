@@ -24,6 +24,9 @@ from app.gateway.runtime.process_lifecycle import ManagedProcess
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
+    source_workbench_assets,
+)
+from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - 复用正式构建装具
 )
 from tests.support.model_stream.config import ModelStreamReplay, model_stream_replay
@@ -45,7 +48,7 @@ def prefix_runtime(
     artifacts = context.run_root / "artifacts"
     artifacts.mkdir(parents=True, exist_ok=True)
     prepared_assets = os.getenv("BOXTEAM_SOURCE_WEB_ASSETS")
-    web_assets = Path(prepared_assets) if prepared_assets else request.getfixturevalue("web_workbench_assets")
+    web_assets = source_workbench_assets(request, prepared_assets)
     assert (web_assets / "version.json").is_file(), web_assets
     if prepared_assets:
         with (web_assets / "out/main.js").open("rb") as main:

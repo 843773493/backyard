@@ -15,6 +15,9 @@ import pytest
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
+    source_workbench_assets,
+)
+from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
 from tests.integration.clients.web.test_workspace_metadata_bootstrap import (
@@ -28,7 +31,7 @@ from tests.support.terminal_plugin import copy_prepared_developer_tools_package
 @pytest.fixture(autouse=True)
 def session_action_web_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     prepared = os.getenv("BOXTEAM_SOURCE_WEB_ASSETS")
-    assets = Path(prepared) if prepared else request.getfixturevalue("web_workbench_assets")
+    assets = source_workbench_assets(request, prepared)
     assert (assets / "version.json").is_file(), assets
     monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
 

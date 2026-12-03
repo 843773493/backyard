@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   cpSync,
   existsSync,
@@ -13,7 +14,7 @@ import { pathToFileURL } from "node:url";
 
 import { parse as parseJsonc } from "jsonc-parser";
 
-import { archivePluginDirectory } from "../../../scripts/plugins/artifact-directory.mjs";
+import { archivePluginDirectory, pluginDirectoryDigest } from "../../../scripts/plugins/artifact-directory.mjs";
 import { buildPluginSdk } from "../../../scripts/plugins/build-sdk.mjs";
 
 export const CHANNEL_PROVIDER_FIXTURES = Object.freeze({
@@ -115,6 +116,7 @@ export async function packChannelProviderFixture({
     run(bunExecutable, ["--no-env-file", "install", "--production", "--frozen-lockfile", "--ignore-scripts"],
       packageRoot, environment);
     rmSync(path.join(packageRoot, "node_modules/.bin"), { recursive: true, force: true });
+    cpSync(path.join(projectRoot, "LICENSE"), path.join(packageRoot, "LICENSE"));
     await archivePluginDirectory(packageRoot, output);
   } finally {
     rmSync(stage, { recursive: true, force: true });
@@ -143,17 +145,34 @@ function parseArguments(args) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  const options = parseArguments(process.argv.slice(2));
+  const args = process.argv.slice(2);
+  const verify = args[0] === "--verify";
+  const options = parseArguments(verify ? args.slice(1) : args);
   const projectRoot = process.cwd();
   const sdk = buildPluginSdk({
     projectRoot, language: "node", bunExecutable: options.bunExecutable,
     nodeExecutable: options.nodeExecutable,
   });
-  const outputs = [];
+  const sourceDirectory = path.join(projectRoot, "tests/fixtures/plugins/channel-provider");
+  const receiptPath = path.join(options.outputDirectory, "build-receipt.json");
+  const sourceDigest = () => createHash("sha256").update(pluginDirectoryDigest(sourceDirectory))
+    .update(readFileSync(import.meta.path)).update(readFileSync(path.join(projectRoot, "LICENSE"))).digest("hex");
+  const source = sourceDigest();
+  const inputs = { source, sdk: sdk.digest, target: options.target };
+  const archiveDigests = {};
   for (const identity of Object.values(CHANNEL_PROVIDER_FIXTURES)) {
     const output = path.join(options.outputDirectory, identity.fileName);
-    await packChannelProviderFixture({ projectRoot, output, identity, sdk, ...options });
-    outputs.push(output);
+    if (!verify) await packChannelProviderFixture({ projectRoot, output, identity, sdk, ...options });
+    archiveDigests[identity.fileName] = createHash("sha256").update(readFileSync(output)).digest("hex");
   }
-  console.log(JSON.stringify({ outputs }));
+  const receipt = JSON.stringify({ inputs, archiveDigests });
+  if (verify) {
+    if (readFileSync(receiptPath, "utf8").trim() !== receipt) {
+      throw new Error(`预备通道测试插件与当前输入或构建回执不符: ${options.outputDirectory}`);
+    }
+  } else {
+    if (source !== sourceDigest()) throw new Error("通道测试插件源码在装配期间发生变化");
+    writeFileSync(receiptPath, receipt + "\n", { flag: "wx" });
+  }
+  console.log(receipt);
 }

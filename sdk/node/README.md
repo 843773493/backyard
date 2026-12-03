@@ -14,9 +14,9 @@
 | 贡献声明结构 | [service_plugin.proto](../../proto/boxteam/gateway/v2/service_plugin.proto) |
 | 插件接口、Context 和错误类型 | [channels.ts](src/channels.ts) |
 | 受管运行时与关闭接线 | [runtime.ts](src/runtime.ts) |
-| 完整插件清单与配置 schema | [QQ／飞书清单](../../resources/plugins/gateway-channels/plugin.jsonc) |
-| 完整 HTTP listener、handler 注册及关闭示例 | [QQ／飞书运行入口](../../resources/plugins/gateway-channels/src/entry.mjs) |
-| 平台解析、连接和发送实现 | [QQ](../../resources/plugins/gateway-channels/src/platforms/qq.mjs)、[飞书](../../resources/plugins/gateway-channels/src/platforms/feishu.mjs) |
+| 完整插件清单与配置 schema | [QQ／飞书清单](../../plugins/gateway-channels/plugin.jsonc) |
+| 完整 HTTP listener、handler 注册及关闭示例 | [QQ／飞书运行入口](../../plugins/gateway-channels/src/entry.mjs) |
+| 平台解析、连接和发送实现 | [QQ](../../plugins/gateway-channels/src/platforms/qq.mjs)、[飞书](../../plugins/gateway-channels/src/platforms/feishu.mjs) |
 | 独立插件接入参考 | [测试插件清单](../../tests/fixtures/plugins/channel-provider/plugin.jsonc)、[运行入口](../../tests/fixtures/plugins/channel-provider/entry.mjs) |
 | Gateway 完整业务验收 | [通道集成测试](../../tests/integration/gateway/test_gateway_channels.py) |
 

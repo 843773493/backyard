@@ -146,15 +146,14 @@ async function observeBuilderDependencyCall(builderUrl, mode) {
   fs.writeFileSync(path.join(projectRoot, "package.json"), '{"version":"fixture"}\n');
   fs.writeFileSync(path.join(projectRoot, "pyproject.toml"), "fixture");
   for (const relative of ["app", "configs", "resources", "sdk", "src/shared", "src/clients/shared", "src/clients/web", "src/clients/workbench",
-    "src/workspace-services/protocol",
-    "src/workspace-services/terminal/protocol",
-    "src/workspace-services/terminal/shared", "src/workspace-services/terminal/client",
-    "src/workspace-services/browser/client", "src/workspace-services/browser/protocol",
+    "plugins", "packages/ui", "src/clients/shared/web-ui/attach/terminal", "src/clients/shared/web-ui/attach/browser",
     "packages/launcher", "packaging/runtime", "packaging/archives", "packaging/installers", "scripts/plugins"]) {
     fs.mkdirSync(path.join(projectRoot, relative), { recursive: true });
     fs.writeFileSync(path.join(projectRoot, relative, "fixture.txt"), relative);
   }
   for (const [relative, content] of [
+    ["LICENSE", "fixture license\n"],
+    ["packages/ui/src/action-button/button.css", "fixture button"],
     ["bun.lock", "fixture lock\n"], ["uv.lock", "fixture lock\n"],
     ["packages/runtime-windows-x64/package.json", '{"version":"fixture"}\n'],
     ["scripts/release/package-runtime.mjs", "export {};\n"],
@@ -166,7 +165,10 @@ async function observeBuilderDependencyCall(builderUrl, mode) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, content);
   }
-  for (const relative of ["node_modules/@xterm/xterm/css/xterm.css", "node_modules/@xterm/xterm/lib/xterm.js",
+  for (const relative of ["node_modules/@xterm/xterm/LICENSE", "node_modules/@xterm/addon-fit/LICENSE",
+    "node_modules/@xterm/addon-search/LICENSE", "node_modules/@xterm/addon-unicode11/LICENSE",
+    "src/clients/web/node_modules/@vscode/codicons/LICENSE", "src/clients/web/node_modules/@vscode/codicons/LICENSE-CODE",
+    "node_modules/@xterm/xterm/css/xterm.css", "node_modules/@xterm/xterm/lib/xterm.js",
     "node_modules/@xterm/addon-fit/lib/addon-fit.js", "node_modules/@xterm/addon-search/lib/addon-search.js",
     "node_modules/@xterm/addon-unicode11/lib/addon-unicode11.js",
     "src/clients/web/node_modules/@vscode/codicons/dist/codicon.css", "src/clients/web/node_modules/@vscode/codicons/dist/codicon.ttf"]) {
@@ -249,7 +251,7 @@ async function observeBuilderDependencyCall(builderUrl, mode) {
     ["fixture-run", ["argument"], projectRoot],
   ]);
   assert.equal(fs.readFileSync(path.join(runtimePackageRoot, "application/resources/fixture.txt"), "utf8"), "resources");
-  assert.equal(fs.readFileSync(path.join(runtimePackageRoot, "application/src/workspace-services/terminal/shared/fixture.txt"), "utf8"), "src/workspace-services/terminal/shared");
+  assert.equal(fs.readFileSync(path.join(runtimePackageRoot, "application/src/clients/shared/web-ui/attach/terminal/fixture.txt"), "utf8"), "src/clients/shared/web-ui/attach/terminal");
   return { scenario: mode, commands: commands.length };
 }
 

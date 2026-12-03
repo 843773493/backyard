@@ -277,7 +277,8 @@ switch ($Module) {
         }
     }
     "js-platform" { Invoke-Native "bun" @("test", "scripts/launch/tests/cross-platform-development-target.test.mjs") }
-    "backend-js" { Invoke-Native "bun" @("test", "src/shared", "src/workspace-services/browser", "src/workspace-services/terminal") }
+    "backend-js" { Invoke-Native "bun" @("tests/runner/run-workspace-services.mjs")
+        Invoke-Native "bun" @("test", "src/shared") }
     "web-build" { Invoke-Native "bun" @("run", "--cwd", "src/clients/web", "build") }
     "full-python" { Invoke-Native "uv" @("run", "pytest") }
     "package-windows-x64" {

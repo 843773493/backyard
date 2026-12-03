@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from app.gateway.auxiliary_proxy import router as attach_router
 from app.gateway.server.static_ui import install_static_web_ui
@@ -59,7 +60,7 @@ def test_attach_assets_follow_selected_frontend(
     else:
         monkeypatch.delenv("BOXTEAM_FRONTEND_ROOT", raising=False)
     files = {
-        "index.html": frontend / f"src/workspace-services/{kind}/client/index.html",
+        "index.html": frontend / f"src/clients/shared/web-ui/attach/{kind}/index.html",
         "vendor/codicon/codicon.css": frontend / "src/clients/web/node_modules/@vscode/codicons/dist/codicon.css",
         "vendor/codicon/codicon.ttf": frontend / "src/clients/web/node_modules/@vscode/codicons/dist/codicon.ttf",
     }
@@ -67,7 +68,7 @@ def test_attach_assets_follow_selected_frontend(
     for relative in (f"boxteam/{kind}/v1/{kind}_input_pb.js", "boxteam/common/v1/error_pb.js"):
         files[f"protocol/generated/{relative}"] = sdk / "dist/generated" / relative
     if kind == "terminal":
-        files["terminalConnection.js"] = frontend / "src/workspace-services/terminal/client/terminalConnection.js"
+        files["terminalConnection.js"] = frontend / "src/clients/shared/web-ui/attach/terminal/terminalConnection.js"
         files["vendor/xterm/addon-unicode11.js"] = frontend / "node_modules/@xterm/addon-unicode11/lib/addon-unicode11.js"
     for asset, file in files.items():
         file.parent.mkdir(parents=True, exist_ok=True)
@@ -102,6 +103,11 @@ def test_static_ui_does_not_turn_unknown_api_into_spa(
 
     assert response.status_code == 404
     assert "BoxTeam UI" not in response.text
+
+
+def test_static_ui_rejects_unmatched_websocket(static_ui_client: TestClient) -> None:
+    with pytest.raises(WebSocketDisconnect), static_ui_client.websocket_connect("/api/unknown"):
+        pytest.fail("静态页面不能建立业务 WebSocket")
 
 
 def test_static_ui_requires_index(tmp_path: Path) -> None:

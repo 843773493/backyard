@@ -7,7 +7,8 @@ MAINTAINED_SOURCE_ROOTS = (
     PROJECT_ROOT / "app",
     PROJECT_ROOT / "scripts",
     PROJECT_ROOT / "src" / "clients" / "web" / "src",
-    PROJECT_ROOT / "src" / "workspace-services",
+    PROJECT_ROOT / "plugins" / "developer-tools",
+    PROJECT_ROOT / "src" / "clients" / "shared" / "web-ui" / "attach",
     PROJECT_ROOT / "tests",
 )
 # fixtures 是二进制测试数据，不参与源码标记审计。

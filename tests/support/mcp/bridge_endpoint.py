@@ -58,7 +58,7 @@ def bridge_endpoint_factory(request: pytest.FixtureRequest, monkeypatch: pytest.
             "args": server_args,
             "cwd": str(context.project_root),
         }))
-        bridge_path = context.project_root / "resources/plugins/mcp-stdio/bridge.py"
+        bridge_path = context.project_root / "plugins/mcp-stdio/bridge.py"
         spec = importlib.util.spec_from_file_location(f"boxteam_mcp_bridge_{uuid4().hex}", bridge_path)
         if not isinstance(spec, ModuleSpec) or spec.loader is None:
             raise ImportError(f"无法加载 MCP stdio 插件桥: {bridge_path}")

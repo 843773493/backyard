@@ -46,7 +46,7 @@ src/clients/workbench
 src/clients/electron-web
 ```
 
-`src/workspace-services/` 可以依赖 `src/shared/`，不能依赖客户端。共享代码只在复用需求已出现时提取；空的预留目录不应产生占位实现。
+开发工具服务归 `plugins/developer-tools/`。服务与产品 attach 页面通过 Node SDK 公共子路径共享协议。共享代码只在复用需求已出现时提取；空的预留目录不应产生占位实现。
 
 ## 3. 测试证据分层
 
@@ -60,7 +60,7 @@ src/clients/electron-web
 
 - `api/`：Gateway、Workspace HTTP、OpenAPI、认证、`request_id` 与领域 SSE 格式；页面连接另核共享实时 WebSocket 控制及字节合同；
 - `clients/`：共享类型、生成类型和客户端状态协议；
-- `workspace_services/`：Browser、Terminal 等辅助服务公开边界。测试目录使用下划线以保持 Python 可导入；源码仍使用 `src/workspace-services/`。
+- `workspace_services/`：Browser、Terminal 等辅助服务公开边界。测试目录使用下划线以保持 Python 可导入；开发工具服务源码位于 `plugins/developer-tools/src/`。
 
 ### Integration
 

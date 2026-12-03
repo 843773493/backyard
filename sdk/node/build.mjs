@@ -68,7 +68,7 @@ export async function buildNodeSdk({ projectRoot = process.cwd(), outputDirector
   }
   const config = {
     absWorkingDir: root,
-    entryPoints: ["src/*.ts", "src/generated-json/**/*.ts"],
+    entryPoints: ["src/*.ts", "src/*-protocol.js", "src/terminal-command-markers.js", "src/generated-json/**/*.ts"],
     outbase: source, outdir: output,
     platform: "node", target: "node22", format: "esm", bundle: false, write: false,
     tsconfig: path.join(root, "tsconfig.jsonc"),

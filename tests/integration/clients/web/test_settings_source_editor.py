@@ -16,6 +16,9 @@ import pytest
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
+    source_workbench_assets,
+)
+from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
 from tests.support.paths import chromium_temporary_environment
@@ -37,7 +40,7 @@ async def test_settings_source_editor_preserves_owner_and_draft(
     prepared_developer_tools_package: Path,
 ) -> None:
     prepared = os.getenv("BOXTEAM_SOURCE_WEB_ASSETS")
-    assets = Path(prepared) if prepared else request.getfixturevalue("web_workbench_assets")
+    assets = source_workbench_assets(request, prepared)
     assert (assets / "version.json").is_file(), assets
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert chromium, "设置来源 UI 验收需要真实 Chromium"

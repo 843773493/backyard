@@ -229,12 +229,13 @@ def test_sdk_node_tests_are_covered_by_their_declared_runtime() -> None:
 
 @pytest.fixture
 def workspace_services_project(tmp_path: Path) -> tuple[Path, Path]:
-    source = tmp_path / "src" / "workspace-services"
+    source = tmp_path / "plugins/developer-tools/tests"
     source.mkdir(parents=True)
+    for directory in ("sdk/node/tests", "src/clients/shared/web-ui/attach"):
+        (tmp_path / directory).mkdir(parents=True)
     (tmp_path / "package.json").write_text('{"type":"module"}', encoding="utf-8")
     marker = tmp_path / "runtimes.jsonl"
     builder = tmp_path / "sdk/node/build.mjs"
-    builder.parent.mkdir(parents=True)
     builder.write_text("// 仅验证测试框架分派，真实 SDK 构建由 harness 集成测试覆盖。\n", encoding="utf-8")
     for framework, runtime in [("node:test", "node"), ("bun:test", "bun")]:
         (source / f"{runtime}.test.js").write_text(
@@ -281,7 +282,7 @@ def test_workspace_services_reject_missing_or_mixed_framework_before_start(
     workspace_services_project: tuple[Path, Path], imports: str,
 ) -> None:
     project, marker = workspace_services_project
-    (project / "src/workspace-services/invalid.test.js").write_text(imports, encoding="utf-8")
+    (project / "plugins/developer-tools/tests/invalid.test.js").write_text(imports, encoding="utf-8")
 
     result = run_workspace_services(project, marker)
 

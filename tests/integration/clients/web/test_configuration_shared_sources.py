@@ -12,6 +12,9 @@ from pathlib import Path
 import pytest
 
 from tests.harness.python.web_workbench import (
+    source_workbench_assets,
+)
+from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
 from tests.integration.gateway.test_mcp_plugin_lifecycle import McpPluginCase
@@ -31,7 +34,7 @@ from tests.support.workspaces import (
 @pytest.fixture(autouse=True)
 def shared_source_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     prepared = os.getenv("BOXTEAM_ENTITIES_WEB_ASSETS")
-    assets = Path(prepared).resolve(strict=True) if prepared else request.getfixturevalue("web_workbench_assets")
+    assets = source_workbench_assets(request, prepared)
     monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
 
 

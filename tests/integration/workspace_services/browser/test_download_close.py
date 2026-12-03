@@ -28,7 +28,7 @@ async def test_close_waits_for_the_original_download_publication_after_native_sa
             "const { pathToFileURL } = await import('node:url');"
             "const { join } = await import('node:path');"
             "const { BrowserStateStore } = await import(pathToFileURL(join(process.env.BOXTEAM_PROJECT_ROOT,"
-            " 'src/workspace-services/browser/server/browserStateStore.js')));"
+            " 'plugins/developer-tools/src/browser/server/browserStateStore.js')));"
             "const arrived = Promise.withResolvers(), resume = Promise.withResolvers();"
             f"const state = globalThis[{key}] = {{ resume, saved: null }};"
             "const original = BrowserStateStore.prototype.writeDownload;"

@@ -1,31 +1,6 @@
 .product-modal:not([open]) { display: none; }
 .product-modal::backdrop { background: color-mix(in srgb, CanvasText 30%, transparent); }
 
-.button-with-icon {
-  position: relative;
-  display: inline-flex;
-  min-width: 0;
-  align-items: center;
-  gap: 6px;
-}
-
-.button-with-icon:hover:enabled {
-  background-color: var(--bt-button-hover-background, var(--bt-toolbar-hover-background));
-}
-
-.button-with-icon:enabled:active {
-  background-color: var(--bt-toolbar-active-background);
-}
-
-.button-with-icon:focus-visible {
-  outline: 1px solid var(--bt-focus-border);
-  outline-offset: 1px;
-}
-
-.button-with-icon:disabled {
-  color: var(--bt-text-disabled);
-}
-
 :where(button.button-with-icon:not([role="tab"], [role="switch"], [aria-pressed]), button[data-bt-button-slot])::after {
   content: "";
   position: absolute;
@@ -63,18 +38,6 @@
 
 @media (forced-colors: active) {
   :where(button.button-with-icon, button[data-bt-button-slot])::after { content: none; }
-}
-
-.button-with-icon > .codicon {
-  flex: none;
-  font-size: 16px;
-}
-
-.button-with-icon > .button-label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .product-tooltip {

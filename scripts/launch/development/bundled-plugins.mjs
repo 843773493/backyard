@@ -4,8 +4,15 @@ import path from "node:path";
 import { parse } from "jsonc-parser";
 import { buildPluginSdk } from "../../plugins/build-sdk.mjs";
 import { pluginDirectoryDigest } from "../../plugins/artifact-directory.mjs";
-import { PACKAGE_FILES, buildDeveloperToolsDirectory } from "../../plugins/pack-developer-tools.mjs";
-import { ALPINE_LAKE_FILES, buildAlpineLakeDirectory } from "../../plugins/pack-alpine-lake.mjs";
+import { buildDeveloperToolsDirectory, developerToolsSourceDigest } from "../../plugins/pack-developer-tools.mjs";
+import { ALPINE_LAKE_FILES, buildAlpineLakeDirectory } from "../../../plugins/alpine-lake/assemble.mjs";
+
+function stampDevelopmentVersion(directory) {
+  const manifestPath = path.join(directory, "plugin.jsonc");
+  const manifest = parse(readFileSync(manifestPath, "utf8"));
+  manifest.version = `${manifest.version}-dev.${pluginDirectoryDigest(directory)}`;
+  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
+}
 
 /** 开发与发行共用完整目录构建；Gateway 安装不补装依赖。 */
 export async function prepareDevelopmentPlugins({ projectRoot, pythonExecutable, nodeExecutable, bunExecutable }) {
@@ -23,7 +30,8 @@ export async function prepareDevelopmentPlugins({ projectRoot, pythonExecutable,
   const bunVersion = Bun.spawnSync([bunExecutable, "--version"], { stdout: "pipe", stderr: "pipe" });
   if (bunVersion.exitCode !== 0) throw new Error(`内置插件 Bun 探测失败: ${bunVersion.stderr.toString()}`);
   hash.update(bunVersion.stdout);
-  for (const file of [...PACKAGE_FILES.map(([source]) => source), "node_modules/node-gyp/package.json", "scripts/plugins/pack-developer-tools.mjs", "scripts/plugins/build-sdk.mjs", "scripts/plugins/artifact-directory.mjs", "scripts/launch/development/bundled-plugins.mjs"]) {
+  hash.update(developerToolsSourceDigest(projectRoot));
+  for (const file of ["node_modules/node-gyp/package.json", "scripts/plugins/pack-developer-tools.mjs", "scripts/plugins/build-sdk.mjs", "scripts/plugins/artifact-directory.mjs", "scripts/launch/development/bundled-plugins.mjs"]) {
     hash.update(file).update(readFileSync(path.join(projectRoot, file)));
   }
   const directory = path.join(projectRoot, "out/development-runtime/bundled-plugins", hash.digest("hex"));
@@ -35,22 +43,25 @@ export async function prepareDevelopmentPlugins({ projectRoot, pythonExecutable,
     try {
       await buildDeveloperToolsDirectory({ projectRoot, output: temporary, target, sdk, bunExecutable, nodeExecutable,
         pythonExecutable, nodeGypEntrypoint: path.join(projectRoot, "node_modules/node-gyp/bin/node-gyp.js") });
-      const manifestPath = path.join(temporary, "plugin.jsonc");
-      const manifest = parse(readFileSync(manifestPath, "utf8"));
-      const digest = pluginDirectoryDigest(temporary);
-      manifest.version = `${manifest.version}-dev.${digest}`;
-      writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
+      stampDevelopmentVersion(temporary);
       renameSync(temporary, packageDirectory);
     } finally { rmSync(temporary, { recursive: true, force: true }); }
   }
   const manifest = parse(readFileSync(path.join(packageDirectory, "plugin.jsonc"), "utf8"));
   // 主题独立按内容复用，修改图片不重建开发工具或安装依赖。
   const themeHash = createHash("sha256");
-  for (const file of [...ALPINE_LAKE_FILES.map(file => `resources/plugins/alpine-lake/${file}`), "scripts/plugins/pack-alpine-lake.mjs", "scripts/plugins/artifact-directory.mjs"]) {
+  for (const file of [...ALPINE_LAKE_FILES.map(file => `plugins/alpine-lake/${file}`), "plugins/alpine-lake/assemble.mjs", "scripts/plugins/artifact-directory.mjs", "scripts/launch/development/bundled-plugins.mjs"]) {
     themeHash.update(file).update(readFileSync(path.join(projectRoot, file)));
   }
   const themeDirectory = path.join(projectRoot, "out/development-runtime/bundled-plugins", "alpine-lake", themeHash.digest("hex"));
-  if (!existsSync(themeDirectory)) buildAlpineLakeDirectory({ projectRoot, output: themeDirectory, development: true });
+  if (!existsSync(themeDirectory)) {
+    const temporary = `${themeDirectory}-${process.pid}`;
+    try {
+      buildAlpineLakeDirectory({ packageRoot: path.join(projectRoot, "plugins/alpine-lake"), output: temporary });
+      stampDevelopmentVersion(temporary);
+      renameSync(temporary, themeDirectory);
+    } finally { rmSync(temporary, { recursive: true, force: true }); }
+  }
   const theme = parse(readFileSync(path.join(themeDirectory, "plugin.jsonc"), "utf8"));
   return [{ package_id: manifest.package_id, package_version: manifest.version, directory: packageDirectory },
     { package_id: theme.package_id, package_version: theme.version, directory: themeDirectory }];

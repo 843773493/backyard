@@ -213,7 +213,7 @@ def integration_workspace_root_path(request: pytest.FixtureRequest) -> str:
         template_items=CUSTOM_TOOL_WORKSPACE_TEMPLATE_ITEMS,
     )
     copytree(
-        project_root / "resources" / "plugins" / "developer-tools" / "skills" / BROWSER_CONTROL_SKILL_NAME,
+        project_root / "plugins" / "developer-tools" / "skills" / BROWSER_CONTROL_SKILL_NAME,
         workspace_root / ".boxteam" / "skills" / BROWSER_CONTROL_SKILL_NAME,
         dirs_exist_ok=True,
     )

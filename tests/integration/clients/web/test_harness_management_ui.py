@@ -15,6 +15,9 @@ import pytest
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
+    source_workbench_assets,
+)
+from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
 from tests.integration.gateway.test_mcp_plugin_lifecycle import McpPluginCase
@@ -33,7 +36,7 @@ from tests.support.ports import integration_ports_for_file
 def management_ui_environment(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     prepared = os.getenv("BOXTEAM_MANAGEMENT_UI_ASSETS")
-    assets = Path(prepared).resolve(strict=True) if prepared else request.getfixturevalue("web_workbench_assets")
+    assets = source_workbench_assets(request, prepared)
     monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
     (context.artifacts_dir / "assets.json").write_text(json.dumps({
         "path": str(assets), "main_sha256": hashlib.sha256((assets / "out/main.js").read_bytes()).hexdigest(),

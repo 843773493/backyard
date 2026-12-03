@@ -15,6 +15,9 @@ import pytest
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
+    source_workbench_assets,
+)
+from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
 from tests.support.paths import chromium_temporary_environment
@@ -28,7 +31,7 @@ from tests.support.workspaces import (
 @pytest.fixture
 def recovery_assets(request: pytest.FixtureRequest) -> Path:
     prepared = os.getenv("BOXTEAM_TEXT_SEARCH_RECOVERY_ASSETS")
-    assets = Path(prepared).resolve(strict=True) if prepared else request.getfixturevalue("web_workbench_assets")
+    assets = source_workbench_assets(request, prepared)
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     with (assets / "out/main.js").open("rb") as main:
         fingerprint = hashlib.file_digest(main, "sha256").hexdigest()

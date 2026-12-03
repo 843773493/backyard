@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from tests.harness.python.run_context import TestRunContext
+from tests.harness.python.web_workbench import source_workbench_assets
 from tests.support.paths import chromium_temporary_environment
 from tests.support.processes.gateway import close_gateway_process, start_gateway_process
 from tests.support.workspaces import (
@@ -31,8 +32,7 @@ async def test_default_quick_access_interactions(
         pytest.fail("Quick Access 交互验收需要 Chromium")
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     prepared_assets = os.getenv("BOXTEAM_QUICK_ACCESS_WEB_ASSETS")
-    assets = (Path(prepared_assets).resolve(strict=True) if prepared_assets
-              else request.getfixturevalue("web_workbench_assets"))
+    assets = source_workbench_assets(request, prepared_assets)
     with (assets / "out/main.js").open("rb") as main:
         main_sha256 = hashlib.file_digest(main, "sha256").hexdigest()
     (context.artifacts_dir / "quick-access-assets.json").write_text(json.dumps({

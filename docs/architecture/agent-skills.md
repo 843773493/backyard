@@ -2,7 +2,7 @@
 
 ## 当前源码布局
 
-产品 Skill 按来源 owner 存放。随代码插件发布的 Browser、Debug 说明位于插件包 `resources/plugins/developer-tools/skills/`，并在插件 manifest 中声明；独立资源 `gateway-context` 和 `web-search-fetch` 位于项目根目录 `resources/skills/`：
+产品 Skill 按来源 owner 存放。随代码插件发布的 Browser、Debug 说明位于插件包 `plugins/developer-tools/skills/`，并在插件 manifest 中声明；独立资源 `gateway-context` 和 `web-search-fetch` 位于项目根目录 `resources/skills/`：
 
 ```text
 resources/

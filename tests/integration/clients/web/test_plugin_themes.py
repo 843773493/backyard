@@ -17,6 +17,9 @@ from PIL import Image, ImageChops, ImageStat
 from configs.installer import install_bundled_plugins
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
+    source_workbench_assets,
+)
+from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
 from tests.support.model_stream.config import ModelStreamReplay, model_stream_replay
@@ -42,7 +45,7 @@ from tests.support.workspaces import (
 @pytest.fixture
 def theme_workbench_assets(request: pytest.FixtureRequest) -> Path:
     prepared = os.getenv("BOXTEAM_SOURCE_WEB_ASSETS")
-    return Path(prepared).resolve(strict=True) if prepared else request.getfixturevalue("web_workbench_assets")
+    return source_workbench_assets(request, prepared)
 
 
 @pytest.mark.asyncio
@@ -52,7 +55,7 @@ async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureReq
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     port = integration_ports_for_file(Path(request.node.path)).port(20)
     workspace, backend_url, replay = theme_preview_backend
-    version = json.loads((Path.cwd() / "resources/plugins/alpine-lake/plugin.jsonc").read_text())["version"]
+    version = json.loads((Path.cwd() / "plugins/alpine-lake/plugin.jsonc").read_text())["version"]
     archive_path = context.artifacts_dir / f"boxteam.alpine-lake-{version}.zip"
     command = ["bun", "scripts/plugins/pack-alpine-lake.mjs", "--output", str(archive_path)]
     packed = await asyncio.to_thread(subprocess.run, command, cwd=Path.cwd(), check=False,
@@ -62,13 +65,13 @@ async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureReq
     (context.artifacts_dir / "theme-package-process.json").write_text(json.dumps({"command": command, "exit_code": packed.returncode}))
     assert packed.returncode == 0, f"{packed.stderr}\n{context.artifacts_dir}"
     with ZipFile(archive_path) as archive:
-        expected_files = ["alpine-lake.webp", "snowy-valley.webp", "plugin.jsonc", "foliage-center.png", "foliage-vine-cap.png",
+        expected_files = ["LICENSE", "alpine-lake.webp", "snowy-valley.webp", "plugin.jsonc", "foliage-center.png", "foliage-vine-cap.png",
                           "foliage-vine-body.png", "foliage-corner.png", "foliage-edging.png"]
         assert sorted(archive.namelist()) == sorted(expected_files)
         for name in expected_files:
             if name == "plugin.jsonc":
                 continue
-            assert archive.read(name) == (Path.cwd() / "resources/plugins/alpine-lake" / name).read_bytes()
+            assert archive.read(name) == (Path.cwd() / "plugins/alpine-lake" / name).read_bytes()
         packaged_manifest = archive.read("plugin.jsonc")
     updates = []
     for offset in (1, 2):
@@ -93,7 +96,7 @@ async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureReq
                 if name == "plugin.jsonc":
                     archive.writestr(name, json.dumps(manifest))
                 else:
-                    archive.write(Path.cwd() / "resources/plugins/alpine-lake" / name, name)
+                    archive.write(Path.cwd() / "plugins/alpine-lake" / name, name)
         updates.append({"path": str(updated_archive), "version": manifest["version"]})
     home = context.boxteam_home_for_node(request.node.nodeid)
     packages = [{"package_id": "boxteam.alpine-lake", "package_version": version, "archive": str(archive_path)}]
@@ -108,13 +111,13 @@ async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureReq
             gateway_id = health["gateway_id"]
             image_path = f"/api/gateway/theme-packages/{gateway_id}/boxteam.alpine-lake/{version}/alpine-lake/alpine-lake/background"
             image = client.get(image_path).raise_for_status()
-            assert image.content == (Path.cwd() / "resources/plugins/alpine-lake/alpine-lake.webp").read_bytes()
+            assert image.content == (Path.cwd() / "plugins/alpine-lake/alpine-lake.webp").read_bytes()
             assert image.headers["content-type"] == "image/webp"
             assert client.get(image_path.replace(gateway_id, "other-gateway")).status_code == 409
             for role, asset in json.loads(packaged_manifest)["plugins"][0]["contributes"]["themes"][0]["surfaces"]["composer"]["ornament"].items():
                 url = image_path.removesuffix("/background") + "/ornament/" + role
                 response = client.get(url).raise_for_status()
-                assert response.content == (Path.cwd() / "resources/plugins/alpine-lake" / asset).read_bytes()
+                assert response.content == (Path.cwd() / "plugins/alpine-lake" / asset).read_bytes()
                 assert response.headers["content-type"] == "image/png"
                 assert client.get(url.replace(gateway_id, "other-gateway")).status_code == 409
                 with httpx.Client(base_url=client.base_url) as unauthenticated:
@@ -132,7 +135,7 @@ async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureReq
                 "BOXTEAM_THEME_UI_FIXTURE": json.dumps({"baseUrl": f"http://127.0.0.1:{port}",
                     "gatewayId": gateway_id, "artifacts": str(context.artifacts_dir), "updates": updates, "initialVersion": version,
                     "performanceBaseline": os.getenv("BOXTEAM_THEME_PERFORMANCE_BASELINE") == "1",
-                    "userImage": str(Path.cwd() / "resources/plugins/alpine-lake/foliage-vine-cap.png"),
+                    "userImage": str(Path.cwd() / "plugins/alpine-lake/foliage-vine-cap.png"),
                     "modelUrl": f"http://127.0.0.1:{integration_ports_for_file(Path(request.node.path)).port(10)}/v1/chat/completions"})})
         (context.artifacts_dir / "browser.stdout.raw").write_text(result.stdout)
         (context.artifacts_dir / "browser.stderr.raw").write_text(result.stderr)

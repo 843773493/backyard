@@ -81,7 +81,7 @@ export function buildPluginSdk({ projectRoot, language, outputRoot = path.join(p
       for (const entry of Object.values(manifest.exports)) {
         if (typeof entry !== "object") continue;
         if (development) delete entry.types;
-        else entry.types = entry.types.replace("./src/", "./dist/").replace(/\.ts$/, ".d.ts");
+        else entry.types = entry.types.replace("./src/", "./dist/").replace(/\.[jt]s$/, ".d.ts");
       }
       writeFileSync(manifestPath, JSON.stringify({ ...manifest, version }, null, 2) + "\n");
       run(bunExecutable, ["pm", "pack", "--ignore-scripts", "--destination", stage], source);

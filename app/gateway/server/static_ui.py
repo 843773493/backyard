@@ -11,6 +11,8 @@ from fastapi import FastAPI
 from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
 from starlette.staticfiles import StaticFiles
+from starlette.types import Receive, Scope, Send
+from starlette.websockets import WebSocketClose
 
 _MCP_OAUTH_CALLBACK_PATH = "/mcp-oauth-callback.html"
 
@@ -47,6 +49,13 @@ class SpaStaticFiles(StaticFiles):
         if not isinstance(assets, list) or not all(isinstance(path, str) for path in assets):
             raise ValueError(f"静态资源缓存清单必须是路径列表: {manifest}")
         self.immutable_assets = frozenset(assets)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        # 根路径挂载会接到未匹配任何业务路由的 WebSocket。
+        if scope["type"] == "websocket":
+            await WebSocketClose()(scope, receive, send)
+            return
+        await super().__call__(scope, receive, send)
 
     async def get_response(self, path: str, scope):
         normalized_path = path.replace("\\", "/")

@@ -59,7 +59,7 @@ def service(
         else:
             ensure_local_port_available(integration_backend_port, service_name=f"{kind} HTTP关闭")
             process, _logs = spawn_logged_process(
-                [node, str(Path.cwd() / f"src/workspace-services/{kind}/server/backend.js"),
+                [node, str(Path.cwd() / f"plugins/developer-tools/src/{kind}/server/backend.js"),
                  "--host", "127.0.0.1", "--port", str(integration_backend_port),
                  "--workspace-root", str(root), "--workspace-id", workspace_id],
                 cwd=Path.cwd(), env={**os.environ, "BOXTEAM_PROJECT_ROOT": str(Path.cwd())},

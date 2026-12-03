@@ -186,7 +186,7 @@ export default async function () {
     },
     server: {
       host: values.host, port: Number(values.port), strictPort: true,
-      fs: { allow: [resolve(root, '..'), assetsRoot, codiconsAssets, brandingRoot] },
+      fs: { allow: [resolve(root, '..'), assetsRoot, codiconsAssets, brandingRoot, resolve(root, "../../../packages/ui")] },
       proxy: { '/api': { target: values.gateway, changeOrigin: true, xfwd: true, ws: true, timeout: 0,
         configure(proxy) {
           proxy.prependListener('error', (cause, request, response) => {

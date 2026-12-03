@@ -1,3 +1,4 @@
+import { workbenchAssetsDigest, workbenchSourceDigest } from "./build-receipt.mjs";
 import { buildSourcePlugin, pinnedUpstreamCommit, sourceTransform, transformedSourcePaths } from './sourceTransform.mjs';
 import { actionTitleKeys, parseUniqueJson, writeActionTitleProjection, writeBootstrapMessageProjection } from './actionTitles.mjs';
 import { buildExtensions } from './extensions.mjs';
@@ -16,7 +17,8 @@ await writeBootstrapMessageProjection(root);
 const upstream = join(root, 'upstream');
 const { values } = parseArgs({ options: { entry: { type: 'string' }, outdir: { type: 'string' }, 'assets-only': { type: 'boolean', default: false } } });
 const dist = resolve(values.outdir ?? join(root, 'dist'));
-const entry = resolve(values.entry ?? join(root, 'src/bootstrap.ts'));
+const workbenchEntry = join(root, 'src/bootstrap.ts');
+const entry = resolve(values.entry ?? workbenchEntry);
 if (dist === root || basename(dist) !== 'dist') throw new Error('构建输出必须是独立的 dist 目录');
 const commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: upstream, encoding: 'utf8' }).trim();
 const pinned = 'fc8954c90fe6dea1f4c411dd73fdfe5f1913b5ca';
@@ -24,6 +26,7 @@ if (commit !== pinned) throw new Error(`上游版本不匹配：${commit}，要�
 const product = JSON.parse(await readFile(join(upstream, 'product.json'), 'utf8'));
 const upstreamPackage = JSON.parse(await readFile(join(upstream, 'package.json'), 'utf8'));
 const repository = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: root, encoding: 'utf8' }).trim();
+const sourceDigest = !values['assets-only'] && entry === workbenchEntry ? workbenchSourceDigest(repository) : null;
 const softwarePackage = JSON.parse(await readFile(join(repository, 'package.json'), 'utf8'));
 // 原上游版本继续用于构建核验；嵌入宿主通过原 productConfiguration 提供本产品身份。
 const productIdentity = {
@@ -301,4 +304,11 @@ for (const asset of [...immutableAssets]) {
   immutableAssets.add(`${asset}.gz`);
 }
 await writeFile(join(dist, 'immutable-assets.json'), JSON.stringify([...immutableAssets].sort()));
+if (sourceDigest !== null) {
+  if (workbenchSourceDigest(repository) !== sourceDigest) throw new Error("Workbench 源码在构建期间发生变化");
+  await writeFile(join(dist, "build-receipt.json"), JSON.stringify({
+    source_sha256: sourceDigest, assets_sha256: workbenchAssetsDigest(dist),
+    upstream: commit, product: productIdentity.commit, bun: process.versions.bun,
+  }) + "\n");
+}
 console.log(`${values['assets-only'] ? 'Workbench 开发资源' : '完整 Workbench'}构建完成：${commit}，${extensions.length} 个内置 Web 扩展`);

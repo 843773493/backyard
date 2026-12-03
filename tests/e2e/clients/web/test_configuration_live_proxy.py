@@ -21,6 +21,7 @@ from dotenv import dotenv_values
 
 from configs.installer import install_user_configuration
 from tests.harness.python.run_context import TestRunContext
+from tests.harness.python.web_workbench import source_workbench_assets
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
@@ -45,7 +46,7 @@ LIVE_SOURCE_HOME = Path(os.getenv("BOXTEAM_HOME", str(Path.home() / ".boxteams")
 @pytest.fixture
 def live_web_assets(request: pytest.FixtureRequest) -> Path:
     prepared = os.getenv("BOXTEAM_CONFIGURATION_LIVE_WEB_ASSETS")
-    return Path(prepared).resolve(strict=True) if prepared else request.getfixturevalue("web_workbench_assets")
+    return source_workbench_assets(request, prepared)
 
 
 @pytest.mark.skipif(os.getenv("BOXTEAM_CONFIGURATION_LIVE") != "1",

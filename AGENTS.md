@@ -140,6 +140,7 @@
 4. `app/` 中除 `app/gateway/` 外的工作区后端模块负责 Agent 业务规则、会话状态和核心计算；`app/gateway/` 只负责工作区路由和代理。
 5. **当前完整工作台入口为 `src/clients/workbench`，会话 React 组件、业务 hook 和共享状态继续在 `src/clients/web` 维护（浏览器前端默认 8011，由 `scripts/launch/dev.mjs` 统一传入）。** Web 与 Electron 构建同一 Workbench；Electron 只承担窗口、生命周期和固定存储位置。`electron-web` 与 `mobile-web` 的浏览器 parity 不能替代原生验收；原生能力必须经对应 OpenSpec 变更进入。用户未指定客户端时，“UI”仍指浏览器中的这一工作台。
 6. 编写纯 Web 代码时应保持共享协议和纯业务模型不绑定浏览器全局对象，但不要为尚未实现的客户端预写 adapter、bridge 或兼容层。
+7. 自有插件的清单、运行源码、资源、锁和包内测试按发行包归入 `plugins/<package>/`。产品发布的终端与浏览器 attach 页面归 `src/clients/shared/web-ui/attach/`，跨宿主协议归公开 SDK，独立消费的公共控件归 `packages/ui/`。
 
 
 ### 提交和目录规范
@@ -240,6 +241,7 @@
 ### 测试产物管理
 
 1. 仓库正式测试脚本产生的工作区、日志和可复查产物，统一放在 `out/tests/<同名测试路径>/`；目录结构必须镜像 `tests/` 下的测试文件路径并去掉 `.py` 后缀。需要保留多次运行证据时，可在 `artifacts/YYYY/MM/DD/<run_id>/` 下区分各次运行，日期按运行开始时的 UTC 日期确定；`workspace/`、`runtime/`、锁文件及协调状态保持稳定路径，不随日期迁移。
+   - 插件与公共 UI 的包内测试通过原测试矩阵运行。产物按测试文件的仓库相对路径镜像到 `out/tests/plugins/` 或 `out/tests/packages/ui/`，去掉文件扩展名。跨宿主测试继续沿 `tests/` 的原路径。
 2. Codex/Agent 在开发过程中自行创建的一次性诊断、截图、录屏、HTML 快照、浏览器下载、Playwright trace、审查报告、临时日志和临时工作区，统一放在 `out/tests/temp/YYYY/MM/DD/<task_name>/`；其中隔离工作区使用 `workspace/`，其余产物使用 `artifacts/`。日期统一取任务首次创建时的 UTC 日期并冻结；跨天继续或恢复同一任务时沿用原目录，不按执行当天新建。 整理既有目录时，不移动仍被进程使用的路径，待任务结束后再归档。
 3. **严禁在项目根目录生成或保存任何测试图片、截图、录屏或其他测试文件。** 同样不得把临时产物直接放在 `out/tests/` 顶层、`src/`、`app/`、`asset/` 或 `reference_repo/` 中。
 4. `asset/` 是只读测试模板目录，不是测试输出目录。正式测试只能写入自己的 `out/tests/<同名测试路径>/`；Agent 临时任务只能写入 `out/tests/temp/YYYY/MM/DD/<task_name>/`，二者不得混用。

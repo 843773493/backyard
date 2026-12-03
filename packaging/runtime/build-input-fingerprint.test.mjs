@@ -17,8 +17,8 @@ for (const kind of ["workspace", "artifacts"]) {
 }
 const moduleUrl = new URL("./build-input-fingerprint.mjs", import.meta.url).href;
 const golden = {
-  "linux-x64": "985d32fb1fb887ba5866d973604649614e1039a1a5676a48ccd4f28f5f33dfe0",
-  "windows-x64": "2e59be209b565b8a5be08608fa76d177b7a175484bc273e87317a0a27ab0501f",
+  "linux-x64": "2b2d85c6e899e711235aab0d19d92cc133e7dfbfa8188240e765ee3f957ee1f2",
+  "windows-x64": "5b220a575cabe5867777e3eca5b2ac9c4967372abc8019633796ad7256ad08d6",
 };
 
 function sourceFixture(targetPlatform, scenario) {
@@ -37,7 +37,8 @@ function sourceFixture(targetPlatform, scenario) {
     ["src/shared/sse.js", "export const stream = true;\n"],
     ["src/shared/sseRuntimeValidators.js", "export const validate = () => true;\n"],
     ["src/clients/web/input.ts", "export {};\n"],
-    ["src/workspace-services/input.mjs", "export {};\n"],
+    ["plugins/input.mjs", "export {};\n"],
+    ["packages/ui/package.json", "{}"],
     ["packages/launcher/input.mjs", "export {};\n"],
     ["packaging/runtime/input.mjs", "export {};\n"],
     ["scripts/install/runtime-postinstall.mjs", "// install\n"],
@@ -456,7 +457,7 @@ describe("构建输入指纹的文件读取", () => {
         expect(result.bufferCount).toBe(1);
         expect(result.maxRequestedBytes).toBeLessThanOrEqual(64 * 1024);
         expect(result.reads).toBeGreaterThan(16);
-        expect(result.opens).toBe(21);
+        expect(result.opens).toBe(22);
         expect(result.closes).toBe(result.opens);
         expect(result.remainingDescriptors).toBe(0);
         if (scenario === "bounded") {

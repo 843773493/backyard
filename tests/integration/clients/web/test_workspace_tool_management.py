@@ -6,10 +6,12 @@ import json
 import os
 import shutil
 import subprocess
-from pathlib import Path
 
 import pytest
 
+from tests.harness.python.web_workbench import (
+    source_workbench_assets,
+)
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
@@ -30,7 +32,7 @@ from tests.support.workspaces import (
 @pytest.fixture(autouse=True)
 def tool_management_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     prepared = os.getenv("BOXTEAM_TOOLS_UI_ASSETS")
-    assets = Path(prepared).resolve(strict=True) if prepared else request.getfixturevalue("web_workbench_assets")
+    assets = source_workbench_assets(request, prepared)
     assert (assets / "out/main.js").is_file() and (assets / "version.json").is_file(), assets
     monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
 

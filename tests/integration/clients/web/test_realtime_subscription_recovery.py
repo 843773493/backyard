@@ -15,6 +15,9 @@ import pytest
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
+    source_workbench_assets,
+)
+from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 — 未提供预构建资产时复用正式构建。
 )
 from tests.support.paths import chromium_temporary_environment
@@ -28,7 +31,7 @@ BROWSER_TIMEOUT_SECONDS = 130
 @pytest.fixture
 def realtime_recovery_assets(request: pytest.FixtureRequest) -> Path:
     prepared = os.getenv("BOXTEAM_SOURCE_WEB_ASSETS")
-    assets = Path(prepared).resolve(strict=True) if prepared else request.getfixturevalue("web_workbench_assets")
+    assets = source_workbench_assets(request, prepared)
     main = assets / "out/main.js"
     assert (assets / "version.json").is_file() and main.is_file(), assets
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()

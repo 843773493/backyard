@@ -80,7 +80,7 @@ if (path.basename(process.argv[1] || "") === "backend.js") {
     return write(chunk, ...args);
   };
   const { IsolatedPtyProcess } = await import(pathToFileURL(path.join(root,
-    "src/workspace-services/terminal/server/processes/isolatedPtyProcess.js")));
+    "plugins/developer-tools/src/terminal/server/processes/isolatedPtyProcess.js")));
   const start = IsolatedPtyProcess.prototype.start;
   IsolatedPtyProcess.prototype.start = async function (options) {
     const ready = await start.call(this, options);

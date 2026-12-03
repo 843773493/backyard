@@ -10,6 +10,9 @@ import pytest
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
+    source_workbench_assets,
+)
+from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - pytest 显式导入共享构建装具
 )
 from tests.support.ports import e2e_ports_for_file
@@ -27,7 +30,7 @@ def goal_sidebar_gateway(request: pytest.FixtureRequest):
     artifacts = context.artifacts_dir / datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     artifacts.mkdir()
     prepared = os.getenv("BOXTEAM_GOAL_SIDEBAR_WEB_ASSETS")
-    assets = Path(prepared).resolve(strict=True) if prepared else request.getfixturevalue("web_workbench_assets")
+    assets = source_workbench_assets(request, prepared)
     reset_gateway_persistent_state(workspace_root=context.workspace_root)
     prepare_test_workspace(
         workspace_root=context.workspace_root,

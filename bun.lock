@@ -6,6 +6,7 @@
       "name": "vscode-graph-agent",
       "dependencies": {
         "@boxteam/plugin-sdk": "workspace:*",
+        "@boxteam/ui": "workspace:*",
       },
       "devDependencies": {
         "@bufbuild/buf": "^1.72.0",
@@ -38,6 +39,13 @@
         "yazl": "3.3.1",
       },
     },
+    "packages/ui": {
+      "name": "@boxteam/ui",
+      "version": "0.1.0",
+      "devDependencies": {
+        "playwright": "1.61.1",
+      },
+    },
     "sdk/node": {
       "name": "@boxteam/plugin-sdk",
       "version": "0.0.40",
@@ -60,6 +68,8 @@
     "@babel/helper-validator-identifier": ["@babel/helper-validator-identifier@7.28.5", "", {}, "sha512-qSs4ifwzKJSV39ucNjsvc6WVHs6b7S03sOh2OcHF9UHfVPqWWALUsNUVzhSBiItjRZoLHx7nIarVjqKVusUZ1Q=="],
 
     "@boxteam/plugin-sdk": ["@boxteam/plugin-sdk@workspace:sdk/node"],
+
+    "@boxteam/ui": ["@boxteam/ui@workspace:packages/ui"],
 
     "@bufbuild/buf": ["@bufbuild/buf@1.72.0", "", { "optionalDependencies": { "@bufbuild/buf-darwin-arm64": "1.72.0", "@bufbuild/buf-darwin-x64": "1.72.0", "@bufbuild/buf-linux-aarch64": "1.72.0", "@bufbuild/buf-linux-armv7": "1.72.0", "@bufbuild/buf-linux-x64": "1.72.0", "@bufbuild/buf-win32-arm64": "1.72.0", "@bufbuild/buf-win32-x64": "1.72.0" }, "bin": { "buf": "bin/buf", "protoc-gen-buf-lint": "bin/protoc-gen-buf-lint", "protoc-gen-buf-breaking": "bin/protoc-gen-buf-breaking" } }, "sha512-BwBKTX/WXkhAhqWJGrEKnqU03/4tK1O0OozSlwUMBCOEo8pLL3xu3M24RT3+umExEeM0wjlANO6axqGWMqtt4Q=="],
 

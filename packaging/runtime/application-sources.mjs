@@ -42,23 +42,13 @@ export function copyApplicationSources(projectRoot, applicationRoot) {
     path.join(applicationRoot, "src", "shared"),
     copyOptions,
   );
-  for (const service of ["terminal", "browser"]) {
-    cpSync(
-      path.join(projectRoot, "src", "workspace-services", service, "client"),
-      path.join(applicationRoot, "src", "workspace-services", service, "client"),
-      copyOptions,
-    );
-    cpSync(
-      path.join(projectRoot, "src", "workspace-services", service, "protocol"),
-      path.join(applicationRoot, "src", "workspace-services", service, "protocol"),
-      copyOptions,
-    );
-  }
-  cpSync(
-    path.join(projectRoot, "src", "workspace-services", "terminal", "shared"),
-    path.join(applicationRoot, "src", "workspace-services", "terminal", "shared"),
-    copyOptions,
-  );
+  const attach = "src/clients/shared/web-ui/attach";
+  cpSync(path.join(projectRoot, attach), path.join(applicationRoot, attach), {
+    ...copyOptions,
+    filter(source) {
+      return copyOptions.filter(source) && !source.endsWith(".test.js") && path.basename(source) !== "AGENTS.md";
+    },
+  });
   cpSync(
     path.join(projectRoot, "pyproject.toml"),
     path.join(applicationRoot, "pyproject.toml"),
@@ -66,6 +56,7 @@ export function copyApplicationSources(projectRoot, applicationRoot) {
   cpSync(path.join(projectRoot, "LICENSE"), path.join(applicationRoot, "LICENSE"));
   // 只交付 attach 页面实际引用的静态文件，不把前端开发依赖树带进运行时。
   for (const relative of [
+    "packages/ui/src/action-button/button.css",
     "node_modules/@xterm/xterm/LICENSE",
     "node_modules/@xterm/xterm/css/xterm.css",
     "node_modules/@xterm/xterm/lib/xterm.js",

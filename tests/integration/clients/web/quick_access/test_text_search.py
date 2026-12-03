@@ -12,6 +12,9 @@ import pytest
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
+    source_workbench_assets,
+)
+from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
 from tests.support.paths import chromium_temporary_environment
@@ -34,7 +37,7 @@ async def test_original_quick_text_search_and_view_keep_business_scope(
         pytest.fail("快速文本搜索验收需要 Chromium")
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     prepared = os.getenv("BOXTEAM_TEXT_SEARCH_WEB_ASSETS")
-    assets = Path(prepared).resolve(strict=True) if prepared else request.getfixturevalue("web_workbench_assets")
+    assets = source_workbench_assets(request, prepared)
     with (assets / "out/main.js").open("rb") as main:
         fingerprint = hashlib.file_digest(main, "sha256").hexdigest()
     (context.artifacts_dir / "assets.json").write_text(json.dumps({

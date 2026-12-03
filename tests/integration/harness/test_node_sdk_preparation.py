@@ -121,8 +121,10 @@ def test_matrix_rebuilds_changed_sdk_and_refuses_stale_success(sdk_test_project,
 def test_workspace_services_prepare_once_for_both_engines(sdk_test_project, through_matrix: bool) -> None:
     root, _ = sdk_test_project
     source = prepare_stale_sdk(sdk_test_project)
+    for directory in ("sdk/node/tests", "src/clients/shared/web-ui/attach"):
+        (root / directory).mkdir(parents=True, exist_ok=True)
     for engine in ("bun", "node"):
-        write_consumer(root, root / f"src/workspace-services/{engine}.test.js", engine)
+        write_consumer(root, root / f"plugins/developer-tools/tests/{engine}.test.js", engine)
     command = ["bun", "tests/runner/run-workspace-services.mjs"]
     if through_matrix:
         write_matrix(root, command)

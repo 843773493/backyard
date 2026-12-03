@@ -14,6 +14,9 @@ import pytest
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
+    source_workbench_assets,
+)
+from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
 from tests.support.paths import chromium_temporary_environment
@@ -26,7 +29,7 @@ def test_streaming_history(
 ) -> None:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     prepared = os.getenv("BOXTEAM_STREAMING_HISTORY_UI_ASSETS")
-    assets = Path(prepared).resolve(strict=True) if prepared else request.getfixturevalue("web_workbench_assets")
+    assets = source_workbench_assets(request, prepared)
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert chromium, "运行日志的真实浏览器验收需要 Chromium"
     logs = context.artifacts_dir / "gateway"

@@ -489,7 +489,7 @@ async def test_prompt_drives_agent_debug_tools_through_real_backend(
     state.worker_path = worker_path.relative_to(workspace_root).as_posix()
     state.working_directory = "."
 
-    skill_path = Path.cwd() / "resources" / "plugins" / "developer-tools" / "skills" / "debugging" / "SKILL.md"
+    skill_path = Path.cwd() / "plugins" / "developer-tools" / "skills" / "debugging" / "SKILL.md"
     assert skill_path.is_file()
     skill_text = skill_path.read_text(encoding="utf-8")
     assert "start_debugging" in skill_text

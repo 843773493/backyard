@@ -175,6 +175,7 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   const target = mode === "linux" ? "linux-x64" : "windows-x64";
   const fixtureVersion = "0.0.0-staging-fixture";
   write("LICENSE", "BoxTeam MIT License\n");
+  write("resources/branding/fixture.txt", "Runtime branding fixture\n");
   write("package.json", JSON.stringify({ version: fixtureVersion }));
   write(`packages/runtime-${target}/package.json`, JSON.stringify({ name: `@boxteam/runtime-${target}` }));
   write("packaging/runtime/node-package.json", "{}");
@@ -212,9 +213,9 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   const downloadCalls = [];
   let buildStarts = 0;
   for (const name of ["developer-tools", "mcp-stdio"]) {
-    write(`resources/plugins/${name}/plugin.jsonc`, JSON.stringify({ package_id: `boxteam.${name}`, version: "0.1.0" }));
+    write(`plugins/${name}/plugin.jsonc`, JSON.stringify({ package_id: `boxteam.${name}`, version: "0.1.0" }));
   }
-  fs.cpSync(themeSource, path.join(fixtureRoot, "resources/plugins/alpine-lake"), { recursive: true });
+  fs.cpSync(themeSource, path.join(fixtureRoot, "plugins/alpine-lake"), { recursive: true });
   // 两份不同的旧产物用于识别构建、复制目录错配，不能由装具替构建入口选中来源。
   for (const client of ["web", "workbench"]) write(`src/clients/${client}/dist/index.html`, `stale-${client}`);
   process.env.BOXTEAM_PROJECT_ROOT = fixtureRoot;
@@ -480,7 +481,7 @@ describe("两平台构建入口共用Launcher发布内容", () => {
       const builderUrl = new URL(mode === "linux" ? "./build-posix.mjs" : "./build-windows-x64.mjs", import.meta.url).href;
       const inputPath = path.join(directories.artifacts, "input.json");
       writeFileSync(inputPath, `${JSON.stringify([builderUrl, mode, path.join(projectRoot, "packages/launcher"),
-        path.join(projectRoot, "resources/plugins/alpine-lake")])}\n`, { flag: "wx" });
+        path.join(projectRoot, "plugins/alpine-lake")])}\n`, { flag: "wx" });
       const args = ["--experimental-vm-modules", stagingObserverPath, inputPath, directories.artifacts];
       const result = spawnSync("node", args, { cwd: directories.workspace, timeout: 10000 });
       writeFileSync(path.join(directories.artifacts, "stdout.raw"), result.stdout ?? "", { flag: "wx" });

@@ -16,6 +16,9 @@ import pytest
 
 from app.core.workspace_identity import read_workspace_id, workspace_identity_path
 from tests.harness.python.web_workbench import (
+    source_workbench_assets,
+)
+from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
 from tests.integration.gateway.test_target_gateway_routing import TargetGatewayNetwork
@@ -31,7 +34,7 @@ pytest_plugins = ["tests.integration.gateway.test_target_gateway_routing"]
 @pytest.fixture(autouse=True)
 def workspace_details_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     prepared = os.getenv("BOXTEAM_WORKSPACE_DETAILS_WEB_ASSETS")
-    assets = Path(prepared).resolve(strict=True) if prepared else request.getfixturevalue("web_workbench_assets")
+    assets = source_workbench_assets(request, prepared)
     monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
 
 

@@ -103,30 +103,24 @@ def _run_bun(
 def prepared_channel_provider_package() -> Path:
     context = TestRunContext.from_test_file(_TEST_FILE).prepare()
     supplied = os.getenv("BOXTEAM_TEST_PREPARED_CHANNEL_PROVIDER_DIR")
-    if supplied:
-        output = Path(supplied).resolve(strict=True)
-    else:
-        output = context.run_root / "artifacts/prepared-channel-providers"
-        bun = shutil.which("bun")
-        node = shutil.which("node")
-        if bun is None or node is None:
-            raise RuntimeError("通道测试插件打包需要 PATH 中可用的 bun 和 node")
-        _run_bun(
-            context,
-            [
-                "tests/fixtures/plugins/package-channel-provider.mjs",
-                "--out-dir", str(output),
-                "--target-json", json.dumps(native_plugin_target("node")),
-                "--bun", str(Path(bun).resolve()),
-                "--node", str(Path(node).resolve()),
-            ],
-            cwd=context.project_root,
-            timeout_seconds=420,
-        )
-    archives = [output / "channel-provider.zip", output / "channel-provider-alt.zip"]
-    if not all(path.is_file() for path in archives):
-        raise ValueError("预备通道测试制品必须同时包含 primary 和 alternate ZIP")
-    return archives[0]
+    output = Path(supplied).resolve(strict=True) if supplied else context.run_root / "artifacts/prepared-channel-providers"
+    bun = shutil.which("bun")
+    node = shutil.which("node")
+    if bun is None or node is None:
+        raise RuntimeError("通道测试插件打包需要 PATH 中可用的 bun 和 node")
+    _run_bun(
+        context,
+        [
+            "tests/fixtures/plugins/package-channel-provider.mjs",
+            *(["--verify"] if supplied else []),
+            "--out-dir", str(output),
+            "--target-json", json.dumps(native_plugin_target("node")),
+            "--bun", str(Path(bun).resolve()), "--node", str(Path(node).resolve()),
+        ],
+        cwd=context.project_root,
+        timeout_seconds=420,
+    )
+    return output / "channel-provider.zip"
 
 
 def _tool_interaction(name: str, arguments: dict[str, object], call_id: str) -> dict[str, object]:

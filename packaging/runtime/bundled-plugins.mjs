@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { applyEdits, modify, parse } from "jsonc-parser";
 import { packDeveloperTools } from "../../scripts/plugins/pack-developer-tools.mjs";
@@ -8,11 +8,12 @@ import { BOXTEAM_VERSION } from "./versions.mjs";
 
 export async function stageBundledPlugins(applicationRoot, options) {
   const bundled = [];
+  mkdirSync(path.join(applicationRoot, "resources/plugins"), { recursive: true });
   for (const [name, pack] of [
     ["developer-tools", packDeveloperTools], ["mcp-stdio", packMcpStdio], ["alpine-lake", packAlpineLake],
   ]) {
     const directory = `resources/plugins/${name}`;
-    const manifest = parse(readFileSync(path.join(applicationRoot, directory, "plugin.jsonc"), "utf8"));
+    const manifest = parse(readFileSync(path.join(options.projectRoot, "plugins", name, "plugin.jsonc"), "utf8"));
     // 内置制品随产品 SDK 构建，发行版本属于包身份，不能覆盖旧 Home 中的同名版本。
     const separator = manifest.version.includes("+") ? "." : "+";
     const packageVersion = `${manifest.version}${separator}boxteam.${BOXTEAM_VERSION}`;

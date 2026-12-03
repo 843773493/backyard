@@ -443,7 +443,7 @@ async def test_refresh_delivers_exact_static_service_ui_without_waiting_for_runt
     )
 
     target, runtime, coordinator = startup_plugin_handoff
-    manifest = commentjson.loads((Path.cwd() / "resources/plugins/developer-tools/plugin.jsonc").read_text())
+    manifest = commentjson.loads((Path.cwd() / "plugins/developer-tools/plugin.jsonc").read_text())
     plugin = ServicePluginManifest.model_validate(next(item for item in manifest["plugins"] if item["id"] == "terminal"))
     binding = PluginBinding(package_id=manifest["package_id"], plugin_id=plugin.id,
         package_version=manifest["version"], workspace_id=target.workspace_id, enabled=True)

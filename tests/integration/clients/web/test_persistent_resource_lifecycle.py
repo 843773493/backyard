@@ -17,6 +17,9 @@ import pytest
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
+    source_workbench_assets,
+)
+from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - 正式 Workbench 构建装具
 )
 from tests.support.model_stream.config import model_stream_replay
@@ -50,7 +53,7 @@ async def test_persistent_resources_through_real_workbench(
     artifacts = scope.artifacts_dir
     runtime = scope.runtime_root_for_node(request.node.nodeid)
     prepared_assets = os.getenv("BOXTEAM_RESOURCE_WEB_ASSETS")
-    assets = Path(prepared_assets).resolve(strict=True) if prepared_assets else request.getfixturevalue("web_workbench_assets")
+    assets = source_workbench_assets(request, prepared_assets)
     assert (assets / "out/main.js").is_file() and (assets / "version.json").is_file(), assets
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     if chromium is None:

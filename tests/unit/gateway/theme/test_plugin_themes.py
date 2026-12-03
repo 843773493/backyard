@@ -12,7 +12,7 @@ from app.gateway.plugins.packages import PluginPackageStore
 
 @pytest.fixture
 def theme_package(tmp_path: Path) -> tuple[PluginPackageStore, dict, bytes, Path]:
-    source = Path.cwd() / "resources/plugins/alpine-lake"
+    source = Path.cwd() / "plugins/alpine-lake"
     return (PluginPackageStore(tmp_path / "installed"),
             json.loads((source / "plugin.jsonc").read_text()),
             (source / "alpine-lake.webp").read_bytes(), tmp_path / "theme.zip")
@@ -23,7 +23,7 @@ def test_theme_installs_without_runtime_and_preserves_asset(theme_package: tuple
     with ZipFile(archive_path, "w") as archive:
         archive.writestr("plugin.jsonc", json.dumps(manifest))
         archive.writestr("alpine-lake.webp", image)
-        for asset in (Path.cwd() / "resources/plugins/alpine-lake").glob("*.png"):
+        for asset in (Path.cwd() / "plugins/alpine-lake").glob("*.png"):
             archive.write(asset, asset.name)
     package = store.install_zip(archive_path)
     plugin = package.manifest.plugins[0]
@@ -37,7 +37,7 @@ def test_theme_installs_without_runtime_and_preserves_asset(theme_package: tuple
     ornament = plugin.contributes.themes[0].surfaces["composer"].ornament
     assert set(ornament) == {"center", "cap", "body", "corner", "edging"}
     for asset in ornament.values():
-        assert (package.root / asset).read_bytes() == (Path.cwd() / "resources/plugins/alpine-lake" / asset).read_bytes()
+        assert (package.root / asset).read_bytes() == (Path.cwd() / "plugins/alpine-lake" / asset).read_bytes()
     store.uninstall(package.manifest.package_id, package.manifest.version, references=[])
     assert store.inventory() == []
 
@@ -82,7 +82,7 @@ def test_invalid_theme_is_not_published(theme_package: tuple, case: str) -> None
     with ZipFile(archive_path, "w") as archive:
         archive.writestr("plugin.jsonc", json.dumps(manifest))
         archive.writestr("alpine-lake.png" if case == "wrong-extension" else "alpine-lake.webp", image)
-        for asset in (Path.cwd() / "resources/plugins/alpine-lake").glob("*.png"):
+        for asset in (Path.cwd() / "plugins/alpine-lake").glob("*.png"):
             archive.write(asset, asset.name)
     with pytest.raises((ValueError, OSError)) as failure:
         store.install_zip(archive_path)

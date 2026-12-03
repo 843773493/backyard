@@ -14,14 +14,13 @@ from pathlib import Path
 import httpx
 
 from app.core.workspace_identity import load_or_create_workspace_id
+from configs.runtime import read_jsonc_object
 from tests.harness.python.process_output import spawn_logged_process
 from tests.support.processes.workspace import (
     ensure_local_port_available,
     terminate_process,
 )
 
-PACKAGE_ID = "boxteam.developer-tools"
-PACKAGE_VERSION = "0.1.1"
 PLUGIN_ID = "terminal"
 
 
@@ -67,10 +66,11 @@ def start_terminal_plugin_service(
     gateway_id = f"test-gateway-{secrets.token_hex(8)}"
     instance_id = secrets.token_hex(16)
     token = secrets.token_urlsafe(32)
+    manifest = read_jsonc_object(project_root / "plugins/developer-tools/plugin.jsonc")
     identity = {
         "gateway_id": gateway_id,
-        "package_id": PACKAGE_ID,
-        "package_version": PACKAGE_VERSION,
+        "package_id": manifest["package_id"],
+        "package_version": manifest["version"],
         "plugin_id": PLUGIN_ID,
         "workspace_id": workspace_id,
         "instance_scope": "workspace",
@@ -96,7 +96,7 @@ def start_terminal_plugin_service(
     }
     process, logs = spawn_logged_process(
         [node_bin, "backend.js"],
-        cwd=project_root / "src/workspace-services/terminal/server",
+        cwd=project_root / "plugins/developer-tools/src/terminal/server",
         env=env,
         artifacts_dir=artifacts_dir,
         log_name="terminal-plugin",

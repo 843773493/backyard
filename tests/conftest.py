@@ -73,7 +73,7 @@ def prepared_developer_tools_package(request: pytest.FixtureRequest) -> Iterator
     prepared_root = request.config.getoption("--prepared-developer-tools-package", default=None)
     if prepared_root:
         root = Path(prepared_root).resolve(strict=True)
-        installed = PluginPackageStore(root.parent.parent).get("boxteam.developer-tools", "0.1.1")
+        installed = PluginPackageStore(root.parent.parent).get("boxteam.developer-tools", root.name)
         if installed.root != root:
             raise ValueError("预备开发工具包路径与安装记录不一致")
         manifest = installed.manifest
@@ -91,6 +91,10 @@ def prepared_developer_tools_package(request: pytest.FixtureRequest) -> Iterator
         )
         if native_load.returncode:
             raise RuntimeError(f"预备 node-pty 与测试 Node 不兼容: {native_load.stderr}")
+        subprocess.run(
+            ["bun", "scripts/plugins/pack-developer-tools.mjs", "--verify-installed", str(root), node_bin],
+            cwd=project_root, timeout=60, check=True,
+        )
         yield root
         return
 
@@ -102,7 +106,8 @@ def prepared_developer_tools_package(request: pytest.FixtureRequest) -> Iterator
     artifacts_dir.mkdir(parents=True, exist_ok=True)
     runtime_dir.mkdir(parents=True, exist_ok=True)
     archive = artifacts_dir / "developer-tools.zip"
-    build_developer_tools_package(project_root, archive)
+    receipt = archive.with_suffix(".build-receipt.json")
+    build_developer_tools_package(project_root, archive, receipt=receipt)
 
     node_bin = shutil.which("node")
     if node_bin is None:
@@ -117,6 +122,7 @@ def prepared_developer_tools_package(request: pytest.FixtureRequest) -> Iterator
             os.environ.pop("BOXTEAM_NODE_BIN", None)
         else:
             os.environ["BOXTEAM_NODE_BIN"] = previous_node_bin
+    shutil.copyfile(receipt, installed.root.with_name(f".{installed.root.name}.build-receipt.json"))
     yield installed.root
 
 # 测试进程显式加载仓库环境；产品运行时只读取 BOXTEAM_HOME/config/.env。

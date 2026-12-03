@@ -274,7 +274,7 @@ def _debug_plugin_snapshot(workspace_id: str) -> TerminalPluginConfigSnapshot:
     )
 
 
-def build_developer_tools_package(project_root: Path, archive: Path) -> None:
+def build_developer_tools_package(project_root: Path, archive: Path, *, receipt: Path | None = None) -> None:
     bun = shutil.which("bun")
     node = os.environ.get("BOXTEAM_NODE_BIN") or shutil.which("node")
     python = os.environ.get("BOXTEAM_PYTHON_BIN") or sys.executable
@@ -284,7 +284,8 @@ def build_developer_tools_package(project_root: Path, archive: Path) -> None:
     subprocess.run(
         [bun, "scripts/plugins/pack-developer-tools.mjs", "--out", str(archive.resolve()),
          "--target-json", json.dumps(native_plugin_target("node")), "--bun", bun,
-         "--node", node, "--node-gyp", str(node_gyp.resolve()), "--python", python],
+         "--node", node, "--node-gyp", str(node_gyp.resolve()), "--python", python,
+         *(["--receipt", str(receipt)] if receipt is not None else [])],
         cwd=project_root,
         check=True,
         capture_output=True,

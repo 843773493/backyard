@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,26 @@ from tests.support.processes.workspace import terminate_process
 
 WORKBENCH_BUILD_TIMEOUT_SECONDS = 180
 WORKBENCH_BUILD_MEMORY_LIMIT_KB = 4194304
+
+
+@cache
+def validate_source_workbench_assets(project_root: Path, assets: Path) -> dict[str, object]:
+    """只在装具准备阶段校验显式注入的当前源码制品。"""
+    result = subprocess.run(
+        ["bun", "src/clients/workbench/scripts/build-receipt.mjs", str(project_root), str(assets)],
+        cwd=project_root, capture_output=True, text=True, timeout=30, check=False,
+    )
+    if result.returncode:
+        raise RuntimeError(f"当前源码 Workbench 预构建制品校验失败: {assets}\n{result.stderr}")
+    return json.loads(result.stdout)
+
+
+def source_workbench_assets(request: pytest.FixtureRequest, prepared: str | None) -> Path:
+    if not prepared:
+        return request.getfixturevalue("web_workbench_assets")
+    assets = Path(prepared).resolve(strict=True)
+    validate_source_workbench_assets(request.config.rootpath, assets)
+    return assets
 
 
 @dataclass(frozen=True)
@@ -66,6 +87,7 @@ def shared_web_workbench_build(integration_test_gate: None) -> WorkbenchBuild:
         if process.returncode == 124:
             raise subprocess.TimeoutExpired(command, WORKBENCH_BUILD_TIMEOUT_SECONDS)
         if process.returncode == 0:
+            receipt["build"] = json.loads((assets / "build-receipt.json").read_text(encoding="utf-8"))
             receipt["version"] = json.loads((assets / "version.json").read_text(encoding="utf-8"))
             with (assets / "out/main.js").open("rb") as main:
                 receipt["main_sha256"] = hashlib.file_digest(main, "sha256").hexdigest()

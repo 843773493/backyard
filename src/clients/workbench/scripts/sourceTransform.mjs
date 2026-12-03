@@ -695,7 +695,11 @@ export function buildSourcePlugin(root, transformSource) {
   return {
     name: 'upstream-build-configuration',
     setup(builder) {
-      builder.onResolve({ filter: /\.css\?text$/ }, ({ path, resolveDir }) => ({ path: resolve(resolveDir, path.slice(0, -5)), namespace: 'session-stylesheet' }));
+      builder.onResolve({ filter: /\.css\?text$/ }, async ({ path, resolveDir, kind }) => {
+        const stylesheet = await builder.resolve(path.slice(0, -5), { resolveDir, kind });
+        if (stylesheet.errors.length) return { errors: stylesheet.errors };
+        return { path: stylesheet.path, namespace: 'session-stylesheet' };
+      });
       builder.onLoad({ filter: /.*/, namespace: 'session-stylesheet' }, async ({ path }) => ({ contents: await readFile(path, 'utf8'), loader: 'text' }));
       builder.onResolve({ filter: /^\.\/codicon\.ttf$/ }, () => ({ path: join(root, 'node_modules/@vscode/codicons/dist/codicon.ttf') }));
       // 产品品牌替换只发生在资源解析阶段，保留上游图标与样式原件。

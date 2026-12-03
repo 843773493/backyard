@@ -14,10 +14,11 @@ export function pluginFiles(root, directory = root) {
 }
 
 // 与安装 owner 的原目录摘要合同一致：有序 UTF-8 路径和正文均带 uint64 长度。
-export function pluginDirectoryDigest(root) {
+export function pluginDirectoryDigest(root, ignored = []) {
   const hash = createHash("sha256");
   const length = value => { const bytes = Buffer.alloc(8); bytes.writeBigUInt64BE(BigInt(value)); return bytes; };
   for (const [file, relative] of pluginFiles(root)) {
+    if (ignored.includes(relative)) continue;
     const name = Buffer.from(relative);
     const content = readFileSync(file);
     hash.update(length(name.length)).update(name).update(length(content.length)).update(content);
@@ -25,10 +26,9 @@ export function pluginDirectoryDigest(root) {
   return hash.digest("hex");
 }
 
-export async function archivePluginDirectory(projectRoot, directory, output) {
+export async function archivePluginDirectory(directory, output) {
   const zip = new yazl.ZipFile();
   const mtime = new Date("2000-01-01T00:00:00Z");
-  zip.addBuffer(readFileSync(path.join(projectRoot, "LICENSE")), "LICENSE", { mtime });
   for (const [file, relative] of pluginFiles(directory)) zip.addFile(file, relative, { compress: true, mtime });
   const stream = createWriteStream(output, { flags: "wx" });
   const closed = finished(stream);

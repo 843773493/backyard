@@ -28,12 +28,13 @@ async function observeBuildDownloads(scriptUrl, mode, overrideRoots, scenario, r
   const projectRoot = process.cwd();
   for (const [relative, content] of [
     ["package.json", '{"version":"fixture"}\n'], ["bun.lock", "bun\n"],
-    ["uv.lock", "uv\n"], ["pyproject.toml", "[project]\n"],
+    ["LICENSE", "fixture license\n"], ["uv.lock", "uv\n"], ["pyproject.toml", "[project]\n"],
     ["app/source.py", "source\n"], ["configs/input.jsonc", "{}\n"],
     ["resources/input.txt", "resource\n"], ["src/shared/sse.js", "export {};\n"],
     ["src/clients/web/index.ts", "export {};\n"],
     ["src/clients/workbench/src/main.ts", "export {};\n"],
-    ["src/workspace-services/input.mjs", "export {};\n"],
+    ["plugins/input.mjs", "export {};\n"],
+    ["packages/ui/package.json", "{}"],
     ["packages/launcher/package.json", '{"name":"boxteam","version":"fixture"}\n'],
     ["packaging/runtime/node-package.json", "{}\n"],
     [`packages/runtime-${mode === "linux" ? "linux-x64" : "windows-x64"}/package.json`, "{}\n"],

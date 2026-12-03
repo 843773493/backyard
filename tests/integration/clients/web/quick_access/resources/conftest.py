@@ -7,11 +7,13 @@ from pathlib import Path
 
 import pytest
 
+from tests.harness.python.web_workbench import source_workbench_assets
+
 
 @pytest.fixture
 def resource_web_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Path:
     prepared = os.getenv("BOXTEAM_SOURCE_WEB_ASSETS")
-    assets = Path(prepared) if prepared else request.getfixturevalue("web_workbench_assets")
+    assets = source_workbench_assets(request, prepared)
     assert (assets / "version.json").is_file(), assets
     monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
     return assets

@@ -17,6 +17,9 @@ import pytest
 from app.core.workspace_identity import read_workspace_id
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
+    source_workbench_assets,
+)
+from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
 from tests.integration.backend.config.test_llm_discovery import Catalog
@@ -39,7 +42,7 @@ from tests.support.processes.workspace import (
 @pytest.fixture
 def probe_web_assets(request: pytest.FixtureRequest) -> Path:
     prepared = os.getenv("BOXTEAM_SOURCE_WEB_ASSETS")
-    assets = Path(prepared).resolve(strict=True) if prepared else request.getfixturevalue("web_workbench_assets")
+    assets = source_workbench_assets(request, prepared)
     assert (assets / "version.json").is_file()
     return assets
 

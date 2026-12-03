@@ -149,6 +149,28 @@ try {
     .map(entry => new URL(entry.name).pathname)
     .filter(path => path.startsWith('/out/dev-upstream/') || path.startsWith('/upstream/src/vs/')
       || path.startsWith('/@fs/')))].sort());
+  result.phase = 'button-css-update';
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand('boxteam.sessions.createSession'));
+  const threadPicker = page.locator('.native-thread-picker:visible');
+  await expect(threadPicker).toBeEnabled({ timeout: 30000 });
+  const css = required('BOXTEAM_HMR_BUTTON_CSS');
+  const originalCss = await readFile(css, 'utf8');
+  const updatedCss = originalCss + '\n.native-thread-picker.button-with-icon { column-gap: 13px; }\n';
+  await expect(threadPicker).toHaveCSS('column-gap', '6px');
+  const samples = [];
+  result.buttonCss = { inputBytes: Buffer.byteLength(updatedCss), samples };
+  for (let index = 0; index < 5; index++) {
+    const cssStarted = performance.now();
+    await writeFile(css, updatedCss);
+    await expect(threadPicker).toHaveCSS('column-gap', '13px', { timeout: 30000 });
+    samples.push(performance.now() - cssStarted);
+    await writeFile(css, originalCss);
+    await expect(threadPicker).toHaveCSS('column-gap', '6px', { timeout: 30000 });
+  }
+  const sorted = [...samples].sort((left, right) => left - right);
+  result.buttonCss.p95Ms = sorted[Math.ceil(sorted.length * 0.95) - 1];
+  result.buttonCss.maxMs = sorted.at(-1);
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.closeActiveEditor'));
   result.phase = 'source-update';
   const source = required('BOXTEAM_HMR_SOURCE'), before = await readFile(source, 'utf8');
   expect(before.split('data-hmr-acceptance="version-1"')).toHaveLength(2);

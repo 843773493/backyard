@@ -16,6 +16,9 @@ import pytest
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
+    source_workbench_assets,
+)
+from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
 from tests.integration.clients.web.test_workspace_metadata_bootstrap import (
@@ -28,7 +31,7 @@ from tests.support.paths import chromium_temporary_environment
 @pytest.fixture(autouse=True)
 def diagnostic_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     prepared = os.getenv("BOXTEAM_SEARCH_DIAGNOSTIC_ASSETS")
-    assets = Path(prepared).resolve(strict=True) if prepared else request.getfixturevalue("web_workbench_assets")
+    assets = source_workbench_assets(request, prepared)
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     with (assets / "out/main.js").open("rb") as main:
         fingerprint = hashlib.file_digest(main, "sha256").hexdigest()

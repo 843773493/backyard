@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 const projectRoot = process.env.BOXTEAM_TEST_PROJECT_ROOT;
 const controlRoot = process.env.BOXTEAM_TEST_TERMINAL_CONTROL;
 const moduleUrl = (relative) => pathToFileURL(path.join(projectRoot, relative)).href;
-const { IsolatedPtyProcess } = await import(moduleUrl("src/workspace-services/terminal/server/processes/isolatedPtyProcess.js"));
+const { IsolatedPtyProcess } = await import(moduleUrl("plugins/developer-tools/src/terminal/server/processes/isolatedPtyProcess.js"));
 const { readProcessStat } = await import("@boxteam/plugin-sdk/process-lifecycle");
 
 async function readControl(name) {

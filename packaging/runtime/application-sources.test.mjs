@@ -61,17 +61,19 @@ test("复制清单保留内容与源树，并过滤全部 Python 字节码缓存
     ["resources/模板目录/资源 文件.json", Buffer.from("资源 bytes")],
     ["resources/cache.pyc", Buffer.from("ignored resource bytecode")],
     ["src/shared/realtime.js", Buffer.from("shared transport")],
-    ["src/workspace-services/terminal/client/index.html", Buffer.from("terminal attach")],
-    ["src/workspace-services/terminal/server/终端 server.js", Buffer.from("terminal")],
-    ["src/workspace-services/terminal/server/__pycache__/cached.pyc", Buffer.from("ignored")],
-    ["src/workspace-services/terminal/protocol/终端 protocol.proto", Buffer.from("terminal protocol")],
-    ["src/workspace-services/terminal/shared/终端 shared.js", Buffer.from("terminal shared")],
-    ["src/workspace-services/browser/server/browser server.js", Buffer.from("插件专属服务端")],
-    ["src/workspace-services/browser/client/index.html", Buffer.from("browser attach")],
-    ["src/workspace-services/browser/client/main.js", Buffer.from("browser entry")],
-    ["src/workspace-services/browser/client/browserInputEvents.js", Buffer.from("browser input")],
-    ["src/workspace-services/browser/protocol/browser protocol.proto", Buffer.from("browser protocol")],
-    ["src/workspace-services/protocol/shared protocol.proto", Buffer.from("shared protocol")],
+    ["src/clients/shared/web-ui/attach/terminal/index.html", Buffer.from("terminal attach")],
+    ["plugins/developer-tools/src/terminal/server/终端 server.js", Buffer.from("terminal")],
+    ["plugins/developer-tools/src/terminal/server/__pycache__/cached.pyc", Buffer.from("ignored")],
+    ["plugins/developer-tools/src/terminal/protocol/终端 protocol.proto", Buffer.from("terminal protocol")],
+    ["plugins/developer-tools/src/terminal/shared/终端 shared.js", Buffer.from("terminal shared")],
+    ["plugins/developer-tools/src/browser/server/browser server.js", Buffer.from("插件专属服务端")],
+    ["src/clients/shared/web-ui/attach/browser/index.html", Buffer.from("browser attach")],
+    ["src/clients/shared/web-ui/attach/browser/main.test.js", Buffer.from("attach test 不进入整包")],
+    ["src/clients/shared/web-ui/attach/browser/main.js", Buffer.from("browser entry")],
+    ["src/clients/shared/web-ui/attach/browser/browserInputEvents.js", Buffer.from("browser input")],
+    ["plugins/developer-tools/src/browser/protocol/browser protocol.proto", Buffer.from("browser protocol")],
+    ["plugins/developer-tools/src/protocol/shared protocol.proto", Buffer.from("shared protocol")],
+    ["packages/ui/src/action-button/button.css", Buffer.from("attach action button")],
     ["node_modules/@xterm/xterm/css/xterm.css", Buffer.from("static asset 0")],
     ["node_modules/@xterm/xterm/lib/xterm.js", Buffer.from("static asset 1")],
     ["node_modules/@xterm/addon-fit/lib/addon-fit.js", Buffer.from("static asset 2")],
@@ -106,8 +108,7 @@ test("复制清单保留内容与源树，并过滤全部 Python 字节码缓存
   const expected = files
     .filter(([relative]) =>
       !relative.split("/").includes("__pycache__") && !relative.endsWith(".pyc") &&
-      !/^src\/workspace-services\/(terminal|browser)\/server\//.test(relative) &&
-      !relative.startsWith("src/workspace-services/protocol/"),
+      !relative.startsWith("plugins/") && !relative.endsWith(".test.js"),
     )
     .map(([relative, contents]) => ({
       path: relative,

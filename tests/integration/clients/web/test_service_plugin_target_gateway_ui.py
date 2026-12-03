@@ -25,6 +25,9 @@ from boxteam_plugin_sdk.logging_contract import load_runtime_log_contract
 from app.gateway.federation.ports import principal_ref_for_gateway
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
+    source_workbench_assets,
+)
+from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
 from tests.integration.gateway.test_service_plugins import PYTHON_PLUGIN
@@ -50,7 +53,7 @@ _PLUGIN_ID = "echo"
 @pytest.fixture(autouse=True)
 def target_management_workbench_environment(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
     prepared = os.getenv("BOXTEAM_TARGET_GATEWAY_UI_ASSETS")
-    assets = Path(prepared).resolve(strict=True) if prepared else request.getfixturevalue("web_workbench_assets")
+    assets = source_workbench_assets(request, prepared)
     monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
 
 

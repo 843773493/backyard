@@ -1,0 +1,13 @@
+{
+  "name": "@boxteam/ui",
+  "version": "0.1.0",
+  "license": "MIT",
+  "type": "module",
+  "files": ["src/action-button/button.css"],
+  "exports": {
+    "./action-button.css": "./src/action-button/button.css"
+  },
+  "devDependencies": {
+    "playwright": "1.61.1"
+  }
+}

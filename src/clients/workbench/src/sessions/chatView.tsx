@@ -375,7 +375,7 @@ function ChatView({ input, initialSession, initialWorkspaces, presentation, acti
   }, [input, owner, initialSession, initialWorkspaces, presentation, attempt, onError]);
   const retry = () => setAttempt(value => value + 1);
   const toolbar = (archived = Boolean(seed?.session.archived_at)) => <header className="native-thread-toolbar" role="toolbar" aria-label={t('thread.host.toolbar')}>
-    <button type="button" className="native-thread-picker button-with-icon"
+    <button type="button" className="native-thread-picker button-with-icon" data-compact-label=""
       title={archived ? `${input.getName()} · ${t('thread.archive.archived')}` : t('thread.host.selectThread')}
       aria-label={t('thread.host.selectThread')} aria-description={archived ? t('thread.archive.archived') : undefined}
       aria-haspopup="listbox" onClick={event => onChooseThread(event.currentTarget, () => {

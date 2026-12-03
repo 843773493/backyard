@@ -51,6 +51,18 @@
       "types": "./src/maintenance.ts",
       "default": "./dist/maintenance.js"
     },
+    "./terminal-protocol": {
+      "types": "./src/terminal-protocol.js",
+      "default": "./dist/terminal-protocol.js"
+    },
+    "./browser-protocol": {
+      "types": "./src/browser-protocol.js",
+      "default": "./dist/browser-protocol.js"
+    },
+    "./terminal-command-markers": {
+      "types": "./src/terminal-command-markers.js",
+      "default": "./dist/terminal-command-markers.js"
+    },
     "./generated/boxteam/*": "./dist/generated/boxteam/*",
     "./generated-json/boxteam/*.js": {
       "types": "./src/generated-json/boxteam/*.ts",

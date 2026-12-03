@@ -19,6 +19,9 @@ from app.core.workspace_identity import read_workspace_id
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
+    source_workbench_assets,
+)
+from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
 from tests.support.model_stream.config import ModelStreamReplay, model_stream_replay
@@ -42,7 +45,7 @@ from tests.support.terminal_plugin import (
 @pytest.fixture
 def change_document_web_assets(request: pytest.FixtureRequest) -> Path:
     prepared = os.getenv("BOXTEAM_SOURCE_WEB_ASSETS")
-    assets = Path(prepared) if prepared else request.getfixturevalue("web_workbench_assets")
+    assets = source_workbench_assets(request, prepared)
     assert (assets / "version.json").is_file(), assets
     return assets
 

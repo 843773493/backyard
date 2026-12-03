@@ -14,7 +14,7 @@ from app.agents.tools.channel_messages import (
 
 
 def test_skill_schema_matches_parameter_owner_and_directory_definition():
-    skill = (Path.cwd() / "resources/plugins/gateway-channels/skills/channel-communication/SKILL.md").read_text()
+    skill = (Path.cwd() / "plugins/gateway-channels/skills/channel-communication/SKILL.md").read_text()
     documented, = [json.loads(block) for block in re.findall(r"```json\n(.*?)\n```", skill, re.DOTALL)]
     assert documented == {"tool_name": "send_channel_message", "arguments_schema": SendChannelMessageInput.model_json_schema()}
     tool = create_send_channel_message_tool(MagicMock())

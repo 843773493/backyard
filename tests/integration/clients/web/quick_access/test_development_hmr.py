@@ -16,6 +16,7 @@ import pytest
 
 from app.gateway.runtime.process_lifecycle import ManagedProcess
 from tests.harness.python.run_context import TestRunContext
+from tests.harness.python.web_workbench import source_workbench_assets
 from tests.integration.clients.web.quick_access.source_snapshot import (
     snapshot_workbench_sources,
 )
@@ -32,7 +33,7 @@ from tests.support.processes.workspace import wait_for_http_ok
 @pytest.fixture(autouse=True)
 def metadata_web_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     prepared = os.getenv("BOXTEAM_WEB_ASSETS")
-    assets = Path(prepared).resolve(strict=True) if prepared else request.getfixturevalue("web_workbench_assets")
+    assets = source_workbench_assets(request, prepared)
     monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
 
 
@@ -109,6 +110,7 @@ async def test_source_update_reaches_real_workbench_without_manual_reload(
             browser = await asyncio.to_thread(subprocess.run, protected, cwd=context.project_root,
                 env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": base,
                      "BOXTEAM_HMR_SOURCE": str(development_snapshot / "src/clients/workbench/src/sessions/navigation/navigationView.tsx"),
+                     "BOXTEAM_HMR_BUTTON_CSS": str(development_snapshot / "packages/ui/src/action-button/button.css"),
                      "BOXTEAM_HMR_SHARED_SOURCE": str(development_snapshot / "src/clients/web/src/api/http.ts"),
                      "BOXTEAM_HMR_TRANSLATIONS": str(development_snapshot / "src/clients/workbench/resources/localization/zh-cn-upstream-main.json"),
                      "BOXTEAM_HMR_SHARED_I18N_URL": shared_i18n_url,

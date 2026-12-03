@@ -1340,7 +1340,7 @@
   "fileTree.transfer.column.actions": "Actions",
   "fileTree.transfer.column.file": "File or batch",
   "fileTree.transfer.column.location": "Workspace / folder",
-  "fileTree.transfer.column.progress": "Progress / size",
+  "fileTree.transfer.column.progress": "Progress",
   "fileTree.transfer.column.status": "Status",
   "fileTree.transfer.confirmed": "Bytes confirmed by target",
   "fileTree.transfer.detailRange": "{0}–{1} of {2} entries",

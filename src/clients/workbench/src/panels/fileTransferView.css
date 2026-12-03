@@ -50,7 +50,7 @@
 .transfer-list ul { list-style: none; margin: 0; padding: 0; }
 .transfer-columns {
   display: grid;
-  grid-template-columns: minmax(136px, 1fr) minmax(100px, .9fr) minmax(125px, .57fr) minmax(162px, .8fr) 155px;
+  grid-template-columns: minmax(136px, 1fr) minmax(100px, .9fr) minmax(125px, .57fr) minmax(162px, .8fr) 195px;
   align-items: center;
   gap: 8px;
   padding-inline: 10px;
@@ -66,6 +66,7 @@
   font-size: 11px;
 }
 .transfer-head > span:last-child { justify-self: end; }
+.transfer-head > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .transfer-entry { border-bottom: 1px solid var(--transfer-border); }
 .transfer-row { min-height: 27px; }
 .transfer-row:hover { background: var(--vscode-list-hoverBackground); }
@@ -126,6 +127,8 @@ button.transfer-file { cursor: pointer; }
 .transfer-progress progress::-webkit-progress-bar { background: transparent; }
 .transfer-progress progress::-webkit-progress-value { background: var(--vscode-progressBar-background); }
 .transfer-actions { display: flex; justify-content: end; gap: 3px; white-space: nowrap; }
+.transfer-actions .transfer-button { min-width: 0; }
+.transfer-actions .transfer-action-label { overflow: hidden; text-overflow: ellipsis; }
 .transfer-button {
   display: inline-flex;
   min-height: 22px;
@@ -140,7 +143,7 @@ button.transfer-file { cursor: pointer; }
   font: inherit;
   cursor: pointer;
 }
-.transfer-button > .codicon { font-size: 14px; }
+.transfer-button > .codicon { flex: none; font-size: 14px; }
 .transfer-button:hover:not(:disabled, [data-disabled="true"]) { background: var(--vscode-toolbar-hoverBackground); }
 .transfer-button[aria-pressed="true"] { background: var(--vscode-list-activeSelectionBackground); color: var(--vscode-list-activeSelectionForeground); }
 .transfer-button:disabled, .transfer-button[data-disabled="true"] { color: var(--vscode-disabledForeground); cursor: default; }

@@ -1340,7 +1340,7 @@
   "fileTree.transfer.column.actions": "操作",
   "fileTree.transfer.column.file": "文件或批次",
   "fileTree.transfer.column.location": "工作区 / 目录",
-  "fileTree.transfer.column.progress": "进度 / 大小",
+  "fileTree.transfer.column.progress": "进度",
   "fileTree.transfer.column.status": "状态",
   "fileTree.transfer.confirmed": "目标已确认字节数",
   "fileTree.transfer.detailRange": "{0}–{1} / {2} 项",

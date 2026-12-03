@@ -11,6 +11,7 @@ from typing import Literal
 from langchain_core.messages import BaseMessage
 
 from app.agents.policy.tool_capability import ToolCapabilityPolicy, ToolMetadata
+from app.agents.providers.request_budget import estimate_wire_input_suffix
 from app.agents.providers.wire_finalize import (
     WIRE_PROJECTOR_ID,
     WIRE_PROJECTOR_VERSION,
@@ -573,6 +574,12 @@ def freeze_registered_context(
                 with owner._context_reader.open_snapshot(session_id, thread_id, checkpoint_ns) as read_snapshot:
                     if read_snapshot.manifest != canonical_manifest:
                         raise ProviderPreparationConflict("context-prepare-state-conflict: 来源登记期间 canonical/view 已推进，请重新准备")
+                    input_tokens = None
+                    if (previous is not None and not initial_assembly
+                            and previous.provider_version == provider_version and previous.model_call_id is not None):
+                        input_tokens = owner._storage.executions.reported_input_tokens(
+                            read_snapshot.connection, assembly_id=previous.assembly_id,
+                        )
                     notice_acceptance, _notice_selection = owner._storage.executions.runtime_notice_acceptance(
                         admission, connection=read_snapshot.connection,
                     )
@@ -779,12 +786,18 @@ def freeze_registered_context(
                 )
                 return request, source_contributions(PendingContextSourceBatch(deltas=(), sources=allowed_sources)), tool_set
 
+            request = project(plan, preparation, items)
+            if input_tokens is not None and previous is not None:
+                field = "input" if isinstance(wire_profile, ResponsesWireProfile) else "messages"
+                suffix = previous.request_array_suffix(field, request.wire_request)
+                if suffix is not None:
+                    request = replace(request, input_estimate=estimate_wire_input_suffix(suffix, input_tokens=input_tokens))
             return PreparedProviderContext(
                 session_id, thread_id, turn_id, execution_id, checkpoint_ns, model_call_id,
                 provider_version, target_format, plan_creation_idempotency_key, seal_idempotency_key,
                 input_hash, plan, preparation, bodies, omitted, validated_predecessors,
                 activation_snapshot, wire_profile, wire_params, model_capacity, context_source_manager, csm_batch,
-                project(plan, preparation, items), simulate_candidate, item_sequence, reassess_sources, project_retained_input,
+                request, simulate_candidate, item_sequence, reassess_sources, project_retained_input,
             )
         plan = projection.plan
         preimage = _require_sealed_wire(snapshot, projection, wire_profile=wire_profile, wire_params=wire_params)

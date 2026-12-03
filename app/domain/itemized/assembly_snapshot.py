@@ -82,6 +82,22 @@ class ContextAssemblySnapshot:
         value = object.__getattribute__(self, name)
         return copy_json_value(value) if name in {"tool_snapshot", "request_hash_preimage"} else value
 
+    def request_array_suffix(
+        self, field: str, request: Mapping[str, object],
+    ) -> dict[str, object] | None:
+        """比较已封存请求的前缀，只复制新增条目的列表。"""
+        sealed = object.__getattribute__(self, "request_hash_preimage")
+        if not isinstance(sealed, Mapping) or sealed.keys() != request.keys():
+            return None
+        old_items, new_items = sealed.get(field), request.get(field)
+        if not isinstance(old_items, list) or not isinstance(new_items, list) or len(new_items) < len(old_items):
+            return None
+        if any(sealed[key] != request[key] for key in request if key != field):
+            return None
+        if any(old != new for old, new in zip(old_items, new_items)):
+            return None
+        return {field: new_items[len(old_items):]}
+
     def __post_init__(self) -> None:
         tools = object.__getattribute__(self, "tool_snapshot")
         tools = copy_json_value(tools)

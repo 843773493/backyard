@@ -41,6 +41,32 @@ _V2_TO_HISTORY_STATUS = {
 class RolloutModelCallsMixin:
     """Provider model-call identity/outcome owner。"""
 
+    @staticmethod
+    def reported_input_tokens(
+        connection: sqlite3.Connection, *, assembly_id: str,
+    ) -> int | None:
+        """从同一 Thread 快照读取已成功派发的 canonical 输入计数。"""
+        # 去掉外层 TEXT 列亲和性，让内层 JSON 表达式使用用量索引。
+        row = connection.execute(
+            """SELECT (
+                   SELECT json_extract(i.projection_manifest_json,
+                          '$.extensions."boxteam.checkpoint.annotations".value.token_usage.input_tokens')
+                   FROM item_catalog i JOIN storage_commits c USING(commit_id)
+                   WHERE json_extract(i.projection_manifest_json,'$.projection_identity.model_call_id')=+m.model_call_id
+                     AND i.status='completed' AND c.status='committed'
+                     AND json_type(i.projection_manifest_json,
+                           '$.extensions."boxteam.checkpoint.annotations".value.token_usage.input_tokens')='integer'
+                     AND json_extract(i.projection_manifest_json,
+                           '$.extensions."boxteam.checkpoint.annotations".value.token_usage.input_tokens')>0
+                   ORDER BY i.item_sequence DESC LIMIT 1
+               )
+               FROM model_calls m WHERE m.assembly_id=?
+                 AND m.outcome IN ('completed','completed_empty') AND m.dispatch_state='completed'
+               ORDER BY m.attempt DESC LIMIT 1""",
+            (assembly_id,),
+        ).fetchone()
+        return None if row is None else row[0]
+
     def read_resumable_model_call(
         self, admission: ExecutionAdmission, model_call_id: str, *, carrier_items: tuple[CanonicalItemRecord, ...],
     ) -> tuple[ModelCallRecord, str] | None:

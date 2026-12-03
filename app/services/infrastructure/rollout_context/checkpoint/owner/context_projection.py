@@ -10,7 +10,11 @@ from langchain_core.messages import BaseMessage
 
 from app.abstractions.session_context import SessionContextHistoryProjection
 from app.agents.providers.wire_finalize import ResponsesWireProfile
-from app.domain.context_compaction import ContextBudget, ModelCapacity
+from app.domain.context_compaction import (
+    ContextBudget,
+    InputTokenEstimate,
+    ModelCapacity,
+)
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.dispatch_ref import SealedContextDispatchRef
 from app.domain.itemized.hashing import (
@@ -88,6 +92,7 @@ class ProviderContextRequest:
     projection: ContextProjectionResult
     wire_request: dict[str, object]
     semantic_messages: tuple[BaseMessage, ...]
+    input_estimate: InputTokenEstimate | None = None
 
     def budget(self, capacity: ModelCapacity) -> ContextBudget:
         """计数只消费本次最终正文；调用方提供与模型实例同快照的容量。"""
@@ -101,7 +106,7 @@ class ProviderContextRequest:
             max_input_tokens=capacity.max_input_tokens, context_window=capacity.context_window,
             output_reservation_tokens=reservation if reservation is not None else capacity.output_reservation_tokens,
         )
-        return ContextBudget(capacity=capacity, estimate=estimate_wire_input(self.wire_request))
+        return ContextBudget(capacity=capacity, estimate=self.input_estimate or estimate_wire_input(self.wire_request))
 
 
 class ContextProjectionOwnerMixin:

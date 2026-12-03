@@ -31,6 +31,7 @@ from configs.maintenance.runtime_logging_migration import (
 )
 from configs.maintenance.session_history import (
     FORK_INDEX_JOURNAL,
+    REQUEST_BUDGET_INDEX_JOURNAL,
     SESSION_ARCHIVE_JOURNAL,
     migrate_session_history,
     preview_fork_indexes,
@@ -125,7 +126,7 @@ def prepare_startup_migrations(
     for root in roots:
         for name in (".session-task-turns-migration.json", ".session-thread-selection-migration.json",
                      ".session-queue-dispatch-migration.json",
-                     ".session-history-migration.json"):
+                     ".session-history-migration.json", REQUEST_BUDGET_INDEX_JOURNAL):
             journal = root / ".boxteam" / name
             if _journal_state(journal) not in {None, "completed"}:
                 require_settled_migration_journal(journal)

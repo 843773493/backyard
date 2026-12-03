@@ -495,7 +495,7 @@ class AgentSummarizationCompactor:
                 updated = budget if increment is None else ContextBudget(capacity=budget.capacity,
                     estimate=InputTokenEstimate(known_tokens=budget.estimate.known_tokens + increment.known_tokens - empty.known_tokens,
                         unknown_parts=tuple(sorted({*budget.estimate.unknown_parts, *increment.unknown_parts})),
-                        source="langchain-approximate-final-wire+stable-items:v1"))
+                        source="utf8-stable-items:v1"))
                 if source_dirty:
                     if reassess is None:
                         raise RuntimeError("稳定来源观察缺少原冻结请求的只读编译端口")

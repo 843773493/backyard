@@ -21,6 +21,9 @@ from app.gateway.control.gateway_state import (
     _GATEWAY_MIGRATIONS,
     GatewayStateStore,
 )
+from app.services.infrastructure.rollout_context.checkpoint.saver import (
+    RolloutCheckpointSaver,
+)
 from app.services.infrastructure.rollout_context.store import RolloutContextStore
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 from configs import WORKSPACE_CONFIG_VERSION
@@ -29,6 +32,8 @@ from configs.maintenance import runtime_logging_commit as publisher
 from configs.maintenance.session_history import (
     FORK_INDEX_JOURNAL,
     SESSION_ARCHIVE_JOURNAL,
+    migrate_session_history,
+    preview_request_budget_index,
 )
 from configs.maintenance.startup import prepare_startup_migrations
 from configs.runtime import read_jsonc_object
@@ -214,6 +219,37 @@ def test_initialize_recovers_v37_fork_index_publication(
     main()
     assert json.loads(capsys.readouterr().out)["upgrades"] == {}
     assert index.read_bytes() == upgraded
+
+
+def test_explicit_request_budget_index_upgrade_preserves_original(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    sessions = workspace / ".boxteam/sessions"
+    session_id = session_id_at(datetime(2026, 11, 29, tzinfo=UTC))
+    thread_id = seed_catalog_session_bundle(sessions, session_id).main_thread_id
+    with RolloutCheckpointSaver(sessions) as saver:
+        saver.accept_turn(session_id, thread_id=thread_id, accepted_ingress_id="budget-index-input",
+            acceptance_idempotency_key="budget-index-accept", job_id="budget-index-job",
+            admission_idempotency_key="budget-index-admit", payload="保留原始消息", payload_kind="text")
+    storage = RolloutContextStore(sessions).storage
+    index = storage.index_path(session_id, thread_id=thread_id)
+    jsonl = storage.jsonl_path(session_id, thread_id=thread_id)
+    with closing(sqlite3.connect(index)) as connection, connection:
+        connection.execute("DROP INDEX item_catalog_reported_input_index")
+    before, jsonl_before = index.read_bytes(), jsonl.read_bytes()
+    assert "保留原始消息".encode() in jsonl_before
+
+    plan = preview_request_budget_index(workspace)
+    assert plan is not None and [path for path, _ in plan.databases] == [index]
+    assert index.read_bytes() == before
+    report = migrate_session_history(workspace, request_budget_index=True)
+    assert report is not None and report["state"] == "completed"
+    assert preview_request_budget_index(workspace) is None
+    assert migrate_session_history(workspace, request_budget_index=True) == report
+    assert jsonl.read_bytes() == jsonl_before
+
+    restored = migrate_session_history(workspace, request_budget_index=True, restore=True)
+    assert restored is not None and restored["state"] == "restored"
+    assert index.read_bytes() == before
 
 
 @pytest.mark.parametrize(

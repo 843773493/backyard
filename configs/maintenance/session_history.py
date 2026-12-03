@@ -75,6 +75,10 @@ from app.services.infrastructure.rollout_context.storage.migrations.fork_indexes
     needs_fork_indexes,
     upgrade_fork_indexes,
 )
+from app.services.infrastructure.rollout_context.storage.migrations.request_budget_index import (
+    needs_request_budget_index,
+    upgrade_request_budget_index,
+)
 from app.services.infrastructure.rollout_context.storage.migrations.v3_jsonl_to_v4_jsonl import (
     # boxteam.migrations:rollout.canonical-jsonl:3:4
     # boxteam.plan:session-task-turns
@@ -128,6 +132,8 @@ _SESSION_ARCHIVE_SOURCE = "e63b4f1d6ff02400c286112d99353bcab1dc9ccb"
 SESSION_ARCHIVE_JOURNAL = ".session-archive-migration.json"
 _FORK_INDEX_SOURCE = "9e6aad330dda223fed2fc3e678ea9b1b0deb234f"
 FORK_INDEX_JOURNAL = ".session-fork-index-migration.json"
+_REQUEST_BUDGET_INDEX_SOURCE = "6c76bab3d14c9d579ccbbc6af9fda3ca4e03f5b4"
+REQUEST_BUDGET_INDEX_JOURNAL = ".session-request-budget-index-migration.json"
 
 
 @dataclass(frozen=True)
@@ -202,14 +208,24 @@ def preview_session_archive(workspace: Path) -> SessionHistoryPlan | None:
 
 
 def preview_fork_indexes(workspace: Path) -> SessionHistoryPlan | None:
+    return _preview_rollout_indexes(workspace, request_budget=False)
+
+
+def preview_request_budget_index(workspace: Path) -> SessionHistoryPlan | None:
+    return _preview_rollout_indexes(workspace, request_budget=True)
+
+
+def _preview_rollout_indexes(workspace: Path, *, request_budget: bool) -> SessionHistoryPlan | None:
     """只处理 catalog 登记的已发布 Thread，含已归档会话和 Thread。"""
+    needs_index = needs_request_budget_index if request_budget else needs_fork_indexes
+    upgrade = upgrade_request_budget_index if request_budget else upgrade_fork_indexes
     box = workspace / ".boxteam"
     catalog = box / "navigation/session-catalog.sqlite"
     if not catalog.exists():
         return None
     with closing(_readonly(catalog)) as source:
         if source.execute("PRAGMA user_version").fetchone()[0] != SessionCatalogStore.SCHEMA_VERSION:
-            raise ValueError(f"Fork 索引维护要求当前会话目录: {catalog}")
+            raise ValueError(f"Rollout 索引维护要求当前会话目录: {catalog}")
         sessions = source.execute(
             "SELECT node_id,created_at,storage_relative_locator,workspace_id,main_thread_id "
             "FROM nodes WHERE kind='session' AND state='active' ORDER BY node_id"
@@ -237,11 +253,12 @@ def preview_fork_indexes(workspace: Path) -> SessionHistoryPlan | None:
                     or path.resolve() != path or jsonl.resolve() != jsonl):
                 raise ValueError(f"rollout 与登记来源不符，保留原件: {path}")
             with closing(_readonly(path)) as source:
-                if needs_fork_indexes(source, jsonl, session_id=session_id, thread_id=thread_id):
+                if needs_index(source, jsonl, session_id=session_id, thread_id=thread_id):
                     databases.append((path, partial(
-                        upgrade_fork_indexes, jsonl=jsonl, session_id=session_id, thread_id=thread_id,
+                        upgrade, jsonl=jsonl, session_id=session_id, thread_id=thread_id,
                     )))
-    return SessionHistoryPlan(workspace, tuple(databases), (), _FORK_INDEX_SOURCE) if databases else None
+    source_commit = _REQUEST_BUDGET_INDEX_SOURCE if request_budget else _FORK_INDEX_SOURCE
+    return SessionHistoryPlan(workspace, tuple(databases), (), source_commit) if databases else None
 
 
 def preview_session_history(workspace: Path) -> SessionHistoryPlan | None:
@@ -376,6 +393,7 @@ def _prepare(plan: SessionHistoryPlan) -> SessionHistoryJournal:
         _TASK_TURNS_SOURCE: "完整原始 SQLite 和 JSONL 保存在 backup_root；只改写 canonical envelope 版本，保留正文与偏移。",
         _SESSION_ARCHIVE_SOURCE: "原会话目录和控制库保存在 backup_root；消息正文与 Trace 不重写。",
         _FORK_INDEX_SOURCE: "只补建 v37 rollout 定位索引，保留原始 SQLite，消息正文与提交偏移不变。",
+        _REQUEST_BUDGET_INDEX_SOURCE: "只补建 v37 输入用量索引，保留原始 SQLite，消息正文与提交偏移不变。",
     }.get(plan.source_commit, "原 catalog 创建意图和 preimage、SQLite 与 Trace JSONL 全部保存在 backup_root；消息及请求正文不重写。")
     return {"format_version": 1, "action": "session-history",
             "state": "prepared", "workspaces": [str(plan.workspace)],
@@ -463,7 +481,7 @@ def preview_task_turns(workspace: Path) -> SessionHistoryPlan:
 
 def migrate_session_history(
     workspace: Path, *, restore: bool = False, queue_dispatch: bool = False, thread_selection: bool = False,
-    task_turns: bool = False, archive: bool = False, fork_indexes: bool = False,
+    task_turns: bool = False, archive: bool = False, fork_indexes: bool = False, request_budget_index: bool = False,
 ) -> dict[str, object] | None:
     workspace = workspace.expanduser().resolve()
     journal_name = ".session-history-migration.json"
@@ -483,6 +501,9 @@ def migrate_session_history(
     if fork_indexes:
         journal_name = FORK_INDEX_JOURNAL
         plan_builder = preview_fork_indexes
+    if request_budget_index:
+        journal_name = REQUEST_BUDGET_INDEX_JOURNAL
+        plan_builder = preview_request_budget_index
     journal_path = workspace / ".boxteam" / journal_name
     with ExitStack() as stack:
         # 与真实 Workspace 启动共用同一进程 ownership；未停写时不创建备份或候选。
@@ -527,10 +548,13 @@ if __name__ == "__main__":
     source.add_argument("--task-turns", action="store_true", help="显式转换已授权的 dev control v23／rollout v36 与 JSONL v3")
     source.add_argument("--archive", action="store_true", help="预检或维护启动使用的 catalog v14／control v24 归档升级")
     source.add_argument("--fork-indexes", action="store_true", help="核对或恢复启动使用的 v37 Fork 索引维护")
+    source.add_argument("--request-budget-index", action="store_true", help="显式补建 v37 输入用量索引并保留原库")
     args = parser.parse_args()
     if args.preview:
         workspace = args.workspace.expanduser().resolve(strict=True)
-        if args.fork_indexes:
+        if args.request_budget_index:
+            plan = preview_request_budget_index(workspace)
+        elif args.fork_indexes:
             plan = preview_fork_indexes(workspace)
         elif args.archive:
             plan = preview_session_archive(workspace)
@@ -551,5 +575,6 @@ if __name__ == "__main__":
     else:
         result = migrate_session_history(args.workspace, restore=args.restore, queue_dispatch=args.queue_dispatch,
                                          thread_selection=args.thread_selection, task_turns=args.task_turns,
-                                         archive=args.archive, fork_indexes=args.fork_indexes)
+                                         archive=args.archive, fork_indexes=args.fork_indexes,
+                                         request_budget_index=args.request_budget_index)
     print(json.dumps(result, ensure_ascii=False))

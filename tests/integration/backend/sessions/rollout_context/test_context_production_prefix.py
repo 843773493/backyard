@@ -14,13 +14,16 @@ from app.agents.graph_binding import (
     DEEP_AGENT_GRAPH_BINDING,
     compute_capability_profile_hash,
 )
+from app.agents.providers.request_budget import estimate_wire_input
 from app.agents.providers.wire_finalize import finalize_provider_wire
 from app.core.execution_admission_context import execution_admission_scope
-from app.core.identifier import create_prefixed_id
+from app.core.identifier import create_prefixed_id, create_uuid_hex
 from app.core.session_catalog_store import SessionCatalogStore
 from app.core.session_control_store import SessionControlStore
 from app.core.session_thread_context import session_thread_owner_scope
+from app.core.sqlite_state import utc_now_text
 from app.core.thread_creation import ThreadCreationService
+from app.domain.context_compaction import CompactionPolicy, ModelCapacity
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.errors import ItemSchemaError
@@ -97,7 +100,7 @@ def production_context(frozen_provider_activation, frozen_provider_wire, registr
 
     def prepare(
         key, *, supplier=None, target_format="chat_completions",
-        request_messages=(), source_message_grouping="aggregate",
+        request_messages=(), source_message_grouping="aggregate", freeze_only=False,
     ):
         with (
             session_thread_owner_scope(
@@ -105,7 +108,8 @@ def production_context(frozen_provider_activation, frozen_provider_wire, registr
             ),
             execution_admission_scope(admission, langgraph_thread_id=thread),
         ):
-            return saver.prepare_context_for_provider(
+            prepare_request = saver.freeze_context_for_provider if freeze_only else saver.prepare_context_for_provider
+            return prepare_request(
                 session, thread, turn_id=accepted["turn_id"],
                 execution_id=accepted["initial_execution_id"],
                 plan_creation_idempotency_key="create:" + key,
@@ -1118,6 +1122,49 @@ def test_initial_and_delta_use_one_seal_and_exact_prefix(production_context):
     assert connection.execute(
         "SELECT count(*) FROM storage_commits WHERE commit_kind='assembly_sealed'"
     ).fetchone() == (2,)
+
+
+@pytest.mark.parametrize("target_format,retry", [("chat_completions", False), ("responses", True)])
+def test_budget_reuses_reported_input_and_counts_only_new_wire(production_context, target_format, retry):
+    saver, session, thread, _connection, _manager, prepare = production_context
+    snapshot = prepare("usage-base", target_format=target_format)["snapshot"]
+    call_id = snapshot.model_call_id
+    saver.register_model_call(session, thread_id=thread, execution_id=snapshot.execution_id,
+        model_call_id=call_id, attempt=1, provider="production-provider",
+        assembly_id=snapshot.assembly_id, dispatch_state="dispatched")
+    if retry:
+        saver.update_model_call_outcome(session, thread_id=thread, model_call_id=call_id,
+            outcome="failed", dispatch_state="failed")
+        call_id = create_uuid_hex()
+        saver.register_model_call(session, thread_id=thread, execution_id=snapshot.execution_id,
+            model_call_id=call_id, attempt=2, provider="production-provider", assembly_id=snapshot.assembly_id,
+            retry_of_model_call_id=snapshot.model_call_id, dispatch_state="dispatched")
+    admission = saver.execution_admission(session, thread_id=thread, execution_id=snapshot.execution_id)
+    reply = AIMessage(content="中文补充" * 250, id="usage-reply",
+        response_metadata={"model_call_id": call_id},
+        usage_metadata={"input_tokens": 70000, "output_tokens": 19000, "total_tokens": 89000})
+    with (session_thread_owner_scope(MutationIntentOwner(session, thread), langgraph_thread_id=thread),
+          execution_admission_scope(admission, langgraph_thread_id=thread)):
+        items = saver._storage.storage._codec().items_for_message(
+            reply, item_sequence=1, message_id=reply.id, turn_id=admission.turn_id,
+            execution_id=admission.execution_id, timestamp=utc_now_text(), model_call_id=call_id,
+        )
+        saver.append_items(session, items, thread_id=thread)
+    saver.update_model_call_outcome(session, thread_id=thread, model_call_id=call_id,
+        outcome="completed", dispatch_state="completed")
+
+    request = prepare("usage-tail", target_format=target_format, freeze_only=True).request
+    capacity = ModelCapacity(max_input_tokens=78000)
+    budget = request.budget(capacity)
+    assert 70750 <= budget.estimate.input_tokens <= 70850
+    assert budget.estimate.known_tokens > estimate_wire_input(request.wire_request).known_tokens
+    assert budget.decision(CompactionPolicy(), auto_summarize=True) == "compact"
+
+    tools = ToolSetSnapshot(selection_revision=sha256_jcs("usage-new-tools"), tools=({
+        "name": "inspect", "description": "检查", "parameters": {"type": "object"},
+    },))
+    replaced = prepare("usage-rebuilt", target_format=target_format, freeze_only=True, supplier=lambda: tools).request
+    assert replaced.budget(capacity).estimate == estimate_wire_input(replaced.wire_request)
 
 
 @pytest.mark.parametrize("target_format", ["chat_completions", "responses"])

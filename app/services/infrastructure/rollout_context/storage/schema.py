@@ -32,6 +32,7 @@ COMPACTION_CANDIDATES_SCHEMA_SQL = load_sql(__package__, "migrations/context_sou
 ITEM_CATALOG_LOCATOR_INDEX_SQL = load_sql(__package__, "migrations/catalog/item_catalog_locator_index.sql")
 COMMIT_IDEMPOTENCY_INDEX_SQL = load_sql(__package__, "migrations/catalog/commit_idempotency_index.sql")
 ITEM_CATALOG_MODEL_TOOL_INDEX_SQL = load_sql(__package__, "migrations/catalog/item_catalog_model_tool_index.sql")
+REPORTED_INPUT_INDEX_SQL = load_sql(__package__, "migrations/catalog/item_catalog_reported_input_index.sql")
 MODEL_CALLS_ASSEMBLY_INDEX_SQL = load_sql(__package__, "migrations/assembly/model_calls_assembly_index.sql")
 CONTEXT_CONTRIBUTIONS_SOURCE_REF_INDEX_SQL = load_sql(__package__, "migrations/context_sources/context_contributions_source_ref_index.sql")
 CONTEXT_CONTRIBUTIONS_OVERLAY_INDEX_SQL = load_sql(__package__, "migrations/context_sources/context_contributions_overlay_index.sql")
@@ -89,7 +90,7 @@ def ensure_query_indexes(connection: sqlite3.Connection) -> None:
     """新库、初始化与停写升级共用现行查询索引，不改变正文事实。"""
     for script in (
         ITEM_CATALOG_LOCATOR_INDEX_SQL, COMMIT_IDEMPOTENCY_INDEX_SQL,
-        ITEM_CATALOG_MODEL_TOOL_INDEX_SQL, MODEL_CALLS_ASSEMBLY_INDEX_SQL,
+        ITEM_CATALOG_MODEL_TOOL_INDEX_SQL, REPORTED_INPUT_INDEX_SQL, MODEL_CALLS_ASSEMBLY_INDEX_SQL,
         CONTEXT_CONTRIBUTIONS_SOURCE_REF_INDEX_SQL, CONTEXT_CONTRIBUTIONS_OVERLAY_INDEX_SQL,
         SOURCE_OVERLAY_LOCATOR_INDEXES_SQL, TOOL_CALLS_MESSAGE_INDEX_SQL,
         load_sql(__package__, "migrations/execution/item_catalog_background_result_identity.sql"),

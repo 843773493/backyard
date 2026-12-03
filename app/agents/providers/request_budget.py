@@ -35,7 +35,7 @@ def sealed_canonical_token_evidence(
     """从既有 seal 提取可比较的 canonical 投影及文本估算，不读历史正文。
 
     身份保留 Provider profile、来源 Item 及实际封存投影，忽略采用后会改变的
-    ordinal。数值沿用请求预算的近似计数，不表示供应商缓存命中或精确 token。
+    ordinal。数值沿用已持久化的压缩收益估算口径。
     无 seal、不可解释投影或媒体未知时整体报告 unknown，不能把未知当零。
     """
     binding = snapshot.seal_binding
@@ -57,11 +57,11 @@ def sealed_canonical_token_evidence(
         data = message.get("data") if isinstance(message, Mapping) else None
         if not isinstance(data, Mapping):
             return None
-        estimate = estimate_wire_input({"messages": [{
+        rendered, unknown = _render_visible_input({"messages": [{
             "role": frame.role,
             **{key: data[key] for key in ("content", "tool_calls", "tool_call_id", "name") if key in data},
         }]})
-        if estimate.input_tokens is None:
+        if unknown:
             return None
         projection_hash = sha256_jcs({
             "schema": "compaction-canonical-projection:v1",
@@ -70,7 +70,8 @@ def sealed_canonical_token_evidence(
             "payload_kind": frame.payload_kind,
             "content": content,
         })
-        evidence[projection_hash] = estimate.input_tokens
+        # 历史压缩收益的诊断口径已持久化，保持其字符估算定义。
+        evidence[projection_hash] = count_tokens_approximately([SystemMessage(content=rendered)])
     return evidence
 
 
@@ -90,12 +91,10 @@ def request_capacity(
     )
 
 
-def estimate_wire_input(wire_request: Mapping[str, object]) -> InputTokenEstimate:
-    """复用 LangChain 字符估算，完整保留工具参数和 schema；媒体无依据则 unknown。
-
-    不把远端 URL、base64、加密 reasoning 当普通文本 token，也不为计数下载资源。
-    此值是跨协议文本估算，包含 JSON framing，不冒充模型专属 tokenizer 的精确计数。
-    """
+def _render_visible_input(
+    wire_request: Mapping[str, object],
+) -> tuple[str, tuple[str, ...]]:
+    """保留工具参数和 schema；媒体与加密载荷不参与文本计数。"""
     unknown: set[str] = set()
 
     def visible(value: object) -> object:
@@ -130,10 +129,25 @@ def estimate_wire_input(wire_request: Mapping[str, object]) -> InputTokenEstimat
     output_config = wire_request.get("output_config")
     if isinstance(output_config, Mapping) and "format" in output_config:
         body["output_config"] = {"format": output_config["format"]}
-    tokens = count_tokens_approximately([
-        SystemMessage(content=json.dumps(body, ensure_ascii=False, separators=(",", ":"))),
-    ])
+    return json.dumps(body, ensure_ascii=False, separators=(",", ":")), tuple(sorted(unknown))
+
+
+def estimate_wire_input(wire_request: Mapping[str, object]) -> InputTokenEstimate:
+    """按 UTF-8 字节估算最终输入，包含少量 JSON 结构开销。"""
+    rendered, unknown = _render_visible_input(wire_request)
     return InputTokenEstimate(
-        known_tokens=tokens, unknown_parts=tuple(sorted(unknown)),
-        source="langchain-approximate-final-wire:v1",
+        known_tokens=(len(rendered.encode("utf-8")) + 3) // 4,
+        unknown_parts=unknown, source="utf8-approximate-final-wire:v1",
+    )
+
+
+def estimate_wire_input_suffix(
+    wire_suffix: dict[str, object], *, input_tokens: int,
+) -> InputTokenEstimate:
+    """封存前缀已有 Provider 计数，只估算待追加的数组元素。"""
+    estimate = estimate_wire_input(wire_suffix)
+    empty = estimate_wire_input({field: [] for field in wire_suffix})
+    return InputTokenEstimate(
+        known_tokens=input_tokens + estimate.known_tokens - empty.known_tokens,
+        unknown_parts=estimate.unknown_parts, source="provider-input+utf8-suffix:v1",
     )

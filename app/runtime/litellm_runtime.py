@@ -44,19 +44,23 @@ def _import_litellm() -> ModuleType:
     global _import_local_only
     with _import_lock:
         if "litellm" in sys.modules:
-            return importlib.import_module("litellm")
-        previous = os.environ.get(_LOCAL_ONLY)
-        # TODO: 上游提供无网络导入参数后移除此临时开关；不修改 SDK 的下载函数。
-        _import_local_only = (previous or "").lower() == "true"
-        os.environ[_LOCAL_ONLY] = "true"
-        try:
-            return importlib.import_module("litellm")
-        finally:
-            if previous is None:
-                os.environ.pop(_LOCAL_ONLY, None)
-            else:
-                os.environ[_LOCAL_ONLY] = previous
-            _import_local_only = None
+            sdk = importlib.import_module("litellm")
+        else:
+            previous = os.environ.get(_LOCAL_ONLY)
+            # TODO: 上游提供无网络导入参数后移除此临时开关；不修改 SDK 的下载函数。
+            _import_local_only = (previous or "").lower() == "true"
+            os.environ[_LOCAL_ONLY] = "true"
+            try:
+                sdk = importlib.import_module("litellm")
+            finally:
+                if previous is None:
+                    os.environ.pop(_LOCAL_ONLY, None)
+                else:
+                    os.environ[_LOCAL_ONLY] = previous
+                _import_local_only = None
+        # BoxTeam 使用上游返回的用量，关闭 LiteLLM 的本地估算以免在请求中加载分词器。
+        sdk.disable_token_counter = True
+        return sdk
 
 
 def _local_only_mode() -> bool:

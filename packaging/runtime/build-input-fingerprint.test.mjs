@@ -456,8 +456,8 @@ describe("构建输入指纹的文件读取", () => {
         expect(result.bufferCount).toBe(1);
         expect(result.maxRequestedBytes).toBeLessThanOrEqual(64 * 1024);
         expect(result.reads).toBeGreaterThan(16);
-        expect(result.opens).toBe(20);
-        expect(result.closes).toBe(20);
+        expect(result.opens).toBe(21);
+        expect(result.closes).toBe(result.opens);
         expect(result.remainingDescriptors).toBe(0);
         if (scenario === "bounded") {
           expect(result.metadataStats).toBeGreaterThan(0);

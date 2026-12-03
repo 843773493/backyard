@@ -114,7 +114,8 @@ test("复制清单保留内容与源树，并过滤全部 Python 字节码缓存
       contents: Buffer.from(contents).toString("base64"),
     }))
     .sort((left, right) => left.path.localeCompare(right.path));
-  expect(stagedFiles).toEqual(expected);
+  // ripgrep 由独立构建入口生成，不属于下面核对的源码复制清单。
+  expect(stagedFiles.filter(({ path: relative }) => !relative.startsWith("out/native/ripgrep/"))).toEqual(expected);
   expect(sourceBefore).toEqual(sourceAfter);
   expect(
     stagedFiles.some(({ path: relative }) => relative.includes("__pycache__")),

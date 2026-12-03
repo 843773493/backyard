@@ -3,7 +3,7 @@ import { buildSourcePlugin, pinnedUpstreamCommit, sourceTransform, transformedSo
 import { actionTitleKeys, parseUniqueJson, writeActionTitleProjection, writeBootstrapMessageProjection } from './actionTitles.mjs';
 import { buildExtensions } from './extensions.mjs';
 import { injectStartupFailure } from './startupFailure.mjs';
-import { build } from 'esbuild';
+import { build, readProductIdentity } from './buildEnvironment.mjs';
 import { createHash } from 'node:crypto';
 import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { resolve, join, relative, dirname, basename, extname, sep } from 'node:path';
@@ -27,16 +27,8 @@ const product = JSON.parse(await readFile(join(upstream, 'product.json'), 'utf8'
 const upstreamPackage = JSON.parse(await readFile(join(upstream, 'package.json'), 'utf8'));
 const repository = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: root, encoding: 'utf8' }).trim();
 const sourceDigest = !values['assets-only'] && entry === workbenchEntry ? workbenchSourceDigest(repository) : null;
-const softwarePackage = JSON.parse(await readFile(join(repository, 'package.json'), 'utf8'));
 // 原上游版本继续用于构建核验；嵌入宿主通过原 productConfiguration 提供本产品身份。
-const productIdentity = {
-  nameShort: softwarePackage.displayName,
-  nameLong: softwarePackage.displayName,
-  reportIssueUrl: softwarePackage.bugs.url,
-  version: softwarePackage.version,
-  commit: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repository, encoding: 'utf8' }).trim(),
-  date: execFileSync('git', ['show', '-s', '--format=%cI', 'HEAD'], { cwd: repository, encoding: 'utf8' }).trim(),
-};
+const productIdentity = readProductIdentity(repository);
 const englishPath = join(root, '../shared/core/i18n/messages/en.json');
 const chinesePath = join(root, '../shared/core/i18n/messages/zh-cn.json');
 const englishCatalog = await readFile(englishPath);

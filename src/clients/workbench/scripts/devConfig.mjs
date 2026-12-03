@@ -59,6 +59,7 @@ export default async function () {
           const localizationRoot = join(root, 'resources/localization');
           config.configFileDependencies.push(...[
             join(root, 'scripts/build.mjs'),
+            join(root, 'scripts/buildEnvironment.mjs'),
             join(root, 'scripts/extensions.mjs'),
             join(root, 'scripts/dependencies.mjs'),
             join(root, 'scripts/actionTitles.mjs'),

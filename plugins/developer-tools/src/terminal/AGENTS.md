@@ -9,7 +9,7 @@ terminal/
 └── server/
     ├── processes/  操作系统进程、隔离 PTY 宿主与退出确认
     ├── output/     输出边界、重放与流控
-    └── command/    命令状态与退出码解析
+    └── commandText.js  命令状态与退出码解析
 ```
 
 共享线协议及供两侧消费的展示标记从 Node SDK 导入。原始 PTY 缓冲、输出序号和执行状态归服务端。

@@ -10,10 +10,8 @@ server/
 ├── browserStateStore.js            状态和产物落盘、检查点配额
 ├── browserRuntime.js               运行常量、Chromium启动选项、工具超时与结果归一
 ├── browserDeviceProfiles.js        设备仿真几何、覆盖值与网络限速预设
-├── browserCreation.test.js         创建准入、意图发布、失败回执与关闭等待
 ├── workspaceIdentity.js            不依赖Manager的工作区UUID格式校验
 ├── url.js                          导航URL协议校验、缺省地址解析与ISO观察时刻
-├── *.test.js                       对应模块的单元测试
 ├── operations/                     页面动作、输入分发与执行排队
 │   ├── browserPageActions.js        DOM摘要、元素ref与工具动作
 │   ├── browserInput.js              CDP指针、按键与文本输入
@@ -29,6 +27,8 @@ server/
 ```
 
 ## 职责边界
+
+包内用例位于 [Browser 测试目录](../../../tests/browser/AGENTS.md)。
 
 页面动作与排队细节见 `operations/AGENTS.md`。Session持有页面与动作所需状态，operations只执行明确委派的动作；连接封包和ACK仍归transport，Chromium及资源回收仍归resources。按执行、传输、资源生命周期区分目录，不按调用者是人还是Agent分两套实现。
 

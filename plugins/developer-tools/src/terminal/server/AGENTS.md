@@ -13,16 +13,15 @@ server/
 │   ├── terminalPtyLifecycle.js    PTY启停、身份核实与失败收尾
 │   ├── terminalEnvironment.js     cwd解析、shell选择与启停诊断
 │   ├── isolatedPtyProcess.js      后端持有的worker句柄与IPC
-│   ├── ptyWorker.js               worker内的PTY与逐包背压
-│   └── *.test.js                 宿主关闭及进程元数据解析
+│   └── ptyWorker.js               worker内的PTY与逐包背压
 ├── output/                       输出字节边界、重放与逐连接流控
 │   ├── terminalOutputMultiplexer.js 模型与客户端输出游标、重放和广播
-│   ├── terminalUtf8Output.js       UTF-8字节上限、尾部保留与事件切块
-│   └── *.test.js                  字节边界、窗口、控制顺序与编码复用
+│   └── terminalUtf8Output.js       UTF-8字节上限、尾部保留与事件切块
 ├── terminalStateStore.js          已提交记录的差异观察与线程交接
-├── storage/                      SQLite事务、schema和显式旧JSON导入
-└── *.test.js                      对应模块的单元测试
+└── storage/                      SQLite事务、schema和显式旧JSON导入
 ```
+
+包内用例位于 [Terminal 测试目录](../../../tests/terminal/AGENTS.md)。
 
 ## 职责边界
 

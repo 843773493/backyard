@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
-import { BrowserPointerController, dispatchPointer } from "../../src/browser/server/operations/browserInput.js";
+import { BrowserPointerController, dispatchPointer } from "../../../src/browser/server/operations/browserInput.js";
 
 describe("浏览器 CDP 指针分发", () => {
   test("移动时保留左键按下状态以支持拖拽", async () => {

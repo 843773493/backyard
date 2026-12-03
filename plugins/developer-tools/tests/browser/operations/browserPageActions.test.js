@@ -5,8 +5,8 @@ import {
   handleDialog,
   runPlaywrightCode,
   runWithStaleSelectorRecovery,
-} from "../../src/browser/server/operations/browserPageActions.js";
-import { withTimeout } from "../../src/browser/server/browserRuntime.js";
+} from "../../../src/browser/server/operations/browserPageActions.js";
+import { withTimeout } from "../../../src/browser/server/browserRuntime.js";
 
 describe("用户处理浏览器文件选择", () => {
   test.each(["selectFiles", "filePayloads"])("%s失败保留原原因与选择器，重试复用同一原生入口", async (input) => {

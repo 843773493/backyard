@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { BrowserOperationQueue } from "../../src/browser/server/operations/browserOperationQueue.js";
+import { BrowserOperationQueue } from "../../../src/browser/server/operations/browserOperationQueue.js";
 
 test.each([false, true])("排空等待期间启动的原执行仍由同一队列核实：reject=%s", async (reject) => {
   const queue = new BrowserOperationQueue({ browserSession: {} });

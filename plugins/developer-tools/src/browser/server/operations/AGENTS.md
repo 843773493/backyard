@@ -7,9 +7,10 @@ operations/
 ├── browserPageActions.js            DOM摘要、元素ref、定位与工具动作
 ├── browserInput.js                  CDP指针、拖拽、按键及文本输入
 ├── browserOperationQueue.js         Session操作排队、序号和撤权检查
-├── latestPointerMoveDispatcher.js   单连接连续移动合并与排空等待
-└── *.test.js                        对应动作及输入合并的原单元测试
+└── latestPointerMoveDispatcher.js   单连接连续移动合并与排空等待
 ```
+
+对应包内用例位于 [Browser 操作测试](../../../../tests/browser/operations/AGENTS.md)。
 
 先区分业务操作与传输：Session通过操作队列安排动作并提供页面状态，连接入口用移动调度器合并尚未执行的连续移动。动作函数处理DOM或CDP，不拥有WebSocket封包、ACK、Chromium启动或持久化目录。队列通过注入的Session调用状态发布和保存，不另建Session状态或存储owner。
 

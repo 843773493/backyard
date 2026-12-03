@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { LatestPointerMoveDispatcher } from "../../src/browser/server/operations/latestPointerMoveDispatcher.js";
+import { LatestPointerMoveDispatcher } from "../../../src/browser/server/operations/latestPointerMoveDispatcher.js";
 
 describe("浏览器指针移动最新值调度", () => {
   test("执行中只保留最后一个移动事件", async () => {

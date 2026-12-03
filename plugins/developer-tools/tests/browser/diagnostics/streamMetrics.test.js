@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { BrowserSession } from "../../src/browser/server/browserSession.js";
-import { summarizeBrowserStreamMetrics } from "../../src/browser/server/diagnostics/streamMetrics.js";
+import { BrowserSession } from "../../../src/browser/server/browserSession.js";
+import { summarizeBrowserStreamMetrics } from "../../../src/browser/server/diagnostics/streamMetrics.js";
 
 for (const clockShiftMs of [-60_000, 0, 60_000]) {
   test(`实际attach和帧入口在校时${clockShiftMs}ms后仍按经过时间统计`, async (t) => {

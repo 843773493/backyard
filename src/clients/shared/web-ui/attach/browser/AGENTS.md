@@ -1,13 +1,15 @@
 # 目录用途
 
-`src/clients/shared/web-ui/attach/browser/` 存放独立浏览器 attach 网页。用户从主前端资源视图打开该页面后，可以连接指定浏览器页面、断开连接、输入 URL、点击远程屏幕并查看实时画面。
+`src/clients/shared/web-ui/attach/browser/` 存放 Gateway 直接发布的浏览器 attach 网页，支持在扩展窗口的浏览器区域嵌入或独立打开。页面通过 Gateway 连接 Browser 插件实例，提供导航、远程输入和实时画面。Browser 插件进程源码归 `plugins/developer-tools/src/browser/`。
 
 `browserElementContext.js`只格式化元素选择的剪贴板正文：普通模式保留HTML，rich模式生成既定Markdown；元素显示标签优先取路径末项，伪元素附在所属元素后，无路径时才解析选择字段。该标签是CSS形状的说明文字，不是可执行selector、元素ref或资源URI；定位与引用校验仍归后端页面动作owner，不从显示文字反推身份。
 
 页面客户端按输入、展示与交互控制器组织：
 
 ```text
-client/
+browser/
+├── index.html                    独立 attach 页面与初始化入口
+├── styles.css                    页面布局和主题样式
 ├── main.js                       页面装配、会话状态、消息生命周期和帧绘制
 ├── browserInputEvents.js         输入事件绑定、连续点击和连续输入合并
 ├── browserToolbarEvents.js       地址栏、导航与设备配置操作

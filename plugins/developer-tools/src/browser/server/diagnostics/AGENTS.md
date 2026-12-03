@@ -5,9 +5,10 @@
 ```text
 diagnostics/
 ├── pageDiagnostics.js       标签页网络/控制台缓冲、请求实例关联与清空
-├── streamMetrics.js         帧观察与逐连接回执快照的纯统计计算
-└── streamMetrics.test.js    速率口径及Session快照接线
+└── streamMetrics.js          帧观察与逐连接回执快照的纯统计计算
 ```
+
+对应包内用例位于 [Browser 诊断测试](../../../../tests/browser/diagnostics/AGENTS.md)。
 
 页面诊断独占有界记录，每个已登记页面独享一份；流统计只消费显式观察事实。先区分“谁记录事实”和“谁从事实计算”，不能把统计提取变成另一套采样窗口或连接owner。
 

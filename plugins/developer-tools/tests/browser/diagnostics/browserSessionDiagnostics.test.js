@@ -2,7 +2,7 @@ import { inspect } from "node:util";
 import { EventEmitter } from "node:events";
 import { runInNewContext } from "node:vm";
 import { describe, expect, spyOn, test } from "bun:test";
-import { BrowserSession } from "../../src/browser/server/browserSession.js";
+import { BrowserSession } from "../../../src/browser/server/browserSession.js";
 
 async function registeredPage(existingBrowser = null) {
   const page = new EventEmitter();

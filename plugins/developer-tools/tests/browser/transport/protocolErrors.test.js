@@ -1,6 +1,6 @@
 import { inspect } from "node:util";
 import { describe, expect, spyOn, test } from "bun:test";
-import { parseClientMessage } from "../../src/browser/server/transport/protocol.js";
+import { parseClientMessage } from "../../../src/browser/server/transport/protocol.js";
 
 const unknownFields = [
   ["type", value => ({ type: value }), "未知消息类型"],

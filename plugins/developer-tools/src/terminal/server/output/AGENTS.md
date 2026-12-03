@@ -5,11 +5,10 @@
 ```text
 output/
 ├── terminalUtf8Output.js              尾部缓冲和事件切块的字节边界
-├── terminalUtf8Output.test.js         字符完整性、字节上限及有界处理
-├── terminalOutputMultiplexer.js       输出重放、ACK窗口和控制消息顺序
-├── terminalOutputMultiplexer.test.js  游标、缺口resync、背压和释放
-└── terminalOutputMultiplexerEncoding.test.js 多连接编码复用与socket拒收
+└── terminalOutputMultiplexer.js       输出重放、ACK窗口和控制消息顺序
 ```
+
+字节边界、重放和编码测试位于 [Terminal 测试目录](../../../../tests/terminal/AGENTS.md)。
 
 Session决定何时记录PTY正文并产生唯一输出sequence；本目录决定保留哪些字节、各消费者从哪里继续读取及何时可以发送。按数据流中的职责组织，不按模型与UI分两套输出实现。
 

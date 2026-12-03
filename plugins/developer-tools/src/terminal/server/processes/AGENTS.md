@@ -6,12 +6,11 @@
 processes/
 ├── terminalPtyLifecycle.js          Session组合的PTY启停、身份核实和启动失败收尾
 ├── terminalEnvironment.js           cwd解析、shell选择及共享诊断出口
-├── terminalProcessLifecycle.test.js  元数据解析及POSIX停止快照后新后代的系统边界替身
-├── terminalWindowsTermination.test.js  Windows工具失败及目标退出确认的系统边界替身
 ├── isolatedPtyProcess.js             后端持有的隔离Node句柄与IPC
-├── isolatedPtyProcess.test.js        worker关闭、强杀后确认与监听器释放
 └── ptyWorker.js                      隔离进程内的node-pty及逐包读取背压
 ```
+
+进程退出、Windows 终止和隔离 PTY 宿主用例位于 [Terminal 测试目录](../../../../tests/terminal/AGENTS.md)。
 
 按资源边界理解调用链：Manager和Session持有终端业务状态，TerminalPtyLifecycle沿同一Session协调启停和落盘，IsolatedPtyProcess管理Node宿主句柄，ptyWorker持有PTY，`@boxteam/plugin-sdk/process-lifecycle` 核验并停止操作系统进程。进程退出观察不等于整个终端资源已经释放，信号发送也不等于进程已退出。
 

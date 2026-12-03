@@ -1,5 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { BrowserFrameFlow } from "../../src/browser/server/transport/browserFrameFlow.js";
+import { BrowserFrameFlow } from "../../../src/browser/server/transport/browserFrameFlow.js";
 
 function harness(overrides = {}) {
   const sent = [];

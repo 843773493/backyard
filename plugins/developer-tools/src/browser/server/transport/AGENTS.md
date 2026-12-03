@@ -5,10 +5,10 @@
 ```text
 transport/
 ├── protocol.js                客户端输入校验、服务端消息及二进制帧封包
-├── protocol.test.js           线格式与输入拒绝合同
-├── browserFrameFlow.js        单连接最新帧、ACK 和 socket 积压控制
-└── browserFrameFlow.test.js   发送顺序、丢弃旧帧与定时器生命周期
+└── browserFrameFlow.js         单连接最新帧、ACK 和 socket 积压控制
 ```
+
+对应包内用例位于 [Browser 传输测试](../../../../tests/browser/transport/AGENTS.md)。
 
 页面在 `browserSession.js` 产生帧，后端入口将连接接入本目录；同一发布帧的封包按对象身份共享，ACK 和待发帧状态则逐连接隔离。
 

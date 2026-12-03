@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { encodeBinaryFrame, encodeServerMessage, parseClientMessage } from "../../src/browser/server/transport/protocol.js";
+import { encodeBinaryFrame, encodeServerMessage, parseClientMessage } from "../../../src/browser/server/transport/protocol.js";
 
 describe("浏览器二进制画面合同", () => {
   test("画面订阅明确指定boolean，不接受缺省或文本值", () => {

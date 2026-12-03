@@ -6,7 +6,6 @@ import type {
 import type { WorkspaceUploadEntry } from "../../api/workspaceFilesystem";
 import { LOCAL_DATABASES, openBrowserDatabase } from "../browserPersistence";
 import { requireEmptyIdentityUpgrade, type IdentityUpgrade } from "../workspaceIdentityMigration/indexedDb";
-import { browserUuid } from "../../utils/browserUuid";
 
 export interface FileIntentScope {
   gatewayId: string;
@@ -193,7 +192,7 @@ export class WorkspaceFileIntentStore {
         stored = {
           scopeKey, scope: input.scope, directoryPath: input.directoryPath, command: input.command, receipt: null,
           intent: {
-            client_operation_id: `op_${browserUuid().replaceAll("-", "")}`,
+            client_operation_id: `op_${crypto.randomUUID().replace(/-/g, "")}`,
             client_sequence: sequence,
             directory_key: input.directoryKey,
             expected_directory_revision: revisionFrom ? null : input.directoryRevision,
@@ -201,7 +200,7 @@ export class WorkspaceFileIntentStore {
             depends_on: [...new Set(dependencies)],
             created_by_operation_id: input.createdByOperationId ?? null,
             relative_child_path: input.relativeChildPath ?? "",
-            client_ref: `file_${browserUuid()}`,
+            client_ref: `file_${crypto.randomUUID()}`,
           },
         };
         records.add(stored);

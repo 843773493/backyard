@@ -6,12 +6,10 @@ import {
   getWorkspaceFileOperations,
   getWorkspaceFiles,
   resolveWorkspaceFileReferences,
-  uploadWorkspaceFileEntries,
 } from "../../../api";
 import { gatewayWorkspaceKey, workspaceOwnerFromKey } from "../../../api/workspaceIdentity";
-import { fileTransferClientId, newFileOperationId, startServerFileTransfer } from "../../../api/workspaceFileTransfers";
-import type { WorkspaceUploadEntry } from "../../../api/workspaceFilesystem";
-import { dispatchWorkspaceFileIntent, isWorkspaceFileOperationTerminal, WorkspaceFileIntentRejectedError } from "../../../state/workspaceFiles/dispatcher";
+import { NAVIGATION_MUTATION_TERMINAL_STATES } from "../../../api/session/sessionCatalogOperations";
+import { dispatchWorkspaceFileIntent, WorkspaceFileIntentRejectedError } from "../../../state/workspaceFiles/dispatcher";
 import type { WorkspaceDirectoryKey, WorkspaceDirectoryRevision, WorkspaceFileList, WorkspaceFileOperationReceipt } from "../../../types/backend";
 import {
   openWorkspaceFileIntentStore,
@@ -135,7 +133,7 @@ export function useWorkspaceFileOperations(options: FileOperationOptions) {
         await target.store.accept(record, receipt);
         receipts.set(record.intent.client_operation_id, receipt);
         if (!current()) return;
-        if (isWorkspaceFileOperationTerminal(receipt)) {
+        if (NAVIGATION_MUTATION_TERMINAL_STATES.includes(receipt.state)) {
           callbacks.current.acceptSnapshots(receipt.snapshots, record.directoryPath);
           if (receipt.state === "committed") {
             await callbacks.current.reconcileDirectories(receipt.directories, record.directoryPath);
@@ -192,8 +190,7 @@ export function useWorkspaceFileOperations(options: FileOperationOptions) {
     return () => { stopped = true; generation.current += 1; pumpController.current?.abort(); clearTimeout(timer); };
   }, [run, workspaceId]);
 
-  const submit = useCallback(async (directoryPath: string, command: FileIntentCommand
-    | { kind: "upload"; entries: WorkspaceUploadEntry[] } | { kind: "serverTransfer"; source: string },
+  const submit = useCallback(async (directoryPath: string, command: FileIntentCommand,
     createdByOperationId?: string): Promise<void> => {
     const epoch = generation.current;
     const target = await open();
@@ -228,27 +225,6 @@ export function useWorkspaceFileOperations(options: FileOperationOptions) {
       command = { ...command, sourcePaths: await resolveWorkspaceFileReferences(port, command.sourcePaths, gatewayWorkspaceKey(target.scope)) };
     }
     if (epoch !== generation.current) return;
-    if (command.kind === "upload" || command.kind === "serverTransfer") {
-      const intent = {
-        client_operation_id: newFileOperationId(),
-        client_sequence: 1,
-        directory_key: directoryKey,
-        expected_directory_revision: revision,
-        created_by_operation_id: createdByOperationId ?? null,
-        directory_revision_from_operation_id: createdByOperationId ?? null,
-        depends_on: createdByOperationId ? [createdByOperationId] : [],
-        relative_child_path: "",
-      };
-      const workspace = gatewayWorkspaceKey(target.scope);
-      const receipt = command.kind === "upload"
-        ? await uploadWorkspaceFileEntries(port, directoryKey.path, command.entries, intent, workspace)
-        : await startServerFileTransfer(port, workspace, command.source, fileTransferClientId(), intent);
-      if (epoch === generation.current) {
-        if (receipt.state === "queued" && command.kind === "upload") callbacks.current.onStatusChange(t("fileTree.transfer.received"));
-        if (command.kind === "serverTransfer") callbacks.current.onStatusChange(t("fileTree.transfer.accepted"));
-      }
-      return;
-    }
     await target.store.insert({ scope: target.scope, directoryPath: directoryKey.path, directoryKey,
       directoryRevision: revision, command, createdByOperationId });
     if (epoch !== generation.current) return;

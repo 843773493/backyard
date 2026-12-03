@@ -247,7 +247,6 @@ function writeRuntimeMetadata({ chromiumExecutable, bundledPlugins }) {
         python: PYTHON_RUNTIME_WINDOWS_X64,
         node_runtime: NODE_RUNTIME_WINDOWS_X64,
         node_dependencies: NODE_RUNTIME_DEPENDENCIES,
-        copyparty: "MIT（许可证随锁定 Python wheel 分发）",
         playwright: "Apache-2.0",
         chromium: "Chromium 项目随附许可文件，仅打包 manifest 指向的浏览器资源",
       },

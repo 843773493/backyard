@@ -4,6 +4,7 @@ import asyncio
 import codecs
 import ctypes
 import errno
+import io
 import os
 import threading
 import zipfile
@@ -30,7 +31,6 @@ from app.services.infrastructure.workspace_service import (
     WorkspaceFileConflictError,
     WorkspaceService,
 )
-from tests.support.workspace_file_transfers import deliver_upload
 
 
 def _workspace_config_service_mock() -> Mock:
@@ -85,8 +85,8 @@ async def test_workspace_service_assigns_distinct_persistent_ids_per_root(
         workspace_root=first_root,
     )
 
-    assert UUID(first_id).version == 7
-    assert UUID(second_id).version == 7
+    assert UUID(first_id).version == 4
+    assert UUID(second_id).version == 4
     assert first_id != second_id
     assert restarted_first.workspace_id == first_id
 
@@ -485,14 +485,14 @@ async def test_file_manager_uploads_multiple_files_with_relative_paths(
     service, workspace_root, _ = workspace_file_service
 
     initial_entry_names = {item.name for item in (await service.list_files()).items}
-    listing = await deliver_upload(
-        service,
+    listing = await service.upload_file_entries(
         directory_path="",
+        scope="workspace",
         entries=[
-            ("notes.txt", b"notes\n"),
-            ("uploaded_assets/logo.bin", b"\x00\x01logo"),
+            ("notes.txt", io.BytesIO(b"notes\n")),
+            ("uploaded_assets/logo.bin", io.BytesIO(b"\x00\x01logo")),
         ],
-        intent=await _create_file_operation_intent(service),
+        intent=await _create_file_operation_intent(service), actor="local",
     )
     listing = await _wait_for_file_operation(service, listing)
 

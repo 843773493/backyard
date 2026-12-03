@@ -2,24 +2,19 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import secrets
 import time
 from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass
 from functools import partial
-from pathlib import Path
 from typing import Annotated
 from urllib.parse import unquote
 
 import httpx
-from boxteam_plugin_sdk.http import get_request_id, verify_local_control_request
+from boxteam_plugin_sdk.http import get_request_id
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
-from cachetools import TTLCache
 from fastapi import (
     APIRouter,
     Depends,
     HTTPException,
-    Query,
     Request,
     Response,
     WebSocket,
@@ -34,19 +29,10 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 from app.api.event_stream import EVENT_MEDIA_TYPE, encode_event
 from app.core.async_channel import close_channel, run_channel
 from app.core.history_loading import HistoryLoadingConfig
-from app.core.path_utils import get_gateway_root
 from app.core.resource_uri import ResourceUriGrammarError
 from app.core.trace_middleware import NAVIGATION_ACTOR_HEADER
-from app.gateway.auth import (
-    LOCAL_TOKEN,
-    GatewayAuthContext,
-    get_gateway_local_token,
-    verify_gateway_access,
-    verify_gateway_download_access,
-    verify_gateway_token,
-)
+from app.gateway.auth import LOCAL_TOKEN, GatewayAuthContext, verify_gateway_access
 from app.gateway.control.catalog_search import GatewaySessionCatalogSearchService
-from app.gateway.credentials import FederationCredentialStore
 from app.gateway.federation.errors import FederationError
 from app.gateway.federation.messages import FEDERATION_DEADLINE_SECONDS
 from app.gateway.federation.policy import (
@@ -79,7 +65,6 @@ from app.gateway.registry import (
     WorkspaceTarget,
 )
 from app.gateway.registry.owners import workspace_owner
-from app.gateway.runtime.workspace_uploads import WorkspaceUploadProcesses
 from app.schemas.canonical_params import (
     CanonicalSessionId,
     CanonicalThreadId,
@@ -93,13 +78,6 @@ from app.schemas.internal_v2.session_context import (
     SessionContextSearchRequest,
 )
 from app.schemas.internal_v2.sse import SseErrorDTO
-from app.schemas.internal_v2.workspace import WorkspaceFileScope
-from app.schemas.internal_v2.workspace_file_transfers import (
-    COPY_PARTY_PASSWORD_HEADER,
-    COPY_PARTY_URL_HEADER,
-    UPLOAD_LONG_REQUEST_SECONDS,
-    UPLOAD_PUBLICATION_AUTH_PATH,
-)
 from app.services.business.session_context_query.resources import (
     parse_session_context_ref,
 )
@@ -119,24 +97,10 @@ PROXY_ONLY_DROPPED_HEADERS = GATEWAY_PROXY_DROPPED_HEADERS | {
     HISTORY_LOADING_HEADER,
     "x-boxteam-backend-workspace-id",
     "cookie",
-    COPY_PARTY_URL_HEADER,
-    COPY_PARTY_PASSWORD_HEADER,
 }
 MESSAGE_STREAM_AVAILABILITY_RETRY_DELAYS_SECONDS = (0.05,)
 MESSAGE_STREAM_RETRY_DELAYS_SECONDS = (0.05, 0.25, 0.75)
 WORKSPACE_RUNTIME_READY_WAIT_SECONDS = 120.0
-DOWNLOAD_PATH = "workspace/files/download"
-
-
-@dataclass(frozen=True, slots=True)
-class NativeDownloadBinding:
-    target: tuple[str, str]
-    path: str
-    scope: WorkspaceFileScope
-
-
-def native_download_bindings() -> TTLCache[str, NativeDownloadBinding]:
-    return TTLCache(maxsize=2048, ttl=600)
 
 
 def _registry(request: HTTPConnection) -> GatewayWorkspaceRegistry:
@@ -291,7 +255,7 @@ async def _stream_proxy_response(
                     raise ValueError("实时订阅源在未完成 JSON 行时结束") from None
                 return
             if can_disclose is not None and not can_disclose():
-                error = SseErrorDTO(message="目标 Gateway 已撤销此订阅的读取权限")
+                error = SseErrorDTO(message="目标 Gateway 已撤销 configuration_read")
                 if ndjson:
                     yield encode_event("error", error).encode()
                 else:
@@ -378,7 +342,6 @@ async def _proxy_workspace_request(
     include_credentials: bool,
     target_workspace_id: WorkspaceSelector | None = None,
     request_body: bytes | None = None,
-    query_override: list[tuple[str, str]] | None = None,
     navigation_deadline_at: float | None = None,
 ) -> Response:
     if "X-BoxTeam-Backend-Workspace-Id" in request.headers:
@@ -426,44 +389,25 @@ async def _proxy_workspace_request(
     segments = _workspace_path_segments(path)
     private_input_request = request.method == "POST" and segments == ["mcp", "private-headers"]
     configuration_request = (bool(segments) and segments[0] == "config") or private_input_request
-    file_download = segments == ["workspace", "files", "download"]
-    file_transfer = segments[:3] == ["workspace", "files", "transfers"]
-    if file_download and auth is not None:
-        require_federation_capability(request, auth, "read")
-    if file_transfer and auth is not None:
-        if requested_gateway_id is None or requested_workspace_id is None:
-            raise HTTPException(400, "文件传输需要明确的 Gateway 和工作区")
-        require_federation_capability(request, auth, "read" if request.method == "GET" else "file_write")
     if configuration_request:
         if auth is None:
             raise RuntimeError("配置代理请求缺少已认证 Gateway 主体")
         require_federation_capability(request, auth, "configuration_read")
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
             require_federation_capability(request, auth, "configuration_write")
-    upload_chunk = file_transfer and request.method == "POST" and len(segments) == 7 and segments[4] == "parts" and segments[6] == "chunk"
-    large_transfer_request = upload_chunk or (
-        file_transfer and request.method == "POST" and len(segments) == 5 and segments[4] == "complete"
-    )
-    upstream_timeout = UPLOAD_LONG_REQUEST_SECONDS if large_transfer_request else UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS
     client = _http_client(
         request,
-        streaming=large_transfer_request or file_download or _is_streaming_workspace_path(path),
+        streaming=_is_streaming_workspace_path(path),
     )
-    async def authorized_upload_body(actor: GatewayAuthContext) -> AsyncIterator[bytes]:
-        async for chunk in request.stream():
-            require_federation_capability(request, actor, "file_write")
-            yield chunk
-
-    if upload_chunk and auth is not None and auth.kind == "federation":
-        request_content = authorized_upload_body(auth)
-    else:
-        request_content = request_body if request_body is not None else (
-            request.stream() if request.method in {"POST", "PUT", "PATCH", "DELETE"} else None
-        )
+    request_content = request_body if request_body is not None else (
+        request.stream()
+        if request.method in {"POST", "PUT", "PATCH", "DELETE"}
+        else None
+    )
     # 只为需要按主体对账的归档和目录操作注入本跳已认证的身份。
     navigation_actor = (
         _navigation_actor(auth)
-        if file_transfer or (request.method, path) in {
+        if (request.method, path) in {
             ("POST", "session-catalog/operations:enqueue"),
             ("GET", "session-catalog/operations"),
         }
@@ -611,25 +555,6 @@ async def _proxy_workspace_request(
                 headers["X-BoxTeam-Service-Plugin-Runtime-Manage"] = (
                     "true" if federation_capability_allowed(request, auth, "service_plugin_runtime_manage") else "false"
                 )
-            if file_transfer and target.connection_kind == "local":
-                _set_authoritative_header(headers, "X-Local-Token", get_gateway_local_token())
-                headers = {name: value for name, value in headers.items()
-                           if name.lower() not in {"origin", "sec-fetch-site"}}
-            if file_transfer and target.connection_kind == "local" and request.method == "POST":
-                processes: WorkspaceUploadProcesses = request.app.state.workspace_upload_processes
-                endpoint = None
-                if len(segments) == 7 and segments[4] == "parts" and segments[6] in {"handshake", "chunk"}:
-                    if target.root_path is None:
-                        raise HTTPException(503, "工作区没有可用的本机上传卷")
-                    try:
-                        endpoint = await processes.endpoint(target.workspace_id, Path(target.root_path))
-                    except (OSError, RuntimeError, TimeoutError) as error:
-                        logger.exception("私有文件接收服务未就绪: workspace_id=%s", target.workspace_id)
-                        raise HTTPException(503, "目标 Gateway 的私有文件接收服务不可用") from error
-                elif len(segments) == 5 and segments[4] == "cancel":
-                    endpoint = await processes.running_endpoint(target.workspace_id)
-                if endpoint is not None:
-                    headers[COPY_PARTY_URL_HEADER], headers[COPY_PARTY_PASSWORD_HEADER] = endpoint
             if request_body is not None:
                 # typed 请求已由路由 owner 重写，长度必须属于重写后的 UTF-8 字节。
                 _set_authoritative_header(headers, "Content-Length", str(len(request_body)))
@@ -641,7 +566,7 @@ async def _proxy_workspace_request(
             forwarded = client.build_request(
                 request.method,
                 target_url,
-                params=request.query_params.multi_items() if query_override is None else query_override,
+                params=request.query_params.multi_items(),
                 content=request_content,
                 headers=headers,
             )
@@ -651,13 +576,9 @@ async def _proxy_workspace_request(
                 require_federation_capability(request, auth, "configuration_read")
                 if request.method not in {"GET", "HEAD", "OPTIONS"}:
                     require_federation_capability(request, auth, "configuration_write")
-            if file_transfer and auth is not None:
-                require_federation_capability(request, auth, "read" if request.method == "GET" else "file_write")
             try:
                 request.state.proxy_request = True
-                response = await send_upstream_request(client, forwarded, response_headers_timeout_seconds=upstream_timeout)
-                if upload_chunk and auth is not None and auth.kind == "federation":
-                    require_federation_capability(request, auth, "file_write")
+                response = await send_upstream_request(client, forwarded)
                 if retry_availability:
                     # availability 是小型 JSON。提前消费响应体，才能在连接于响应头
                     # 之后断开时仍在 Gateway 内重试，而不是把网络错误暴露给浏览器。
@@ -700,14 +621,14 @@ async def _proxy_workspace_request(
                     "Gateway 工作区上游响应头等待超时: request_id=%s, workspace_id=%s, "
                     "method=%s, stage=upstream_headers, timeout_seconds=%s",
                     get_request_id(request), target.workspace_id,
-                    request.method, upstream_timeout,
+                    request.method, UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS,
                 )
                 raise HTTPException(
                     status_code=504,
                     detail=(
                         "工作区后端在有限等待时间内未返回响应头: "
                         f"{target_url}, "
-                        f"timeout_seconds={upstream_timeout:g}"
+                        f"timeout_seconds={UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS:g}"
                     ),
                 ) from error
         if response is None:
@@ -757,9 +678,7 @@ async def _proxy_workspace_request(
                     release_route_reference,
                     (
                         partial(federation_capability_allowed, request, auth, "configuration_read")
-                        if configuration_request and auth is not None else
-                        partial(federation_capability_allowed, request, auth, "read")
-                        if file_transfer and auth is not None else None
+                        if configuration_request and auth is not None else None
                     ),
                 ),
                 status_code=response.status_code,
@@ -791,8 +710,6 @@ async def _proxy_workspace_request(
         # 生成器的引用不在这里释放，由生成器的 on_close 单点归还。
         if not route_reference_handed_off:
             release_route_reference()
-            if response is not None and not response.is_closed:
-                await run_cleanup_shielded(response.aclose)
 
 
 async def _proxy_context_request(
@@ -875,79 +792,6 @@ async def proxy_context_search(
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
 ) -> Response:
     return await _proxy_context_request(request, payload, auth=auth, )
-
-
-@router.get(UPLOAD_PUBLICATION_AUTH_PATH, status_code=204, include_in_schema=False,
-            dependencies=[Depends(verify_gateway_token), Depends(verify_local_control_request)])
-def authorize_file_transfer_publication(
-    request: Request, workspace_id: CanonicalWorkspaceId, gateway_id: str, peer_gateway_id: str,
-) -> Response:
-    registry = _registry(request)
-    if registry.gateway_id != gateway_id:
-        raise HTTPException(403, "文件发布必须交给原目标 Gateway 核验")
-    try:
-        target = registry.resolve_request_target(workspace_id, gateway_id)
-    except LookupError as error:
-        raise HTTPException(404, "原目标工作区已注销") from error
-    if target.connection_kind != "local":
-        raise HTTPException(403, "文件发布只能由目标工作区核验")
-    credentials = FederationCredentialStore(storage_path=get_gateway_root() / "credentials/federation.json")
-    if not any(value.peer_gateway_id == peer_gateway_id for value in credentials.list_valid()):
-        raise HTTPException(403, "文件上传主体的联邦凭据已撤销或过期")
-    require_federation_capability(
-        request, GatewayAuthContext(kind="federation", peer_gateway_id=peer_gateway_id), "file_write",
-    )
-    return Response(status_code=204)
-
-
-@router.get("/api/gateway/files/download-binding")
-async def bind_native_download(
-    request: Request,
-    _: Annotated[str, Depends(verify_gateway_token)],
-    path: Annotated[str, Query(min_length=1)],
-    scope: WorkspaceFileScope = "workspace",
-) -> Response:
-    registry = _registry(request)
-    try:
-        target = registry.resolve_request_target(
-            request.headers.get("X-BoxTeam-Workspace-Id"),
-            parse_target_gateway_id(request.headers.get(TARGET_GATEWAY_ID_HEADER)),
-        )
-    except (ValueError, RuntimeError) as error:
-        raise HTTPException(400, str(error)) from error
-    except LookupError as error:
-        raise HTTPException(404, str(error)) from error
-    preflight = await _proxy_workspace_request(
-        DOWNLOAD_PATH, request, auth=GatewayAuthContext(kind="local"), include_credentials=True,
-        target_workspace_id=target.key, query_override=[("path", path), ("scope", scope), ("check_only", "true")],
-    )
-    if preflight.status_code != 204:
-        return preflight
-    await preflight.body_iterator.aclose()
-    binding_id = secrets.token_urlsafe(24)
-    request.app.state.native_download_bindings[binding_id] = NativeDownloadBinding(target.key, path, scope)
-    return JSONResponse(
-        APIResponse(data={"url": f"/api/gateway/files/download/{binding_id}"},
-                    request_id=get_request_id(request)).model_dump(mode="json"),
-        headers={"Cache-Control": "no-store"},
-    )
-
-
-@router.get("/api/gateway/files/download/{binding_id}", include_in_schema=False)
-async def native_download(
-    binding_id: str,
-    request: Request,
-    auth: Annotated[GatewayAuthContext, Depends(verify_gateway_download_access)],
-) -> Response:
-    if auth.kind != "local":
-        raise HTTPException(403, "下载交接只接受发起 Gateway 的本机访问凭据")
-    binding = request.app.state.native_download_bindings.get(binding_id)
-    if binding is None:
-        raise HTTPException(404, "下载交接已过期或不存在")
-    return await _proxy_workspace_request(
-        DOWNLOAD_PATH, request, auth=auth, include_credentials=True,
-        target_workspace_id=binding.target, query_override=[("path", binding.path), ("scope", binding.scope)],
-    )
 
 
 @router.api_route(

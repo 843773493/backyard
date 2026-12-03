@@ -23,13 +23,11 @@ import {
   unwrapApiData,
   workspaceHeader,
 } from "./http";
-import { sendWorkspaceUpload } from "./workspaceFileTransfers";
-import type { GatewayWorkspaceRequestTarget } from "./workspaceIdentity";
 import { awaitWithAbort } from "../utils/abortable";
 
 
 /**
- * 工作区文件传输和文件粘贴入口的批量上限。
+ * 后端 /files/upload 与 /files/paste 的批量上限（File/Form/Field 的 max_length=100）。
  * 超出时 FastAPI 返回 422 且 detail 是英文 Pydantic 校验原文，用户无法据此判断
  * 是文件数量问题，因此必须在发请求前拦住并给出可执行的中文提示。
  */
@@ -193,8 +191,23 @@ export async function uploadWorkspaceFileEntries(
   }
   assertBatchWithinLimit(files.length, "上传");
   const { query } = fileTreeLocationQuery(directoryPath);
-  if (!workspaceId) throw new Error("上传需要明确的 Gateway 和工作区");
-  return sendWorkspaceUpload(port, workspaceId, files, intent, query);
+  const body = new FormData();
+  for (const file of files) {
+    body.append("files", file.file, file.name);
+    body.append("relative_paths", file.relativePath);
+  }
+  body.append("intent", JSON.stringify(intent));
+  // multipart 上传自行携带 FormData，只共享统一凭据与刷新重试。
+  const response = await requestGatewayResponse(
+    port,
+    `/api/v1/workspace/files/upload?${query.toString()}`,
+    {
+      method: "POST",
+      headers: workspaceHeader(workspaceId),
+      body,
+    },
+  );
+  return unwrapApiData(await response.json() as APIResponse<WorkspaceFileOperationReceipt>);
 }
 
 export async function getWorkspaceFileOperations(port: number, operationIds: readonly string[], workspaceId: string,
@@ -210,10 +223,7 @@ export interface WorkspaceFileDownloadRequest {
   path: string;
   headers: Record<string, string>;
   suggestedName: string;
-  workspace: string | null;
 }
-
-export type WorkspaceFileDownloadTarget = GatewayWorkspaceRequestTarget & { path: string; name: string };
 
 export function createWorkspaceFileDownloadRequest(
   port: number,
@@ -227,7 +237,6 @@ export function createWorkspaceFileDownloadRequest(
     path: `/api/v1/workspace/files/download?${query.toString()}`,
     headers: workspaceHeader(workspaceId),
     suggestedName,
-    workspace: workspaceId ?? null,
   };
 }
 

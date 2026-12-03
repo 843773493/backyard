@@ -811,7 +811,7 @@ export type WorkspaceFileMutationIntent = Omit<WorkspaceProtocol.WorkspaceFileMu
   created_by_operation_id?: string | null;
 };
 export type WorkspaceFileOperationReceipt = Omit<WorkspaceProtocol.WorkspaceFileOperationReceiptDTO, "state" | "directories" | "snapshots"> & {
-  state: import("../api/session/sessionCatalogOperations").NavigationMutationState | "receiving" | "paused";
+  state: import("../api/session/sessionCatalogOperations").NavigationMutationState;
   directories: WorkspaceDirectoryRevision[];
   snapshots: WorkspaceFileList[];
 };

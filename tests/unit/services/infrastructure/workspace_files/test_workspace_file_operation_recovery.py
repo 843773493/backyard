@@ -12,25 +12,19 @@ from uuid import uuid4
 
 import pytest
 
-from app.schemas.internal_v2.workspace_file_operations import (
-    WorkspaceFileMutationIntentDTO,
-)
 from app.services.infrastructure.config_service import ConfigService
-from app.services.infrastructure.workspace_files.receiving import upload_staging_root
 from app.services.infrastructure.workspace_service import WorkspaceService
 from tests.harness.python.run_context import TestRunContext
-from tests.support.workspace_file_transfers import deliver_upload
 from tests.support.workspaces import prepare_test_workspace
 
 PROBE = r'''
-import asyncio, os, sys
+import asyncio, io, os, sys
 from pathlib import Path
 from unittest.mock import Mock, patch
 from app.schemas.internal_v2.workspace_file_operations import WorkspaceFileMutationIntentDTO
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.workspace_service import WorkspaceService
 from app.services.infrastructure.workspace_files import operations
-from tests.support.workspace_file_transfers import deliver_upload
 
 async def main():
     workspace, boundary, operation_id = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
@@ -71,7 +65,8 @@ async def main():
         raise AssertionError("非清理边界不应触达此探针")
     with patch.object(owner.store, "accept", acceptance), patch.object(owner, "_check_preconditions", preconditions), patch.object(operations, "publish_step", publication), patch.object(owner, "_settle", terminal):
         if boundary == "terminal_before_cleanup": owner._cleanup = cleanup
-        await deliver_upload(service, directory_path="target", intent=intent, entries=[("a.txt", b"a"), ("b.txt", b"b")])
+        await service.upload_file_entries(directory_path="target", scope="workspace", actor="local", intent=intent,
+            entries=[("a.txt", io.BytesIO(b"a")), ("b.txt", io.BytesIO(b"b"))])
         await asyncio.sleep(10)
     raise AssertionError("崩溃探针没有命中")
 asyncio.run(main())
@@ -110,22 +105,9 @@ async def test_upload_crash_resumes_original_operation_and_retains_external_effe
             with pytest.raises(KeyError):
                 owner.status([operation_id], actor="local")
             assert list((workspace / "target").iterdir()) == []
-            assert list(upload_staging_root(workspace).iterdir()) == []
+            assert list((workspace / ".boxteam/navigation/workspace-files-staging").iterdir()) == []
             return
         receipt = owner.status([operation_id], actor="local").operations[0]
-        if boundary == "after_accept":
-            assert receipt.state == "receiving"
-            assert list((workspace / "target").iterdir()) == []
-            snapshot = await service.list_files(path="target")
-            intent = WorkspaceFileMutationIntentDTO(client_operation_id=operation_id, client_sequence=1,
-                directory_key=snapshot.directory_key, expected_directory_revision=snapshot.directory_revision)
-            await deliver_upload(service, directory_path="target", intent=intent, entries=[("a.txt", b"a"), ("b.txt", b"b")])
-            async with asyncio.timeout(5):
-                while receipt.state != "committed":
-                    await asyncio.sleep(0.02)
-                    receipt = owner.status([operation_id], actor="local").operations[0]
-                while owner.store.cleanup_pending():
-                    await asyncio.sleep(0.02)
         assert receipt.operation_id == operation_id and receipt.client_sequence == 1
         assert receipt.state == ("rejected" if boundary == "partial" else "committed")
         assert receipt.effect == ("partial" if boundary == "partial" else "complete")
@@ -136,7 +118,7 @@ async def test_upload_crash_resumes_original_operation_and_retains_external_effe
         assert listing.directory_revision == next(value.directory_revision for value in receipt.directories if value.directory_key.path == listing.path)
         assert owner.store.pending() == () and owner.store.cleanup_pending() == ()
         assert owner.store.events(0)[-1]["operation_id"] == operation_id
-        assert list(upload_staging_root(workspace).iterdir()) == []
+        assert list((workspace / ".boxteam/navigation/workspace-files-staging").iterdir()) == []
         assert not list((workspace / "target").glob(".boxteam-file-*"))
     finally:
         await service.stop()

@@ -8,8 +8,8 @@ import shutil
 from collections.abc import Callable, Iterator
 from contextlib import AbstractAsyncContextManager, contextmanager
 from dataclasses import dataclass
-from errno import EXDEV
 from pathlib import Path
+from typing import BinaryIO
 
 from app.core.atomic_fs import fsync_directory, fsync_file, native_io_path
 from app.core.failures import (
@@ -101,6 +101,22 @@ def captured_source(path: Path, *, validate: Callable[[Path], None] | None = Non
             "manifest": manifest, "manifest_hash": digest(manifest)}
 
 
+def write_upload(path: Path, stream: BinaryIO) -> dict:
+    path = native_io_path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    hasher = hashlib.sha256()
+    size = 0
+    with path.open("xb") as output:
+        while chunk := stream.read(1024 * 1024):
+            output.write(chunk)
+            hasher.update(chunk)
+            size += len(chunk)
+        output.flush()
+        os.fsync(output.fileno())
+    fsync_directory(path.parent)
+    return {"size": size, "hash": hasher.hexdigest()}
+
+
 def sync_tree(path: Path) -> None:
     path = native_io_path(path)
     if path.is_dir():
@@ -111,17 +127,8 @@ def sync_tree(path: Path) -> None:
         fsync_file(path)
 
 
-def _adopt_verified_file(source: str | Path, target: str | Path) -> None:
-    try:
-        os.link(source, target)
-    except OSError as error:
-        if error.errno != EXDEV:
-            raise
-        shutil.copy2(source, target)
-
-
 def stage_step(*, stage_root: Path, operation_id: str, request_hash: str,
-               source: Path | None, kind: str, adoption_manifest: dict | None = None) -> tuple[Path, dict]:
+               source: Path | None, kind: str) -> tuple[Path, dict]:
     stage_root = native_io_path(stage_root)
     source = native_io_path(source) if source is not None else None
     marker = {"operation_id": operation_id, "request_hash": request_hash}
@@ -145,13 +152,6 @@ def stage_step(*, stage_root: Path, operation_id: str, request_hash: str,
             entry.mkdir()
         else:
             entry.touch(exist_ok=False)
-    elif adoption_manifest is not None:
-        # 保留私有源直到发布回执持久化，进程退出后可由同一个已核实的 inode 重建 staging。
-        # 跨卷时只在目标同卷 staging 写一次，发布仍走同一个排他 rename。
-        if kind == "directory":
-            shutil.copytree(source, entry, copy_function=_adopt_verified_file)
-        else:
-            _adopt_verified_file(source, entry)
     elif kind == "directory":
         shutil.copytree(source, entry)
     else:
@@ -159,7 +159,7 @@ def stage_step(*, stage_root: Path, operation_id: str, request_hash: str,
     sync_tree(entry)
     fsync_directory(stage_root)
     info = entry.stat(follow_symlinks=False)
-    manifest = adoption_manifest if adoption_manifest is not None else content_manifest(entry)
+    manifest = content_manifest(entry)
     directories = {}
     def capture_directory(path: Path, value: dict) -> None:
         if value["kind"] != "directory":

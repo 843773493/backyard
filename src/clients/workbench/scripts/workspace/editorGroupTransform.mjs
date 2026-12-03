@@ -3,7 +3,6 @@ import { join } from 'node:path';
 export const editorGroupSourcePaths = [
   'src/vs/platform/editor/common/editor.ts',
   'src/vs/workbench/services/editor/common/editorGroupFinder.ts',
-  'src/vs/workbench/browser/parts/editor/editorDropTarget.ts',
 ];
 
 /** 发起组只是原选组算法的起点；锁定、复用、焦点和明确目标仍沿原生规则。 */
@@ -26,23 +25,6 @@ export function transformEditorGroups(root, path, source, replaceOnce) {
     contents = replaceOnce(contents, 'editorGroupService.findGroup({ direction })', 'editorGroupService.findGroup({ direction }, sourceGroup)');
     contents = replaceOnce(contents, 'editorGroupService.addGroup(editorGroupService.activeGroup, direction)', 'editorGroupService.addGroup(sourceGroup, direction)');
     return replaceOnce(contents, 'let candidateGroup = editorGroupService.activeGroup;', 'let candidateGroup = sourceGroup;');
-  }
-  if (path === join(root, 'upstream', editorGroupSourcePaths[2])) {
-    let contents = replaceOnce(source, 'extractTreeDropData, ResourcesDropHandler', 'extractTreeDropData, isInputDropTarget, ResourcesDropHandler');
-    contents = replaceOnce(contents, 'this.counter++;\n', `this.counter++;
-
-    if (containsDragType(event, DataTransfers.FILES) && isInputDropTarget(event.target as HTMLElement, event)) {
-      this.disposeOverlay();
-      this.updateContainer(false);
-      return;
-    }
-`);
-    return replaceOnce(contents, 'onDragOver: e => {', `onDragOver: e => {
-        // 从编辑器拖到文件树时，移开已经覆盖文件树的原生放置层。
-        if (containsDragType(e, DataTransfers.FILES) && isInputDropTarget(this.groupView.element, e)) {
-          this.dispose();
-          return;
-        }`);
   }
   return source;
 }

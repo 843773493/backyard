@@ -12,6 +12,7 @@ import tempfile
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import BinaryIO
 
 from app.core.atomic_fs import native_io_path
 from app.core.failures import mark_public_failure
@@ -123,7 +124,7 @@ class WorkspaceService:
                 workspace=self._workspace_root, workspace_id=self.workspace_id,
                 resolve=self.file_paths.resolve,
                 validate_name=self._validate_entry_name, observe=self._directory_observation,
-                paths=self.file_paths, gateway_url=self._config_service.get_gateway_connection_url,
+                paths=self.file_paths,
             )
         return self._file_operations
 
@@ -429,6 +430,12 @@ class WorkspaceService:
                                                   intent=intent, actor=actor,
                                                   data={"source_path": source_path, "source_scope": source_scope})
 
+    async def upload_file_entries(self, *, directory_path: str, scope: WorkspaceFileScope,
+                                  entries: list[tuple[str, BinaryIO]], intent: WorkspaceFileMutationIntentDTO,
+                                  actor: str) -> WorkspaceFileOperationReceiptDTO:
+        return await self.file_operations.enqueue(kind="upload", directory_path=directory_path, scope=scope,
+                                                  intent=intent, actor=actor, data={}, uploads=entries)
+
     def prepare_file_download(
         self,
         *,
@@ -441,28 +448,6 @@ class WorkspaceService:
 
     def _prepare_file_download(self, *, path: str, scope: WorkspaceFileScope,
                                archive_directory: bool) -> PreparedFileDownload:
-        target, display_path, metadata = self._download_source(path, scope)
-        if stat.S_ISREG(metadata.st_mode):
-            filename, media_type = self.file_paths.file_metadata(display_path)
-            return PreparedFileDownload(target, display_path, filename, media_type, metadata,
-                                        admission=lambda: self.file_paths.admit(display_path))
-        if not archive_directory:
-            error = IsADirectoryError(f"工作区路径不是文件: {display_path}")
-            raise mark_public_failure(error, str(error))
-        return self._prepare_directory_download(target, display_path)
-
-    def check_file_download(self, *, path: str, scope: WorkspaceFileScope) -> None:
-        with self.file_paths.access(path):
-            target, display_path, metadata = self._download_source(path, scope)
-            with file_access(display_path, "下载源读取检查"):
-                if stat.S_ISREG(metadata.st_mode):
-                    with native_io_path(target).open("rb"):
-                        pass
-                else:
-                    with os.scandir(native_io_path(target)):
-                        pass
-
-    def _download_source(self, path: str, scope: WorkspaceFileScope) -> tuple[Path, str, os.stat_result]:
         with file_access(None, "目标解析"):
             target, display_path = self.file_paths.resolve(
                 path,
@@ -474,11 +459,16 @@ class WorkspaceService:
             if physical.is_symlink():
                 raise ValueError(f"暂不支持下载符号链接: {display_path}")
             metadata = physical.stat()
-        if not (stat.S_ISREG(metadata.st_mode) or stat.S_ISDIR(metadata.st_mode)):
+        if stat.S_ISREG(metadata.st_mode):
+            filename, media_type = self.file_paths.file_metadata(display_path)
+            return PreparedFileDownload(target, display_path, filename, media_type, metadata,
+                                        admission=lambda: self.file_paths.admit(display_path))
+        if not archive_directory:
+            error = IsADirectoryError(f"工作区路径不是文件: {display_path}")
+            raise mark_public_failure(error, str(error))
+        if not stat.S_ISDIR(metadata.st_mode):
             raise ValueError(f"下载路径不是文件或目录: {display_path}")
-        return target, display_path, metadata
 
-    def _prepare_directory_download(self, target: Path, display_path: str) -> PreparedFileDownload:
         with file_access(display_path, "临时文件创建"):
             temporary_fd, temporary_name = tempfile.mkstemp(
                 prefix=f"{target.name or 'workspace'}-",

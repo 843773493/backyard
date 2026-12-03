@@ -8,7 +8,6 @@ import MarkdownContent from "./MarkdownContent";
 import { errorMessage } from "../../utils/errorMessage";
 import { failureSummary } from "../../../../shared/core/failurePresentation";
 import { MessageSearchLocation, MessageSearchLocationContext } from "./messageSearchLocation";
-import { useWorkspaceFileReferenceContext } from "../workspace/WorkspaceFileReferenceContext";
 
 type ToolItem = Extract<TimelineItem, { kind: "aggregated_tool" }>;
 
@@ -79,9 +78,7 @@ function ToolRow({
   React.useEffect(() => { if (containsTarget) setOpen(true); }, [navigationTarget, containsTarget, setOpen]);
   const locateRef = React.useCallback((element: HTMLElement | null) => { if (element && locatedToolId && open) onMount(); }, [locatedToolId, open, onMount]);
   const [loading, setLoading] = React.useState(false);
-  const [downloading, setDownloading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
-  const fileReferences = useWorkspaceFileReferenceContext();
   const status = toolStatus(item);
   const hasMaterializedDetails = Boolean(
     locatedItemId
@@ -95,7 +92,7 @@ function ToolRow({
   );
   const canLoadDetails = Boolean(item.toolCallId && onLoadDetails);
   const hasDetails = hasMaterializedDetails || canLoadDetails;
-  const { previewText, detailsContent, download } = deriveToolRowDisplay(item, open);
+  const display = deriveToolRowDisplay(item, open);
   React.useEffect(() => {
     if (!open || loading || error || item.detailsLoaded || !item.toolCallId || !onLoadDetails) return;
     setLoading(true);
@@ -103,6 +100,9 @@ function ToolRow({
       .finally(() => setLoading(false));
   }, [open, item.detailsLoaded, item.toolCallId, onLoadDetails, error]);
   const handleClick = () => { if (open && containsTarget) close(); setError(null); setOpen(!open); };
+  const content = open
+    ? display.detailsContent
+    : null;
 
   const inputSource = item.responseSources?.find(part => part.kind === "tool_call");
   const resultSource = item.responseSources?.find(part => part.kind === "tool_result");
@@ -119,7 +119,7 @@ function ToolRow({
         <span className={`codicon ${loading ? "codicon-loading codicon-modifier-spin" : status.icon}`} aria-hidden="true" />
         <span className="chat-tool-label">{status.label}</span>
         <span className="chat-tool-preview">
-          {loading ? t("chat.tool.loading") : previewText}
+          {loading ? t("chat.tool.loading") : display.previewText}
         </span>
         {hasDetails ? (
           <span
@@ -134,26 +134,11 @@ function ToolRow({
           {error ? (
             <div className="chat-inline-error failure-summary" role="alert">{failureSummary(error)}</div>
           ) : null}
-          {detailsContent && (inputSource || detailsContent.input) ? <div {...nodeAttributes(inputSource ? responseNode(inputSource,"tool_input") : nodeKey({kind: "stream", id: item.id}, "tool_input"), key)}>
-            <MarkdownContent value={detailsContent.input} />
+          {content && (inputSource || content.input) ? <div {...nodeAttributes(inputSource ? responseNode(inputSource,"tool_input") : nodeKey({kind: "stream", id: item.id}, "tool_input"), key)}>
+            <MarkdownContent value={content.input} />
           </div> : null}
-          {detailsContent && (resultSource || detailsContent.result || download) ? <div {...nodeAttributes(resultSource ? responseNode(resultSource,"tool_output") : nodeKey({kind: "stream", id: item.id}, "tool_output"), key)}>
-            <MarkdownContent value={detailsContent.result} />
-            {download && fileReferences ? <button type="button" className="chat-file-reference"
-              disabled={downloading} aria-busy={downloading} onClick={async () => {
-                setDownloading(true);
-                setError(null);
-                try {
-                  await fileReferences.download(download);
-                } catch (cause) {
-                  setError(errorMessage(cause));
-                } finally {
-                  setDownloading(false);
-                }
-              }}>
-              <span className="codicon codicon-cloud-download" aria-hidden="true" />
-              {t("fileTree.menu.download")} {download.name}
-            </button> : null}
+          {content && (resultSource || content.result) ? <div {...nodeAttributes(resultSource ? responseNode(resultSource,"tool_output") : nodeKey({kind: "stream", id: item.id}, "tool_output"), key)}>
+            <MarkdownContent value={content.result} />
           </div> : null}
           {showRawDetails ? (
             <details className="chat-tool-raw">

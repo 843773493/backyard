@@ -16,7 +16,6 @@ from app.agents.tools.background import (
     create_system_time_emitter_tool,
 )
 from app.agents.tools.collaboration import build_agent_collaboration_tools
-from app.agents.tools.file_transfers import create_workspace_file_transfer_tool
 from app.agents.tools.goal import create_goal_tools
 from app.agents.tools.python_execution import create_python_execution_tool
 from app.agents.tools.terminal import (
@@ -26,9 +25,6 @@ from app.agents.tools.terminal import (
 from app.agents.tools.testing import create_test_tool
 from app.agents.tools.user_questions import create_ask_user_async_tool
 from app.services.business.terminal_resources.owner import TerminalResourceOwner
-from app.services.infrastructure.workspace_files.sending import (
-    WorkspaceServerFileSender,
-)
 from app.services.infrastructure.workspace_files.text_owner import (
     WorkspaceTextMutationOwner,
 )
@@ -58,7 +54,6 @@ def build_default_tools(
     include_team_tools: bool = False,
     filesystem_permissions: list[FilesystemPermission] | None = None,
     agents: dict[str, dict[str, object]] | None = None,
-    file_sender: WorkspaceServerFileSender | None = None,
 ) -> list[BaseTool]:
     """装配固定默认工具；策略过滤由调用方负责。"""
     if session_subagent_service is None:
@@ -112,8 +107,6 @@ def build_default_tools(
         )
     if user_question_service is not None and user_facing:
         tools.append(create_ask_user_async_tool(user_question_service, invocation_context))
-    if file_sender is not None:
-        tools.append(create_workspace_file_transfer_tool(file_sender, invocation_context, filesystem_permissions))
     if include_test_tools:
         tools.insert(0, create_test_tool())
     return tools

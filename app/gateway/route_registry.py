@@ -36,10 +36,7 @@ from app.gateway.server.service_plugin_proxy import (
 )
 from app.gateway.server.service_plugins import router as service_plugins_router
 from app.gateway.server.text_mutation import router as text_mutation_router
-from app.gateway.server.workspace_proxy import (
-    native_download_bindings,
-    router as workspace_proxy_router,
-)
+from app.gateway.server.workspace_proxy import router as workspace_proxy_router
 
 # Gateway 自有路由组保持拆分前的定义顺序，避免 openapi 路径与路由匹配顺序漂移。
 ROUTE_MODULES = (
@@ -61,7 +58,6 @@ ROUTE_MODULES = (
 
 
 def register_gateway_routes(app: FastAPI) -> None:
-    app.state.native_download_bindings = native_download_bindings()
     app.include_router(runtime_logging_router(
         prefix="/api/gateway/internal/runtime-logging", verify_token=verify_gateway_token,
     ))

@@ -1,6 +1,5 @@
 import { gatewayWorkspaceKey } from "../../../web/src/api/workspaceIdentity.js";
 import { t } from '../../../shared/core/i18n/index.js';
-import { registerInputDropTarget } from '../../upstream/src/vs/workbench/browser/dnd.js';
 import { useCallback, useEffect, useState } from 'react';
 import WorkspaceEditorHeader from '../../../web/src/components/workspace/WorkspaceEditorHeader.js';
 import WorkspaceAuxiliaryPanel, { type WorkspaceAuxiliaryTab } from '../../../web/src/components/workspace/WorkspaceAuxiliaryPanel.js';
@@ -41,11 +40,6 @@ import type { ResourceAction, ResourceThreadRef } from '../../../web/src/api/wor
 type Runtime = ReturnType<typeof useThreadSessionRuntime>;
 const resourceTab: Record<ThreadInput['resourceTab'], WorkspaceAuxiliaryTab> = { files: 'files', changes: 'changes', tasks: 'goal', connections: 'resources', threads: 'threads', debug: 'debug' };
 function reportResourceStatus(message: string): void { console.info('会话资源：', message); }
-
-function registerFileDropTarget(element: HTMLElement): () => void {
-  const registration = registerInputDropTarget(element);
-  return () => registration.dispose();
-}
 
 /** 文件树、变更审阅和资源操作均使用旧前端完整组件。 */
 export function ResourceView({ input, runtime, editors, groupId, commands, active, attachment, ratio, onUpdate, onFileOpenMenu, reportRequest, taskIntent, onForkThread, onError,
@@ -162,7 +156,7 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
       }}
       onClose={() => { if (filePreview.activePath) void filePreview.closeWorkspaceFilePreview(filePreview.activePath); }} /> : null}
     <WorkspaceAuxiliaryPanel visible={input.resourcesVisible} flexRatio={1} tab={tab} apiPort={0} workspaceId={owner.workspaceKey}
-      workspaceFileTreeReady={visible} registerFileDropTarget={registerFileDropTarget} workspaceName={state.gatewayWorkspaces.find(item => gatewayWorkspaceKey(item) === owner.workspaceKey)?.name ?? ''}
+      workspaceFileTreeReady={visible} workspaceName={state.gatewayWorkspaces.find(item => gatewayWorkspaceKey(item) === owner.workspaceKey)?.name ?? ''}
       sessionId={owner.sessionId} sessionTitle={state.currentSession?.title ?? owner.title} activeFilePath={filePreview.activePath}
       sessionChangesets={state.sessionChangesets} selectedChangesetId={state.selectedChangesetId} activeChangeset={state.activeChangeset}
       sessionChangesLoading={state.sessionChangesLoading} sessionChangesError={state.sessionChangesError} sessionChangesLoadedAt={state.sessionChangesLoadedAt}

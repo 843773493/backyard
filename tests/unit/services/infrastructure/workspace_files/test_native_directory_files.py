@@ -14,7 +14,6 @@ from unittest.mock import Mock
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.http import verify_runtime_control_token
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
@@ -22,7 +21,6 @@ from pydantic import ValidationError
 import app.services.infrastructure.workspace_service as workspace_service_module
 from app.api import workspace as workspace_api
 from app.api.deps import get_workspace_service, verify_local_token
-from app.api.workspace_file_transfers import router as file_transfer_router
 from app.core import failures
 from app.core.exceptions import ForbiddenError
 from app.core.identifier import create_prefixed_id
@@ -645,12 +643,9 @@ async def test_private_tree_copy_upload_and_download_reject_before_publication(n
     app = FastAPI()
     app.add_middleware(TraceMiddleware)
     app.include_router(workspace_api.router, prefix="/api/v1")
-    app.include_router(file_transfer_router, prefix="/api/v1")
     app.dependency_overrides[get_workspace_service] = lambda: case.service
     app.dependency_overrides[verify_local_token] = lambda: "authenticated"
-    app.dependency_overrides[verify_runtime_control_token] = lambda: "authenticated"
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://backend.test",
-                                 headers={"X-BoxTeam-Navigation-Actor": "local"}) as client:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://backend.test") as client:
         listing = (await client.get("/api/v1/workspace/files")).json()["data"]
         def intent():
             return WorkspaceFileMutationIntentDTO(client_operation_id=create_prefixed_id("op"),
@@ -664,10 +659,9 @@ async def test_private_tree_copy_upload_and_download_reject_before_publication(n
         for endpoint, payload in requests:
             response = await client.post(f"/api/v1/workspace/files/{endpoint}", json=payload)
             assert response.status_code == 403, response.text
-        uploaded = await client.post("/api/v1/workspace/files/transfers", json={
-            "intent": intent(), "client_id": create_prefixed_id("op"),
-            "files": [{"path": "nested-project/.boxteam/injected.txt", "size": 0, "hashes": []}],
-        })
+        uploaded = await client.post("/api/v1/workspace/files/upload",
+            data={"relative_paths": "nested-project/.boxteam/injected.txt", "intent": json.dumps(intent())},
+            files={"files": ("injected.txt", b"must not publish", "text/plain")})
         assert uploaded.status_code == 403, uploaded.text
         for target in (case.workspace, source):
             response = await client.get("/api/v1/workspace/files/download", params={"path": str(target)})
@@ -684,7 +678,7 @@ async def test_private_tree_copy_upload_and_download_reject_before_publication(n
         assert (await client.get("/api/v1/workspace/files/download", params={"path": str(ordinary)})).status_code == 200
     assert not (case.workspace / source.name).exists()
     assert not (case.workspace / "public.txt").exists()
-    assert not list((case.workspace / ".boxteam/navigation/workspace-up2k").iterdir())
+    assert not list((case.workspace / ".boxteam/navigation/workspace-files-staging").iterdir())
     assert (source / ".boxteam/secret.txt").read_text(encoding="utf-8") == "private source"
     original_scandir = os.scandir
     def public_scan(directory):

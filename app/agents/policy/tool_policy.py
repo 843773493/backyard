@@ -32,7 +32,6 @@ DEFAULT_AGENT_TOOL_NAMES = frozenset(
         "write_todos",
         "read_file",
         "write_file",
-        "workspace_file_transfer",
         "edit_file",
         "glob",
         "grep",

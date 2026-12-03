@@ -80,7 +80,6 @@ for (const [kind, titleKey, openKey, icon, order] of [
   ['ports', 'workbench.view.ports', 'workbench.view.openPorts', Codicon.serverEnvironment, 4],
   ['mcp', 'workbench.view.mcp', 'workbench.view.openMcp', Codicon.plug, 7],
   ['browser', 'workbench.view.browser', 'workbench.view.openBrowser', Codicon.browser, 5],
-  ['transfers', 'workbench.view.fileTransfers', 'workbench.view.openFileTransfers', Codicon.cloudUpload, 8],
 ] as const) {
   const id = `boxteam.${kind}`;
   const container = containers.registerViewContainer({

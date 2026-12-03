@@ -5,7 +5,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type DragEvent,
 } from "react";
 import { t } from "../../../../../shared/core/i18n/index.js";
 import { Virtuoso } from "react-virtuoso";
@@ -66,7 +65,6 @@ interface WorkspaceFileTreeProps {
   onCloseSearch: () => void;
   onOpenFile: (node: WorkspaceFileNode) => void;
   onFileOpenMenu?: import("./WorkspaceFileTreeContextMenu").FileOpenMenuHandler;
-  registerFileDropTarget?: (element: HTMLElement) => () => void;
   onStatusChange: (text: string) => void;
 }
 
@@ -107,16 +105,10 @@ export default function WorkspaceFileTree({
   onCloseSearch,
   onOpenFile,
   onFileOpenMenu,
-  registerFileDropTarget,
   onStatusChange,
 }: WorkspaceFileTreeProps) {
   const port = apiPort ?? DEFAULT_BACKEND_PORT;
   const [roots, setRoots] = useState<Awaited<ReturnType<typeof getWorkspaceFileRoots>> | null>(null);
-  const treeRef = useRef<HTMLDivElement>(null);
-  const acceptsFileDrop = active && roots !== null;
-  useEffect(() => {
-    if (acceptsFileDrop && treeRef.current) return registerFileDropTarget?.(treeRef.current);
-  }, [acceptsFileDrop, registerFileDropTarget]);
   const [rootsError, setRootsError] = useState<string | null>(null);
   const [rootsReloadNonce, setRootsReloadNonce] = useState(0);
   const ROOT_PATH = roots?.workspace_uri ?? "";
@@ -625,20 +617,6 @@ export default function WorkspaceFileTree({
 
   // 文件树节点行的唯一渲染实现：树形递归路径与虚拟滚动扁平行共用，
   // 避免两处逐字重复维护出偏移。
-  const allowFileDrop = (event: DragEvent) => {
-    if (event.dataTransfer.types.includes("Files")) {
-      event.preventDefault();
-      event.dataTransfer.dropEffect = "copy";
-    }
-  };
-  const dropFiles = (event: DragEvent, directory: string) => {
-    const files = Array.from(event.dataTransfer.files);
-    if (files.length === 0) return;
-    event.preventDefault();
-    event.stopPropagation();
-    menu.dropFiles(directory, files);
-  };
-
   const renderNodeButton = (
     node: WorkspaceFileNode,
     depth: number,
@@ -652,7 +630,6 @@ export default function WorkspaceFileTree({
         title={displayPathForTreePath(node.path)}
         style={{ paddingLeft: `${8 + depth * 14}px` }}
         onClick={() => handleNodeClick(node)}
-        onDrop={(event) => dropFiles(event, isDirectory ? node.path : parentFileTreePath(node.path))}
         onContextMenu={(event) => openContextMenu(
           event,
           node.path,
@@ -782,7 +759,6 @@ export default function WorkspaceFileTree({
           title={row.title}
           aria-expanded={row.expanded}
           onClick={() => toggleDirectory(row.treePath, row.title)}
-          onDrop={(event) => dropFiles(event, row.treePath)}
           onContextMenu={(event) => openContextMenu(
             event,
             row.treePath,
@@ -970,8 +946,7 @@ export default function WorkspaceFileTree({
           <span className="files-tree-meta">{entry.state === "pending_local" ? t("fileTree.operation.waitingAcceptance") : t("fileTree.operation.acceptedWaitingCompletion")}</span>
         </button>
       ))}
-      <div ref={treeRef} className="files-tree-root" role="tree" aria-label={t("fileTree.ariaLabel")} aria-busy={fileTreeLoading}
-        onDragOver={allowFileDrop} onDrop={(event) => { if (roots) dropFiles(event, ROOT_PATH); }}>
+      <div className="files-tree-root" role="tree" aria-label={t("fileTree.ariaLabel")} aria-busy={fileTreeLoading}>
         {visibleRows.length > FILE_TREE_VIRTUALIZATION_THRESHOLD ? (
           <Virtuoso
             className="files-tree-virtualized"
@@ -994,7 +969,6 @@ export default function WorkspaceFileTree({
                   title={shortcut.path}
                   aria-expanded={expanded}
                   onClick={() => toggleDirectory(treePath, shortcut.path)}
-                  onDrop={(event) => dropFiles(event, treePath)}
                   onContextMenu={(event) => openContextMenu(
                     event,
                     treePath,
@@ -1048,7 +1022,6 @@ export default function WorkspaceFileTree({
           disabled={!roots}
           aria-expanded={filesystemRootExpanded}
           onClick={() => toggleDirectory(FILESYSTEM_ROOT_PATH, filesystemLabel)}
-          onDrop={(event) => { if (roots) dropFiles(event, FILESYSTEM_ROOT_PATH); }}
           onContextMenu={(event) => openContextMenu(
             event,
             FILESYSTEM_ROOT_PATH,

@@ -159,9 +159,6 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.models 
     SkillLoadMode,
 )
 from app.services.infrastructure.tool_output_store import ToolOutputStore
-from app.services.infrastructure.workspace_files.sending import (
-    WorkspaceServerFileSender,
-)
 from app.services.infrastructure.workspace_files.text_owner import (
     WorkspaceTextMutationOwner,
 )
@@ -239,7 +236,6 @@ def assemble_deep_agent(
     include_team_tools: bool = False,
     model_plan: Mapping[str, object] | None = None,
     model_routing_enabled: bool = True,
-    file_sender: WorkspaceServerFileSender | None = None,
 ) -> AgentEventSource:
     """装配真实 Thread 的单代图，本地工具检查先于模型 SDK 构造。"""
     if checkpointer is None:
@@ -461,7 +457,6 @@ def assemble_deep_agent(
             agents=config_service.list_agents(),
             filesystem_permissions=permissions,
             text_mutations=text_mutations,
-            file_sender=file_sender,
         )
         apply_terminal_tool_ui([*visible_tools, *declared_custom_tools], config_service)
         declared_tools = [*visible_tools, *declared_custom_tools, *(mcp_tools or ())]

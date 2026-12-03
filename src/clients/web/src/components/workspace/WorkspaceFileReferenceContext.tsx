@@ -7,13 +7,9 @@ import React, {
 import { t } from "../../../../shared/core/i18n/index.js";
 import {
   HttpRequestError,
-  createWorkspaceFileDownloadRequest,
   getWorkspaceFileContent,
   getWorkspaceFiles,
 } from "../../api";
-import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
-import type { WorkspaceFileDownloadTarget } from "../../api/workspaceFilesystem";
-import { getFileTransferHost } from "../../utils/fileTransferHost";
 import type { WorkspaceFileContent, WorkspaceFileNode } from "../../types/backend";
 import {
   isExplicitWorkspaceFileTarget,
@@ -37,7 +33,6 @@ interface WorkspaceFileReferenceContextValue {
   open: (
     resolution: Extract<WorkspaceFileReferenceResolution, { status: "resolved" }>,
   ) => void;
-  download: (target: WorkspaceFileDownloadTarget) => Promise<void>;
 }
 
 type WorkspaceFileLookup =
@@ -202,12 +197,7 @@ export function WorkspaceFileReferenceProvider({
     [onOpen],
   );
 
-  const download = useCallback((target: WorkspaceFileDownloadTarget) =>
-    getFileTransferHost().downloadWorkspaceFile(createWorkspaceFileDownloadRequest(
-      apiPort, target.path, target.name, gatewayWorkspaceKey(target),
-    )), [apiPort]);
-
-  const value = useMemo(() => ({ resolve, open, download }), [open, resolve, download]);
+  const value = useMemo(() => ({ resolve, open }), [open, resolve]);
   return (
     <WorkspaceFileReferenceContext.Provider value={value}>
       {children}

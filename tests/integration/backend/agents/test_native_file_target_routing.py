@@ -14,7 +14,6 @@ import pytest
 
 from app.core.identifier import create_prefixed_id
 from app.core.resource_uri import parse_resource_uri, resource_display_uri
-from app.services.infrastructure.workspace_files.receiving import wire_chunk_hash
 from tests.integration.backend.sessions.test_session_communication_pipeline import (
     CommunicationCase,
 )
@@ -251,8 +250,8 @@ async def test_native_file_uri_events(
         }) as response:
             assert response.status_code == 200
             async for line in response.aiter_lines():
-                if line and (frame := json.loads(line)).get("event") == "changes":
-                    event = frame["data"]
+                if line.startswith("data: "):
+                    event = json.loads(line[6:])
                     assert_no_native_paths(line)
                     assert event["event_id"] > 0
                     snapshot, = event["snapshots"]
@@ -280,30 +279,15 @@ async def test_native_file_uri_events(
     directory = checked(await case.client.get("/api/v1/workspace/files", params={"path": external_uri}))
     upload_intent = {"client_operation_id": create_prefixed_id("op"), "client_sequence": 2,
         "directory_key": directory["directory_key"], "expected_directory_revision": directory["directory_revision"]}
-    content = b"uploaded original bytes\n"
-    chunk_hash = wire_chunk_hash(content)
-    transfer = "/api/v1/workspace/files/transfers"
-    case.client.headers.update({"X-BoxTeam-Target-Gateway-Id": case.gateway_id,
-                                "X-BoxTeam-Workspace-Id": case.backend.workspace_id})
-    claim = {"client_id": create_prefixed_id("op"), "files": [
-        {"path": "上传 Ω.txt", "size": len(content), "hashes": [chunk_hash]},
-    ]}
-    uploaded = checked(await case.client.post(transfer, params={"path": external_uri},
-        json={**claim, "intent": upload_intent}), status=202)
-    operation = f"{transfer}/{uploaded['operation_id']}"
-    sender = checked(await case.client.post(f"{operation}/claim", json=claim))["sender"]
-    data_headers = {"X-BoxTeam-Upload-Sender": sender}
-    part = f"{operation}/parts/0"
-    assert checked(await case.client.post(f"{part}/handshake", headers=data_headers))["missing"] == [chunk_hash]
-    checked(await case.client.post(f"{part}/chunk", content=content,
-        headers={**data_headers, "X-BoxTeam-Upload-Hash": chunk_hash}))
-    checked(await case.client.post(f"{operation}/complete", headers=data_headers))
+    uploaded = checked(await case.client.post("/api/v1/workspace/files/upload", params={"path": external_uri},
+        data={"relative_paths": "上传 Ω.txt", "intent": json.dumps(upload_intent)},
+        files={"files": ("upload.txt", b"uploaded original bytes\n", "text/plain")}), status=202)
     upload_terminal = await wait_operation(uploaded)
     assert (upload_terminal["state"], upload_terminal["effect"]) == ("committed", "complete")
     assert (external / "上传 Ω.txt").read_bytes() == b"uploaded original bytes\n"
     # terminal 先发布，暂存清理随后执行；有界等待真实清理，不把终态当作清理完成。
     async with asyncio.timeout(10):
-        while (case.workspace / ".boxteam/navigation/workspace-up2k" / uploaded["operation_id"]).exists():
+        while list((case.workspace / ".boxteam/navigation/workspace-files-staging").iterdir()):
             status = checked(await case.client.get("/api/v1/workspace/files/operations", params={
                 "operation_id": uploaded["operation_id"], "expected_workspace_id": case.backend.workspace_id,
             }))

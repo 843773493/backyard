@@ -2,7 +2,6 @@ import { t } from "../../../../shared/core/i18n/index.js";
 import type { TimelineItem } from "../timeline/timelineTypes";
 import { isRecord } from "../../utils/jsonDisplay";
 import { truncateDisplayText } from "../../utils/displayText";
-import type { WorkspaceFileDownloadTarget } from "../../api/workspaceFilesystem";
 
 type AggregatedToolItem = Extract<TimelineItem, { kind: "aggregated_tool" }>;
 
@@ -207,7 +206,6 @@ function formatCustomToolCardContent(item: AggregatedToolItem): ToolDetails {
 export interface ToolRowDisplay {
   previewText: string;
   detailsContent: ToolDetails | null;
-  download?: WorkspaceFileDownloadTarget;
 }
 
 export function deriveToolRowDisplay(
@@ -221,18 +219,6 @@ export function deriveToolRowDisplay(
     };
   }
   const resultRecord = toolResultRecord(item);
-  if (item.toolName === "workspace_file_transfer" && !item.failed
-      && resultRecord.state === "awaiting_user_confirmation" && isRecord(resultRecord.download)) {
-    const { path, name, gateway_id, workspace_id } = resultRecord.download;
-    if (typeof path === "string" && typeof name === "string"
-        && typeof gateway_id === "string" && typeof workspace_id === "string") {
-      return {
-        previewText: t("fileTree.menu.download") + " " + name,
-        detailsContent: includeExpandedContent ? { input: "", result: "" } : null,
-        download: { path, name, gateway_id, workspace_id },
-      };
-    }
-  }
   const failure = item.failed
     ? fieldText(parseJsonRecord(resultRecord.error) ?? {}, "message") ||
       fieldText(resultRecord, "error") || fieldText(resultRecord, "result") ||

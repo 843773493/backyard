@@ -79,7 +79,7 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
         group_request: GatewayRuntimeGroupRequest | None = None,
     ) -> GatewayRuntimeStateResultDTO:
         result = await self._managed_group_action(workspace_id, "start", request_id=request_id, group_request=group_request)
-        await self.reconcile_registry_dependents()
+        await self._reconcile_registry_dependents()
         return result
 
     async def stop_managed_backend(
@@ -87,7 +87,7 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
         group_request: GatewayRuntimeGroupRequest | None = None,
     ) -> GatewayRuntimeStateResultDTO:
         result = await self._managed_group_action(workspace_id, "stop", request_id=request_id, group_request=group_request)
-        await self.reconcile_registry_dependents()
+        await self._reconcile_registry_dependents()
         return result
 
     async def safe_restart_managed_backend(
@@ -96,7 +96,7 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
         authorize_configuration_write: Callable[[], None] | None = None,
     ) -> GatewayRuntimeRestartResultDTO:
         result = await self._managed_group_action(workspace_id, "restart-safe", request_id=request_id, group_request=group_request, authorize_configuration_write=authorize_configuration_write)
-        await self.reconcile_registry_dependents()
+        await self._reconcile_registry_dependents()
         return result
 
     async def force_restart_managed_backend(
@@ -105,7 +105,7 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
         authorize_configuration_write: Callable[[], None] | None = None,
     ) -> GatewayRuntimeRestartResultDTO:
         result = await self._managed_group_action(workspace_id, "restart-force", request_id=request_id, group_request=group_request, authorize_configuration_write=authorize_configuration_write)
-        await self.reconcile_registry_dependents()
+        await self._reconcile_registry_dependents()
         return result
 
     async def remove_managed_workspace(
@@ -116,7 +116,7 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
             workspace_id, "restart-force" if force else "restart-safe",
             request_id=request_id, group_request=group_request, remove_target=True,
         )
-        await self.reconcile_registry_dependents()
+        await self._reconcile_registry_dependents()
         return result
 
     def update_health_controller_config(
@@ -419,7 +419,7 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
         if data.get("gateway_id") != target.gateway_id or data.get("workspace_id") != target.workspace_id:
             raise RuntimeError("远程生命周期响应的工作区归属不匹配")
         await refresh_remote_gateway_projections(registry=self._registry, connection_id=connection.connection_id)
-        await self.reconcile_registry_dependents()
+        await self._reconcile_registry_dependents()
 
         def validate_member(workspace_id: object) -> str:
             if not isinstance(workspace_id, str):
@@ -492,7 +492,7 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
                 if not published:
                     raise
                 try:
-                    await self.reconcile_registry_dependents()
+                    await self._reconcile_registry_dependents()
                 # 异步对账普通失败附加原错；取消必须传播给请求调用方。
                 except Exception as secondary_error:  # noqa: BLE001
                     note = (
@@ -501,7 +501,7 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
                     )
                     error.add_note(note)
                 raise
-            await self.reconcile_registry_dependents()
+            await self._reconcile_registry_dependents()
 
     async def probe_external_backend(self, workspace_id: WorkspaceSelector) -> None:
         async with self._lock(workspace_id):
@@ -632,7 +632,7 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
                     raise ValueError("远端完整组成员必须属于同一已登记 Gateway 投影")
         return request.model_dump()
 
-    async def reconcile_registry_dependents(self) -> None:
+    async def _reconcile_registry_dependents(self) -> None:
         if self._on_registry_reconciled is not None:
             await self._on_registry_reconciled()
 

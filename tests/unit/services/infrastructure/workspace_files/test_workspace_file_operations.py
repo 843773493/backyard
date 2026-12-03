@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 from threading import Event
 from types import SimpleNamespace
@@ -24,12 +25,10 @@ from app.services.infrastructure.workspace_files import operations as operations
 from app.services.infrastructure.workspace_files.filesystem import (
     FileEffectUnverifiedError,
 )
-from app.services.infrastructure.workspace_files.receiving import upload_staging_root
 from app.services.infrastructure.workspace_files.store import (
     WorkspaceFileOperationConflictError,
 )
 from app.services.infrastructure.workspace_service import WorkspaceService
-from tests.support.workspace_file_transfers import deliver_upload
 
 
 @pytest.fixture
@@ -124,11 +123,13 @@ async def test_four_entries_worker_only_and_upload_body_is_durable(file_case):
         assert accepted.state == "queued"
         assert (await terminal(case, accepted)).state == "committed"
     command = await intent(case)
-    receipt = await deliver_upload(case.service, directory_path="target", intent=command,
-                                   entries=[("子文件夹/上传.txt", b"durable bytes"), ("独立.bin", b"\x00\x01")])
+    stream = io.BytesIO(b"durable bytes")
+    receipt = await case.service.upload_file_entries(directory_path="target", scope="workspace", intent=command, actor="local",
+                                                    entries=[("子文件夹/上传.txt", stream), ("独立.bin", io.BytesIO(b"\x00\x01"))])
     frozen = case.owner.store.get(receipt.operation_id, "local")
     incoming = case.owner._incoming_path(frozen)
     assert (incoming / "body/子文件夹/上传.txt").read_bytes() == b"durable bytes"
+    stream.close()
     result = await terminal(case, receipt)
     assert result.state == "committed"
     assert (case.workspace / "target/子文件夹/上传.txt").read_bytes() == b"durable bytes"
@@ -149,14 +150,18 @@ async def test_four_entries_worker_only_and_upload_body_is_durable(file_case):
     "private-upload-marker/./file.txt", "private-upload-marker/../file.txt",
     "private-upload-marker\x00.txt", "", ".",
 ])
-async def test_upload_names_are_relative_and_fail_before_acceptance(file_case, invalid_path):
+async def test_upload_names_are_relative_and_fail_before_reading_any_body(file_case, invalid_path):
     case = file_case
     command = await intent(case)
-    with pytest.raises(ValueError, match="上传文件必须使用目标目录下的非空相对路径") as failure:
-        await deliver_upload(case.service, directory_path="target", intent=command,
-                             entries=[("first.txt", b"first"), (invalid_path, b"invalid")])
+    first, invalid = io.BytesIO(b"first"), io.BytesIO(b"invalid")
+    with pytest.raises(ValueError, match="上传文件相对路径无效") as failure:
+        await case.service.upload_file_entries(
+            directory_path="target", scope="workspace", intent=command, actor="local",
+            entries=[("first.txt", first), (invalid_path, invalid)],
+        )
     assert "private-upload-marker" not in str(failure.value)
-    assert not upload_staging_root(case.workspace).exists()
+    assert first.tell() == invalid.tell() == 0
+    assert not case.owner._incoming.exists()
     assert case.owner.store.pending() == ()
     with pytest.raises(KeyError):
         case.owner.store.get(command.client_operation_id, "local")
@@ -165,10 +170,14 @@ async def test_upload_names_are_relative_and_fail_before_acceptance(file_case, i
 
 async def test_duplicate_upload_paths_are_rejected_before_body_or_staging(file_case):
     case = file_case
-    with pytest.raises(FileExistsError, match="上传清单包含重复路径"):
-        await deliver_upload(case.service, directory_path="target", intent=await intent(case),
-                             entries=[("目录/文件.txt", b"first"), (r"目录\文件.txt", b"duplicate")])
-    assert not upload_staging_root(case.workspace).exists()
+    first, duplicate = io.BytesIO(b"first"), io.BytesIO(b"duplicate")
+    with pytest.raises(FileExistsError, match="上传内容包含重复相对路径"):
+        await case.service.upload_file_entries(
+            directory_path="target", scope="workspace", intent=await intent(case), actor="local",
+            entries=[("目录/文件.txt", first), (r"目录\文件.txt", duplicate)],
+        )
+    assert first.tell() == duplicate.tell() == 0
+    assert not case.owner._incoming.exists()
     assert list((case.workspace / "target").iterdir()) == []
 
 
@@ -246,8 +255,8 @@ async def test_partial_publish_retains_each_effect_and_independent_intent_progre
             target.write_text("外部新增", encoding="utf-8")
         original(stage, target, kind)
     monkeypatch.setattr(operations_module, "publish_step", conflict_after_first)
-    receipt = await deliver_upload(case.service, directory_path="target", intent=await intent(case),
-                                   entries=[("a.txt", b"a"), ("b.txt", b"b")])
+    receipt = await case.service.upload_file_entries(directory_path="target", scope="workspace", intent=await intent(case), actor="local",
+                                                    entries=[("a.txt", io.BytesIO(b"a")), ("b.txt", io.BytesIO(b"b"))])
     result = await terminal(case, receipt)
     assert result.state == "rejected" and result.effect == "partial"
     assert [item.state for item in result.items] == ["published", "conflict"]
@@ -389,10 +398,11 @@ async def test_copy_and_upload_directory_output_owns_nested_successor(file_case,
             source_path="other/copy-tree", source_scope="workspace", intent=await intent(case), actor="local")
         path, relative = "target/copy-tree/nested", "nested"
     else:
-        entries = [("one/nested/seed.bin", b"upload")]
+        entries = [("one/nested/seed.bin", io.BytesIO(b"upload"))]
         if creator_kind == "upload_many":
-            entries.append(("two/seed.bin", b"second"))
-        creator = await deliver_upload(case.service, directory_path="target", intent=await intent(case), entries=entries)
+            entries.append(("two/seed.bin", io.BytesIO(b"second")))
+        creator = await case.service.upload_file_entries(directory_path="target", scope="workspace",
+            intent=await intent(case), actor="local", entries=entries)
         path, relative = "target/one/nested", "one/nested" if creator_kind == "upload_many" else "nested"
     creator_result = await terminal(case, creator)
     key = next(value.directory_key for value in creator_result.directories if value.directory_key.path == case.service.file_paths.reference(case.workspace / path))
@@ -516,8 +526,8 @@ async def test_unverified_effect_stops_worker_without_cleanup_or_successor_execu
 
     monkeypatch.setattr(operations_module, "publish_step", lost_proof)
     monkeypatch.setattr(case.owner, "_execute", blocked)
-    accepted = await deliver_upload(case.service, directory_path="target",
-        intent=await intent(case), entries=[("unknown.bin", b"original")])
+    accepted = await case.service.upload_file_entries(directory_path="target", scope="workspace",
+        intent=await intent(case), actor="local", entries=[("unknown.bin", io.BytesIO(b"original"))])
     try:
         assert await asyncio.to_thread(entered.wait, 5)
         successor = await case.service.create_file_entry(directory_path="other", scope="workspace",

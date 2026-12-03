@@ -96,7 +96,6 @@ from tests.integration.backend.sessions.test_thread_runtime_runner import (
 )
 from tests.support.api_helpers import new_message_operation_id
 from tests.support.message_service import accept_queued_message
-from tests.support.workspace_file_transfers import deliver_upload
 
 
 def upload(data: bytes, *, mime: str = "text/plain") -> AttachmentRef:
@@ -531,8 +530,8 @@ async def test_directory_file_operations_copy_both_directions_and_reject_origina
         intent=await command(derived), actor="local")
     await completed(created)
     outputs = file_uri_child(derived, "outputs")
-    uploaded = await deliver_upload(service, directory_path=outputs, entries=[("a.txt", b"A"), ("b.txt", b"B")],
-                                    intent=await command(outputs))
+    uploaded = await service.upload_file_entries(directory_path=outputs, scope="workspace", entries=[("a.txt", BytesIO(b"A")), ("b.txt", BytesIO(b"B"))],
+        intent=await command(outputs), actor="local")
     await completed(uploaded)
     # 使用不同正文核对多成员上传和复制的来源不混用。
     assert (await service.get_file_content(path=file_uri_child(outputs, "a.txt"))).content == "A"

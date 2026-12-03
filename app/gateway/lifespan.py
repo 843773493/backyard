@@ -92,7 +92,6 @@ from app.gateway.runtime.port_forwarding import PortForwardManager
 from app.gateway.runtime.process_logs import ProcessLogStore
 from app.gateway.runtime.service_plugins.runtime import plugin_runtime_lifespan
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
-from app.gateway.runtime.workspace_uploads import WorkspaceUploadProcesses
 from app.gateway.runtime_proof import (
     _apply_gateway_runtime_config,
     _gateway_federation_policy_payload,
@@ -257,9 +256,6 @@ async def _lifespan_owned(
 
     lifetime_scope.register(close_registry, label="registry")
     app.state.registry = registry
-    upload_processes = WorkspaceUploadProcesses(_gateway_root() / "file-receivers")
-    lifetime_scope.register(upload_processes.close, label="workspace-upload-processes")
-    app.state.workspace_upload_processes = upload_processes
     app.state.gateway_config = gateway_config
 
     async def apply_committed_config(config: GatewayConfig) -> None:
@@ -456,10 +452,6 @@ async def _lifespan_owned(
         lifetime_scope.register(app.state.port_forward_manager.close, label="port-forward-manager")
         await app.state.port_forward_manager.restore()
         async def reconcile_runtime_dependents() -> None:
-            await upload_processes.reconcile({
-                target.workspace_id for target in registry.targets()
-                if target.connection_kind == "local"
-            })
             await workspace_plugin_bindings.reconcile()
 
         app.state.workspace_runtime_controller = GatewayWorkspaceRuntimeController(

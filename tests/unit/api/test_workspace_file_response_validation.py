@@ -1,4 +1,4 @@
-"""文件内部校验不回显原输入，传输清单校验发生在受理之前。"""
+"""文件内部校验不回显原输入；multipart意图拒绝仍是写入前的400。"""
 
 from __future__ import annotations
 
@@ -8,25 +8,22 @@ import json
 from collections.abc import Iterator
 from copy import deepcopy
 from pathlib import Path
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock
 
 import pytest
 from boxteam_plugin_sdk.failures import failure_message
-from boxteam_plugin_sdk.http import (
-    verify_local_control_request,
-    verify_runtime_control_token,
-)
 from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from app.api import workspace, workspace_file_transfers
+from app.api import workspace
 from app.api.deps import (
     get_workspace_file_watch_service,
     get_workspace_service,
     verify_local_token,
 )
+from app.core import failures
 from app.core.trace_middleware import TraceMiddleware
 from app.schemas.internal_v2.workspace import WorkspaceFileReferencesDTO
 from app.schemas.internal_v2.workspace_file_operations import (
@@ -47,7 +44,6 @@ INTENT = {
     "client_operation_id": OPERATION_ID, "client_sequence": 1, "expected_directory_revision": 1,
     "directory_key": {"workspace_id": WORKSPACE_ID, "scope": "workspace", "root": ROOT, "path": ROOT},
 }
-MANIFEST = {"client_id": OPERATION_ID, "files": [{"path": "entry.txt", "size": 0, "hashes": []}]}
 NATIVE_PATHS = ["/private/file-validation-secret", r"C:\x\file-validation-secret", r"\\target\x\file-validation-secret"]
 ENDPOINTS = [
     ("POST", "/references", {"paths": ["entry.txt"]}, "file_references"),
@@ -60,7 +56,7 @@ ENDPOINTS = [
     ("POST", "/entries", {"intent": INTENT, "name": "entry.txt", "kind": "file"}, "create_file_entry"),
     ("POST", "/paste", {"intent": INTENT, "source_paths": ["source.txt"]}, "paste_file_entries"),
     ("POST", "/copy", {"intent": INTENT, "source_path": "source.txt"}, "copy_file_entry"),
-    ("POST", "/transfers", {**MANIFEST, "intent": INTENT}, "begin"),
+    ("POST", "/upload", None, "upload_file_entries"),
     ("GET", "/operations", None, "status"),
     ("POST", "/reveal", None, "reveal_file_entry"),
 ]
@@ -71,38 +67,37 @@ def boundary_client() -> Iterator[tuple[TestClient, Mock, Mock]]:
     from app.main import app as workspace_app
 
     service = Mock(spec=WorkspaceService, workspace_id=WORKSPACE_ID)
-    service.file_operations.upload_receiver.begin = AsyncMock()
     service.file_paths = Mock(workspace=Path("/explicit-unit-placeholder"), workspace_uri=ROOT)
     watcher = Mock(spec=WorkspaceFileWatchService)
     application = FastAPI()
     application.add_middleware(TraceMiddleware)
     application.include_router(workspace.router, prefix="/api/v1")
-    application.include_router(workspace_file_transfers.router, prefix="/api/v1")
     for error_type in (HTTPException, RequestValidationError):
         application.add_exception_handler(error_type, workspace_app.exception_handlers[error_type])
     application.dependency_overrides[verify_local_token] = lambda: "local"
-    application.dependency_overrides[verify_local_control_request] = lambda: None
-    application.dependency_overrides[verify_runtime_control_token] = lambda: "local"
     application.dependency_overrides[get_workspace_service] = lambda: service
     application.dependency_overrides[get_workspace_file_watch_service] = lambda: watcher
-    with TestClient(application, raise_server_exceptions=False, headers={
-        "X-Request-ID": REQUEST_ID, "X-BoxTeam-Navigation-Actor": "local",
-    }) as client:
+    with TestClient(application, raise_server_exceptions=False, headers={"X-Request-ID": REQUEST_ID}) as client:
         yield client, service, watcher
 
 
 def _request(client: TestClient, method: str, suffix: str, payload: dict[str, object] | None):
+    if suffix == "/upload":
+        return _upload(client, json.dumps(INTENT))
     params = {"path": "entry.txt"}
     if suffix == "/operations":
         params = {"operation_id": OPERATION_ID, "expected_workspace_id": WORKSPACE_ID}
     return client.request(method, BASE + suffix, params=params, json=payload)
 
 
+def _upload(client: TestClient, intent: str):
+    return client.post(BASE + "/upload", data={"intent": intent, "relative_paths": "entry.txt"},
+                       files={"files": ("entry.txt", b"original content", "text/plain")})
+
+
 def _operation(service: Mock, watcher: Mock, operation: str) -> Mock:
     if operation == "resolve_watch_roots":
         return watcher.resolve_watch_roots
-    if operation == "begin":
-        return service.file_operations.upload_receiver.begin
     if operation == "status":
         return service.file_operations.status
     return getattr(service, operation)
@@ -183,8 +178,9 @@ def test_file_business_input_rejection_keeps_400(
 
 @pytest.mark.parametrize("shape", ["json", "sequence", "directory", "unknown-field"])
 @pytest.mark.parametrize("native", NATIVE_PATHS)
-def test_transfer_manifest_validation_hides_input_and_does_not_accept_operation(
+def test_multipart_input_validation_stays_400_before_service_and_can_retry(
     boundary_client: tuple[TestClient, Mock, Mock], shape: str, native: str,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     client, service, _ = boundary_client
     invalid = deepcopy(INTENT)
@@ -194,26 +190,61 @@ def test_transfer_manifest_validation_hides_input_and_does_not_accept_operation(
         invalid["directory_key"]["path"] = native
     elif shape == "unknown-field":
         invalid[native] = native
-    raw = "{\"" + native if shape == "json" else json.dumps({**MANIFEST, "intent": invalid})
-    response = client.post(BASE + "/transfers", content=raw, headers={"Content-Type": "application/json"})
-    assert response.status_code == 422, response.text
+    raw = "{\"" + native if shape == "json" else json.dumps(invalid)
+    response = _upload(client, raw)
+    assert response.status_code == 400, response.text
+    assert "stage=file-upload-intent, error=ValidationError" in response.json()["detail"]
     assert "file-validation-secret" not in response.text and "input_value" not in response.text
     assert response.json()["request_id"] == response.headers["X-Request-ID"] == REQUEST_ID
-    begin = service.file_operations.upload_receiver.begin
-    begin.assert_not_called()
-    begin.return_value = WorkspaceFileOperationReceiptDTO(
+    service.upload_file_entries.assert_not_called()
+    diagnostics = [record for record in caplog.records if "ValidationError:" in record.getMessage() and record.exc_info is None]
+    assert len(diagnostics) == 1
+    assert "ValidationError" in diagnostics[0].getMessage()
+    assert all(record.exc_info is None for record in diagnostics)
+    service.upload_file_entries.return_value = WorkspaceFileOperationReceiptDTO(
         operation_id=OPERATION_ID, client_sequence=1, queue_seq=1, kind="upload",
-        state="receiving", receipt_revision=1, effect="none",
+        state="queued", receipt_revision=1, effect="none",
     )
-    healthy = client.post(BASE + "/transfers", json={**MANIFEST, "intent": INTENT})
+    healthy = _upload(client, json.dumps(INTENT))
     assert healthy.status_code == 202, healthy.text
     assert healthy.json()["data"]["operation_id"] == OPERATION_ID
     assert healthy.json()["request_id"] == healthy.headers["X-Request-ID"] == REQUEST_ID
-    begin.assert_awaited_once()
-    assert begin.call_args.args[2].intent.model_dump() == {
+    service.upload_file_entries.assert_called_once()
+    assert service.upload_file_entries.call_args.kwargs["intent"].model_dump() == {
         **INTENT, "depends_on": [], "created_by_operation_id": None, "relative_child_path": "",
         "directory_revision_from_operation_id": None, "client_ref": None,
     }
+
+
+def test_multipart_input_log_failure_does_not_replace_original_400(
+    boundary_client: tuple[TestClient, Mock, Mock], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, service, _ = boundary_client
+    original_errors: list[ValidationError] = []
+    sink_error = OSError(5, "日志不可写", "/private/file-validation-secret/service.log")
+
+    report = failures.report_failure
+
+    def capture_report(error: BaseException, **kwargs: object):
+        assert isinstance(error, ValidationError)
+        original_errors.append(error)
+        return report(error, **kwargs)
+
+    monkeypatch.setattr(failures, "report_failure", capture_report)
+
+    def fail_log(*args: object, **kwargs: object) -> None:
+        assert "exc_info" not in kwargs
+        assert "ValidationError" in str(args)
+        raise sink_error
+
+    monkeypatch.setattr(failures.logger, "error", fail_log)
+    response = _upload(client, json.dumps({**INTENT, NATIVE_PATHS[0]: "invalid"}))
+    assert response.status_code == 400, response.text
+    assert "diagnostic_sink_error=OSError" in response.json()["detail"]
+    assert "file-validation-secret" not in response.text
+    service.upload_file_entries.assert_not_called()
+    assert len(original_errors) == 1
+    assert str(sink_error) in "\n".join(original_errors[0].__notes__)
 
 
 @pytest.mark.parametrize("native", NATIVE_PATHS)

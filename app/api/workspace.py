@@ -6,13 +6,7 @@ from contextlib import aclosing
 from typing import Annotated
 
 from boxteam_plugin_sdk.http import get_request_id
-from fastapi import (
-    APIRouter,
-    Depends,
-    HTTPException,
-    Query,
-    Response,
-)
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import ValidationError
 
@@ -28,10 +22,7 @@ from app.api.event_stream import (
     encode_event,
     stream_events_with_heartbeat,
 )
-from app.api.workspace_file_response import (
-    WorkspaceFileResponse,
-    file_operation_http_error,
-)
+from app.api.workspace_file_response import WorkspaceFileResponse
 from app.core.exceptions import ForbiddenError
 from app.core.failures import failure_detail, report_failure
 from app.core.resource_uri import parse_resource_uri
@@ -64,6 +55,7 @@ from app.schemas.internal_v2.workspace import (
 )
 from app.schemas.internal_v2.workspace_file_operations import (
     WorkspaceFileListDTO,
+    WorkspaceFileMutationIntentDTO,
     WorkspaceFileOperationReceiptDTO,
     WorkspaceFileOperationStatusDTO,
 )
@@ -89,6 +81,30 @@ from app.services.infrastructure.workspace_service import (
 router = APIRouter(prefix="/workspace", tags=["workspace"])
 
 
+def _file_operation_error(error: Exception) -> HTTPException:
+    """工作区文件写操作的统一异常翻译。
+
+    create/paste/copy/upload 四个入口逐字重复同一套映射，这里收敛为唯一实现；
+    判定顺序与原有 except 子句顺序一致（子类优先，OSError 兜底落 500）。
+    """
+    if isinstance(error, ValidationError):
+        # 内部结构损坏不能落成参数400或将input_value复制到普通错误。
+        raise error
+    if isinstance(error, FileNotFoundError):
+        return HTTPException(status_code=404, detail=file_access_error_detail(error))
+    if isinstance(error, FileExistsError):
+        return HTTPException(status_code=409, detail=file_access_error_detail(error))
+    if isinstance(error, WorkspaceFileOperationConflictError):
+        return state_conflict_http_error(error)
+    if isinstance(error, ForbiddenError):
+        return forbidden_http_error(error)
+    if isinstance(error, PermissionError):
+        return HTTPException(status_code=403, detail=file_access_error_detail(error))
+    if isinstance(error, (NotADirectoryError, ValueError)):
+        return HTTPException(status_code=400, detail=file_access_error_detail(error))
+    return HTTPException(status_code=500, detail=file_access_error_detail(error))
+
+
 @router.get("/files/roots", response_model=APIResponse[WorkspaceFileRootsDTO])
 async def get_workspace_file_roots(
     _: Annotated[str, Depends(verify_local_token)],
@@ -108,7 +124,7 @@ async def resolve_workspace_file_references(
     try:
         return APIResponse(data=await workspace_service.file_references(payload.paths), request_id=request_id)
     except (ValueError, OSError, ForbiddenError) as error:
-        raise file_operation_http_error(error) from error
+        raise _file_operation_error(error) from error
 
 
 @router.post(
@@ -384,14 +400,10 @@ async def get_workspace_raw_file(
 async def download_workspace_file_entry(
     path: str = Query(description="需要下载的文件或目录路径"),
     scope: WorkspaceFileScope = Query(default="workspace"),
-    check_only: bool = Query(default=False, include_in_schema=False),
     _: str = Depends(verify_local_token),
     workspace_service: WorkspaceService = Depends(get_workspace_service),
 ):
     try:
-        if check_only:
-            await asyncio.to_thread(workspace_service.check_file_download, path=path, scope=scope)
-            return Response(status_code=204)
         download = await asyncio.to_thread(workspace_service.prepare_file_download, path=path, scope=scope)
     except ValidationError:
         raise
@@ -461,7 +473,7 @@ async def create_workspace_file_entry(
             actor=local_navigation_scope(workspace_service.workspace_id).actor,
         )
     except (ForbiddenError, OSError, ValueError, WorkspaceFileOperationConflictError) as error:
-        raise file_operation_http_error(error) from error
+        raise _file_operation_error(error) from error
     return APIResponse(data=result, request_id=request_id)
 
 
@@ -488,7 +500,7 @@ async def paste_workspace_file_entries(
             actor=local_navigation_scope(workspace_service.workspace_id).actor,
         )
     except (ForbiddenError, OSError, ValueError, WorkspaceFileOperationConflictError) as error:
-        raise file_operation_http_error(error) from error
+        raise _file_operation_error(error) from error
     return APIResponse(data=result, request_id=request_id)
 
 
@@ -516,7 +528,50 @@ async def copy_workspace_file_entry(
             actor=local_navigation_scope(workspace_service.workspace_id).actor,
         )
     except (ForbiddenError, OSError, ValueError, WorkspaceFileOperationConflictError) as error:
-        raise file_operation_http_error(error) from error
+        raise _file_operation_error(error) from error
+    return APIResponse(data=result, request_id=request_id)
+
+
+@router.post(
+    "/files/upload",
+    response_model=APIResponse[WorkspaceFileOperationReceiptDTO],
+    status_code=202,
+    summary="上传本地文件到工作区目录",
+)
+async def upload_workspace_file_entries(
+    files: list[UploadFile] = File(min_length=1, max_length=100),
+    relative_paths: list[str] = Form(min_length=1, max_length=100),
+    intent: str = Form(description="与其它文件入口相同的 JSON mutation intent"),
+    path: str = Query(default="", description="目标目录路径"),
+    scope: WorkspaceFileScope = Query(default="workspace"),
+    _: str = Depends(verify_local_token),
+    request_id: str = Depends(get_request_id),
+    workspace_service: WorkspaceService = Depends(get_workspace_service),
+):
+    if len(files) != len(relative_paths):
+        raise HTTPException(status_code=400, detail="上传文件与相对路径数量不一致")
+    try:
+        parsed_intent = WorkspaceFileMutationIntentDTO.model_validate_json(intent)
+    except ValidationError as error:
+        detail = failure_detail(error, stage="file-upload-intent", label="上传文件操作意图无效")
+        # extra字段名及validator上下文也可能是原生位置；只公布固定规则类别。
+        rules = ",".join(sorted({item["type"] for item in error.errors(
+            include_input=False, include_context=False, include_url=False,
+        )}))
+        raise HTTPException(status_code=400, detail=f"{detail}, rules={rules}") from error
+    try:
+        result = await workspace_service.upload_file_entries(
+            directory_path=path,
+            scope=scope,
+            intent=parsed_intent,
+            actor=local_navigation_scope(workspace_service.workspace_id).actor,
+            entries=[
+                (relative_path, upload.file)
+                for upload, relative_path in zip(files, relative_paths, strict=True)
+            ],
+        )
+    except (ForbiddenError, OSError, ValueError, WorkspaceFileOperationConflictError) as error:
+        raise _file_operation_error(error) from error
     return APIResponse(data=result, request_id=request_id)
 
 

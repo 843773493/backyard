@@ -136,25 +136,16 @@ describe("批量文件操作的条目上限前置校验", () => {
   });
 
   test("上传恰好 100 个文件仍放行", async () => {
-    const storage = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
-    Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: {
-      getItem: () => "upload-browser-unit",
-    } });
     const requests = installFetchMock(() => Response.json({
       data: { operation_id: intent.client_operation_id, state: "queued", effect: "none" },
       request_id: "req-files-upload-100",
-    }), "/api/v1/workspace/files/transfers");
+    }), "/api/v1/workspace/files/upload");
     const files = Array.from({ length: 100 }, (_, index) =>
       ({ file: new File(["x"], `f${index}.txt`), name: `f${index}.txt`, relativePath: `f${index}.txt` }));
 
-    try {
-      await expect(uploadWorkspaceFileEntries(48_321, ROOT + "/dest", files, intent, WORKSPACE_KEY)).resolves
-        .toMatchObject({ operation_id: intent.client_operation_id, state: "queued" });
-      expect(requests).toEqual(["POST /api/v1/workspace/files/transfers"]);
-    } finally {
-      if (storage) Object.defineProperty(globalThis, "sessionStorage", storage);
-      else Reflect.deleteProperty(globalThis, "sessionStorage");
-    }
+    await expect(uploadWorkspaceFileEntries(48_321, ROOT + "/dest", files, intent, WORKSPACE_KEY)).resolves
+      .toMatchObject({ operation_id: intent.client_operation_id, state: "queued" });
+    expect(requests).toEqual(["POST /api/v1/workspace/files/upload"]);
   });
 
   test("粘贴超过 100 个来源时在发请求前失败并说明分批", async () => {

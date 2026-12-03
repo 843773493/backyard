@@ -44,7 +44,6 @@ from app.api.sessions import router as sessions_router
 from app.api.tools import router as tools_router
 from app.api.user_questions import router as user_questions_router
 from app.api.workspace import router as workspace_router
-from app.api.workspace_file_transfers import router as workspace_file_transfers_router
 from app.backend_lifecycle import BackendLifespan
 from app.container import WorkspaceContainerRegistry
 from app.core.backend_identity import load_or_create_backend_id
@@ -256,7 +255,6 @@ workspace_routers = (
     user_questions_router,
     workspace_health_router,
     workspace_router,
-    workspace_file_transfers_router,
     persistent_tasks_router,
     session_activity_router,
     runtime_router,

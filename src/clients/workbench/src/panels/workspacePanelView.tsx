@@ -31,23 +31,20 @@ import type { IDisposable } from '../../upstream/src/vs/base/common/lifecycle.js
 import { ThreadInput } from '../sessions/threadInput.js';
 import { ReactSurface } from '../react/surface.js';
 import { TaskView } from '../sessions/taskView.js';
-import { FileTransferViewPanel } from './fileTransferView.js';
 import { productStyles } from '../react/productStyles.js';
 import style from './workspacePanelView.css?text';
 import panelStyle from '../../../web/src/styles/foundation/workbenchPanel.css?text';
 
-type PanelKind = 'terminal' | 'browser' | 'automation' | 'transfers';
+type PanelKind = 'terminal' | 'browser' | 'automation';
 const panelKinds: Record<string, PanelKind> = {
   'boxteam.workspace.terminal': 'terminal',
   'boxteam.browser.view': 'browser',
   'boxteam.automation.tasks': 'automation',
-  'boxteam.transfers.view': 'transfers',
 };
 const panelViewIds = Object.fromEntries(Object.entries(panelKinds).map(([id, kind]) => [kind, id])) as Record<PanelKind, string>;
 const panelLabelKeys: Record<PanelKind, string> = {
   terminal: 'workbench.view.workspaceTerminal', browser: 'workbench.view.browser',
   automation: 'workbench.view.automation',
-  transfers: 'workbench.view.fileTransfers',
 };
 const ToolbarView = createContext<string | null>(null);
 const TerminalMenus = createContext<IContextMenuService | null>(null);
@@ -148,7 +145,7 @@ function WorkspaceConnections({ workspace, input, active, kind, commands, notifi
 }
 
 function WorkspaceProduct({ kind, workspace, editors, active, input, commands, notifications, reveal }: {
-  kind: Exclude<PanelKind, 'transfers'>; workspace: GatewayWorkspace; editors: IEditorService; active: boolean; input: ThreadInput | null;
+  kind: PanelKind; workspace: GatewayWorkspace; editors: IEditorService; active: boolean; input: ThreadInput | null;
   commands: ICommandService; notifications: INotificationService; reveal?: ResourceReveal;
 }) {
   const owner = { workspaceKey: gatewayWorkspaceKey(workspace), workspaceId: workspace.workspace_id };
@@ -159,7 +156,7 @@ function WorkspaceProduct({ kind, workspace, editors, active, input, commands, n
 }
 
 function WorkspacePanelView({ editors, kind, visible, commands, notifications, reveal }: {
-  editors: IEditorService; kind: Exclude<PanelKind, 'transfers'>; visible: boolean;
+  editors: IEditorService; kind: PanelKind; visible: boolean;
   commands: ICommandService; notifications: INotificationService; reveal?: ResourceReveal;
 }) {
   const snapshot = useSyncExternalStore(workspaceContext.subscribe, workspaceContext.getSnapshot);
@@ -235,15 +232,10 @@ export class WorkspacePanelSurface {
     this.render();
   }
   focus(): void {
-    this.surface.focus(this.kind === 'transfers'
-      ? '.boxteam-file-transfers select' : '.native-workspace-panel-content:not([hidden]) :is(button,input,select)');
+    this.surface.focus('.native-workspace-panel-content:not([hidden]) :is(button,input,select)');
   }
   dispose(): void { this.selectionListener.dispose(); this.surface.dispose(); }
   private render(): void {
-    if (this.kind === 'transfers') {
-      this.surface.render(<FileTransferViewPanel visible={this.visible} />);
-      return;
-    }
     this.surface.render(<TerminalThemeContext.Provider value={getTerminalTheme(this.theme)}><TerminalMenus.Provider value={this.menus}><WorkspacePanelView editors={this.editors} kind={this.kind} visible={this.visible} commands={this.commands} notifications={this.notifications} reveal={this.reveal} /></TerminalMenus.Provider></TerminalThemeContext.Provider>);
   }
 }

@@ -128,19 +128,6 @@ def verify_gateway_content_access(
     return GatewayAuthContext(kind="local")
 
 
-def verify_gateway_download_access(
-    request: Request,
-    x_local_token: str | None = Header(default=None),
-    x_boxteam_federation_token: str | None = Header(default=None),
-) -> GatewayAuthContext:
-    # 普通 HTTP 的浏览器下载可能省略 Fetch Metadata。此入口另核对已鉴权创建的短期绑定。
-    if (request.url.scheme == "http" and "sec-fetch-site" not in request.headers
-            and x_local_token is None and x_boxteam_federation_token is None):
-        verify_gateway_token(request.cookies.get(LOCAL_TOKEN_COOKIE_NAME))
-        return GatewayAuthContext(kind="local")
-    return verify_gateway_content_access(request, x_local_token, x_boxteam_federation_token)
-
-
 def verify_federation_token(
     x_boxteam_federation_token: str | None = Header(default=None),
 ) -> GatewayAuthContext:

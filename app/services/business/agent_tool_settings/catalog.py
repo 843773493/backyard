@@ -122,7 +122,6 @@ class AgentToolCatalog:
         default = build_default_tools(
             session_id=None, agent_id=agent_id,
             text_mutations=dependencies.get_text_mutations(),
-            file_sender=dependencies.get_file_sender(),
             background_task_registry=self._background_tasks,
             background_mailbox=self._background_mailbox,
             session_subagent_service=dependencies.get_session_subagent_service(),

@@ -21,7 +21,6 @@ export const actionTitleKeys = [
   'workbench.view.workspaceOutput', 'workbench.view.openWorkspaceOutput', 'workbench.view.ports',
   'workbench.view.openPorts', 'workbench.view.mcp', 'workbench.view.openMcp',
   'workbench.view.browser', 'workbench.view.openBrowser',
-  'workbench.view.fileTransfers', 'workbench.view.openFileTransfers',
   'workbench.resource.copyUri', 'workbench.resource.attachToChat',
   'workbench.resource.selectSourcesForChat', 'workbench.resource.pasteSelectionToChat',
   'workbench.resource.focus', 'workbench.thread.clearHistoryCache', 'workbench.thread.inspectHistoryCache',

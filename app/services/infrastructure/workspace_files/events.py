@@ -85,8 +85,8 @@ async def file_events(owner: WorkspaceFileOperations, watcher: WorkspaceFileWatc
         raise RuntimeError(f"原文件事件序号超过当前 owner 的持久 high-water: after={cursor}, latest={latest}")
     recent_staging_roots: dict[Path, float] = {}
 
-    def remember_operation_staging_roots(operation_id: str, actor: str) -> None:
-        record = owner.store.get(operation_id, actor)
+    def remember_operation_staging_roots(operation_id: str) -> None:
+        record = owner.store.get(operation_id, "local")
         expires_at = time.monotonic() + 30
         for index in range(len(record.steps)):
             recent_staging_roots[owner._stage_root(record, index)] = expires_at
@@ -112,7 +112,7 @@ async def file_events(owner: WorkspaceFileOperations, watcher: WorkspaceFileWatc
         event = events[0]
         operation_id = event.get("operation_id")
         if isinstance(operation_id, str):
-            remember_operation_staging_roots(operation_id, event.get("actor", "local"))
+            remember_operation_staging_roots(operation_id)
         directories = []
         for value in event["directories"]:
             revision = WorkspaceDirectoryRevisionDTO.model_validate(value)

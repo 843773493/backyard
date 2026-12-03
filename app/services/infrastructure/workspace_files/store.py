@@ -6,13 +6,12 @@ import base64
 import json
 import logging
 import sqlite3
-import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from threading import RLock
-from typing import Annotated, Literal
+from typing import Annotated
 
 from pydantic import ValidationError
 
@@ -29,10 +28,6 @@ from app.schemas.internal_v2.workspace_file_operations import (
     WorkspaceFileListDTO,
     WorkspaceFileMutationIntentDTO,
     WorkspaceFileOperationReceiptDTO,
-)
-from app.schemas.internal_v2.workspace_file_transfers import (
-    UPLOAD_LONG_REQUEST_SECONDS,
-    upload_chunk_size,
 )
 
 logger = logging.getLogger(__name__)
@@ -93,7 +88,6 @@ class FileOperationRecord:
 
 class WorkspaceFileStore:
     def __init__(self, workspace: Path, workspace_id: str) -> None:
-        self.on_transfer_change: Callable[[], None] | None = None
         self.path = workspace / ".boxteam/navigation/workspace-files.sqlite"
         self.workspace_id = workspace_id
         self._lock = RLock()
@@ -185,11 +179,11 @@ class WorkspaceFileStore:
     def cleanup_pending(self) -> tuple[tuple[str, str], ...]:
         with self._lock:
             return tuple((str(row[0]), str(row[1])) for row in self._db.execute(
-                "SELECT operation_id,actor FROM operations WHERE cleanup_done=0 AND state NOT IN ('receiving','paused','queued','running') ORDER BY queue_seq"))
+                "SELECT operation_id,actor FROM operations WHERE cleanup_done=0 AND state NOT IN ('queued','running') ORDER BY queue_seq"))
 
     def complete_cleanup(self, record: FileOperationRecord) -> None:
         with self.transaction() as db:
-            if db.execute("UPDATE operations SET cleanup_done=1 WHERE operation_id=? AND token=? AND state NOT IN ('receiving','paused','queued','running')",
+            if db.execute("UPDATE operations SET cleanup_done=1 WHERE operation_id=? AND token=? AND state NOT IN ('queued','running')",
                           (record.operation_id, record.token)).rowcount != 1:
                 raise RuntimeError("文件 operation 暂存回收的原 owner/token 已失效")
 
@@ -222,17 +216,6 @@ class WorkspaceFileStore:
                 raise RuntimeError(f"文件 operation 执行 token 损坏: operation_id={operation_id}, state={row['state']}, token={token!r}")
             return FileOperationRecord(operation_id, actor, payload, str(row["state"]), token, steps, receipt)
 
-    def transfer_actor(self, operation_id: str) -> str:
-        validate_operation_id(operation_id)
-        with self._lock:
-            row = self._db.execute(
-                "SELECT actor FROM operations WHERE operation_id=? AND json_type(payload,'$.transfer') IS NOT NULL",
-                (operation_id,),
-            ).fetchone()
-        if row is None:
-            raise KeyError(operation_id)
-        return str(row[0])
-
     def replay(self, operation_id: str, actor: str, request_hash: str) -> WorkspaceFileOperationReceiptDTO | None:
         with self._lock:
             row = self._db.execute("SELECT actor,request_hash FROM operations WHERE operation_id=?", (operation_id,)).fetchone()
@@ -243,7 +226,7 @@ class WorkspaceFileStore:
             return self.get(operation_id, actor).receipt
 
     def accept(self, *, actor: str, kind: str, intent: WorkspaceFileMutationIntentDTO,
-               request_hash: str, payload: dict, receiving: bool = False) -> WorkspaceFileOperationReceiptDTO:
+               request_hash: str, payload: dict) -> WorkspaceFileOperationReceiptDTO:
         with self.transaction() as db:
             original = self.replay(intent.client_operation_id, actor, request_hash)
             if original is not None:
@@ -253,126 +236,21 @@ class WorkspaceFileStore:
                     self.get(dependency, actor)
                 except KeyError as error:
                     raise WorkspaceFileOperationConflictError(f"前序文件 operation 尚未受理: {dependency}") from error
-            state = "receiving" if receiving else "queued"
             cursor = db.execute("INSERT INTO operations(operation_id,actor,request_hash,payload,payload_hash,state,steps,steps_hash,receipt) "
-                                "VALUES (?,?,?,?,?,?,'[]',?,'{}')",
-                                (intent.client_operation_id, actor, request_hash, canonical_json(payload), digest(payload), state, digest([])))
+                                "VALUES (?,?,?,?,?,'queued','[]',?,'{}')",
+                                (intent.client_operation_id, actor, request_hash, canonical_json(payload), digest(payload), digest([])))
             receipt = WorkspaceFileOperationReceiptDTO(
                 operation_id=intent.client_operation_id, client_sequence=intent.client_sequence,
-                queue_seq=cursor.lastrowid, kind=kind, state=state, receipt_revision=1, effect="none",
+                queue_seq=cursor.lastrowid, kind=kind, state="queued", receipt_revision=1, effect="none",
                 created_path=payload.get("created_path"),
             )
             db.execute("UPDATE operations SET receipt=? WHERE operation_id=?", (receipt.model_dump_json(), intent.client_operation_id))
-            if "transfer" in payload:
-                self._transfer_event(db, actor, payload, receipt)
             return receipt
-
-    def update_receiving(self, record: FileOperationRecord, *,
-                         state: Literal["receiving", "paused", "queued", "cancelled", "rejected"],
-                         payload: dict, error_detail: str | None = None,
-                         error_code: str | None = None,
-                         emit_event: bool = True) -> WorkspaceFileOperationReceiptDTO:
-        with self.transaction() as db:
-            if state == "queued" and payload["transfer"].get("retry_path"):
-                tail = int(db.execute("SELECT MAX(queue_seq) FROM operations").fetchone()[0])
-                payload = {**payload, "transfer": {**payload["transfer"], "publish_after": tail}}
-            receipt = record.receipt.model_copy(update={
-                "state": state, "receipt_revision": record.receipt.receipt_revision + 1,
-                "error_detail": error_detail, "error_code": error_code,
-            })
-            if db.execute(
-                "UPDATE operations SET payload=?,payload_hash=?,state=?,receipt=? "
-                "WHERE operation_id=? AND actor=? AND receipt=? AND state IN ('receiving','paused')",
-                (canonical_json(payload), digest(payload), state, receipt.model_dump_json(),
-                 record.operation_id, record.actor, record.receipt.model_dump_json()),
-            ).rowcount != 1:
-                raise WorkspaceFileOperationConflictError("文件接收状态已变更")
-            if emit_event:
-                self._transfer_event(db, record.actor, payload, receipt)
-            return receipt
-
-    def retry_receiving(self, record: FileOperationRecord, payload: dict) -> FileOperationRecord:
-        with self.transaction() as db:
-            receipt = record.receipt.model_copy(update={
-                "state": "receiving", "receipt_revision": record.receipt.receipt_revision + 1,
-                "error_code": None, "error_detail": None,
-            })
-            if db.execute(
-                "UPDATE operations SET payload=?,payload_hash=?,state='receiving',receipt=?,"
-                "token=0,steps='[]',steps_hash=?,cleanup_done=0 "
-                "WHERE operation_id=? AND actor=? AND receipt=? AND state='rejected' AND cleanup_done=1",
-                (canonical_json(payload), digest(payload), receipt.model_dump_json(), digest([]),
-                 record.operation_id, record.actor, record.receipt.model_dump_json()),
-            ).rowcount != 1:
-                raise WorkspaceFileOperationConflictError("原失败传输的暂存清理尚未完成或任务已变更")
-            self._transfer_event(db, record.actor, payload, receipt)
-            return self.get(record.operation_id, record.actor)
-
-    @staticmethod
-    def transfer_view(payload: dict, receipt: WorkspaceFileOperationReceiptDTO) -> dict:
-        transfer = payload["transfer"]
-        progress = transfer["progress"]
-        files = []
-        for index, item in enumerate(transfer["files"]):
-            missing = set(progress.get(str(index), {}).get("missing", item["hashes"]))
-            chunk_size = upload_chunk_size(item["size"])
-            confirmed = sum(
-                min(chunk_size, item["size"] - offset * chunk_size)
-                for offset, value in enumerate(item["hashes"]) if value not in missing
-            )
-            files.append({"path": item["path"], "size": item["size"], "confirmed": confirmed})
-        return {"receipt": receipt.model_dump(exclude={"snapshots", "directories"}),
-                "client_id": transfer["client_id"], "directory": payload["target"], "files": files,
-                "empty_directories": transfer.get("empty_directories", []),
-                "pause_requested": transfer.get("pause_requested", False),
-                "resume_after": transfer["pause_requested_at"] + UPLOAD_LONG_REQUEST_SECONDS
-                if transfer.get("pause_requested") and "pause_requested_at" in transfer else None,
-                "retry_path": transfer.get("retry_path"),
-                "original_paths": [item["path"] for item in transfer.get("original_files", transfer["files"])],
-                "server_source": transfer.get("server_source")}
-
-    def _transfer_event(self, db: sqlite3.Connection, actor: str, payload: dict,
-                        receipt: WorkspaceFileOperationReceiptDTO) -> None:
-        db.execute("INSERT INTO events(payload) VALUES (?)", (canonical_json({
-            "transfer_actor": actor, "transfer": self.transfer_view(payload, receipt),
-        }),))
-        if self.on_transfer_change is not None:
-            self.on_transfer_change()
-
-    def transfer_events(self, after: int) -> list[tuple[int, str, dict]]:
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT event_id,payload FROM events WHERE event_id>? "
-                "AND json_type(payload,'$.transfer_actor') IS NOT NULL ORDER BY event_id LIMIT 100",
-                (after,),
-            ).fetchall()
-            return [(row[0], event["transfer_actor"], event["transfer"]) for row in rows
-                    if (event := json.loads(row[1]))]
-
-    def transfer_snapshot(self, actor: str) -> dict:
-        with self._lock:
-            cursor = self.latest_event_id()
-            rows = self._db.execute(
-                "SELECT operation_id,actor FROM operations WHERE (?='local' OR actor=?) "
-                "AND json_type(payload,'$.transfer') IS NOT NULL ORDER BY queue_seq DESC LIMIT 100", (actor, actor),
-            ).fetchall()
-            records = [self.get(row[0], row[1]) for row in rows]
-            return {"after": cursor, "items": [self.transfer_view(value.payload, value.receipt) for value in records]}
-
-    def expired_transfers(self) -> list[tuple[str, str]]:
-        with self._lock:
-            return [(row[0], row[1]) for row in self._db.execute(
-                "SELECT operation_id,actor FROM operations WHERE state IN ('receiving','paused') "
-                "AND json_extract(payload,'$.transfer.expires_at')<=? ORDER BY queue_seq LIMIT 100",
-                (int(time.time()),),
-            )]
 
     def pending(self) -> tuple[tuple[str, str], ...]:
         with self._lock:
             return tuple((str(row[0]), str(row[1])) for row in self._db.execute(
-                "SELECT operation_id,actor FROM operations WHERE state IN ('queued','running') "
-                "ORDER BY COALESCE(json_extract(payload,'$.transfer.publish_after'),queue_seq), "
-                "json_extract(payload,'$.transfer.publish_after') IS NOT NULL,queue_seq"))
+                "SELECT operation_id,actor FROM operations WHERE state IN ('queued','running') ORDER BY queue_seq"))
 
     def claim(self, record: FileOperationRecord) -> FileOperationRecord:
         with self.transaction() as db:
@@ -421,9 +299,7 @@ class WorkspaceFileStore:
                 db.execute("INSERT INTO events(payload) VALUES (?)", (canonical_json({
                     "changes": [], "overflow": False, "directories": [item.model_dump() for item in directories],
                     "snapshots": [item.model_dump() for item in listings],
-                    "operation_id": record.operation_id, "actor": record.actor}),))
-            if "transfer" in record.payload:
-                self._transfer_event(db, record.actor, record.payload, receipt)
+                    "operation_id": record.operation_id}),))
             return receipt
 
     def latest_event_id(self) -> int:
@@ -433,5 +309,4 @@ class WorkspaceFileStore:
     def events(self, after: int, *, limit: int = 200) -> list[dict]:
         with self._lock:
             return [{**json.loads(row[1]), "event_id": int(row[0])} for row in self._db.execute(
-                "SELECT event_id,payload FROM events WHERE event_id>? "
-                "AND json_type(payload,'$.transfer_actor') IS NULL ORDER BY event_id LIMIT ?", (after, limit))]
+                "SELECT event_id,payload FROM events WHERE event_id>? ORDER BY event_id LIMIT ?", (after, limit))]

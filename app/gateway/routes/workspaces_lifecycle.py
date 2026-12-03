@@ -700,8 +700,6 @@ async def remove_workspace(
                 raise HTTPException(status_code=409, detail=result.model_dump(mode="json"))
         if not managed_local:
             registry.remove(workspace_key, owner="manual_crud")
-            if target.connection_kind == "local":
-                await controller.reconcile_registry_dependents()
     except PermissionError as error:
         raise HTTPException(status_code=403, detail=failure_detail(error, stage="workspace_remove", label="工作区删除失败")) from error
     except LookupError as error:

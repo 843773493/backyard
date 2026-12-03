@@ -1,6 +1,5 @@
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import { afterEach, describe, expect, test } from "bun:test";
-import { createHash } from "node:crypto";
 import {
   copyWorkspaceFileEntry,
   createWorkspaceFileDownloadRequest,
@@ -49,18 +48,8 @@ function installFileManagementBackend(
     port,
     requests,
     token: "file-manager-token",
-    handler: ({ pathname, init }) => {
-      const transfers = "/api/v1/workspace/files/transfers";
-      const operation = `${transfers}/${intent.client_operation_id}`;
-      if (pathname === transfers) return Response.json({ request_id: "req_file_accepted", data: { state: "receiving" } }, { status: 202 });
-      if (pathname === `${operation}/claim`) return Response.json({ request_id: "req_file_claim", data: { sender: "registered-sender" } });
-      if (pathname === `${operation}/parts/0/handshake`) {
-        return Response.json({ request_id: "req_file_handshake", data: { missing: [createHash("sha512").update("hello\n").digest().subarray(0, 33).toString("base64url")] } });
-      }
-      if (pathname === `${operation}/parts/0/chunk`) {
-        return Response.json({ request_id: "req_file_chunk", data: { confirmed: new Headers(init?.headers).get("X-BoxTeam-Upload-Hash") } });
-      }
-      if (pathname === `${operation}/complete` || ["/entries", "/paste", "/copy"].some((suffix) => pathname.endsWith(suffix))) {
+    handler: ({ pathname }) => {
+      if (["/entries", "/paste", "/copy", "/upload"].some((suffix) => pathname.endsWith(suffix))) {
         return Response.json({ request_id: "req_file_accepted", data: { operation_id: intent.client_operation_id,
           state: "queued", effect: "none", directories: [], snapshots: [] } }, { status: 202 });
       }
@@ -169,41 +158,28 @@ describe("文件树管理 API", () => {
       .toBe("file-manager-token");
   });
 
-  test("本地 File 保留相对路径并按目标缺片上传", async () => {
+  test("本地 File 使用 multipart 上传且保留相对路径", async () => {
     const requests: RecordedRequest[] = [];
     installFileManagementBackend(38_019, requests);
     const file = new File(["hello\n"], "hello.txt", { type: "text/plain" });
-    const storage = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
-    Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: {
-      getItem: () => "file-management-browser",
-    } });
 
-    try {
-      await uploadWorkspaceFileEntries(
-        38_019,
-        "uploads",
-        [{ file, name: file.name, relativePath: file.name }],
-        intent,
-        FILE_SELECTION,
-      );
-    } finally {
-      if (storage) Object.defineProperty(globalThis, "sessionStorage", storage);
-      else Reflect.deleteProperty(globalThis, "sessionStorage");
-    }
-
-    const route = "/api/v1/workspace/files/transfers";
-    const request = businessRequest(requests, route);
-    expect(request.url).toEndWith(
-      "/api/v1/workspace/files/transfers?path=uploads&scope=workspace",
+    await uploadWorkspaceFileEntries(
+      38_019,
+      "uploads",
+      [{ file, name: file.name, relativePath: file.name }],
+      intent,
+      FILE_SELECTION,
     );
-    const manifest = JSON.parse(String(request.init?.body));
-    expect(manifest.intent).toEqual(intent);
-    expect(manifest.client_id).toBe("file-management-browser");
-    const chunk = businessRequest(requests, `${route}/${intent.client_operation_id}/parts/0/chunk`);
-    const hash = new Headers(chunk.init?.headers).get("X-BoxTeam-Upload-Hash");
-    expect(manifest.files).toEqual([{ path: file.name, size: file.size, hashes: [hash] }]);
-    expect(await (chunk.init?.body as Blob).text()).toEqual("hello\n");
-    expect(new Headers(chunk.init?.headers).get("X-BoxTeam-Upload-Sender")).toBe("registered-sender");
+
+    const request = businessRequest(requests, "/api/v1/workspace/files/upload");
+    expect(request.url).toEndWith(
+      "/api/v1/workspace/files/upload?path=uploads&scope=workspace",
+    );
+    const body = request.init?.body;
+    expect(body).toBeInstanceOf(FormData);
+    expect((body as FormData).get("relative_paths")).toBe("hello.txt");
+    expect((body as FormData).get("intent")).toBe(JSON.stringify(intent));
+    expect(((body as FormData).get("files") as File).name).toBe("hello.txt");
     // 上传直接复用本机凭据，不初始化用户或游客。
     expect(
       requests.some(

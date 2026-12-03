@@ -291,7 +291,6 @@ dependencies = [
     { name = "cachetools" },
     { name = "cdifflib" },
     { name = "commentjson" },
-    { name = "copyparty" },
     { name = "croniter" },
     { name = "cryptography" },
     { name = "ddgs" },
@@ -353,7 +352,6 @@ requires-dist = [
     { name = "cachetools", specifier = ">=5.3.0" },
     { name = "cdifflib", specifier = ">=1.2.9,<2" },
     { name = "commentjson", specifier = ">=0.9.0" },
-    { name = "copyparty", specifier = "==1.20.28" },
     { name = "croniter", specifier = ">=6.0.0" },
     { name = "cryptography", specifier = ">=48.0.0" },
     { name = "ddgs", specifier = ">=9.14.4" },
@@ -737,18 +735,6 @@ dependencies = [
     { name = "lark-parser" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/c0/76/c4aa9e408dbacee3f4de8e6c5417e5f55de7e62fb5a50300e1233a2c9cb5/commentjson-0.9.0.tar.gz", hash = "sha256:42f9f231d97d93aff3286a4dc0de39bfd91ae823d1d9eba9fa901fe0c7113dd4", size = 8653, upload-time = "2020-10-05T18:49:06.524Z" }
-
-[[package]]
-name = "copyparty"
-version = "1.20.28"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "jinja2" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/c9/bb/941ba833b3907f32cca56ee2ccf253f664c353fe4a227f86eeea4226e817/copyparty-1.20.28.tar.gz", hash = "sha256:642c6c46ce3bc268fb188504cd8019946c34d0b06913d4be5316fb8aa857b448", size = 1377806, upload-time = "2026-11-24T00:55:36.219Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/5b/bf/f3e475af9c6434bc63690d500452f2eaea9e6545f711d658474f2801a6a7/copyparty-1.20.28-py3-none-any.whl", hash = "sha256:f74a83ed11d2edb17efb8e9b50cde8f7b81d1eb77964fcea23f5d860885b923f", size = 1258963, upload-time = "2026-11-24T00:55:34.285Z" },
-]
 
 [[package]]
 name = "croniter"

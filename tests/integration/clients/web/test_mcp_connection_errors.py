@@ -68,10 +68,18 @@ async def test_web_denial_original_deadline_and_disconnect_keep_authoritative_st
         servers = {item["server_id"]: item for item in response.json()["data"]}
         assert servers["secure"]["status"] != "ready" and servers["schema"]["status"] == "ready"
         after = {item["resource_id"]: item for item in read_lease_snapshot(ledger_path)["records"]}
-        closed, = [item for identity, item in after.items() if identity not in before]
-        assert closed["kind"] == "mcp_connection" and closed["status"] == "stopped"
-        assert all(after[identity]["status"] == item["status"] == "running" for identity, item in before.items())
+        # 三次连接各持有独立代际，取消、过期和显式断开必须分别结清。
+        closed = [item for identity, item in after.items() if identity not in before]
+        assert len(closed) == 3
+        assert all(
+            item["kind"] == "mcp_connection" and item["mcp_server_id"] == "secure"
+            and item["status"] == "stopped" and not item["cleanup_failed"]
+            for item in closed
+        )
+        sibling_record, = [item for item in before.values() if item["mcp_server_id"] == "schema"]
+        assert sibling_record["status"] == "running"
+        assert all(after[identity]["status"] == item["status"] for identity, item in before.items())
         (case.context.artifacts_dir / "error-owner.json").write_text(json.dumps({
             "operations": ordered, "expiry_observed_after_deadline_seconds": observed["expiryObservedAt"] - observed["deadline"],
-            "denials": secure.denials, "exchanges": secure.exchanges, "closed_resource": closed,
+            "denials": secure.denials, "exchanges": secure.exchanges, "closed_resources": closed,
         }, indent=2))

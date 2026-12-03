@@ -236,12 +236,12 @@ export class WorkspacePanelSurface {
   }
   focus(): void {
     this.surface.focus(this.kind === 'transfers'
-      ? '.boxteam-file-transfers select' : '.native-workspace-panel-content:not([hidden]) :is(button,input,select)');
+      ? '.transfer-filters button[aria-pressed="true"]' : '.native-workspace-panel-content:not([hidden]) :is(button,input,select)');
   }
   dispose(): void { this.selectionListener.dispose(); this.surface.dispose(); }
   private render(): void {
     if (this.kind === 'transfers') {
-      this.surface.render(<FileTransferViewPanel visible={this.visible} />);
+      this.surface.render(<ToolbarView.Provider value={panelViewIds.transfers}><FileTransferViewPanel visible={this.visible} renderToolbar={toolbar} /></ToolbarView.Provider>);
       return;
     }
     this.surface.render(<TerminalThemeContext.Provider value={getTerminalTheme(this.theme)}><TerminalMenus.Provider value={this.menus}><WorkspacePanelView editors={this.editors} kind={this.kind} visible={this.visible} commands={this.commands} notifications={this.notifications} reveal={this.reveal} /></TerminalMenus.Provider></TerminalThemeContext.Provider>);

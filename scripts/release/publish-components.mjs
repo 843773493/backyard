@@ -16,6 +16,7 @@ const { values } = parseArgs({ options: {
   "sequence": { type: "string" },
   "expires-at": { type: "string" },
   "from": { type: "string", multiple: true },
+  "compatibility-evidence": { type: "string" },
   "isolated-channel": { type: "boolean" },
   "development": { type: "boolean" },
 } });
@@ -31,7 +32,8 @@ const { version } = JSON.parse(await readFile(path.join(root, "package.json"), "
 if (manifest.commit !== release.commit || manifest.version !== version) {
   throw new Error(`组件构建来源与选定发行候选不一致: ${manifest.commit}@${manifest.version}`);
 }
-if (!values.channel && (values.sequence || values["expires-at"] || values.from || values["isolated-channel"])) {
+if (!values.channel && (values.sequence || values["expires-at"] || values.from ||
+    values["isolated-channel"] || values["compatibility-evidence"])) {
   throw new Error("发布序号、有效期及允许来源需要显式指定 --channel");
 }
 if (values["isolated-channel"] && values.channel === "stable") {
@@ -39,6 +41,13 @@ if (values["isolated-channel"] && values.channel === "stable") {
 }
 if (values.channel) {
   const context = repositoryContext(root);
+  const evidencePath = values["compatibility-evidence"];
+  const reviews = evidencePath ? JSON.parse(await readFile(path.resolve(evidencePath), "utf8")) : [];
+  if (!Array.isArray(reviews) || new Set(reviews.map(review => review.from)).size !== reviews.length ||
+      reviews.some(review => review.to !== release.commit || !values.from?.includes(review.from) ||
+        typeof review.evidence !== "string" || !review.evidence.trim())) {
+    throw new Error("兼容证据须对应本次渠道中完整且唯一的来源和目标提交，并说明验证结果");
+  }
   for (const from of values.from ?? []) {
     if (!/^[a-f\d]{40}$/.test(from)) throw new Error(`在线来源必须是完整提交 SHA：${from}`);
     const comparison = migrationComparison(context, { source: from, candidate: release.commit });
@@ -46,6 +55,19 @@ if (values.channel) {
       throw new Error(`在线来源不在最近两次已验收发布中：${from}`);
     }
     const differences = comparison.contracts.filter((entry) => entry.status !== "unchanged");
+    const review = reviews.find(item => item.from === from);
+    if (review) {
+      const reviewed = review.contracts ?? {};
+      if (!differences.length || differences.some(entry =>
+        entry.status !== "same-version-contract-files-changed" ||
+        entry.added_migrations.length || entry.removed_migrations.length ||
+        JSON.stringify(entry.changed_contract_files) !== JSON.stringify(reviewed[entry.id])) ||
+        Object.keys(reviewed).length !== differences.length) {
+        throw new Error(`兼容证据只适用于已核对的同版变更：${from} ${JSON.stringify(differences)}`);
+      }
+      console.error(`已核对同版数据兼容性：${from} → ${release.commit}，证据 ${review.evidence}`);
+      continue;
+    }
     if (differences.length) {
       throw new Error(`此来源需要显式维护，不能发布为在线更新：${from} ${JSON.stringify(differences)}`);
     }

@@ -407,7 +407,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "boxteam-plugin-sdk"
-version = "0.0.40"
+version = "0.0.41"
 source = { editable = "sdk/python" }
 dependencies = [
     { name = "fastapi" },

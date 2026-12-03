@@ -19,7 +19,9 @@ from app.core.resource_uri import parse_resource_uri
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.gateway.config import loader as gateway_loader
 from app.gateway.control.gateway_state import GatewayStateStore
+from configs import WORKSPACE_CONFIG_VERSION
 from configs.cli import main as config_cli_main
+from configs.installer import install_user_configuration
 
 
 def _strings(value: object) -> list[str]:
@@ -91,19 +93,15 @@ def test_cli_diagnostic_reports_actual_files_and_uris_read_only(
     action: str,
 ) -> None:
     config_root = diagnostic_home / "config"
-    config_root.mkdir(parents=True)
-    for domain in ("gateway", "workspace"):
-        for suffix in ("", "_schema"):
-            source = Path("configs") / f"{domain}{suffix or '_inline'}.jsonc"
-            if domain != "gateway" or suffix:
-                shutil.copyfile(source, config_root / f"{domain}{suffix}.jsonc")
-        if domain == "gateway":
-            _write_gateway_sources(config_root)
-        else:
-            (config_root / f"{domain}_local.jsonc").write_text("{}", encoding="utf-8")
     workspace = tmp_path / "workspace"
     workspace_id = load_or_create_workspace_id(workspace)
-    (workspace / ".boxteam" / "workspace.jsonc").write_text("{}", encoding="utf-8")
+    install_user_configuration(config_root=config_root, profile="default", workspace_root=workspace)
+    direct_workspace_parent = action == "diagnose"
+    if direct_workspace_parent:
+        (workspace / ".boxteam/workspace.jsonc").write_text(json.dumps({
+            "config_version": WORKSPACE_CONFIG_VERSION, "extends": "builtin:workspace", "settings": {},
+        }), encoding="utf-8")
+        (config_root / "workspace_local.jsonc").write_text("{ 这份文档不在父链中", encoding="utf-8")
     state = GatewayStateStore(
         path=diagnostic_home / "state" / "gateway" / "gateway.sqlite"
     )
@@ -132,7 +130,7 @@ def test_cli_diagnostic_reports_actual_files_and_uris_read_only(
     assert "root" not in output["workspace"]
     for domain in ("gateway", "workspace"):
         jsonc = output[domain]["jsonc"]
-        assert jsonc["effective"]["valid"] is True
+        assert jsonc["effective"]["valid"] is True, jsonc["effective"]
         assert (
             jsonc["schema_uri"]
             == f"boxteam://user/local/resources/config/{domain}_schema"
@@ -140,11 +138,14 @@ def test_cli_diagnostic_reports_actual_files_and_uris_read_only(
         assert jsonc["schema_address_error"] is None
         expected = [
             ("inline", load_distribution_id(), f"{domain}_inline"),
-            ("user", "local", "gateway_mutable_override" if domain == "gateway" else domain),
-            ("user", "local", "gateway_local_mutable_override" if domain == "gateway" else f"{domain}_local"),
         ]
+        if domain == "gateway" or not direct_workspace_parent:
+            expected.extend([
+                ("user", "local", f"{domain}_mutable_override"),
+                ("user", "local", f"{domain}_local_mutable_override"),
+            ])
         if domain == "workspace":
-            expected.append(("workspace", workspace_id, "workspace"))
+            expected.append(("workspace", workspace_id, "workspace_root_mutable_override"))
         assert len(jsonc["sources"]) == len(expected)
         for source, (scope, scope_id, name) in zip(
             jsonc["sources"], expected, strict=True
@@ -161,9 +162,7 @@ def test_cli_diagnostic_reports_actual_files_and_uris_read_only(
             expected_path = (
                 Path.cwd() / "configs" / f"{domain}_inline.jsonc" if scope == "inline"
                 else workspace / ".boxteam" / "workspace.jsonc" if scope == "workspace"
-                else config_root / ("gateway.jsonc" if name == "gateway_mutable_override"
-                                    else "gateway_local.jsonc" if name == "gateway_local_mutable_override"
-                                    else f"{name}.jsonc")
+                else config_root / f"{name.removesuffix('_mutable_override')}.jsonc"
             )
             assert source["path"] == str(expected_path.resolve())
         assert jsonc["schema_path"] == str((config_root / f"{domain}_schema.jsonc").resolve())
@@ -223,7 +222,8 @@ def test_cli_diagnostic_reports_unavailable_identity_without_creating_or_replaci
         else:
             assert jsonc["sources"][0]["uri"] is None
             assert "stage=identity" in jsonc["sources"][0]["address_error"]
-            assert jsonc["effective"]["valid"] is True
+            assert jsonc["effective"]["valid"] is False
+            assert "stage=identity" in jsonc["effective"]["error"]
         assert output[domain]["sqlite"]["available"] is False
     assert output["workspace"]["jsonc"]["sources"][-1]["uri"] is None
     assert (

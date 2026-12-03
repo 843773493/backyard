@@ -34,6 +34,7 @@ from app.services.infrastructure.config.state import (
 from app.services.infrastructure.config.watcher import ConfigFileWatcher
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
+from configs import WORKSPACE_CONFIG_VERSION
 from configs.installer import (
     install_user_configuration,
     install_workspace_configuration,
@@ -57,7 +58,7 @@ def _initialize_workspace_config(workspace_root: Path) -> Path:
 
 def _base_config() -> dict:
     return {
-        "config_version": 6,
+        "config_version": WORKSPACE_CONFIG_VERSION,
         "extends": "builtin:workspace",
         "settings": {"workspace": {
             "llm": {"providers": {"primary": {
@@ -483,7 +484,7 @@ def test_source_message_grouping_uses_workspace_layers(tmp_path: Path, grouping:
         config_dir=Path.cwd() / "configs", config_path=_write_workspace_config(tmp_path, config),
     )
     assert service.get_source_message_grouping() == (grouping or "aggregate")
-    assert service.get_snapshot().to_dict()["config_version"] == 5
+    assert service.get_snapshot().to_dict()["config_version"] == WORKSPACE_CONFIG_VERSION
 
 
 def test_source_message_grouping_rejects_unknown_mode(tmp_path: Path) -> None:
@@ -690,7 +691,7 @@ def test_workspace_parent_chain_applies_local_then_workspace_values(
     config_path = _write_workspace_config(tmp_path, config)
     local_path = tmp_path / "workspace_local.jsonc"
     local_path.write_text(json.dumps({
-        "config_version": 6, "extends": "user:workspace",
+        "config_version": WORKSPACE_CONFIG_VERSION, "extends": "user:workspace",
         "settings": {"workspace": {
             "mcp": {"supervision": {"sealed_call_timeout_seconds": 2000}},
             "agents": {"default": {"name": "Local Agent"}},
@@ -700,7 +701,7 @@ def test_workspace_parent_chain_applies_local_then_workspace_values(
     workspace_path = workspace_root / ".boxteam" / "workspace.jsonc"
     _initialize_workspace_config(workspace_root)
     workspace_path.write_text(json.dumps({
-        "config_version": 6, "extends": "user:workspace_local",
+        "config_version": WORKSPACE_CONFIG_VERSION, "extends": "user:workspace_local",
         "settings": {"workspace": {"agents": {"default": {"name": "Workspace Agent"}}}},
     }), encoding="utf-8")
 
@@ -737,14 +738,14 @@ def test_workspace_config_syncs_reachable_sources_to_sqlite(
     config_path = _write_workspace_config(tmp_path, config)
     local_path = tmp_path / "workspace_local.jsonc"
     local_path.write_text(json.dumps({
-        "config_version": 6, "extends": "user:workspace",
+        "config_version": WORKSPACE_CONFIG_VERSION, "extends": "user:workspace",
         "settings": {"workspace": {"mcp": {"supervision": {"sealed_call_timeout_seconds": 2000}}}},
     }), encoding="utf-8")
     workspace_root = tmp_path / "workspace"
     workspace_path = workspace_root / ".boxteam" / "workspace.jsonc"
     _initialize_workspace_config(workspace_root)
     workspace_path.write_text(json.dumps({
-        "config_version": 6, "extends": "user:workspace_local",
+        "config_version": WORKSPACE_CONFIG_VERSION, "extends": "user:workspace_local",
         "settings": {"workspace": {"agents": {"default": {"name": "Workspace Agent"}}}},
     }), encoding="utf-8")
     store = WorkspaceStateStore(workspace_root=workspace_root)
@@ -1251,7 +1252,7 @@ def test_workspace_config_overrides_user_global_config(
     _initialize_workspace_config(workspace_root)
     workspace_config = workspace_root / ".boxteam" / "workspace.jsonc"
     workspace_config.write_text(json.dumps({
-        "config_version": 6, "extends": "user:workspace_local",
+        "config_version": WORKSPACE_CONFIG_VERSION, "extends": "user:workspace_local",
         "settings": {"workspace": {
             "agents": {"default": {"name": "Workspace Override"}},
             "development": {"test_tools": True},
@@ -1775,7 +1776,7 @@ async def test_reload_ignores_shadowed_lower_priority_change(tmp_path: Path) -> 
     workspace_root = tmp_path / "workspace"
     workspace_config_path = _initialize_workspace_config(workspace_root)
     workspace_config_path.write_text(json.dumps({
-        "config_version": 6, "extends": "user:workspace_local",
+        "config_version": WORKSPACE_CONFIG_VERSION, "extends": "user:workspace_local",
         "settings": {"workspace": {"mcp": {"supervision": {"sealed_call_timeout_seconds": 1900}}}},
     }), encoding="utf-8")
     service = ConfigService(
@@ -1807,7 +1808,7 @@ async def test_same_revision_reload_refreshes_active_source_paths(
     original_revision = service.get_revision()
 
     workspace_config_path.write_text(json.dumps({
-        "config_version": 6, "extends": "user:workspace", "settings": {},
+        "config_version": WORKSPACE_CONFIG_VERSION, "extends": "user:workspace", "settings": {},
     }), encoding="utf-8")
 
     assert await service.reload() is False
@@ -1830,7 +1831,7 @@ async def test_reload_workspace_config_deletion_keeps_last_active_snapshot(
     workspace_root = tmp_path / "workspace"
     workspace_config_path = _initialize_workspace_config(workspace_root)
     workspace_config_path.write_text(json.dumps({
-        "config_version": 6, "extends": "user:workspace_local",
+        "config_version": WORKSPACE_CONFIG_VERSION, "extends": "user:workspace_local",
         "settings": {"workspace": {"agents": {"default": {
             "instructions": {"system_prompt": "workspace"},
         }}}},
@@ -1947,7 +1948,7 @@ async def test_reload_rejects_missing_custom_factory_and_retains_snapshot(
     assert "扩展工具预检失败" in status.last_error
     assert "missing_package.tools:create_missing_tool" in caplog.text
     rejected = json.loads(config_path.read_text(encoding="utf-8"))
-    assert rejected["config_version"] == 5
+    assert rejected["config_version"] == WORKSPACE_CONFIG_VERSION
     assert rejected["settings"]["workspace"]["agents"]["default"]["tools"]["custom"][0]["factory"] == (
         "missing_package.tools:create_missing_tool"
     )
@@ -2002,7 +2003,7 @@ async def test_plugin_binding_candidate_is_validated_after_pending_and_before_pu
     workspace_config_path = get_workspace_config_path(workspace_root)
     workspace_config_path.parent.mkdir(parents=True, exist_ok=True)
     workspace_config_path.write_text(json.dumps({
-        "config_version": 6, "extends": "user:workspace_local",
+        "config_version": WORKSPACE_CONFIG_VERSION, "extends": "user:workspace_local",
         "settings": {"workspace": {"plugins": {"runtime": {"entries": [{
             "package_id": "sample", "plugin_id": "sample-tool",
             "package_version": "1.0.0", "enabled": True,
@@ -2457,7 +2458,7 @@ async def test_watcher_detects_workspace_config_edit(
     await service.start_watching()
     try:
         workspace_config_path.write_text(json.dumps({
-            "config_version": 6, "extends": "user:workspace_local",
+            "config_version": WORKSPACE_CONFIG_VERSION, "extends": "user:workspace_local",
             "settings": {"workspace": {"agents": {"default": {
                 "instructions": {"system_prompt": "hot"},
             }}}},
@@ -2767,7 +2768,7 @@ async def test_jsonc_rename_to_temp_rejects_candidate_then_restores_source(
     workspace_root = tmp_path / "workspace"
     workspace_path = _initialize_workspace_config(workspace_root)
     workspace_path.write_text(json.dumps({
-        "config_version": 6, "extends": "user:workspace_local",
+        "config_version": WORKSPACE_CONFIG_VERSION, "extends": "user:workspace_local",
         "settings": {"workspace": {"agents": {"default": {
             "instructions": {"system_prompt": "before"},
         }}}},
@@ -2793,7 +2794,7 @@ async def test_jsonc_rename_to_temp_rejects_candidate_then_restores_source(
         assert not list(tmp_path.rglob("*.deleted.bak"))
 
         temporary_path.write_text(json.dumps({
-            "config_version": 6, "extends": "user:workspace_local",
+            "config_version": WORKSPACE_CONFIG_VERSION, "extends": "user:workspace_local",
             "settings": {"workspace": {"agents": {"default": {
                 "instructions": {"system_prompt": "after"},
             }}}},
@@ -3248,7 +3249,7 @@ def test_workspace_pending_candidate_loader_rejects_wrong_generation_or_token(
             config_domain="workspace",
             candidate_id="candidate-1",
             idempotency_key="reload-1",
-            payload={"config_version": 6},
+            payload={"config_version": WORKSPACE_CONFIG_VERSION},
             source_baseline={},
             candidate_digest="digest",
             effective_digest="digest",
@@ -3469,7 +3470,7 @@ async def test_workspace_bound_parameters_are_checked_before_source_write(
         binding = {"package_id": "proof", "plugin_id": "probe", "package_version": "1.0.0", "enabled": False}
         settings = {"plugins": {"runtime": {"entries": [binding]},
             "configuration": {"values": {"proof": {"probe": {"label": "before"}}}}}}
-        payload = {"config_version": 6, "extends": "user:workspace_local",
+        payload = {"config_version": WORKSPACE_CONFIG_VERSION, "extends": "user:workspace_local",
             "settings": {"workspace": settings}}
         if not with_parameters:
             del settings["plugins"]["configuration"]

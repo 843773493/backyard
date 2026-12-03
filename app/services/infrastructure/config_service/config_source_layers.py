@@ -51,7 +51,7 @@ from app.services.infrastructure.config_service.config_service_common import (
     release_inline_config_uri_for_file,
 )
 from configs import WORKSPACE_CONFIG_VERSION
-from configs.inheritance import ConfigGraph
+from configs.inheritance import ConfigGraph, ResolvedNode
 from configs.inheritance.values import ConfigValue, json_pointer, thaw
 from configs.runtime import (
     read_jsonc_object,
@@ -134,11 +134,11 @@ class ConfigSourceLayersMixin:
     def _source_identity(self, path: Path) -> tuple[str, ConfigSourceLayer]:
         return self._source_locations().get(path, ("source_" + sha256(str(path).encode()).hexdigest(), "source"))
 
-    def _source_uri_for_path(self, path: Path) -> str:
+    def _source_uri_for_path(self, path: Path, *, workspace_id: str | None = None) -> str:
         if path == self._inline_config_path.resolve():
             return self._inline_source_uri()
         key, layer = self._source_identity(path)
-        workspace_id = self._source_owner_workspace_id
+        workspace_id = workspace_id or self._source_owner_workspace_id
         if layer == "workspace" or self._workspace_root is not None and path.is_relative_to(self._workspace_root):
             if self._workspace_root is None:
                 raise ValueError("Workspace 来源缺少工作区归属")
@@ -149,8 +149,10 @@ class ConfigSourceLayersMixin:
         self, *, source_documents=None, document_overrides=None, read_source=read_stable_config_file,
         runtime_override: dict[str, object] | None = None,
         frozen_inline_uri: str | None = None,
+        workspace_id: str | None = None,
+        schema_path: Path | None = None,
     ) -> ConfigGraph:
-        schema = self._load_schema()
+        schema = self._load_schema(schema_path)
         entry = (get_workspace_config_path(self._workspace_root) if self._workspace_root is not None
                  else self._get_workspace_local_config_path())
         known = self._source_locations()
@@ -160,11 +162,11 @@ class ConfigSourceLayersMixin:
         def source_uri(path: Path) -> str:
             if frozen_inline_uri is not None and path == inline_path:
                 return frozen_inline_uri
-            return self._source_uri_for_path(path)
+            return self._source_uri_for_path(path, workspace_id=workspace_id)
 
         return ConfigGraph(
             domain="workspace", version=WORKSPACE_CONFIG_VERSION,
-            owner_id=self._source_owner_workspace_id or (load_or_create_workspace_id(self._workspace_root)
+            owner_id=workspace_id or self._source_owner_workspace_id or (load_or_create_workspace_id(self._workspace_root)
                 if self._workspace_root is not None else user_scope_id()),
             entry=entry, aliases={"builtin:workspace": self._inline_config_path,
                 "user:workspace": self._get_workspace_config_path(),
@@ -180,6 +182,33 @@ class ConfigSourceLayersMixin:
             proxy_environment=capture_proxy_environment(),
             document_schema=schema,
         )
+
+    def configuration_file_graph(
+        self, *, schema_path: Path, workspace_id: str | None, inline_uri: str,
+    ) -> ConfigGraph:
+        """构造离线诊断使用的同一配置图，仅使用已读取的身份。"""
+        if self._workspace_root is not None and workspace_id is None:
+            raise ValueError("Workspace 配置诊断缺少工作区身份")
+
+        def read_source(path: Path) -> StableConfigFile:
+            require_settled_config_migration(path)
+            return read_stable_config_file(path)
+
+        return self._build_source_graph(
+            schema_path=schema_path, workspace_id=workspace_id, frozen_inline_uri=inline_uri,
+            read_source=read_source,
+        )
+
+    @staticmethod
+    def resolve_configured_models(graph: ConfigGraph, workspace: Mapping[str, ConfigValue]) -> dict[str, ResolvedNode]:
+        # 解析已配置的消费者，保留它们引用的额外配置文件依赖。
+        providers = cast(Mapping, workspace["llm"]["providers"])
+        resolved = {}
+        for provider_id, provider in providers.items():
+            resolved[json_pointer((provider_id,))] = graph.resolve_provider(provider_id)
+            for model_id in provider["models"]:
+                resolved[json_pointer((provider_id, model_id))] = graph.resolve_model(provider_id, model_id)
+        return resolved
 
     def _read_effective_config(
         self, *, source_override: tuple[str, dict[str, object]] | None = None,
@@ -206,10 +235,7 @@ class ConfigSourceLayersMixin:
             scope = graph.resolve_scope()
             workspace = cast(Mapping[str, ConfigValue], scope.settings["workspace"])
             # 所有已配置消费者在发布前解析，暖读与历史恢复不延迟读取新文件。
-            for provider_id, provider in cast(Mapping, workspace["llm"]["providers"]).items():
-                graph.resolve_provider(provider_id)
-                for model_id in provider["models"]:
-                    graph.resolve_model(provider_id, model_id)
+            self.resolve_configured_models(graph, workspace)
         except Exception as error:
             if import_sources:
                 self._record_failed_source_read(graph, error)

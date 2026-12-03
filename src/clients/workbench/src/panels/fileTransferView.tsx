@@ -8,7 +8,7 @@ import type { RenderPanelToolbar } from '../../../web/src/components/panels/bott
 import { localDownloadHandoffs } from '../../../web/src/utils/fileTransferHost.js';
 import {
   controlWorkspaceUpload, fileTransferClientId, listWorkspaceFileTransfers,
-  resumeServerFileTransfer, sendWorkspaceUpload, streamWorkspaceFileTransfers, type FileTransferView,
+  resumeServerFileTransfer, sendWorkspaceUpload, serverFileSourceOwner, streamWorkspaceFileTransfers, type FileTransferView,
 } from '../../../web/src/api/workspaceFileTransfers.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import css from './fileTransferView.css?text';
@@ -178,7 +178,9 @@ export function FileTransferViewPanel({ visible, renderToolbar }: { visible: boo
             const sourceInterrupted = inReceive && transfer.pause_requested;
             const waitingForSource = sourceInterrupted && (transfer.resume_after ?? 0) * 1000 > clock;
             const status = busy ? t('fileTree.transfer.changing') : waitingForSource ? t('fileTree.transfer.awaitingSource')
-              : sourceInterrupted ? t('fileTree.transfer.sourceDisconnected') : t(`fileTree.transfer.state.${state}`);
+              : sourceInterrupted ? t('fileTree.transfer.sourceDisconnected')
+              : state === 'rejected' && receipt.effect === 'partial' ? t('fileTree.transfer.partiallyPublished')
+              : t(`fileTree.transfer.state.${state}`);
             const entryCount = files.length + directories.length;
             const title = files[0]?.path ?? directories[0] ?? displayPath(receipt.items[0]?.path ?? transfer.directory);
             const directory = displayPath(transfer.directory);
@@ -186,6 +188,8 @@ export function FileTransferViewPanel({ visible, renderToolbar }: { visible: boo
             const confirmed = files.reduce((sum, file) => sum + file.confirmed, 0);
             const percent = total ? Math.floor(confirmed / total * 100) : 0;
             const direction = t(transfer.server_source ? 'fileTree.transfer.direction.server' : 'fileTree.transfer.direction.upload');
+            const sourceOwner = open && transfer.server_source ? serverFileSourceOwner(transfer.server_source) : null;
+            const sourceName = sourceOwner && choices.find(choice => choice.value === sourceOwner)?.label;
             const tone = state === 'committed' ? 'success' : state === 'paused' || waitingForSource ? 'paused' : transferGroup(transfer);
             const error = problems[key] || receipt.error_detail || receipt.items.find(item => item.error)?.error;
             const control = (action: 'pause' | 'cancel') => runAction(key, () => controlWorkspaceUpload(0, transfer.workspace, receipt.operation_id, action));
@@ -225,7 +229,7 @@ export function FileTransferViewPanel({ visible, renderToolbar }: { visible: boo
               {error && <p className="transfer-problem transfer-entry-error" role="alert" title={error}>{error}</p>}
               {open && <div className="transfer-detail">
                 <dl><dt>{t('fileTree.transfer.target')}</dt><dd title={transfer.directory}>{transfer.workspaceName} · {directory}</dd>
-                  {transfer.server_source && <><dt>{t('fileTree.transfer.source')}</dt><dd title={transfer.server_source}>{displayPath(transfer.server_source)}</dd></>}
+                  {transfer.server_source && <><dt>{t('fileTree.transfer.source')}</dt><dd title={transfer.server_source}>{sourceName && `${sourceName} · `}{displayPath(transfer.server_source)}</dd></>}
                 </dl>
                 {(files.length > 0 || directories.length > 0) && <section><strong>{t('fileTree.transfer.files')}</strong>
                   {files.map(file => <div className="transfer-detail-item" key={file.path}><span title={file.path}>{file.path}</span>

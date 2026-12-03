@@ -102,7 +102,7 @@ button.transfer-file { cursor: pointer; }
   padding: 2px 7px;
   border-radius: 4px;
   --status-color: var(--transfer-muted);
-  color: var(--status-color);
+  color: color-mix(in srgb, var(--vscode-foreground) 60%, var(--status-color));
   background: color-mix(in srgb, var(--status-color) 12%, transparent);
 }
 .transfer-status[data-tone="active"] { --status-color: var(--vscode-textLink-foreground); }

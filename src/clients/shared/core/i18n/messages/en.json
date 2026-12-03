@@ -1362,6 +1362,7 @@
   "fileTree.transfer.loading": "Loading file transfers…",
   "fileTree.transfer.more": "+{0} more",
   "fileTree.transfer.openTarget": "Reveal folder",
+  "fileTree.transfer.partiallyPublished": "Partially published",
   "fileTree.transfer.pause": "Pause",
   "fileTree.transfer.received": "Upload received. Waiting for publication.",
   "fileTree.transfer.reselect": "Resume with source files",

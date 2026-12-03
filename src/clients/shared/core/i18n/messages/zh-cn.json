@@ -1362,6 +1362,7 @@
   "fileTree.transfer.loading": "正在获取文件传输记录…",
   "fileTree.transfer.more": "另有 {0} 项",
   "fileTree.transfer.openTarget": "定位目录",
+  "fileTree.transfer.partiallyPublished": "部分已发布",
   "fileTree.transfer.pause": "暂停",
   "fileTree.transfer.received": "文件已接收，正在等待发布。",
   "fileTree.transfer.reselect": "选择源文件继续",

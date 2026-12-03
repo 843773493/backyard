@@ -7,7 +7,7 @@ import { archivePluginDirectory, pluginDirectoryDigest } from './artifact-direct
 
 const valleyBackground = 'snowy-valley.webp';
 export const ALPINE_LAKE_FILES = [
-  'plugin.jsonc', 'ASSET-NOTICE.md', 'alpine-lake.webp', valleyBackground,
+  'plugin.jsonc', 'alpine-lake.webp', valleyBackground,
   'foliage-center.png', 'foliage-vine-cap.png', 'foliage-vine-body.png', 'foliage-corner.png', 'foliage-edging.png',
 ];
 

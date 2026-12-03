@@ -77,6 +77,21 @@ function prepareDependencies({ sourceRoot, stage, target, bunExecutable, nodeExe
   return packageRoot;
 }
 
+async function publishDirectory(source, destination) {
+  if (process.platform === "win32") {
+    // MSVC 构建后的目录仍可能被扫描进程短暂持有，等文件句柄释放后再原子发布。
+    for (const delay of [100, 300, 1000, 3000, 5000]) {
+      try {
+        return renameSync(source, destination);
+      } catch (error) {
+        if (error.code !== "EPERM" && error.code !== "EBUSY") throw error;
+        await Bun.sleep(delay);
+      }
+    }
+  }
+  renameSync(source, destination);
+}
+
 export async function buildDeveloperToolsDirectory(options) {
   const { packageRoot = import.meta.dirname, cacheRoot, output, target, bunExecutable, nodeExecutable, nodeGypEntrypoint, pythonExecutable, sdk } = options;
   if (!path.isAbsolute(output) || existsSync(output)) throw new Error(`插件目录必须是未使用的绝对路径: ${output}`);
@@ -98,7 +113,7 @@ export async function buildDeveloperToolsDirectory(options) {
       ? path.join(path.parse(cache).root, "bt-plugin-") : path.join(path.dirname(cache), ".prepare-"));
     try {
       const prepared = prepareDependencies({ ...options, sourceRoot: packageRoot, stage: temporary, sdk });
-      renameSync(prepared, cache);
+      await publishDirectory(prepared, cache);
     } finally { rmSync(temporary, { recursive: true, force: true }); }
   }
   mkdirSync(path.dirname(output), { recursive: true });
@@ -114,7 +129,7 @@ export async function buildDeveloperToolsDirectory(options) {
     manifest.version = options.packageVersion ?? manifest.version;
     manifest.target = { os: target.os, architecture: target.architecture, system_baseline: target.system_baseline, node: target.node };
     writeFileSync(path.join(directory, "plugin.jsonc"), JSON.stringify(manifest, null, 2) + "\n");
-    renameSync(directory, output);
+    await publishDirectory(directory, output);
     return output;
   } finally { rmSync(stage, { recursive: true, force: true }); }
 }

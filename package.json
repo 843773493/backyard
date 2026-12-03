@@ -1,6 +1,7 @@
 {
   "name": "vscode-graph-agent",
   "displayName": "BoxTeam",
+  "license": "MIT",
   "description": "A local workspace-aware AI coding assistant with a FastAPI backend and Web client.",
   "bugs": {
     "url": "https://github.com/843773493/vscode-graph-agent-opencode/issues/new"

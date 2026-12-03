@@ -63,13 +63,20 @@ export function copyApplicationSources(projectRoot, applicationRoot) {
     path.join(projectRoot, "pyproject.toml"),
     path.join(applicationRoot, "pyproject.toml"),
   );
+  cpSync(path.join(projectRoot, "LICENSE"), path.join(applicationRoot, "LICENSE"));
   // 只交付 attach 页面实际引用的静态文件，不把前端开发依赖树带进运行时。
   for (const relative of [
+    "node_modules/@xterm/xterm/LICENSE",
     "node_modules/@xterm/xterm/css/xterm.css",
     "node_modules/@xterm/xterm/lib/xterm.js",
+    "node_modules/@xterm/addon-fit/LICENSE",
     "node_modules/@xterm/addon-fit/lib/addon-fit.js",
+    "node_modules/@xterm/addon-search/LICENSE",
     "node_modules/@xterm/addon-search/lib/addon-search.js",
+    "node_modules/@xterm/addon-unicode11/LICENSE",
     "node_modules/@xterm/addon-unicode11/lib/addon-unicode11.js",
+    "src/clients/web/node_modules/@vscode/codicons/LICENSE",
+    "src/clients/web/node_modules/@vscode/codicons/LICENSE-CODE",
     "src/clients/web/node_modules/@vscode/codicons/dist/codicon.css",
     "src/clients/web/node_modules/@vscode/codicons/dist/codicon.ttf",
   ]) {

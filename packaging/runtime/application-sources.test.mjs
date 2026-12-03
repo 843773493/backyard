@@ -51,6 +51,7 @@ test("复制清单保留内容与源树，并过滤全部 Python 字节码缓存
   const projectRoot = path.join(directories.workspace, "源项目 space");
   const applicationRoot = path.join(directories.workspace, "应用 输出 space");
   const files = [
+    ["LICENSE", Buffer.from("BoxTeam MIT License")],
     ["app/agent.py", Buffer.from("Agent 中文正文\n")],
     ["app/nested/运行逻辑 文件.py", Buffer.from([0, 1, 254, 255])],
     ["app/nested/compiled.pyc", Buffer.from("ignored app bytecode")],
@@ -76,6 +77,11 @@ test("复制清单保留内容与源树，并过滤全部 Python 字节码缓存
     ["node_modules/@xterm/addon-fit/lib/addon-fit.js", Buffer.from("static asset 2")],
     ["node_modules/@xterm/addon-search/lib/addon-search.js", Buffer.from("static asset 3")],
     ["node_modules/@xterm/addon-unicode11/lib/addon-unicode11.js", Buffer.from("unicode11 addon")],
+    ...["xterm", "addon-fit", "addon-search", "addon-unicode11"].map((name) =>
+      [`node_modules/@xterm/${name}/LICENSE`, Buffer.from(`${name} license`)],
+    ),
+    ["src/clients/web/node_modules/@vscode/codicons/LICENSE", Buffer.from("codicon font license")],
+    ["src/clients/web/node_modules/@vscode/codicons/LICENSE-CODE", Buffer.from("codicon code license")],
     ["src/clients/web/node_modules/@vscode/codicons/dist/codicon.css", Buffer.from("static asset 4")],
     ["src/clients/web/node_modules/@vscode/codicons/dist/codicon.ttf", Buffer.from("static asset 5")],
     ["pyproject.toml", Buffer.from("[project]\nname = 'fixture'\n")],

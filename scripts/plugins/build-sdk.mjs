@@ -38,6 +38,7 @@ export function buildPluginSdk({ projectRoot, language, outputRoot = path.join(p
     }
   }
   readDirectory(sdkRoot);
+  inputs.set("LICENSE", readFileSync(path.join(projectRoot, "LICENSE")));
   const resource = path.join("src", language === "python" ? "boxteam_plugin_sdk/resources" : "resources/logging", "runtime-contract.json");
   inputs.set(resource, readFileSync(path.join(projectRoot, "resources/logging/runtime-contract.json")));
   for (const [file, content] of [...inputs].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)) {

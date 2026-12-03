@@ -34,9 +34,10 @@ def validate_runtime_target(target: PluginPackageTarget | None, *, runtimes: set
     if current_os != target_os:
         raise ValueError(f"插件目标操作系统不匹配: package={target_os}, gateway={current_os or sys.platform}；"
                            "请获取目标 Gateway 操作系统对应的完整插件 ZIP")
-    architecture = {"AMD64": "x64", "x86_64": "x64", "aarch64": "arm64", "ARM64": "arm64"}.get(platform.machine())
+    machine = platform.machine()
+    architecture = {"amd64": "x64", "x86_64": "x64", "aarch64": "arm64", "arm64": "arm64"}.get(machine.lower())
     if architecture != target.architecture:
-        raise ValueError(f"插件目标架构不匹配: package={target.architecture}, gateway={architecture or platform.machine()}；"
+        raise ValueError(f"插件目标架构不匹配: package={target.architecture}, gateway={architecture or machine}；"
                            "请获取目标 Gateway 架构对应的完整插件 ZIP")
     _validate_system_baseline(target.system_baseline, target_os)
     if "node" in runtimes:

@@ -17,8 +17,8 @@ for (const kind of ["workspace", "artifacts"]) {
 }
 const moduleUrl = new URL("./build-input-fingerprint.mjs", import.meta.url).href;
 const golden = {
-  "linux-x64": "7f72f1db96b21736f1cd035cef83d8932800ff28c9c71ff02b33d4e5e2db7480",
-  "windows-x64": "6b1a5970fce7c5dcb971029cbea8fee220584a0c780c9c2fc5b4acdb8a6f4f77",
+  "linux-x64": "985d32fb1fb887ba5866d973604649614e1039a1a5676a48ccd4f28f5f33dfe0",
+  "windows-x64": "2e59be209b565b8a5be08608fa76d177b7a175484bc273e87317a0a27ab0501f",
 };
 
 function sourceFixture(targetPlatform, scenario) {
@@ -28,6 +28,7 @@ function sourceFixture(targetPlatform, scenario) {
   mkdirSync(scenarioRoot);
   const root = path.join(scenarioRoot, "源码 工作区");
   const inputs = [
+    ["LICENSE", "MIT license fixture\n"],
     ["package.json", "{}\n"], ["bun.lock", "锁\n"],
     ["uv.lock", "python-lock\n"], ["pyproject.toml", "[project]\n"],
     ["app/零 空.py", "print('你好')\n"], ["app/empty.dat", ""],

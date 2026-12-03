@@ -31,7 +31,8 @@ await build({
   bundle: true, external: ['electron'],
 });
 await writeFile(join(appRoot, 'package.json'), JSON.stringify({ name: 'boxteam-desktop', productName: 'BoxTeam',
-  version: project.version, type: 'module', main: 'main.mjs', private: true }, null, 2) + '\n');
+  version: project.version, license: project.license, type: 'module', main: 'main.mjs', private: true }, null, 2) + '\n');
+await cp(join(projectRoot, 'LICENSE'), join(appRoot, 'LICENSE'));
 await cp(join(renderer, 'LICENSE.txt'), join(appRoot, 'LICENSE.txt'));
 await cp(join(renderer, 'ThirdPartyNotices.txt'), join(appRoot, 'ThirdPartyNotices.txt'));
 const manifest = { version: project.version,

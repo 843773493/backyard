@@ -293,9 +293,13 @@ async function main() {
   );
   writeRuntimeMetadata({ chromiumExecutable, bundledPlugins });
   if (isMac) {
-    for (const binary of [path.join(runtimePackageRoot, "python/bin/python3.12"), nodeExecutable, chromiumExecutable]) {
+    for (const binary of [path.join(runtimePackageRoot, "python/bin/python3.12"), nodeExecutable]) {
       run("codesign", ["--verify", "--strict", binary]);
     }
+    // Chrome for Testing 的链接器签名没有封装应用资源；签名对象是完整应用包。
+    const chromiumBundle = path.resolve(chromiumExecutable, "../../..");
+    run("codesign", ["--force", "--deep", "--sign", "-", chromiumBundle]);
+    run("codesign", ["--verify", "--deep", "--strict", chromiumBundle]);
   }
   stageLauncherPackage(projectRoot, launcherPackageRoot);
   const installedLauncher = path.join(runtimePackageRoot, "launcher");

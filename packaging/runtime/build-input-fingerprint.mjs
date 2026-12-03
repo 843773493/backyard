@@ -11,6 +11,7 @@ import {
 import path from "node:path";
 
 const FIXED_BUILD_INPUTS = Object.freeze([
+  "LICENSE",
   "package.json",
   "bun.lock",
   "uv.lock",

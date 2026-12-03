@@ -1,7 +1,7 @@
 {
   "name": "@boxteam/runtime-windows-x64",
   "description": "BoxTeam self-contained runtime for Windows x64",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "type": "module",
   "os": [
     "win32"

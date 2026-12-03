@@ -17,6 +17,7 @@ for (const language of ["node", "python"]) {
     mkdirSync(artifacts, { recursive: true });
     mkdirSync(path.join(root, "scripts/plugins"), { recursive: true });
     mkdirSync(path.join(root, "resources/logging"), { recursive: true });
+    cpSync(path.join(projectRoot, "LICENSE"), path.join(root, "LICENSE"));
     cpSync(path.join(projectRoot, "sdk", language), path.join(root, "sdk", language), { recursive: true, filter: file => !["node_modules", "dist", "build"].includes(path.basename(file)) });
     for (const file of ["build-sdk.mjs", "prepare-product-sdk.mjs", "export-python-requirements.mjs"]) {
       cpSync(path.join(projectRoot, "scripts/plugins", file), path.join(root, "scripts/plugins", file));

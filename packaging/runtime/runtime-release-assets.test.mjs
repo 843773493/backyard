@@ -174,6 +174,7 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   };
   const target = mode === "linux" ? "linux-x64" : "windows-x64";
   const fixtureVersion = "0.0.0-staging-fixture";
+  write("LICENSE", "BoxTeam MIT License\n");
   write("package.json", JSON.stringify({ version: fixtureVersion }));
   write(`packages/runtime-${target}/package.json`, JSON.stringify({ name: `@boxteam/runtime-${target}` }));
   write("packaging/runtime/node-package.json", "{}");

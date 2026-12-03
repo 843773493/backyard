@@ -3,6 +3,7 @@ name = "boxteam"
 # 版本唯一维护在根 package.json，Python 项目不单独发布。
 dynamic = ["version"]
 description = "BoxTeam AI 编程助手后端"
+license = "MIT"
 requires-python = ">=3.11"
 dependencies = [
     "boxteam-plugin-sdk==0.0.39",

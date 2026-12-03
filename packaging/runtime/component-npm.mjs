@@ -12,7 +12,7 @@ export async function stageComponentNpmPackage({ projectRoot, directory, signed,
   const packageJson = {
     name: `@boxteam/runtime-${manifest.target}`,
     description: `BoxTeam runtime for ${manifest.target}`,
-    version: manifest.version, type: "module", license: "UNLICENSED",
+    version: manifest.version, type: "module", license: "MIT",
     os: [manifest.os], cpu: [manifest.arch], ...(manifest.os === "linux" && { libc: ["glibc"] }),
     dependencies: {
       "@lickle/lock": "0.0.1",
@@ -27,6 +27,7 @@ export async function stageComponentNpmPackage({ projectRoot, directory, signed,
     manifest_sha256: digest, public_key: publicKey, base_url: componentOrigin(baseUrl).href,
   };
   await Promise.all([
+    copyFile(path.join(projectRoot, "LICENSE"), path.join(root, "LICENSE")),
     writeFile(path.join(root, "package.json"), JSON.stringify(packageJson, null, 2) + "\n"),
     writeFile(path.join(root, "component-release.json"), JSON.stringify(descriptor, null, 2) + "\n"),
     ...["manifest", "files", "installation"].map((file) =>

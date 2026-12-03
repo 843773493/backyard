@@ -267,7 +267,11 @@ await rm(join(detectionLibrary, '979.js'));
 await writeFile(join(dist, 'index.html'), await injectStartupFailure(root, await readFile(join(root, 'index.html'), 'utf8')));
 // 私有回调与 Web 共用唯一源文件，不加载 Workbench 或第三方资源。
 await cp(join(root, '../web/mcp-oauth-callback.html'), join(dist, 'mcp-oauth-callback.html'));
+await cp(join(repository, 'LICENSE'), join(dist, 'LICENSE'));
 for (const name of ['LICENSE.txt', 'ThirdPartyNotices.txt']) await cp(join(upstream, name), join(dist, name));
+for (const name of ['LICENSE', 'LICENSE-CODE']) {
+  await cp(join(root, 'node_modules/@vscode/codicons', name), join(dist, `CODICONS-${name}.txt`));
+}
 await cp(join(root, 'resources/localization/LICENSE.txt'), join(dist, 'LOCALIZATION-LICENSE.txt'));
 await cp(join(root, 'resources/localization/README.md'), join(dist, 'LOCALIZATION-SOURCE.md'));
 const upstreamLocalization = await readFile(join(root, 'resources/localization/zh-cn-upstream-main.json'));

@@ -45,10 +45,19 @@ Linux x64 Electron 独立归档已校验 SHA-256、解包启动并连接安装�
 
 最终 Linux x64 候选包括这次修正。源文件摘要核对确认根 worktree 和打包快照的六个受影响文件一致。运行时在干净容器中通过 npm 安装、迁址、实际上传及内容核对、Browser 核验、重启和受管退出。Electron 归档 SHA-256 为 `b088f8a56c19f50c050b0395ae717e95234c8b36d1500871f8e01b454345c996`。解包后使用正式 Launcher 和实际文件树上传并发布 1,048,699 字节，再用 Electron 原生下载核对文件名和全部字节，退出码为 0。探针使用 Electron 下载事件设置产物目录。见 `agent-download-final-source-audit-01`、`package-linux-build-agent-download-01`、`package-linux-verification-agent-download-01`、`package-linux-desktop-build-agent-download-01`、`package-linux-desktop-product-agent-download-01` 和 `linux-electron-agent-download-01/desktop-transfer.json`。
 
+## macOS arm64 实机验收
+
+在 `macmini` 的 `~/code/agent/boxteam-copyparty-accept-01/` 使用隔离 Home 和工作区。验收快照为 `e7b49bbd86b92c3e6223067753bcf905dc84e6c2`。随包 Chromium 使用完整应用签名。运行时核对所有组件下载摘要和 copyparty 1.20.28 的包内许可，从空 `PATH` 安装 npm 产物，迁址后通过正式 Launcher 启动。验证真实文件发布和回读、浏览器创建、安全重启后恢复同一页面及有序退出。隔离夹具使用系统短临时目录以满足 Unix socket 路径限制。见 `package-macos-runtime-build-06`、`package-macos-runtime-verification-04`。
+
+原生 Electron 归档校验 SHA-256 `41c6c2f41c97da109e99d46094c2eb2862d73463cc649c8d7663cabb6dc9a456` 后解包启动。通过实际文件树上传 1,048,699 字节并逐字节核对落盘，使用 Electron 原生下载管理器完成下载并核对内容。并发落入同名文件时保留外部内容，移除外部文件后重试并核对新内容。测试在下载事件中指定保存路径，未经过系统保存对话框。Launcher、Gateway 与工作区后端正常退出，监听端口释放。见 `package-macos-desktop-build-01`、`package-macos-desktop-run-02`、`mac-desktop-01/desktop-transfer.json` 和 `mac-desktop-01/mac-electron-transfer.png`。
+
+Gateway 已统一识别插件目标的 ARM64 名称。浏览器插件改用 macOS 系统报告的可用内存比例，保留现有压力阈值和迟滞。50 项内存压力与资源治理用例通过。根源码使用锁定版本的 copyparty 重新运行上传完整性与排他发布测试，退出码为 0。见 `test-macos-architecture-validation-01`、`test-macos-browser-pressure-02`、`package-macos-memory-observation-01` 和 `workspace-upload-current-root-02`。
+
 ## 尚待确认的验收范围
 
 - 本仓库没有核实到经用户验收并发布的 `R_current`、`R_previous` 引用。旧入口源码对照用于验证行为，正式升级范围仍待明确发布来源。
 - 正式 Windows Launcher 固定使用 8014。该端口在 Windows 11 实机由用户实例占用，安装和运行验收在独立来宾完成。Agent 下载按钮及跨入口绑定的交互验收使用真实多 Gateway Web 环境。见 `package-windows-native-preflight-04` 和 `agent-native-download-ssh-browser-02`。
-- 本次打包验收覆盖 Linux x64、Windows x64 和 macOS arm64。用户提供的 `macmini` 已通过严格主机密钥校验并确认原生 arm64 和可用的 macOS 图形会话。macOS 运行时和桌面产品步骤进行中。见 `package-macos-macmini-preflight-01`。
+- 按用户确认，本次打包验收覆盖 Linux x64、Windows x64 和 macOS arm64，跳过 macOS x64 与 Linux arm64。
+- 插件预构建依赖测试直接启动 Gateway，夹具在临时 `BOXTEAM_HOME` 写入默认配置，却未安装配置引用的 `boxteam.developer-tools@0.1.1`。探针插件安装成功，随后配置写入返回 422，夹具关闭托管进程也超时。macOS 安装版通过 Launcher 安装随包插件并完成产品验收。见 `test-macos-architecture-gateway-plugin-01`。
 - 另跑文件树和菜单用例，16 项通过，1 项缺少加载提示文案。在最后一轮文件树改动前的隔离候选中复现了同一失败。包含测试及 fixture 的 Web 全量类型检查仍有错误，集中在会话、设置和 Gateway 测试。见 `web-file-tree-actions-01`、`web-file-tree-previous-candidate-01` 和 `web-types-01`。
 - 扩大回归初次为 33 通过、52 失败、2 项 fork 因启动方式不含正式 watchdog 而报错。还原真实隔离配置后，上传暂存用例 5 项通过，另有 5 项诊断文本预期失败。文件 owner 扩大运行 113 通过、42 失败，42 个用例在干净旧源码同样失败。基线共 112 通过、43 失败。旧源码也复现 raw 下载和附件定位失败。其他扩大回归失败待单独归因。见 `file-regressions-final`、`cutover-fixture-01`、`file-owner-regression-01`、`baseline-file-owner-closure-01` 和 `baseline-existing-regression-sample-02`。

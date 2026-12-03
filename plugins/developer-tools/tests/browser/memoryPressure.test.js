@@ -77,10 +77,10 @@ describe("浏览器内存压力", () => {
     expect(sample.cgroup).toBeNull();
   });
 
-  test.each(["win32", "darwin"])("%s 使用 Node 主机内存接口且不探测 Linux 文件", async platform => {
+  test("Windows 使用 Node 主机内存接口且不探测 Linux 文件", async () => {
     let linuxFileProbeCount = 0;
     const monitor = new BrowserMemoryPressureMonitor({
-      platform,
+      platform: "win32",
       totalMemory: () => 1_000_000,
       freeMemory: () => 200_000,
       pathExists: () => {
@@ -104,6 +104,23 @@ describe("浏览器内存压力", () => {
     expect(sample.level).toBe("warning");
     expect(sample.cgroup).toBeNull();
     expect(linuxFileProbeCount).toBe(0);
+  });
+
+  test("macOS 依据系统报告的可用内存压力分级", async () => {
+    let availablePercent = 77;
+    const monitor = new BrowserMemoryPressureMonitor({
+      platform: "darwin",
+      totalMemory: () => 16 * 1024 ** 3,
+      freeMemory: () => 1 * 1024 ** 3,
+      readMacPressure: async () => `System-wide memory free percentage: ${availablePercent}%\n`,
+    });
+
+    const cached = await monitor.sample();
+    expect(cached.level).toBe("normal");
+    expect(cached.host.availableBytes).toBe(Math.round(16 * 1024 ** 3 * 0.77));
+
+    availablePercent = 5;
+    expect((await monitor.sample()).level).toBe("emergency");
   });
 
   test("OOM 事件立即升级为 emergency", () => {
@@ -229,6 +246,7 @@ for (const platform of ["linux", "win32", "darwin"]) {
         monotonicNow: () => sampledAtMonotonicMs,
         totalMemory: () => 1_000_000,
         freeMemory: () => 1_000_000 * (1 - usedRatio),
+        readMacPressure: async () => `System-wide memory free percentage: ${Math.round(100 * (1 - usedRatio))}%\n`,
         pathExists: () => false,
         readText: async (filePath) => {
           expect(filePath).toBe("/proc/meminfo");

@@ -1,7 +1,9 @@
 import os from "node:os";
 import path from "node:path";
+import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { promisify } from "node:util";
 
 export const DEFAULT_MEMORY_PRESSURE_THRESHOLDS = Object.freeze({
   warningUsedRatio: 0.75,
@@ -18,6 +20,12 @@ export const DEFAULT_MEMORY_PRESSURE_THRESHOLDS = Object.freeze({
 });
 
 const LEVEL_RANK = Object.freeze({ normal: 0, warning: 1, critical: 2, emergency: 3 });
+const execFileAsync = promisify(execFile);
+
+async function readMacMemoryPressure() {
+  const { stdout } = await execFileAsync("/usr/bin/memory_pressure", ["-Q"], { timeout: 2_000 });
+  return stdout;
+}
 
 function parseMeminfo(raw) {
   const values = new Map();
@@ -146,6 +154,7 @@ export class BrowserMemoryPressureMonitor {
     platform = process.platform,
     totalMemory = () => os.totalmem(),
     freeMemory = () => os.freemem(),
+    readMacPressure = readMacMemoryPressure,
     pathExists = existsSync,
     now = () => Date.now(),
     monotonicNow = () => performance.now(),
@@ -155,6 +164,7 @@ export class BrowserMemoryPressureMonitor {
     this.platform = platform;
     this.totalMemory = totalMemory;
     this.freeMemory = freeMemory;
+    this.readMacPressure = readMacPressure;
     this.pathExists = pathExists;
     /** @type {() => number} Unix毫秒观察时刻，仅用于公开sampled_at。 */
     this.now = now;
@@ -171,9 +181,19 @@ export class BrowserMemoryPressureMonitor {
     if (this.platform === "linux") {
       return parseMeminfo(await this.readText("/proc/meminfo"));
     }
-    // TODO: Windows/macOS 后续改用平台原生内存压力通知，当前使用 Node 可用值。
     const totalBytes = this.totalMemory();
-    const availableBytes = this.freeMemory();
+    // macOS 的空闲页数不包括可回收缓存，使用系统报告的可用比例。
+    let availableBytes;
+    if (this.platform === "darwin") {
+      const output = await this.readMacPressure();
+      const percent = Number(/^System-wide memory free percentage:\s+(\d+)%$/m.exec(output)?.[1]);
+      if (!Number.isFinite(percent) || percent > 100) {
+        throw new Error("memory_pressure -Q 缺少有效的主机可用内存比例");
+      }
+      availableBytes = Math.round(totalBytes * percent / 100);
+    } else {
+      availableBytes = this.freeMemory();
+    }
     if (!Number.isFinite(totalBytes) || !Number.isFinite(availableBytes) || totalBytes <= 0) {
       throw new Error("无法取得有效的主机内存数据");
     }

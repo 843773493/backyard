@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { t } from '../../../shared/core/i18n/index.js';
 import { errorMessage } from '../../../web/src/utils/errorMessage.js';
 import { formatByteSize } from '../../../web/src/utils/format.js';
@@ -49,6 +49,32 @@ function transferTitle(transfer: FileTransferView) {
 
 const detailPageSize = 20;
 
+function TransferSourceButton({ paths, disabled, retry, onSelect }: {
+  paths: readonly string[];
+  disabled: boolean;
+  retry: boolean;
+  onSelect: (files: readonly File[]) => void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const description = t(retry ? 'fileTree.transfer.retry' : 'fileTree.transfer.reselect');
+  return <>
+    <button type="button" className="transfer-button button-with-icon" data-compact-label="" disabled={disabled}
+      aria-label={description} title={description} onClick={() => {
+        if (!paths.length) { onSelect([]); return; }
+        input.current?.toggleAttribute('webkitdirectory', paths.some(path => path.includes('/')));
+        input.current?.click();
+      }}>
+      <span className={`codicon codicon-${retry ? 'refresh' : 'debug-continue'}`} aria-hidden="true" />
+      <span className="button-label">{retry ? description : t('resources.action.resume')}</span>
+    </button>
+    {paths.length > 0 && <input ref={input} type="file" hidden multiple disabled={disabled} onChange={event => {
+      const files = Array.from(event.currentTarget.files ?? []);
+      if (files.length) onSelect(files);
+      event.currentTarget.value = '';
+    }} />}
+  </>;
+}
+
 function TransferDetails({ transfer, directory, sourceName, error, busy, chooseSource, resume, canReselect }: {
   transfer: ObservedTransfer;
   directory: string;
@@ -77,12 +103,12 @@ function TransferDetails({ transfer, directory, sourceName, error, busy, chooseS
     </dl>
     {view && <div className="transfer-detail-toolbar">
       {sections.length === 1 ? <strong>{t(`fileTree.transfer.${view}`)}</strong>
-        : sections.map(key => <button key={key} type="button" className="transfer-button" aria-pressed={key === view}
+        : sections.map(key => <button key={key} type="button" className="transfer-button button-with-icon" aria-pressed={key === view}
           onClick={() => { setSection(key); setPage(0); }}>{t(`fileTree.transfer.${key}`)}</button>)}
       {count > detailPageSize && <div className="transfer-pagination">
         <span>{t('fileTree.transfer.detailRange', start + 1, Math.min(end, count), count)}</span>
-        <button type="button" className="transfer-button" disabled={current === 0} onClick={() => setPage(current - 1)}>{t('fileTree.transfer.previousPage')}</button>
-        <button type="button" className="transfer-button" disabled={current === lastPage} onClick={() => setPage(current + 1)}>{t('fileTree.transfer.nextPage')}</button>
+        <button type="button" className="transfer-button button-with-icon" disabled={current === 0} onClick={() => setPage(current - 1)}>{t('fileTree.transfer.previousPage')}</button>
+        <button type="button" className="transfer-button button-with-icon" disabled={current === lastPage} onClick={() => setPage(current + 1)}>{t('fileTree.transfer.nextPage')}</button>
       </div>}
     </div>}
     {view === 'files' && <div>
@@ -99,7 +125,7 @@ function TransferDetails({ transfer, directory, sourceName, error, busy, chooseS
           <span title={item.path}>{displayPath(item.path)}</span><span>{t(`fileTree.transfer.item.${item.state}`)}</span>
           {item.error && <span className="transfer-problem">{item.error}</span>}
           {retry && (transfer.server_source
-            ? <button type="button" className="transfer-button" disabled={busy} onClick={() => void resume(item.path)}>{t('fileTree.transfer.retry')}</button>
+            ? <button type="button" className="transfer-button button-with-icon" disabled={busy} onClick={() => void resume(item.path)}>{t('fileTree.transfer.retry')}</button>
             : chooseSource(transfer.original_paths.filter(path => path === relative || path.startsWith(`${relative}/`)), item.path))}
         </div>;
       })}
@@ -187,7 +213,6 @@ export function FileTransferViewPanel({ visible, renderToolbar }: { visible: boo
   }
 
   function chooseSource(key: string, transfer: ObservedTransfer, paths: readonly string[], retryPath?: string) {
-    const label = t(retryPath ? 'fileTree.transfer.retry' : 'fileTree.transfer.reselect');
     const resume = (files: readonly File[]) => runAction(key, async () => {
       const byPath = new Map(files.map(file => [file.webkitRelativePath || file.name, file]));
       const entries = paths.map(path => {
@@ -197,17 +222,7 @@ export function FileTransferViewPanel({ visible, renderToolbar }: { visible: boo
       });
       await sendWorkspaceUpload(0, transfer.workspace, entries, { client_operation_id: transfer.receipt.operation_id }, undefined, retryPath);
     });
-    if (!paths.length) return <button type="button" className="transfer-button" disabled={changing.has(key)} onClick={() => void resume([])}>{label}</button>;
-    return <label className="transfer-button transfer-choose-source" data-disabled={changing.has(key)} title={label}>
-      <span className="codicon codicon-folder-opened" aria-hidden="true" /><span className="transfer-action-label">{label}</span>
-      <input type="file" multiple aria-label={label} disabled={changing.has(key)}
-        ref={input => { if (paths.some(path => path.includes('/'))) input?.setAttribute('webkitdirectory', ''); }}
-        onChange={event => {
-          const files = Array.from(event.currentTarget.files ?? []);
-          if (files.length) void resume(files);
-          event.currentTarget.value = '';
-        }} />
-    </label>;
+    return <TransferSourceButton paths={paths} disabled={changing.has(key)} retry={Boolean(retryPath)} onSelect={files => void resume(files)} />;
   }
 
   const selectedScope = choices.find(choice => choice.value === scope)?.label
@@ -256,7 +271,10 @@ export function FileTransferViewPanel({ visible, renderToolbar }: { visible: boo
             const directory = displayPath(transfer.directory);
             const total = files.reduce((sum, file) => sum + file.size, 0);
             const confirmed = files.reduce((sum, file) => sum + file.confirmed, 0);
-            const percent = total ? Math.floor(confirmed / total * 100) : 0;
+            const progress = inReceive && total > 0 ? {
+              bytes: `${formatByteSize(confirmed)} / ${formatByteSize(total)}`,
+              percent: `${Math.floor(confirmed / total * 100)}%`,
+            } : null;
             const direction = t(transfer.server_source ? 'fileTree.transfer.direction.server' : 'fileTree.transfer.direction.upload');
             const sourceOwner = open && transfer.server_source ? serverFileSourceOwner(transfer.server_source) : null;
             const sourceName = sourceOwner && choices.find(choice => choice.value === sourceOwner)?.label;
@@ -279,24 +297,29 @@ export function FileTransferViewPanel({ visible, renderToolbar }: { visible: boo
                   {error && <span className="codicon codicon-warning transfer-problem" role="img" aria-label={error} title={error} />}
                 </div>
                 <div className="transfer-progress">
-                  {inReceive && total > 0 ? <><span className="transfer-bytes" title={`${formatByteSize(confirmed)} / ${formatByteSize(total)}`}>{formatByteSize(confirmed)} / {formatByteSize(total)}</span><strong>{percent}%</strong>
-                    <progress max={total} value={confirmed} aria-label={t('fileTree.transfer.confirmed')} /></>
+                  {progress ? <div className="transfer-meter" title={`${progress.bytes} · ${progress.percent}`}>
+                    <progress max={total} value={confirmed} aria-label={t('fileTree.transfer.confirmed')}
+                      aria-valuetext={`${progress.bytes} · ${progress.percent}`} />
+                    <span className="transfer-meter-label" aria-hidden="true">
+                      <span className="transfer-bytes">{progress.bytes}</span><strong>{progress.percent}</strong>
+                    </span>
+                  </div>
                     : total > 0 ? <span>{formatByteSize(total)}</span> : null}
                 </div>
                 <div className="transfer-actions">
-                  {state === 'receiving' && !transfer.pause_requested && <button type="button" className="transfer-button button-with-icon" disabled={busy} onClick={() => void control('pause')} aria-label={t('fileTree.transfer.pause')} title={t('fileTree.transfer.pause')}>
-                    <span className="codicon codicon-debug-pause" aria-hidden="true" /><span className="transfer-action-label">{t('fileTree.transfer.pause')}</span>
+                  {state === 'receiving' && !transfer.pause_requested && <button type="button" className="transfer-button button-with-icon" data-compact-label="" disabled={busy} onClick={() => void control('pause')} aria-label={t('fileTree.transfer.pause')} title={t('fileTree.transfer.pause')}>
+                    <span className="codicon codicon-debug-pause" aria-hidden="true" /><span className="button-label">{t('fileTree.transfer.pause')}</span>
                   </button>}
                   {inReceive && !waitingForSource && (state === 'paused' || transfer.pause_requested) && (transfer.server_source
-                    ? <button type="button" className="transfer-button" disabled={busy} onClick={() => void resume()} aria-label={t('fileTree.transfer.resumeServer')} title={t('fileTree.transfer.resumeServer')}>
-                      <span className="codicon codicon-debug-continue" aria-hidden="true" /><span className="transfer-action-label">{t('fileTree.transfer.resumeServer')}</span>
+                    ? <button type="button" className="transfer-button button-with-icon" data-compact-label="" disabled={busy} onClick={() => void resume()} aria-label={t('fileTree.transfer.resumeServer')} title={t('fileTree.transfer.resumeServer')}>
+                      <span className="codicon codicon-debug-continue" aria-hidden="true" /><span className="button-label">{t('resources.action.resume')}</span>
                     </button>
                     : chooseSource(key, transfer, files.map(file => file.path)))}
-                  {inReceive && <button type="button" className="transfer-button button-with-icon" disabled={busy} onClick={() => void control('cancel')} aria-label={t('fileTree.transfer.cancel')} title={t('fileTree.transfer.cancel')}>
-                    <span className="codicon codicon-close" aria-hidden="true" /><span className="transfer-action-label">{t('fileTree.transfer.cancel')}</span>
+                  {inReceive && <button type="button" className="transfer-button button-with-icon" data-compact-label="" disabled={busy} onClick={() => void control('cancel')} aria-label={t('fileTree.transfer.cancel')} title={t('fileTree.transfer.cancel')}>
+                    <span className="codicon codicon-close" aria-hidden="true" /><span className="button-label">{t('fileTree.transfer.cancel')}</span>
                   </button>}
-                  {(state === 'committed' || state === 'rejected') && <button type="button" className="transfer-button button-with-icon" disabled={busy} onClick={() => void reveal()} aria-label={t('fileTree.transfer.openTarget')} title={t('fileTree.transfer.revealTarget')}>
-                    <span className="codicon codicon-folder-opened" aria-hidden="true" /><span className="transfer-action-label">{t('fileTree.transfer.openTarget')}</span>
+                  {(state === 'committed' || state === 'rejected') && <button type="button" className="transfer-button button-with-icon" data-compact-label="" disabled={busy} onClick={() => void reveal()} aria-label={t('fileTree.transfer.openTarget')} title={t('fileTree.transfer.revealTarget')}>
+                    <span className="codicon codicon-folder-opened" aria-hidden="true" /><span className="button-label">{t('fileTree.transfer.openTarget')}</span>
                   </button>}
                 </div>
               </div>

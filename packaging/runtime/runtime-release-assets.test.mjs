@@ -393,7 +393,9 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   }
   assert.equal(cli.status, 0, String(cli.stderr));
   assert.equal(String(cli.stdout), `${fixtureVersion}\n`);
-  assert.deepEqual(stagedFiles.map(({ path }) => path), expectedFiles.map(({ path }) => path));
+  assert.deepEqual(stagedFiles.map(({ path }) => path), ["LICENSE", ...expectedFiles.map(({ path }) => path)]);
+  const license = fs.readFileSync(path.join(fixtureRoot, "LICENSE"));
+  assert.deepEqual(fs.readFileSync(path.join(launcherPackageRoot, "LICENSE")), license);
   for (const { path: name } of expectedFiles) {
     if (name !== "package.json") assert.deepEqual(fs.readFileSync(path.join(launcherPackageRoot, name)), fs.readFileSync(path.join(sourceRoot, name)), name);
   }
@@ -410,6 +412,7 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   if (mode === "linux") {
     assert.equal(fs.existsSync(runtimePackage), false);
   } else {
+    assert.deepEqual(fs.readFileSync(path.join(runtimePackageRoot, "LICENSE")), license);
     assert.deepEqual(JSON.parse(fs.readFileSync(runtimePackage, "utf8")), {
       name: `@boxteam/runtime-${target}`, version: fixtureVersion,
     });

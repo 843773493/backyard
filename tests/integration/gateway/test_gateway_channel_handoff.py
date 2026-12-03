@@ -18,25 +18,26 @@ import psutil
 import pytest
 
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.gateway.test_gateway_channels import (
+from tests.support.channel_gateway import (
     ChannelGatewayCase,
     _channel_snapshot,
     _emit_fixture_message,
     _model_interactions,
     _mutate_fixture_account,
     _plugin_control_identity,
-    _prepare_gateway_home,
     _prepare_workspace,
     _save_fixture_account,
     _set_channel_plugin_enabled,
     _wait_for_channel_plugin,
-    prepared_channel_provider_package,  # noqa: F401 — pytest 跨文件复用 fixture
 )
-from tests.integration.gateway.test_gateway_launcher_handoff import _wait_for_json
+from tests.support.gateway_config import (
+    prepare_test_home,
+    write_source_launcher_manifest,
+)
 from tests.support.model_stream.config import model_stream_replay
 from tests.support.plugin_package import install_plugin_async
 from tests.support.ports import integration_ports_for_file
-from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
+from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS, wait_for_gateway_json
 from tests.support.processes.workspace import (
     close_backend_process,
     resolve_workspace_python_executable,
@@ -66,13 +67,14 @@ async def _wait_json(
 @pytest.fixture
 async def launcher_channel_case(
     request: pytest.FixtureRequest,
-    prepared_channel_provider_package: Path,  # noqa: F811
+    prepared_channel_provider_package: Path,
 ) -> AsyncIterator[ChannelGatewayCase]:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     ports = integration_ports_for_file(Path(request.node.path))
     gateway_url = f"http://127.0.0.1:{ports.port(20)}"
     workspace = _prepare_workspace(context, gateway_url)
-    home = _prepare_gateway_home(context, request.node.nodeid)
+    home = context.boxteam_home_for_node(request.node.nodeid)
+    prepare_test_home(home)
     credential = home / "state/gateway/credentials/local-token"
     credential.parent.mkdir(parents=True, exist_ok=True)
     credential.write_text(LOCAL_TOKEN_HEADERS["X-Local-Token"] + "\n", encoding="utf-8")
@@ -82,37 +84,9 @@ async def launcher_channel_case(
         raise RuntimeError("真实 Launcher 换代需要 Node 和 Bun")
     python = resolve_workspace_python_executable(context.project_root)
     # 此场景只安装被测通道包，不依赖开发实例的旧 manifest 或内置插件。
-    manifest = (
-        context.runtime_root_for_node(request.node.nodeid) / "runtime-manifest.json"
-    )
-    manifest.parent.mkdir(parents=True, exist_ok=True)
-    manifest.write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "distribution": "source-development",
-                "version": json.loads(
-                    (context.project_root / "package.json").read_text()
-                )["version"],
-                "application_root": str(context.project_root),
-                "python_executable": str(python),
-                "config_resources": {
-                    key: str(context.project_root / "configs" / f"{key}.jsonc")
-                    for key in (
-                        "gateway_inline",
-                        "gateway_schema",
-                        "workspace_inline",
-                        "workspace_schema",
-                    )
-                },
-                "skill_resources": str(context.project_root / "resources/skills"),
-                "web_assets": None,
-                "chromium_executable": None,
-                "node": {"source": "launcher", "executable": None},
-                "bundled_plugins": [],
-            }
-        ),
-        encoding="utf-8",
+    manifest = write_source_launcher_manifest(
+        context.runtime_root_for_node(request.node.nodeid) / "runtime-manifest.json",
+        python_executable=python,
     )
     with model_stream_replay(
         context.artifacts_dir,
@@ -170,7 +144,7 @@ async def launcher_channel_case(
                     ) as client:
                         # Launcher 的公共监听先就绪；503 表示候选 Gateway 尚未完成启动。
                         await asyncio.to_thread(
-                            _wait_for_json,
+                            wait_for_gateway_json,
                             gateway_url + "/api/gateway/health",
                             LOCAL_TOKEN_HEADERS["X-Local-Token"],
                             launcher,
@@ -298,7 +272,7 @@ async def test_gateway_generation_handoff_keeps_connection_and_tool_send(
             source_path = "/api/gateway/config/sources/gateway_mutable_override"
             source = (await case.client.get(source_path)).json()["data"]
             document = commentjson.loads(source["jsonc"])
-            interval = source["source_effective"]["runtime"]["gateway"]["process"][
+            interval = source["effective"]["runtime"]["gateway"]["process"][
                 "health"
             ]["poll_interval_seconds"]
             document["settings"].setdefault("gateway", {}).setdefault(

@@ -5,10 +5,15 @@ from __future__ import annotations
 import asyncio
 import os
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
+import pytest
+
+from app.core.resource_uri import resource_display_uri
 from app.services.business.terminal_resources.owner import TerminalResourceOwner
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
@@ -160,3 +165,26 @@ def build_terminal_owner_fixture(tmp_path: Path) -> TerminalOwnerFixture:
     )
     result.restart()
     return result
+
+
+@pytest.fixture
+def terminal_owner(tmp_path: Path) -> TerminalOwnerFixture:
+    return build_terminal_owner_fixture(tmp_path)
+
+
+@pytest.fixture
+def managed_directory(terminal_owner: TerminalOwnerFixture) -> str:
+    """仅替换目录准入端口；Terminal owner、记录及持久 lease 均用真实实现。"""
+    uri = resource_display_uri(scope="workspace", scope_id=WORKSPACE_ID, kind="attachments", tail_segments=("att_" + "a" * 32,))
+
+    @asynccontextmanager
+    async def admit(_target: Path) -> AsyncIterator[str | None]:
+        yield uri
+
+    async def settle(reference: str) -> None:
+        assert reference == uri
+
+    terminal_owner.owner._working_directories = SimpleNamespace(
+        admit_working_directory=admit, settle_working_directory=settle,
+    )
+    return uri

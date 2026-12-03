@@ -6,7 +6,11 @@
 processes/
 ├── scope.py        当前测试拥有的进程句柄登记、嵌套归属与统一清理
 ├── workspace.py    Workspace Backend 启动/关闭、端口检查、Python 路径与 HTTP 就绪
-└── gateway.py      Gateway 配置准备、启动/关闭、就绪与持久状态重置
+├── gateway.py      Gateway 配置准备、启动/关闭、就绪与持久状态重置
+├── gateway_ssh.py  SSH 上的 Gateway 启动、身份核验及清理
+├── gateway_docker.py  共用 Docker SSH 测试目标及租约
+├── native_step.py  真实工作线程与事件循环的测试阻塞点
+└── resource_recovery.py  资源 owner 崩溃演练进程与退出证明
 ```
 
 ## 可修改内容
@@ -32,6 +36,8 @@ processes/
 - 公共 HTTP 和 Backend 就绪探针共用持有 PID 的监听观察；未监听时每 200ms 枚举一次连接，避免高频扫描系统连接表。Gateway、Terminal、Browser 等调用方不在服务监听前连接，避免 TCP 自连接阻止正式绑定。监听和 HTTP 等待共用原总期限，Backend 仍核目标回环地址与工作区 UUID，HTTP 拒绝继续立即暴露。
   - Windows venv launcher 的监听可能属于其子解释器，监听观察覆盖本测试根进程的现存子树；POSIX 保持单 PID 观察。枚举后消失的子进程可跳过，访问拒绝和根进程退出继续报错；不得用系统任意同端口监听代替归属证明。
 - 启动助手只补齐缺失配置；运行时统一校验最终配置，错误直接暴露，不因 schema 拒绝而隐式重置用户配置。
+- 源码测试通过 `gateway_config.prepare_test_home` 建立空的工作区默认插件集合；需要默认插件的场景在启动前显式准备制品和绑定。重启读取原 Home 的配置。发行验收由正式 Launcher 初始化空 Home。
+- 直接启动的测试 Backend 与隔离 Gateway 共用进程装具的控制凭据。验证凭据拒绝的场景通过进程参数显式清除或覆盖。
 - 更新本目录文件时同步维护 `tests/support/AGENTS.md` 的树形索引与调用方导入路径。
 
 - Backend 显式传入 `boxteam_home` 时，配置安装与子进程环境使用同一绝对目录；联邦装具与 Gateway 共用该 owner 的 HOME，不能只改环境或只迁移 Gateway 控制面。

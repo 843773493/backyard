@@ -10,12 +10,10 @@ import httpx
 from httpx_sse import ServerSentEvent, connect_sse
 
 from app.gateway.federation.ports import principal_ref_for_gateway
-from tests.integration.gateway.test_target_gateway_routing import (
+from tests.support.target_gateway_network import (
     TargetGatewayNetwork,
-    _observations,
+    read_http_observations,
 )
-
-pytest_plugins = ["tests.integration.gateway.test_target_gateway_routing"]
 
 
 def test_gateway_source_relay_keeps_native_target_and_original_submission(
@@ -260,14 +258,14 @@ def test_gateway_source_relay_keeps_native_target_and_original_submission(
         for request_id in ("source-relay-list", "source-relay-preview", "source-relay-save", "source-relay-stale",
                            "source-relay-status", "source-relay-events", "source-relay-stream",
                            "source-relay-premature-retry", "source-relay-unverified-proof", "source-relay-discard"):
-            local_observation, = _observations(network.observation_paths["gateway-a"], request_id)
-            remote_observation, = _observations(network.observation_paths["gateway-b"], request_id)
+            local_observation, = read_http_observations(network.observation_paths["gateway-a"], request_id)
+            remote_observation, = read_http_observations(network.observation_paths["gateway-b"], request_id)
             assert local_observation["sender_gateway_id"] is None
             assert local_observation["target_gateway_id"] == gateway_b
             assert remote_observation["sender_gateway_id"] == gateway_a
             assert remote_observation["target_gateway_id"] == gateway_b
-            assert _observations(network.observation_paths["backend-a"], request_id) == []
-            assert _observations(network.observation_paths["backend-b"], request_id) == []
+            assert read_http_observations(network.observation_paths["backend-a"], request_id) == []
+            assert read_http_observations(network.observation_paths["backend-b"], request_id) == []
         assert network.gateway_config_paths[0].read_bytes() == originals[0]
     finally:
         (network.context.artifacts_dir / "gateway-config-source-relay-http.json").write_text(json.dumps({

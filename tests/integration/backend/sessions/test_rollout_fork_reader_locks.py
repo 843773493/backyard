@@ -14,14 +14,14 @@ from pathlib import Path
 import pytest
 
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.backend.sessions.itemized_projection_helpers import (
-    copy_rollout_snapshot,
-)
 from tests.integration.backend.sessions.test_rollout_fork_protected import (
     fork_workspace as fork_workspace,  # noqa: PLC0414 - 当前正式路径独立工作区
 )
 from tests.integration.backend.sessions.test_rollout_fork_protected import (
     protected_source as protected_source,  # noqa: PLC0414 - 不运行其它正式文件
+)
+from tests.support.rollout.itemized_projection import (
+    copy_rollout_snapshot,
 )
 
 SOURCE_SESSION_ID = "ses_019c205391bb7a4b81b6728df70f63e6"

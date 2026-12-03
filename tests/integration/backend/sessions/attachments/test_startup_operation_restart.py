@@ -22,20 +22,20 @@ from tests.integration.backend.sessions.attachments.test_process_retention_resta
     directory_lease,
     resource_leases,
 )
-from tests.integration.backend.sessions.test_attachment_directory_entry import upload
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.attachment_uploads import upload
+from tests.support.communication.cases import (
     CommunicationCase,
     _completed,
 )
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.communication.cases import (
     communication_case as communication_case,  # noqa: PLC0414
 )
-from tests.integration.workspace_services.terminal.test_terminal_startup_cleanup import (
+from tests.support.terminal_runtime.startup_failure import (
     is_executing,
     wait_observed,
     workload,
 )
-from tests.support.api_helpers import create_session, with_message_run_operation_id
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="真实Linux PTY与Backend硬退出；不代替Windows")
 
@@ -52,8 +52,7 @@ def startup_fault_environment(request: pytest.FixtureRequest, monkeypatch: pytes
         (control / marker).touch()
     (control / "mode").write_text("late-native-identity")
     monkeypatch.setenv("SHELL", str(shell))
-    monkeypatch.setenv("NODE_OPTIONS", f"--import={(Path.cwd() / 'tests/integration/workspace_services/terminal/terminal_startup_failure.mjs').as_uri()}")
-    monkeypatch.setenv("BOXTEAM_TEST_PROJECT_ROOT", str(Path.cwd()))
+    monkeypatch.setenv("NODE_OPTIONS", f"--import={(Path.cwd() / 'tests/support/terminal_runtime/terminal_startup_failure.mjs').as_uri()}")
     monkeypatch.setenv("BOXTEAM_TEST_TERMINAL_CONTROL", str(control))
     try:
         yield control

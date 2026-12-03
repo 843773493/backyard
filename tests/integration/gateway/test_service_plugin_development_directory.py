@@ -10,19 +10,16 @@ import httpx
 import psutil
 
 from app.schemas.gateway.service_plugin import PluginSlotStatusDTO
-from tests.integration.gateway.test_plugin_install_operations import (
-    source_gateway as source_gateway,  # noqa: PLC0414 - 复用隔离 Gateway，不启动无关 Backend。
-)
-from tests.integration.gateway.test_service_plugins import NODE_PLUGIN
 from tests.support.plugin_package import (
     expect_plugin_install_failure,
     install_plugin,
     native_plugin_target,
 )
+from tests.support.service_plugin_probe import NODE_PLUGIN
 
 
-def test_development_directory_update_requires_immutable_publication_and_explicit_binding(source_gateway) -> None:
-    client, context, _ = source_gateway
+def test_development_directory_update_requires_immutable_publication_and_explicit_binding(plugin_control_gateway) -> None:
+    client, context, _ = plugin_control_gateway
     evidence: list[dict[str, object]] = []
     gateway_id = client.get("/api/gateway/health").raise_for_status().json()["data"]["gateway_id"]
     target = {"gateway_id": gateway_id}
@@ -63,9 +60,6 @@ def test_development_directory_update_requires_immutable_publication_and_explici
         document = client.get(path).raise_for_status().json()["data"]
         configuration = commentjson.loads(document["jsonc"])
         plugins = configuration.setdefault("settings", {}).setdefault("gateway", {}).setdefault("plugins", {})
-        if version == "1.0.0":
-            # 此隔离 Home 只安装探针包，不使用未安装的内置工作区模板。
-            plugins["workspace_defaults"] = {"entries": []}
         plugins["runtime"] = {"entries": [] if version is None else [
             {"package_id": "development.probe", "package_version": version, "plugin_id": "node", "enabled": enabled},
             {"package_id": "development.probe", "package_version": "1.0.0", "plugin_id": "unselected", "enabled": False},

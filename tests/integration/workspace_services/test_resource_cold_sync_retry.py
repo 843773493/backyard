@@ -2,40 +2,38 @@
 
 from __future__ import annotations
 
-from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
 
-from app.container import WorkspaceContainerRegistry
-from app.core.mounted_workspaces import MountedWorkspace, MountedWorkspaceRegistry
-from app.core.path_utils import catalog_provider_scope
+from app.core.mounted_workspaces import MountedWorkspace
 from app.services.infrastructure.browser_manager_client import BrowserManagerClient
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.workspace_services.browser.test_browser_owner_revision_drain import (
-    browser_client as browser_client,  # noqa: PLC0414
+from tests.support.browser_plugin_runtime import (
+    resource_client as resource_client,  # noqa: PLC0414
 )
-from tests.integration.workspace_services.browser.test_browser_owner_revision_drain import (
-    owner_mount as owner_mount,  # noqa: PLC0414
+from tests.support.browser_plugin_runtime import (
+    resource_owner_mount as resource_owner_mount,  # noqa: PLC0414
 )
-from tests.integration.workspace_services.test_resource_release import (
+from tests.support.resource_owners.api import (
     resource_api as resource_api,  # noqa: PLC0414
 )
+from tests.support.resource_owners.cold_runtime import cold_resource_workspace
 from tests.support.workspace_tool_runtime import workspace_tool_runtime
 
 
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
 @pytest.mark.parametrize("accepted", [False, True])
 async def test_real_failed_cold_sync_keeps_unknown_discoverable_and_management_retryable(
-    browser_client: tuple[BrowserManagerClient, Path, TestRunContext], owner_mount: MountedWorkspace,
+    resource_client: tuple[BrowserManagerClient, Path, TestRunContext], resource_owner_mount: MountedWorkspace,
     resource_api, monkeypatch: pytest.MonkeyPatch, kind: str, accepted: bool,
 ) -> None:
-    _client, root, run = browser_client
+    _client, root, run = resource_client
     async with (
-        workspace_tool_runtime(root, startup_mount=owner_mount) as (container, sid, _context),
+        workspace_tool_runtime(root, startup_mount=resource_owner_mount) as (container, sid, _context),
         resource_api(container, kind) as api,
     ):
         resources = []
@@ -47,13 +45,7 @@ async def test_real_failed_cold_sync_keeps_unknown_discoverable_and_management_r
             resources.append(created.json()["data"])
     rid, peer = (resource["resource_id"] for resource in resources)
     # 原生命周期已解除workspace资源关联；冷owner通过真实授权入口生成未知占用。
-    with (
-        WorkspaceContainerRegistry(mounted_workspaces=MountedWorkspaceRegistry([owner_mount]), project_root=Path.cwd()) as registry,
-        catalog_provider_scope(registry), ExitStack() as cleanup,
-    ):
-        container = registry.get(owner_mount.workspace_id)
-        cleanup.callback(container.workspace_activity_service.store.close)
-        cleanup.callback(container.session_catalog.close)
+    async with cold_resource_workspace(resource_owner_mount) as container:
         owner = container.terminal_resource_owner if kind == "terminal" else container.browser_resource_owner
         grant = owner._transport.issue_transport_grant
 
@@ -74,13 +66,7 @@ async def test_real_failed_cold_sync_keeps_unknown_discoverable_and_management_r
         assert lease.status == "reconcile_required"
         assert lease.operation_id == "unknown-before-cold-sync"
 
-    with (
-        WorkspaceContainerRegistry(mounted_workspaces=MountedWorkspaceRegistry([owner_mount]), project_root=Path.cwd()) as registry,
-        catalog_provider_scope(registry), ExitStack() as cleanup,
-    ):
-        container = registry.get(owner_mount.workspace_id)
-        cleanup.callback(container.workspace_activity_service.store.close)
-        cleanup.callback(container.session_catalog.close)
+    async with cold_resource_workspace(resource_owner_mount) as container:
         owner = container.terminal_resource_owner if kind == "terminal" else container.browser_resource_owner
         before = owner._store.get(rid)
         assert before is not None

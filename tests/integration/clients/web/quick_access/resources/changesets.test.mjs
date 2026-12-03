@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { join, resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { build } from '../../../../../../src/clients/workbench/node_modules/esbuild/lib/main.js';
+import { build } from '../../../../../support/workbench/build.mjs';
 import { buildSourcePlugin, pinnedUpstreamCommit, sourceTransform } from '../../../../../../src/clients/workbench/scripts/sourceTransform.mjs';
 import { TestRunContext } from '../../../../../harness/js/run-context.mjs';
 
@@ -20,7 +20,7 @@ beforeAll(async () => { browser = await chromium.launch({ executablePath: proces
   headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] }); run.addCleanup('Chromium', () => browser.close()); });
 afterAll(() => run.close());
 async function exercise(mode, kind = 'changeset') {
-  const page = await browser.newPage(), errors = [];
+  const page = await browser.newPage({ permissions: ['clipboard-read', 'clipboard-write'] }), errors = [];
   page.on('pageerror', cause => errors.push(String(cause)));
   try {
     await page.goto(server.url.href);
@@ -52,7 +52,7 @@ for (const mode of ['no-thread', 'excluded']) test(`${mode}没有明确且入选
 for (const mode of ['denied', 'wrong-owner']) test(`${mode}保留原拒绝，不能发布错误会话候选`, async () => {
   const result = await exercise(mode); expect(result.opened).toEqual([]);
   expect(result.rows.some(item => item.label.includes(mode === 'denied' ? '原变更读取权限已撤销' : '变更目录响应不属于发起会话'))).toBe(true);
-  if (mode === 'denied') expect(result.rows.some(item => item.detail === 'request_id: changeset-denied')).toBe(true);
+  if (mode === 'denied') expect(result.diagnostic).toContain('request_id: changeset-denied');
 });
 for (const mode of ['close', 'identity']) test(`${mode}取消实际目录请求，不发布迟到候选`, async () => {
   const result = await exercise(mode); expect(result.aborted).toBe(true); expect(result.opened).toEqual([]);

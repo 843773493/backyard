@@ -29,7 +29,6 @@ from app.services.infrastructure.attachment_blob_catalog.store import (
     AttachmentBlobStore,
 )
 from app.services.orchestration.thread_residency import ThreadResidencyTracker
-from tests.integration.backend.sessions.test_attachment_directory_entry import upload
 from tests.integration.backend.sessions.test_catalog_startup_identity import (
     startup_container as startup_container,  # noqa: PLC0414
 )
@@ -43,6 +42,7 @@ from tests.integration.backend.sessions.test_thread_runtime_runner import (
     runtime_case as runtime_case,  # noqa: PLC0414
 )
 from tests.support.api_helpers import new_message_operation_id
+from tests.support.attachment_uploads import upload
 from tests.support.message_service import accept_queued_message
 from tests.support.session_navigation.catalog_intents import (
     create_catalog_intent,

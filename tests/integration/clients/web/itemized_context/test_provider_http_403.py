@@ -157,9 +157,10 @@ def provider_403_runtime(
         workspace_root=str(workspace),
         port=backend_port,
         log_name="provider-http-403-backend",
+        boxteam_home=runtime_home,
+        refresh_user_configuration=False,
         env_overrides={
             **model_environment,
-            "BOXTEAM_HOME": str(runtime_home),
             "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{gateway_port}",
         },
     )

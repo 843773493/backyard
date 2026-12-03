@@ -22,10 +22,13 @@ from app.core.workspace_identity import (
     workspace_identity_path,
 )
 from app.gateway.runtime.process_lifecycle import ManagedProcess
-from tests.e2e.system.gateway.gateway_target import GatewaySshTarget, wait_for_ssh_ready
 from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.terminal_plugin import prepare_terminal_plugin_configuration
 from tests.support.catalog_session_bundle import seed_catalog_session_bundle
+from tests.support.developer_tools import (
+    enable_developer_tools_plugins,
+    seed_developer_tools_package,
+)
+from tests.support.gateway_config import prepare_test_home
 from tests.support.ports import TestFilePorts, integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
@@ -34,6 +37,7 @@ from tests.support.processes.gateway import (
     reset_gateway_persistent_state,
     start_gateway_process,
 )
+from tests.support.processes.gateway_ssh import GatewaySshTarget, wait_for_ssh_ready
 from tests.support.processes.scope import register_test_process, unregister_test_process
 from tests.support.processes.workspace import (
     BackendProcess,
@@ -42,7 +46,6 @@ from tests.support.processes.workspace import (
     start_backend_process,
     terminate_process,
 )
-from tests.support.terminal_plugin import copy_prepared_developer_tools_package
 
 
 @dataclass
@@ -169,27 +172,37 @@ async def open_communication_triad(
         target = GatewaySshTarget("communication-localhost", "linux", "127.0.0.1", ports.port(60), username, private_key, known_hosts, str(root), str(root / ".venv"))
         await asyncio.to_thread(wait_for_ssh_ready, target)
         workspaces = {}
+        backend_ports = {}
+        gateway_nodes = {}
         backends = {}
         backend_starters = {}
         nodes = {}
         gateway_homes = {name: (gateway_runtime_root or context.workspace_root) / name / "boxteam-home" for name, _ in layout}
-        async def start_backend_node(name: str, offset: int) -> None:
+
+        for name, offset in backend_layout:
             node_context = replace(context, workspace_root=context.workspace_root / name / "workspace")
             workspace = prepare_workspace(node_context, ports.port(10), ports.port(offset + 1))
-            # 模板身份不能被三个独立工作区共享；由正式启动 owner 创建各自 UUID。
+            # 模板身份不能被三个独立工作区共享；由 Gateway 启动时创建各自 UUID。
             workspace_identity_path(workspace).unlink()
             for session_id in shared_session_ids:
                 seed_catalog_session_bundle(workspace / ".boxteam/sessions", session_id,
                     title="显式歧义测试资源")
-            reset_gateway_persistent_state(workspace_root=workspace)
+            reset_gateway_persistent_state(workspace_root=workspace, boxteam_home=gateway_homes[name])
+            workspaces[name], backend_ports[name] = workspace, ports.port(offset)
+        if same_backend_routes:
+            workspaces["b"], backend_ports["b"] = workspaces["a"], backend_ports["a"]
+            reset_gateway_persistent_state(workspace_root=workspaces["b"], boxteam_home=gateway_homes["b"])
+
+        async def start_backend_node(name: str, offset: int) -> None:
+            workspace = workspaces[name]
+            backend_port = backend_ports[name]
             gateway_url = f"http://127.0.0.1:{ports.port(offset + 1)}"
-            if name in browser_plugin_nodes:
-                prepare_terminal_plugin_configuration(workspace, gateway_url, plugin_ids=frozenset({"browser"}))
             environment = (backend_environment or {}) | {"BOXTEAM_GATEWAY_URL": gateway_url}
-            def start_owned_backend(workspace=workspace, offset=offset, environment=environment, name=name):
+
+            def start_owned_backend() -> BackendProcess:
                 try:
                     return start_backend_process(
-                        workspace_root=str(workspace), port=ports.port(offset),
+                        workspace_root=str(workspace), port=backend_port,
                         log_name="c3-backend", env_overrides=environment,
                         asgi_app=backend_asgi_app,
                         refresh_user_configuration=False,
@@ -199,37 +212,24 @@ async def open_communication_triad(
                 except BaseException as startup_error:
                     startup_error.add_note(f"owned backend 节点: {name}")
                     raise
-            backend = await asyncio.to_thread(start_owned_backend)
-            workspaces[name], backends[name] = workspace, backend
+            backends[name] = await asyncio.to_thread(start_owned_backend)
             backend_starters[name] = start_owned_backend
-            def close_owned_backend(name=name):
+
+            def close_owned_backend() -> None:
                 close_backend_process(nodes[name].backend if name in nodes else backends[name])
             resources.push_async_callback(asyncio.to_thread, close_owned_backend)
 
-        results = await asyncio.gather(
-            *(start_backend_node(name, offset) for name, offset in backend_layout),
-            return_exceptions=True,
-        )
-        # 所有启动线程归还句柄后才退出资源栈，避免部分失败时漏回收并行节点。
-        errors = [result for result in results if isinstance(result, BaseException)]
-        if errors:
-            raise BaseExceptionGroup("联邦 Backend 启动失败", errors)
-        if same_backend_routes:
-            workspaces["b"], backends["b"] = workspaces["a"], backends["a"]
-            backend_starters["b"] = backend_starters["a"]
-            if gateway_homes["b"].exists():
-                shutil.rmtree(gateway_homes["b"])
-
         async def start_gateway_node(name: str, offset: int) -> None:
             workspace = workspaces[name]
+            installation = None
             if name in browser_plugin_nodes:
-                await asyncio.to_thread(
-                    copy_prepared_developer_tools_package,
+                installation = await asyncio.to_thread(
+                    seed_developer_tools_package,
                     prepared_developer_tools_package,
                     gateway_homes[name],
                 )
             if name in entry_nodes:
-                config_path = gateway_homes[name] / "config/gateway.jsonc"
+                config_path = prepare_test_home(gateway_homes[name])
                 payload = commentjson.loads(config_path.read_text())
                 python = resolve_workspace_python_executable(root)
                 payload.setdefault("settings", {}).setdefault("gateway", {})["workspaces"] = [{
@@ -241,7 +241,7 @@ async def open_communication_triad(
                 config_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
             gateway = await asyncio.to_thread(
                 start_gateway_process, workspace_root=workspace, port=ports.port(offset + 1),
-                default_backend_url=f"http://127.0.0.1:{backends[name].port}",
+                default_backend_url=f"http://127.0.0.1:{backend_ports[name]}",
                 ssh_tunnel_port_range=(tunnels[name][0], tunnels[name][-1]) if name in entry_nodes else None,
                 extra_env=(gateway_environment or {}) | {"BOXTEAM_GATEWAY_SSH_KNOWN_HOSTS_FILE": str(known_hosts)},
                 boxteam_home=gateway_homes[name],
@@ -251,7 +251,7 @@ async def open_communication_triad(
             client = await resources.enter_async_context(httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS, timeout=90))
             health = await client.get("/api/gateway/health")
             assert health.status_code == 200, health.text
-            nodes[name] = CommunicationNode(workspace, client, health.json()["data"]["gateway_id"], backends[name].workspace_id, backends[name], backend_starters[name], gateway_homes[name], gateway)
+            gateway_nodes[name] = (gateway, client, health.json()["data"]["gateway_id"], installation)
 
         # 入口只依赖直接目标；支持 A→B/C 和 A/C→B，不引入递归拓扑构建器。
         for group in (targets, entries):
@@ -262,6 +262,31 @@ async def open_communication_triad(
             errors = [result for result in results if isinstance(result, BaseException)]
             if errors:
                 raise BaseExceptionGroup("联邦 Gateway 启动失败", errors)
+
+        # Backend 初始化 MCP 时已通过所属 Gateway 访问网络；先让 Gateway 监听，再启动 Backend。
+        results = await asyncio.gather(
+            *(start_backend_node(name, offset) for name, offset in backend_layout),
+            return_exceptions=True,
+        )
+        # 所有启动线程归还句柄后才退出资源栈，避免部分失败时漏回收并行节点。
+        errors = [result for result in results if isinstance(result, BaseException)]
+        if errors:
+            raise BaseExceptionGroup("联邦 Backend 启动失败", errors)
+        if same_backend_routes:
+            backends["b"] = backends["a"]
+            backend_starters["b"] = backend_starters["a"]
+
+        for name, _ in layout:
+            gateway, client, gateway_id, installation = gateway_nodes[name]
+            workspace_id = backends[name].workspace_id
+            if installation is not None:
+                await enable_developer_tools_plugins(
+                    client, gateway_id=gateway_id, workspace_id=workspace_id,
+                    package_version=installation.name, plugin_ids=("browser",),
+                )
+            nodes[name] = CommunicationNode(workspaces[name], client, gateway_id, workspace_id,
+                backends[name], backend_starters[name], gateway_homes[name], gateway)
+
         async with asyncio.timeout(20):
             while any(len(nodes[name].channels()) != (len(targets) if name in entry_nodes else len(entries)) for name, _ in layout):
                 await asyncio.sleep(0.05)

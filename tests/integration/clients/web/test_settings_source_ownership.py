@@ -17,10 +17,8 @@ import pytest
 from app.gateway.federation.ports import principal_ref_for_gateway
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import validate_source_workbench_assets
-from tests.integration.gateway.test_target_gateway_routing import TargetGatewayNetwork
 from tests.support.paths import chromium_temporary_environment
-
-pytest_plugins = ["tests.integration.gateway.test_target_gateway_routing"]
+from tests.support.target_gateway_network import TargetGatewayNetwork
 
 
 @pytest.fixture(autouse=True)

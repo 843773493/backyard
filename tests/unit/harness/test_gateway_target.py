@@ -6,8 +6,8 @@ from typing import Literal
 
 import pytest
 
-from tests.e2e.system.gateway import gateway_target
-from tests.e2e.system.gateway.gateway_target import (
+from tests.support.processes import gateway_ssh
+from tests.support.processes.gateway_ssh import (
     GatewaySshTarget,
     build_remote_pair_command,
     clear_remote_listeners,
@@ -112,12 +112,12 @@ def test_posix_gateway_start_uses_platform_runtime_paths(
     target = _target(tmp_path, platform)
     captured: dict[str, object] = {}
     monkeypatch.setattr(
-        gateway_target,
+        gateway_ssh,
         "clear_remote_listeners",
         lambda target_arg, ports: captured.update(target=target_arg, ports=ports),
     )
     monkeypatch.setattr(
-        gateway_target,
+        gateway_ssh,
         "run_ssh_command",
         lambda target_arg, command, *, timeout: (
             captured.update(command=command, timeout=timeout)
@@ -125,7 +125,7 @@ def test_posix_gateway_start_uses_platform_runtime_paths(
         ),
     )
     monkeypatch.setattr(
-        gateway_target,
+        gateway_ssh,
         "wait_for_remote_gateway_ready",
         lambda **options: captured.update(readiness=options),
     )
@@ -177,7 +177,7 @@ def test_windows_gateway_start_uses_windows_paths_and_literal_safe_encoding(
         repository_path=r"C:\boxteam dev\O'Neil\repository",
         python_environment=r"C:\boxteam dev\O'Neil\repository\.venv",
     )
-    command = gateway_target._windows_gateway_start_command(
+    command = gateway_ssh._windows_gateway_start_command(
         target,
         remote_workspace_path=r"C:\test output\workspace\gateway",
         remote_gateway_port=24814,
@@ -217,7 +217,7 @@ def test_windows_listener_cleanup_targets_only_distinct_requested_ports(
         captured.update(target=target_arg, command=command, timeout=timeout)
         return subprocess.CompletedProcess([], 0, "", "")
 
-    monkeypatch.setattr(gateway_target, "run_ssh_command", fake_run_ssh_command)
+    monkeypatch.setattr(gateway_ssh, "run_ssh_command", fake_run_ssh_command)
     clear_remote_listeners(target, [24814, 8010, 24814])
 
     assert captured["target"] == target
@@ -237,7 +237,7 @@ def test_posix_listener_cleanup_distinguishes_empty_ports_from_command_errors(
     target = _target(tmp_path, platform)
     captured: dict[str, object] = {}
     monkeypatch.setattr(
-        gateway_target,
+        gateway_ssh,
         "run_ssh_command",
         lambda target_arg, command, *, timeout: (
             captured.update(target=target_arg, command=command, timeout=timeout)
@@ -262,9 +262,9 @@ def test_windows_gateway_start_entrypoint_waits_for_the_started_pid(
 ) -> None:
     target = _target(tmp_path, "windows")
     captured: dict[str, object] = {}
-    monkeypatch.setattr(gateway_target, "clear_remote_listeners", lambda *_args: None)
+    monkeypatch.setattr(gateway_ssh, "clear_remote_listeners", lambda *_args: None)
     monkeypatch.setattr(
-        gateway_target,
+        gateway_ssh,
         "run_ssh_command",
         lambda _target, command, *, timeout: (
             captured.update(command=command, timeout=timeout)
@@ -272,7 +272,7 @@ def test_windows_gateway_start_entrypoint_waits_for_the_started_pid(
         ),
     )
     monkeypatch.setattr(
-        gateway_target,
+        gateway_ssh,
         "wait_for_remote_gateway_ready",
         lambda **options: captured.update(readiness=options),
     )
@@ -302,12 +302,12 @@ def test_windows_gateway_readiness_probes_owned_pid_and_health_route(
     target = _target(tmp_path, "windows")
     captured: dict[str, object] = {}
     monkeypatch.setattr(
-        gateway_target,
+        gateway_ssh,
         "ssh_command",
         lambda _target, command: captured.update(command=command) or ["ssh", command],
     )
     monkeypatch.setattr(
-        gateway_target.subprocess,
+        gateway_ssh.subprocess,
         "run",
         lambda command, **_options: subprocess.CompletedProcess(command, 0, "", ""),
     )
@@ -332,12 +332,12 @@ def test_windows_gateway_cleanup_kills_the_owned_process_tree(
     target = _target(tmp_path, "windows")
     captured: dict[str, object] = {}
     monkeypatch.setattr(
-        gateway_target,
+        gateway_ssh,
         "ssh_command",
         lambda _target, command: captured.update(command=command) or ["ssh", command],
     )
     monkeypatch.setattr(
-        gateway_target.subprocess,
+        gateway_ssh.subprocess,
         "run",
         lambda command, **_options: subprocess.CompletedProcess(command, 0, "", ""),
     )
@@ -363,12 +363,12 @@ def test_posix_gateway_cleanup_waits_for_exit_and_surfaces_errors(
     target = _target(tmp_path, "linux")
     captured: dict[str, object] = {}
     monkeypatch.setattr(
-        gateway_target,
+        gateway_ssh,
         "ssh_command",
         lambda _target, command: captured.update(command=command) or ["ssh", command],
     )
     monkeypatch.setattr(
-        gateway_target.subprocess,
+        gateway_ssh.subprocess,
         "run",
         lambda command, **_options: subprocess.CompletedProcess(command, 0, "", ""),
     )

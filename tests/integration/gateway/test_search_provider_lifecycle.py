@@ -23,11 +23,11 @@ from tests.harness.python.run_context import TestRunContext
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     RestartRuntimeSourceCase,
     _job,
-    _prepare_source_workspace,
     _send,
 )
 from tests.support.api_helpers import create_session
 from tests.support.model_stream.config import ModelStreamReplay, model_stream_replay
+from tests.support.model_stream.workspace import prepare_source_workspace
 from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
@@ -88,7 +88,7 @@ def lifecycle_network(request: pytest.FixtureRequest, monkeypatch: pytest.Monkey
     runtime = context.runtime_root_for_node(request.node.nodeid)
     ports = integration_ports_for_file(Path(request.node.path))
     monkeypatch.setenv("BOXTEAM_GATEWAY_URL", f"http://127.0.0.1:{ports.port(20)}")
-    workspace_a = _prepare_source_workspace(context, ports.port(10))
+    workspace_a = prepare_source_workspace(context, ports.port(10))
     workspace_b = workspace_a / "secondary-b"
     prepare_default_test_workspace(workspace_root=workspace_b,
                                    template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",

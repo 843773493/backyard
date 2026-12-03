@@ -14,19 +14,19 @@ from app.core.resource_uri import parse_session_thread_uri, thread_resource_uri
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - pytest 显式导入共享构建装具
 )
-from tests.integration.backend.agents.test_mcp_connection_control import (
-    oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414 - 原产品装具依赖
-)
-from tests.integration.backend.agents.test_mcp_connection_control import (
-    product_case as product_case,  # noqa: PLC0414 - 真实Gateway与工作区Backend
-)
-from tests.integration.backend.agents.test_mcp_connection_control import (
-    product_workspace as product_workspace,  # noqa: PLC0414 - 当前文件正式隔离目录
-)
 from tests.support.api_helpers import create_session
 from tests.support.goal_control import goal_control_payload
 from tests.support.mcp.http_endpoint import (
     http_schema_endpoint_factory as http_schema_endpoint_factory,  # noqa: PLC0414 - 原产品装具依赖
+)
+from tests.support.mcp.oauth_server import (
+    oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414 - 原产品装具依赖
+)
+from tests.support.mcp.product_control import (
+    product_case as product_case,  # noqa: PLC0414 - 真实Gateway与工作区Backend
+)
+from tests.support.mcp.product_control import (
+    product_workspace as product_workspace,  # noqa: PLC0414 - 当前文件正式隔离目录
 )
 
 

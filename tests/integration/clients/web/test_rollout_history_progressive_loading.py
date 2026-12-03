@@ -42,6 +42,10 @@ from tests.support.catalog_session_bundle import seed_catalog_session_bundle
 from tests.support.custom_tool_test_workspace import (
     custom_tool_workspace_template_copy_paths,
 )
+from tests.support.developer_tools import (
+    enable_developer_tools_plugins,
+    seed_developer_tools_package,
+)
 from tests.support.model_stream.config import ModelStreamReplay, model_stream_replay
 from tests.support.model_stream.frozen_provider import (
     create_frozen_provider_activation,
@@ -66,10 +70,6 @@ from tests.support.rollout.web_boundary_seeding import (
     tool_result_payload,
 )
 from tests.support.session_catalog_owner import fixture_catalog_scope
-from tests.support.terminal_plugin import (
-    copy_prepared_developer_tools_package,
-    enable_developer_tools_plugins,
-)
 from tests.support.workspaces import prepare_test_workspace
 
 STATIC_LONG_SESSION_ID = "ses_019be55bdf8d715d8efbb8419fbc7cd7"
@@ -401,7 +401,6 @@ def browser_backend(
             env_overrides={
                 **replay.environment,
                 "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{port_block.port(20)}",
-                "BOXTEAM_RUNTIME_CONTROL_TOKEN": LOCAL_TOKEN_HEADERS["X-Local-Token"],
             },
         )
         try:
@@ -514,7 +513,7 @@ async def test_rollout_history_around_loading_real_web_chain(
     )
     assert session_response.status_code == 200, session_response.text
     port_block = integration_ports_for_file(Path(request.node.fspath))
-    copy_prepared_developer_tools_package(prepared_developer_tools_package, history_boxteam_home)
+    seed_developer_tools_package(prepared_developer_tools_package, history_boxteam_home)
     gateway = start_gateway_process(
         workspace_root=Path(browser_backend[1]),
         default_backend_url=browser_backend[0],
@@ -559,7 +558,7 @@ async def test_rollout_history_around_loading_real_web_chain(
             # Fork 来源同时枚举终端和浏览器资源，复用完整的真实插件装具。
             await enable_developer_tools_plugins(
                 client, gateway_id=gateway_id, workspace_id=workspace_id,
-                plugin_ids=("terminal", "browser"),
+                package_version=prepared_developer_tools_package.name, plugin_ids=("terminal", "browser"),
             )
             source_point = await client.get(
                 f"/api/v1/sessions/{FORK_SOURCE_SESSION_ID}/fork-source-point",

@@ -14,22 +14,22 @@ import httpx
 import psutil
 import pytest
 
-from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.terminal_backend import (
-    TerminalPluginService,
-    start_terminal_plugin_service,
-    stop_terminal_plugin_service,
+from tests.harness.python.developer_tools_process import (
+    DeveloperToolsPluginProcess,
+    start_developer_tools_plugin,
+    stop_developer_tools_plugin,
 )
+from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.terminal_state import read_terminal_state
 from tests.support.ports import TestFilePorts
 from tests.support.workspaces import prepare_default_test_workspace
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="真实Linux进程元数据与PTY；不代其它平台验收")
-TerminalService = tuple[TerminalPluginService, Path, Path, TestRunContext, list[psutil.Process]]
+TerminalService = tuple[DeveloperToolsPluginProcess, Path, Path, TestRunContext, list[psutil.Process]]
 
 
 @pytest.fixture
-def terminal_service(integration_backend_port: int, integration_service_ports: TestFilePorts, monkeypatch: pytest.MonkeyPatch) -> Iterator[TerminalService]:
+def terminal_service(integration_backend_port: int, integration_service_ports: TestFilePorts, monkeypatch: pytest.MonkeyPatch, prepared_developer_tools_package: Path) -> Iterator[TerminalService]:
     with TestRunContext.from_test_file(Path(__file__)) as run:
         root = prepare_default_test_workspace(
             workspace_root=run.workspace_root / uuid4().hex,
@@ -108,13 +108,13 @@ if (path.basename(process.argv[1] || "") === "backend.js") {
             env.setenv("NODE_OPTIONS", f"{os.environ.get('NODE_OPTIONS', '')} --import={preload.as_uri()}".strip())
             env.setenv("BOXTEAM_TEST_TERMINAL_PROCESS_CONTROL", str(control))
             port = integration_service_ports.port(63)
-            backend = start_terminal_plugin_service(backend_port=port, workspace_root=str(root), artifacts_dir=run.artifacts_dir)
+            backend = start_developer_tools_plugin(plugin_id="terminal", backend_port=port, workspace_root=str(root), artifacts_dir=run.artifacts_dir, prepared_package_root=prepared_developer_tools_package)
         tracked: list[psutil.Process] = []
         try:
             yield backend, root, control, run, tracked
         finally:
             try:
-                stop_terminal_plugin_service(backend)
+                stop_developer_tools_plugin(backend)
             finally:
                 for observed in tracked:
                     with suppress(psutil.NoSuchProcess):

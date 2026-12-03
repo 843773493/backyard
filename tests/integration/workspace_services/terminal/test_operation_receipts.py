@@ -22,20 +22,20 @@ from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.backend.sessions.test_attachment_directory_entry import upload
-from tests.integration.backend.sessions.test_attachment_directory_shell import (
+from tests.support.attachment_uploads import upload
+from tests.support.resource_owners.lease_storage import read_lease_snapshot
+from tests.support.terminal_runtime.attachment_shell import (
     process_running,
 )
-from tests.integration.backend.sessions.test_attachment_directory_shell import (
+from tests.support.terminal_runtime.attachment_shell import (
     shell_model_configuration as shell_model_configuration,  # noqa: PLC0414
 )
-from tests.integration.test_terminal_owner_tool_invocation import (
+from tests.support.terminal_runtime.gateway_owner import (
     terminal_runtime as terminal_runtime,  # noqa: PLC0414
 )
-from tests.integration.test_terminal_owner_tool_invocation import (
+from tests.support.terminal_runtime.gateway_owner import (
     terminal_workspace_root_path as terminal_workspace_root_path,  # noqa: PLC0414
 )
-from tests.support.resource_owners.lease_storage import read_lease_snapshot
 from tests.support.workspace_tool_runtime import WorkspaceToolRuntime
 
 

@@ -33,8 +33,8 @@ from app.services.infrastructure.mcp.session_runtime import (
 from app.services.infrastructure.resource_platform.registry.semantic_registry import (
     ResourceRegistry,
 )
-from tests.integration.workspace_services.mcp.oauth_server import OAuthEndpoint
-from tests.integration.workspace_services.mcp.oauth_server import (
+from tests.support.mcp.oauth_server import OAuthEndpoint
+from tests.support.mcp.oauth_server import (
     oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414 - 共享真实 HTTP 资产
 )
 

@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable, Iterator, Sequence
 from functools import lru_cache
 from hashlib import sha1
@@ -16,9 +16,13 @@ from dotenv import load_dotenv
 from app.core.path_utils import workspace_context
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.gateway.plugins.packages import PluginPackageStore
-from configs.installer import install_user_configuration
-from tests.harness.python.run_context import TestRunContext
+from tests.harness.python.run_context import TestRunContext, observe_test_path
+from tests.support.developer_tools import prepared_developer_tools_installation
 from tests.support.fork_deadline import ForkDeadlineRegistry
+from tests.support.gateway_config import (
+    prepare_test_home,
+    write_source_launcher_manifest,
+)
 from tests.support.processes.scope import capture_test_processes
 from tests.support.session_catalog_owner import (
     FixtureCatalogOwner,
@@ -72,10 +76,8 @@ def prepared_developer_tools_package(request: pytest.FixtureRequest) -> Iterator
     project_root = Path.cwd().resolve()
     prepared_root = request.config.getoption("--prepared-developer-tools-package", default=None)
     if prepared_root:
-        root = Path(prepared_root).resolve(strict=True)
-        installed = PluginPackageStore(root.parent.parent).get("boxteam.developer-tools", root.name)
-        if installed.root != root:
-            raise ValueError("预备开发工具包路径与安装记录不一致")
+        installed = prepared_developer_tools_installation(Path(prepared_root))
+        root = installed.root
         manifest = installed.manifest
         if manifest.target is None or not (root / "node_modules").is_dir():
             raise ValueError("预备开发工具包缺少目标元数据或已准备的 Node 依赖")
@@ -98,7 +100,7 @@ def prepared_developer_tools_package(request: pytest.FixtureRequest) -> Iterator
         yield root
         return
 
-    from tests.harness.python.terminal_plugin import build_developer_tools_package
+    from tests.support.developer_tools import build_developer_tools_package
 
     context = TestRunContext.from_test_file(Path("tests/conftest.py")).prepare()
     artifacts_dir = context.run_root / "artifacts" / "prepared-developer-tools"
@@ -317,7 +319,7 @@ def session_bundle_factory() -> Callable[[Path, str], Path]:
 @pytest.fixture(autouse=True)
 def setup_test_config(
     test_config_path: str,
-    test_config_source_bytes: tuple[bytes, bytes, bytes],
+    source_test_config_template: Path,
     request: pytest.FixtureRequest,
     monkeypatch: pytest.MonkeyPatch,
     test_process_lifetime: None,
@@ -336,34 +338,31 @@ def setup_test_config(
         if remote_gateway_server
         else run_context.boxteam_home_for_node(request.node.nodeid)
     )
+    observe_test_path(boxteam_home, "workspace")
     if boxteam_home.exists():
         shutil.rmtree(boxteam_home)
     config_root = boxteam_home / "config"
-    config_root.mkdir(parents=True)
     if os.path.exists(test_config_path):
+        shutil.copytree(source_test_config_template, config_root)
         (config_root / "workspace.jsonc").write_text(
             render_test_workspace_config(
                 _read_test_config_text(Path(test_config_path).resolve()),
             ),
             encoding="utf-8",
         )
-        workspace_schema, gateway_inline, gateway_schema = test_config_source_bytes
-        (config_root / "workspace_schema.jsonc").write_bytes(workspace_schema)
-        (config_root / "gateway.jsonc").write_bytes(gateway_inline)
-        (config_root / "gateway_schema.jsonc").write_bytes(gateway_schema)
-        install_user_configuration(config_root=config_root, profile="default", project_root=Path.cwd())
+    else:
+        config_root.mkdir(parents=True)
     monkeypatch.setenv("BOXTEAM_HOME", str(boxteam_home))
 
 
 @pytest.fixture(scope="session")
-def test_config_source_bytes() -> tuple[bytes, bytes, bytes]:
-    """进程内复用只读模板字节；每个测试仍写入自己的配置副本。"""
-    config_root = Path(CONFIGS_DIR)
-    return (
-        (config_root / "workspace_schema.jsonc").read_bytes(),
-        (config_root / "gateway_inline.jsonc").read_bytes(),
-        (config_root / "gateway_schema.jsonc").read_bytes(),
-    )
+def source_test_config_template() -> Path:
+    """同一测试进程只安装一次模板，各节点复制后独立修改。"""
+    context = TestRunContext.from_test_file(Path("tests/conftest.py"))
+    home = context.runtime_root_for_node("source-test-config-template") / uuid4().hex
+    return prepare_test_home(
+        home, gateway_template=(Path(CONFIGS_DIR) / "gateway_inline.jsonc").read_bytes(),
+    ).parent
 
 
 @pytest.fixture
@@ -382,18 +381,7 @@ def runtime_manifest_path(integration_test_gate: None) -> Iterator[Path]:
     """会话独占 manifest，不参与并发重写或 pytest basetemp 的跨会话清理。"""
     context = TestRunContext.from_test_file(Path("tests/conftest.py"))
     manifest = context.runtime_root_for_node("runtime-manifest") / f"runtime-manifest-{uuid4().hex}.json"
-    manifest.parent.mkdir(parents=True, exist_ok=True)
-    manifest.write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "distribution": "source-development",
-                "version": "0.0.2",
-            }
-        )
-        + "\n",
-        encoding="utf-8",
-    )
+    write_source_launcher_manifest(manifest, python_executable=Path(sys.executable))
     previous_manifest = os.environ.get("BOXTEAM_RUNTIME_MANIFEST")
     os.environ["BOXTEAM_RUNTIME_MANIFEST"] = str(manifest)
     try:

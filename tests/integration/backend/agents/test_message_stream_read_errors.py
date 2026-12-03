@@ -6,14 +6,14 @@ import json
 
 import pytest
 
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.communication.cases import (
     CommunicationCase,
     _completed,
 )
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.communication.cases import (
     communication_case as communication_case,  # noqa: PLC0414 — 只复用产品进程和model_stream装具
 )
-from tests.support.api_helpers import create_session, with_message_run_operation_id
 
 
 @pytest.mark.asyncio

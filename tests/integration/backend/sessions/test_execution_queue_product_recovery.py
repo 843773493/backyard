@@ -9,14 +9,14 @@ from pathlib import Path
 
 import pytest
 
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.communication.cases import (
     CommunicationCase,
     _completed,
 )
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.communication.cases import (
     communication_case as communication_case,  # noqa: PLC0414 — 显式注册共享 pytest fixture
 )
-from tests.support.api_helpers import create_session, with_message_run_operation_id
 from tests.support.e2e_control.harness import control_request
 
 

@@ -18,23 +18,20 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
 from app.testing.model_stream import build_cassette, chat_completion_frames
-from tests.integration.backend.agents.test_mcp_tool_approval import (
+from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.api_waiters import wait_for_job_done
+from tests.support.mcp.approvals import (
     read_approvals as read_approvals,  # noqa: PLC0414 - 原产品确认入口
 )
-from tests.integration.gateway.test_mcp_plugin_lifecycle import (
+from tests.support.mcp.plugin_lifecycle import (
     McpPluginCase,
     _catalog,
     _plugin,
     _publish,
 )
-from tests.integration.gateway.test_mcp_plugin_lifecycle import (
-    mcp_plugin_case as mcp_plugin_case,  # noqa: PLC0414 - 独立真实 Gateway／Backend
-)
-from tests.integration.gateway.test_service_plugin_lifecycle import _same_process
-from tests.support.api_helpers import create_session, with_message_run_operation_id
-from tests.support.api_waiters import wait_for_job_done
 from tests.support.plugin_package import install_plugin_async
 from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
+from tests.support.processes.scope import process_is_alive
 
 
 @pytest.fixture
@@ -54,11 +51,11 @@ async def test_backend_loss_keeps_plugin_and_never_replays_original_call(
     await install_plugin_async(lambda path, payload: case.client.post(path, json=payload),
         gateway_id=case.gateway_id, path=str(prepared_mcp_stdio_package))
     await _publish(case, {"plugins": {
-        "runtime": {"entries": [{"package_id": "boxteam.mcp-stdio", "package_version": "0.1.1",
+        "runtime": {"entries": [{"package_id": "boxteam.mcp-stdio", "package_version": case.package_version,
             "plugin_id": "stdio", "enabled": True}]},
         "configuration": {"values": {"boxteam.mcp-stdio": {"stdio": {
             "command": sys.executable,
-            "args": [str(Path.cwd() / "tests/integration/workspace_services/mcp/schema_server.py"),
+            "args": [str(Path.cwd() / "tests/support/mcp/schema_server.py"),
                 str(definitions), str(receipts)], "cwd": str(Path.cwd()),
         }}}},
     }}, f"loss-enable-{boundary}")
@@ -66,7 +63,7 @@ async def test_backend_loss_keeps_plugin_and_never_replays_original_call(
     await _publish(case, {"mcp": {"servers": {"probe": {
         "enabled": True, "transport": "plugin", "service": {
             "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
-            "package_id": "boxteam.mcp-stdio", "package_version": "0.1.1",
+            "package_id": "boxteam.mcp-stdio", "package_version": case.package_version,
             "plugin_id": "stdio", "service_id": "mcp",
         },
     }}}}, f"loss-connect-{boundary}")
@@ -127,7 +124,7 @@ async def test_backend_loss_keeps_plugin_and_never_replays_original_call(
     assert backend.pid != original_plugin["instance"]["process_id"]
     backend.kill()
     async with asyncio.timeout(10):
-        while _same_process(backend):
+        while process_is_alive(backend):
             await asyncio.sleep(0.05)
     assert (await _plugin(case, state="ready"))["instance"] == original_plugin["instance"]
     restarted = await case.client.post(f"/api/gateway/workspaces/{case.workspace_id}/runtime/start", timeout=120)
@@ -174,21 +171,21 @@ async def test_backend_loss_keeps_plugin_and_never_replays_original_call(
         assert failed["binding"]["enabled"] is True
         assert failed["instance"] == original_plugin["instance"]
         old_route = (f"/api/gateway/service-plugins/boxteam.mcp-stdio/stdio/instances/"
-            f"{original_plugin['instance']['instance_id']}/services/mcp/?package_version=0.1.1"
+            f"{original_plugin['instance']['instance_id']}/services/mcp/?package_version={case.package_version}"
             f"&workspace_id={case.workspace_id}")
         rejected = await case.client.post(old_route, json={"jsonrpc": "2.0", "id": "old-instance", "method": "tools/list"})
         assert rejected.status_code == 409, rejected.text
         assert (await _plugin(case, state="failed"))["instance"] == original_plugin["instance"], "状态或业务访问不能重启插件"
         restarted_plugin = await case.client.post("/api/gateway/service-plugins/restart", json={
             "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
-            "package_id": "boxteam.mcp-stdio", "package_version": "0.1.1", "plugin_id": "stdio",
+            "package_id": "boxteam.mcp-stdio", "package_version": case.package_version, "plugin_id": "stdio",
             "revision": failed["revision"],
         })
         restarted_plugin.raise_for_status()
         replacement = restarted_plugin.json()["data"]
         assert replacement["state"] == "ready" and replacement["instance"]["instance_id"] != original_plugin["instance"]["instance_id"]
         async with asyncio.timeout(10):
-            while any(_same_process(owned) for owned in [process, *children]):
+            while any(process_is_alive(owned) for owned in [process, *children]):
                 await asyncio.sleep(0.05)
         assert (await case.client.post(old_route, json={"jsonrpc": "2.0", "id": "old-instance", "method": "tools/list"})).status_code == 409
         reconnect = await case.client.post("/api/v1/mcp/connection-operations", json={
@@ -240,7 +237,7 @@ async def test_backend_loss_keeps_plugin_and_never_replays_original_call(
             assembly.validate_hashes()
     await _publish(case, {"mcp": {"servers": {}}, "plugins": {"runtime": {"entries": []}}}, "loss-unbind")
     response = await case.client.post("/api/gateway/service-plugins/uninstall", json={
-        "gateway_id": case.gateway_id, "package_id": "boxteam.mcp-stdio", "package_version": "0.1.1",
+        "gateway_id": case.gateway_id, "package_id": "boxteam.mcp-stdio", "package_version": case.package_version,
     })
     response.raise_for_status()
     assert receipts.is_file(), "物理卸载不能删除业务收据"

@@ -18,23 +18,17 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
 from app.testing.model_stream import build_cassette, chat_completion_frames
-from tests.integration.gateway.test_mcp_plugin_lifecycle import (
-    McpPluginCase,
-    _plugin,
-    _publish,
-)
-from tests.integration.gateway.test_mcp_plugin_lifecycle import (
-    mcp_plugin_case as mcp_plugin_case,  # noqa: PLC0414 - 使用真实 Gateway/Backend 产品装具。
-)
-from tests.integration.gateway.test_mcp_plugin_lifecycle import (
-    mcp_plugin_tool_restrictions as mcp_plugin_tool_restrictions,  # noqa: PLC0414 - mcp_plugin_case 的 fixture 依赖
-)
 from tests.support.api_helpers import (
     create_session,
     read_llm_request_logs,
     with_message_run_operation_id,
 )
 from tests.support.api_waiters import wait_for_job_done
+from tests.support.mcp.plugin_lifecycle import (
+    McpPluginCase,
+    _plugin,
+    _publish,
+)
 from tests.support.plugin_package import install_plugin_async
 from tests.support.trace import get_trace_payload
 
@@ -174,14 +168,14 @@ async def test_agent_uses_codex_tui_mcp_through_gateway_plugin(
         "gateway_id": case.gateway_id,
         "workspace_id": case.workspace_id,
         "package_id": "boxteam.mcp-stdio",
-        "package_version": "0.1.1",
+        "package_version": case.package_version,
         "plugin_id": "stdio",
         "service_id": "mcp",
     }
     await _publish(case, {
         "plugins": {
             "runtime": {"entries": [{
-                "package_id": "boxteam.mcp-stdio", "package_version": "0.1.1",
+                "package_id": "boxteam.mcp-stdio", "package_version": case.package_version,
                 "plugin_id": "stdio", "enabled": True,
             }]},
             "configuration": {"values": {"boxteam.mcp-stdio": {

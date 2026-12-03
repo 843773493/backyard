@@ -15,25 +15,21 @@ from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - 正式 Workbench 构建装具
 )
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
-    _prepare_workspace,
-)
-from tests.integration.clients.web.test_mcp_connection_authorization import (
-    browser_runner as browser_runner,  # noqa: PLC0414 - 同一浏览器交互及秘密边界
-)
-from tests.integration.clients.web.test_mcp_connection_authorization import (
-    discovery_plan as discovery_plan,  # noqa: PLC0414 - 同一 model_stream 响应资产
-)
-from tests.integration.clients.web.test_mcp_connection_authorization import (
-    oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414 - 原 OAuth/PKCE 服务
-)
-from tests.integration.clients.web.test_mcp_connection_authorization import (
-    test_web_authorization_reaches_original_owner_then_discovers_and_executes as _verify_web_authorization,
-)
 from tests.support.communication.federation import open_communication_triad
+from tests.support.communication.workspace import prepare_communication_workspace
+from tests.support.mcp.authorization import (
+    discovery_plan as discovery_plan,  # noqa: PLC0414 - pytest fixture
+)
 from tests.support.mcp.http_endpoint import (
     http_schema_endpoint_factory as http_schema_endpoint_factory,  # noqa: PLC0414 - 原 MCP handler
 )
+from tests.support.mcp.oauth_server import (
+    oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.mcp.web_authorization import (
+    mcp_browser_runner as mcp_browser_runner,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.mcp.web_authorization import verify_web_authorization
 from tests.support.model_stream.config import model_stream_replay
 from tests.support.ports import integration_ports_for_file
 
@@ -49,7 +45,7 @@ def product_case(request: pytest.FixtureRequest):
         assert web is True
 
         def prepare(node_context, model_port, gateway_port):
-            workspace = _prepare_workspace(node_context, model_port, gateway_port)
+            workspace = prepare_communication_workspace(node_context, model_port, gateway_port)
             path = workspace / ".boxteam/workspace.jsonc"
             payload = read_jsonc_object(path)
             workspace_settings = payload["settings"]["workspace"]
@@ -141,8 +137,8 @@ def product_case(request: pytest.FixtureRequest):
 
 @pytest.mark.parametrize("product_case", ["turn", "model_call"], indirect=True)
 async def test_remote_gateway_callback_reaches_original_workspace(
-    product_case, oauth_endpoint_factory, http_schema_endpoint_factory, discovery_plan, browser_runner, web_workbench_assets,
+    product_case, oauth_endpoint_factory, http_schema_endpoint_factory, discovery_plan, mcp_browser_runner, web_workbench_assets,
 ):
-    await _verify_web_authorization(
-        product_case, oauth_endpoint_factory, http_schema_endpoint_factory, discovery_plan, browser_runner, web_workbench_assets,
+    await verify_web_authorization(
+        product_case, oauth_endpoint_factory, http_schema_endpoint_factory, discovery_plan, mcp_browser_runner, web_workbench_assets,
     )

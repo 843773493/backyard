@@ -43,16 +43,16 @@ from tests.integration.clients.web.test_basic_chat_tool_loop import (
 from tests.integration.clients.web.test_basic_chat_tool_loop import (
     chat_loop_web_assets as chat_loop_web_assets,  # noqa: PLC0414
 )
+from tests.support.developer_tools import (
+    enable_developer_tools_plugins,
+    seed_developer_tools_package,
+)
 from tests.support.paths import chromium_temporary_environment
 from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
     start_gateway_process,
-)
-from tests.support.terminal_plugin import (
-    copy_prepared_developer_tools_package,
-    enable_developer_tools_plugins,
 )
 
 
@@ -67,7 +67,7 @@ def compaction_config(integration_workspace_config_path):
 
 @pytest.fixture(scope="module")
 def compaction_plugin_package(prepared_developer_tools_package, chat_backend_boxteam_home):
-    return copy_prepared_developer_tools_package(prepared_developer_tools_package, chat_backend_boxteam_home)
+    return seed_developer_tools_package(prepared_developer_tools_package, chat_backend_boxteam_home)
 
 
 @pytest.mark.parametrize("cache_reporting", [True, False], ids=["cache-known", "cache-unknown"])
@@ -106,7 +106,8 @@ async def test_compaction_and_derived_scope_through_real_workbench(
             health = await client.get("/api/gateway/health")
             health.raise_for_status()
             await enable_developer_tools_plugins(client, gateway_id=health.json()["data"]["gateway_id"],
-                workspace_id=read_workspace_id(workspace), plugin_ids=("terminal", "browser"))
+                workspace_id=read_workspace_id(workspace), package_version=compaction_plugin_package.name,
+                plugin_ids=("terminal", "browser"))
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
             result = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
                 capture_output=True, text=True, timeout=315, check=False, env={**os.environ, **temporary, **replay.environment,

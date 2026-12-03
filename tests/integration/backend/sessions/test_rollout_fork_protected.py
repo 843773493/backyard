@@ -40,7 +40,7 @@ from app.services.infrastructure.rollout_context.runtime.detail_manifest import 
     detail_relative_path,
 )
 from tests.integration.backend.sessions.itemized_dispatch_helpers import EMPTY_TOOL_SET
-from tests.integration.backend.sessions.itemized_projection_helpers import (
+from tests.support.rollout.itemized_projection import (
     copy_rollout_snapshot,
 )
 

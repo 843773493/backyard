@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { parse } from 'jsonc-parser';
 import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../harness/js/run-context.mjs';
+import { localModelOptions } from '../../../support/workbench/settings.mjs';
 import { launchElectron } from './launch.mjs';
 
 const required = name => {
@@ -63,18 +65,28 @@ try {
   await form.getByRole('button', { name: '添加模型服务', exact: true }).click();
   const quick = page.locator('.quick-input-widget');
   const input = async value => { await expect(quick).toBeVisible(); const field = quick.locator('input').first(); await field.fill(value); await field.press('Enter'); };
-  await input('native-management-provider-12');
-  await quick.locator('.monaco-list-row').filter({ hasText: 'OpenAI 兼容' }).click();
+  await expect(quick).not.toBeVisible();
+  const provider = form.locator('article[data-definition-id]');
+  const providerId = await provider.getAttribute('data-definition-id');
+  assert(providerId);
+  const adapter = provider.getByRole('combobox', { name: '输入或选择服务适配器，如 openai', exact: true });
+  await adapter.fill('openai');
+  await adapter.press('Enter');
+  await provider.getByRole('combobox', { name: '协议', exact: true }).first().selectOption('chat_completions');
+  await provider.getByRole('textbox', { name: '显示名', exact: true }).fill('native-management-provider-12');
+  const more = provider.locator('.configuration-probe-more');
+  if (!(await more.evaluate(details => details.open))) await more.locator(':scope > summary').click();
   await form.getByRole('checkbox', { name: '连接编辑结束后自动获取一次模型', exact: true }).uncheck();
-  await form.getByLabel('API 地址', { exact: true }).first().fill('https://native-management.example/v1');
+  await provider.getByRole('textbox', { name: /^API 地址/ }).first().fill('https://native-management.example/v1');
   await form.getByRole('button', { name: '设置 API 密钥', exact: true }).click();
   await quick.locator('.monaco-list-row').filter({ hasText: '使用环境变量' }).click();
   await input('${NATIVE_MANAGEMENT_KEY}');
-  await form.getByRole('button', { name: '添加模型', exact: true }).click();
-  await input('native-management-model');
+  await provider.getByRole('button', { name: '添加模型…', exact: true }).click();
+  await provider.getByRole('combobox', { name: '输入模型名称，或从目录选择', exact: true }).fill('native-management-model');
+  await provider.getByRole('button', { name: '添加模型', exact: true }).click();
   const confirmation = page.locator('.monaco-dialog-box[role="dialog"]');
-  await expect(form.locator('[data-definition-id="native-management-provider-12"]')).toBeVisible();
-  await form.getByLabel('模型名称', { exact: true }).fill('native-management-model-saved');
+  const modelName = provider.locator('[data-model-id="native-management-model"]').getByRole('textbox', { name: /^模型名称/ });
+  await modelName.fill('native-management-model-saved');
   const tab = page.locator('.tabs-container .tab.active');
   await expect(tab).toHaveClass(/dirty/);
   assert.equal(result.writes.length, 0, '编辑来源不能自动保存');
@@ -88,14 +100,15 @@ try {
   assert.equal(envelope.request_id, saved.headers()['x-request-id']);
   await expect(tab).not.toHaveClass(/dirty/);
   const current = await readSource();
-  const stored = current.data.source_effective.llm.providers['native-management-provider-12'];
+  const stored = current.data.source_effective.llm.providers[providerId];
   assert.equal(stored.models['native-management-model'].model, 'native-management-model-saved');
-  assert.equal(stored.defaults.api_key, '${NATIVE_MANAGEMENT_KEY}', '公开来源保留环境变量引用，不展开密钥');
+  const { api_key: apiKeyReference } = localModelOptions(parse(current.data.jsonc), providerId);
+  assert.equal(apiKeyReference, '${NATIVE_MANAGEMENT_KEY}', '公开来源保留环境变量引用，不展开密钥');
   const sourceWrite = result.writes.at(-1).body;
   assert.equal(sourceWrite.gateway_id, owner.gateway_id);
   assert.equal(sourceWrite.workspace_id, owner.workspace_id);
   result.backendValues.push({ requestId: envelope.request_id, gatewayId: sourceWrite.gateway_id,
-    workspaceId: sourceWrite.workspace_id, model: stored.models['native-management-model'].model, apiKeyReference: stored.defaults.api_key, edit: envelope.data.edit });
+    workspaceId: sourceWrite.workspace_id, model: stored.models['native-management-model'].model, apiKeyReference, edit: envelope.data.edit });
   const physicalConfig = path.join(workspace, '.boxteam/workspace.jsonc');
   const physicalText = await readFile(physicalConfig, 'utf8');
   assert(physicalText.includes('native-management-model-saved'), `目标工作区配置文件未保存：${physicalConfig}`);
@@ -104,12 +117,10 @@ try {
   await host.reload();
   await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible({ timeout: 30_000 });
   result.phase = 'reopened';
-  await command('boxteam.settings.modelsProviders', location, 'native-management-provider-12');
-  await expect(page.locator('.configuration-entities[data-definition-kind="providers"] [data-definition-id="native-management-provider-12"]')).toBeVisible();
-  await expect(page.locator('.configuration-entities[data-definition-kind="providers"] [data-definition-id="native-management-provider-12"]').getByLabel('模型名称', { exact: true }))
-    .toHaveValue('native-management-model-saved');
+  await command('boxteam.settings.modelsProviders', location, providerId, 'native-management-model');
+  await expect(modelName).toHaveValue('native-management-model-saved');
   const reloaded = await readSource();
-  const reloadedProvider = reloaded.data.source_effective.llm.providers['native-management-provider-12'];
+  const reloadedProvider = reloaded.data.source_effective.llm.providers[providerId];
   assert.equal(reloadedProvider.models['native-management-model'].model, 'native-management-model-saved');
   result.backendValues.push({ requestId: reloaded.request_id, gatewayId: owner.gateway_id,
     workspaceId: owner.workspace_id, model: reloadedProvider.models['native-management-model'].model });

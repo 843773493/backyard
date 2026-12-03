@@ -53,6 +53,7 @@ def test_plugin_extension_catalog_records_open_points_and_four_statuses() -> Non
         "debuggers": "partial",
         "skills": "connected",
         "channels": "partial",
+        "themes": "connected",
     }
     assert set(EXTENSION_POINTS) == set(expected_business)
     for point, business in expected_business.items():

@@ -31,7 +31,7 @@ def bridge_endpoint_factory(request: pytest.FixtureRequest, monkeypatch: pytest.
         definitions, receipts = (context.artifacts_dir / name for name in ("definitions.json", "receipts.jsonl"))
         definitions.write_text(json.dumps({"probe": {"type": "object"}}), encoding="utf-8")
         server_args = args if args is not None else [
-            str(context.project_root / "tests/integration/workspace_services/mcp/schema_server.py"),
+            str(context.project_root / "tests/support/mcp/schema_server.py"),
             str(definitions), str(receipts),
         ]
         if page_size is not None:

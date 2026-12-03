@@ -11,42 +11,42 @@ from pathlib import Path
 
 import pytest
 
-from tests.integration.clients.electron.test_packaged_workbench import _run_process
-from tests.integration.clients.electron.test_packaged_workbench import (
+from tests.harness.python.web_workbench import (
+    web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
+)
+from tests.support.paths import chromium_temporary_environment
+from tests.support.ports import TestFilePorts
+from tests.support.workbench.electron_package import (
     electron_service_ports as electron_service_ports,  # noqa: PLC0414
 )
-from tests.integration.clients.electron.test_packaged_workbench import (
+from tests.support.workbench.electron_package import (
     packaged_electron as packaged_electron,  # noqa: PLC0414
 )
-from tests.integration.clients.web.quick_access.test_recent_history import (
+from tests.support.workbench.electron_package import run_electron_process
+from tests.support.workbench.metadata import (
+    metadata_case as metadata_case,  # noqa: PLC0414
+)
+from tests.support.workbench.recent_history import (
     RecentHistoryCase,
     ThreadCacheCleanupCase,
     assert_deleted_history_result,
     assert_recent_history_result,
 )
-from tests.integration.clients.web.quick_access.test_recent_history import (
-    browser_backend as browser_backend,  # noqa: PLC0414
-)
-from tests.integration.clients.web.quick_access.test_recent_history import (
+from tests.support.workbench.recent_history import (
     cache_cleanup_case as cache_cleanup_case,  # noqa: PLC0414
 )
-from tests.integration.clients.web.quick_access.test_recent_history import (
+from tests.support.workbench.recent_history import (
     history_cache_case as history_cache_case,  # noqa: PLC0414
 )
-from tests.integration.clients.web.quick_access.test_recent_history import (
-    metadata_case as metadata_case,  # noqa: PLC0414
-)
-from tests.integration.clients.web.quick_access.test_recent_history import (
+from tests.support.workbench.recent_history import (
     metadata_web_assets as metadata_web_assets,  # noqa: PLC0414
 )
-from tests.integration.clients.web.quick_access.test_recent_history import (
+from tests.support.workbench.recent_history import (
     recent_history_case as recent_history_case,  # noqa: PLC0414
 )
-from tests.integration.clients.web.quick_access.test_recent_history import (
-    web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
+from tests.support.workbench.view_backend import (
+    browser_backend as browser_backend,  # noqa: PLC0414
 )
-from tests.support.paths import chromium_temporary_environment
-from tests.support.ports import TestFilePorts
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -69,7 +69,7 @@ async def test_packaged_electron_corrupt_history_and_relocated_owner(
         "--memory-limit-kb", "4194304", "--timeout-seconds", "300", "--", "xvfb-run", "-a",
         node, "tests/integration/clients/electron/recent_history.mjs", "recovery"]
     with chromium_temporary_environment(runtime / "native-tmp") as temporary:
-        exit_code = await asyncio.to_thread(_run_process, command, cwd=context.project_root,
+        exit_code = await asyncio.to_thread(run_electron_process, command, cwd=context.project_root,
             log=context.artifacts_dir / "driver.log", timeout=315, environment={**os.environ, **temporary,
                 "BOXTEAM_ELECTRON_EXECUTABLE": str(packaged_electron), "BOXTEAM_ELECTRON_GATEWAY": case.gateway_url,
                 "BOXTEAM_ELECTRON_RUNTIME": str(runtime), "BOXTEAM_ELECTRON_ARTIFACTS": str(context.artifacts_dir),
@@ -102,7 +102,7 @@ async def test_packaged_electron_deleted_thread_history_preserves_surviving_draf
         "--memory-limit-kb", "4194304", "--timeout-seconds", "180", "--", "xvfb-run", "-a",
         node, "tests/integration/clients/electron/recent_history.mjs", "deleted"]
     with chromium_temporary_environment(runtime / "native-tmp") as temporary:
-        exit_code = await asyncio.to_thread(_run_process, command, cwd=context.project_root,
+        exit_code = await asyncio.to_thread(run_electron_process, command, cwd=context.project_root,
             log=artifacts / "driver.log", timeout=195, environment={**os.environ, **temporary,
                 "BOXTEAM_ELECTRON_EXECUTABLE": str(packaged_electron),
                 "BOXTEAM_ELECTRON_GATEWAY": case.gateway_url,

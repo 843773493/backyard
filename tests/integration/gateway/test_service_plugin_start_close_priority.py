@@ -15,10 +15,8 @@ import httpx
 import psutil
 
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.gateway.test_service_plugin_streams import PLUGIN
 from tests.support.plugin_package import install_plugin, native_plugin_target
-
-pytest_plugins = ["tests.integration.gateway.test_service_plugins"]
+from tests.support.service_plugin_stream_probe import STREAM_PLUGIN_SOURCE
 
 
 def _archive(path: Path, *, gate_path: Path, starts_path: Path) -> None:
@@ -46,7 +44,7 @@ def _archive(path: Path, *, gate_path: Path, starts_path: Path) -> None:
             },
         }],
     }
-    source = PLUGIN.replace(
+    source = STREAM_PLUGIN_SOURCE.replace(
         "identity = json.loads(os.environ['BOXTEAM_PLUGIN_INSTANCE'])",
         "identity = json.loads(os.environ['BOXTEAM_PLUGIN_INSTANCE'])\n"
         "with open(sys.argv[1], 'a', encoding='utf-8') as started:\n"
@@ -61,7 +59,7 @@ def _archive(path: Path, *, gate_path: Path, starts_path: Path) -> None:
         "            await asyncio.sleep(0.02)\n"
         "    return await call_next(request)",
     )
-    if source == PLUGIN:
+    if source == STREAM_PLUGIN_SOURCE:
         raise AssertionError("测试插件未注入 ready 屏障")
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr("plugin.jsonc", json.dumps(manifest))

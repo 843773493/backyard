@@ -16,18 +16,18 @@ import websockets
 
 from app.core.identifier import create_uuid_hex
 from app.core.workspace_identity import load_or_create_workspace_id
-from tests.e2e.system.workspace_services.terminal.terminal_process_helpers import (
+from tests.harness.python.developer_tools_process import (
+    start_developer_tools_plugin,
+    stop_developer_tools_plugin,
+)
+from tests.harness.python.run_context import TestRunContext
+from tests.support.ports import TestFilePorts
+from tests.support.terminal_runtime.process_observation import (
     create_terminal_scenario_workspace,
     prepare_empty_terminal_e2e_workspace,
     process_exists,
     wait_process_gone,
 )
-from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.terminal_backend import (
-    start_terminal_plugin_service,
-    stop_terminal_plugin_service,
-)
-from tests.support.ports import TestFilePorts
 
 
 async def _transport_grant(client: httpx.AsyncClient, terminal_id: str) -> str:
@@ -75,16 +75,18 @@ async def test_utf8_output_replay_and_snapshot_respect_byte_limits(
     e2e_workspace_root_path: str,
     e2e_service_ports: TestFilePorts,
     terminal_run_context: TestRunContext,
+    prepared_developer_tools_package: Path,
 ) -> None:
     backend_port = e2e_service_ports.port(88)
     workspace_root = create_terminal_scenario_workspace(
         e2e_workspace_root_path, "utf8_output"
     )
     workspace_id = load_or_create_workspace_id(Path(workspace_root))
-    service = start_terminal_plugin_service(
-        backend_port=backend_port,
+    service = start_developer_tools_plugin(
+        plugin_id="terminal", backend_port=backend_port,
         workspace_root=workspace_root,
         artifacts_dir=terminal_run_context.artifacts_dir,
+        prepared_package_root=prepared_developer_tools_package,
     )
     try:
         async with httpx.AsyncClient(
@@ -144,7 +146,7 @@ async def test_utf8_output_replay_and_snapshot_respect_byte_limits(
             assert tail.endswith("\r\nUTF8_READY\r\n")
             (await client.delete(f"/api/terminals/{terminal_id}")).raise_for_status()
     finally:
-        stop_terminal_plugin_service(service)
+        stop_developer_tools_plugin(service)
 
 
 @pytest.mark.asyncio
@@ -152,16 +154,18 @@ async def test_pty_worker_crash_is_isolated_and_shell_is_reaped(
     e2e_workspace_root_path: str,
     e2e_service_ports: TestFilePorts,
     terminal_run_context: TestRunContext,
+    prepared_developer_tools_package: Path,
 ) -> None:
     backend_port = e2e_service_ports.port(74)
     workspace_root = create_terminal_scenario_workspace(
         e2e_workspace_root_path, "worker_isolation"
     )
     workspace_id = load_or_create_workspace_id(Path(workspace_root))
-    service = start_terminal_plugin_service(
-        backend_port=backend_port,
+    service = start_developer_tools_plugin(
+        plugin_id="terminal", backend_port=backend_port,
         workspace_root=workspace_root,
         artifacts_dir=terminal_run_context.artifacts_dir,
+        prepared_package_root=prepared_developer_tools_package,
     )
     try:
         async with httpx.AsyncClient(
@@ -224,7 +228,7 @@ async def test_pty_worker_crash_is_isolated_and_shell_is_reaped(
             assert survivor["status"] == "running"
             (await client.delete(f"/api/terminals/{survivor_id}")).raise_for_status()
     finally:
-        stop_terminal_plugin_service(service)
+        stop_developer_tools_plugin(service)
 
 
 @pytest.mark.asyncio
@@ -232,16 +236,18 @@ async def test_failed_terminal_start_rolls_back_session_and_worker(
     e2e_workspace_root_path: str,
     e2e_service_ports: TestFilePorts,
     terminal_run_context: TestRunContext,
+    prepared_developer_tools_package: Path,
 ) -> None:
     backend_port = e2e_service_ports.port(78)
     workspace_root = create_terminal_scenario_workspace(
         e2e_workspace_root_path, "failed_start"
     )
     workspace_id = load_or_create_workspace_id(Path(workspace_root))
-    service = start_terminal_plugin_service(
-        backend_port=backend_port,
+    service = start_developer_tools_plugin(
+        plugin_id="terminal", backend_port=backend_port,
         workspace_root=workspace_root,
         artifacts_dir=terminal_run_context.artifacts_dir,
+        prepared_package_root=prepared_developer_tools_package,
     )
     try:
         initial_children = _direct_child_pids(service.process.pid)
@@ -275,7 +281,7 @@ async def test_failed_terminal_start_rolls_back_session_and_worker(
             assert _direct_child_pids(service.process.pid) == initial_children
             (await client.get("/health")).raise_for_status()
     finally:
-        stop_terminal_plugin_service(service)
+        stop_developer_tools_plugin(service)
 
 
 @pytest.mark.asyncio
@@ -283,16 +289,18 @@ async def test_websocket_attach_messages_are_processed_in_order(
     e2e_workspace_root_path: str,
     e2e_service_ports: TestFilePorts,
     terminal_run_context: TestRunContext,
+    prepared_developer_tools_package: Path,
 ) -> None:
     backend_port = e2e_service_ports.port(80)
     workspace_root = create_terminal_scenario_workspace(
         e2e_workspace_root_path, "ordered_attach"
     )
     workspace_id = load_or_create_workspace_id(Path(workspace_root))
-    service = start_terminal_plugin_service(
-        backend_port=backend_port,
+    service = start_developer_tools_plugin(
+        plugin_id="terminal", backend_port=backend_port,
         workspace_root=workspace_root,
         artifacts_dir=terminal_run_context.artifacts_dir,
+        prepared_package_root=prepared_developer_tools_package,
     )
     try:
         async with httpx.AsyncClient(
@@ -356,7 +364,7 @@ async def test_websocket_attach_messages_are_processed_in_order(
                     await client.delete(f"/api/terminals/{terminal_id}")
                 ).raise_for_status()
     finally:
-        stop_terminal_plugin_service(service)
+        stop_developer_tools_plugin(service)
 
 
 @pytest.mark.asyncio
@@ -364,16 +372,18 @@ async def test_websocket_reconnect_replays_only_unacknowledged_output(
     e2e_workspace_root_path: str,
     e2e_service_ports: TestFilePorts,
     terminal_run_context: TestRunContext,
+    prepared_developer_tools_package: Path,
 ) -> None:
     backend_port = e2e_service_ports.port(76)
     workspace_root = create_terminal_scenario_workspace(
         e2e_workspace_root_path, "websocket_reconnect"
     )
     workspace_id = load_or_create_workspace_id(Path(workspace_root))
-    service = start_terminal_plugin_service(
-        backend_port=backend_port,
+    service = start_developer_tools_plugin(
+        plugin_id="terminal", backend_port=backend_port,
         workspace_root=workspace_root,
         artifacts_dir=terminal_run_context.artifacts_dir,
+        prepared_package_root=prepared_developer_tools_package,
     )
     try:
         async with httpx.AsyncClient(
@@ -457,7 +467,7 @@ async def test_websocket_reconnect_replays_only_unacknowledged_output(
             delete_response = await client.delete(f"/api/terminals/{terminal_id}")
             delete_response.raise_for_status()
     finally:
-        stop_terminal_plugin_service(service)
+        stop_developer_tools_plugin(service)
 
 
 @pytest.mark.asyncio
@@ -468,16 +478,18 @@ async def test_manager_sigkill_reaps_terminal_and_term_resistant_descendant(
     e2e_workspace_root_path: str,
     e2e_service_ports: TestFilePorts,
     terminal_run_context: TestRunContext,
+    prepared_developer_tools_package: Path,
 ) -> None:
     backend_port = e2e_service_ports.port(82)
     workspace_root = create_terminal_scenario_workspace(
         e2e_workspace_root_path, "manager_sigkill"
     )
     workspace_id = load_or_create_workspace_id(Path(workspace_root))
-    service = start_terminal_plugin_service(
-        backend_port=backend_port,
+    service = start_developer_tools_plugin(
+        plugin_id="terminal", backend_port=backend_port,
         workspace_root=workspace_root,
         artifacts_dir=terminal_run_context.artifacts_dir,
+        prepared_package_root=prepared_developer_tools_package,
     )
     worker_pid = 0
     shell_pid = 0
@@ -536,7 +548,7 @@ async def test_manager_sigkill_reaps_terminal_and_term_resistant_descendant(
         wait_process_gone(shell_pid)
         wait_process_gone(descendant_pid)
     finally:
-        stop_terminal_plugin_service(service)
+        stop_developer_tools_plugin(service)
 
 
 @pytest.mark.asyncio
@@ -544,16 +556,18 @@ async def test_concurrent_kill_and_delete_share_one_release(
     e2e_workspace_root_path: str,
     e2e_service_ports: TestFilePorts,
     terminal_run_context: TestRunContext,
+    prepared_developer_tools_package: Path,
 ) -> None:
     backend_port = e2e_service_ports.port(84)
     workspace_root = create_terminal_scenario_workspace(
         e2e_workspace_root_path, "concurrent_release"
     )
     workspace_id = load_or_create_workspace_id(Path(workspace_root))
-    service = start_terminal_plugin_service(
-        backend_port=backend_port,
+    service = start_developer_tools_plugin(
+        plugin_id="terminal", backend_port=backend_port,
         workspace_root=workspace_root,
         artifacts_dir=terminal_run_context.artifacts_dir,
+        prepared_package_root=prepared_developer_tools_package,
     )
     try:
         async with httpx.AsyncClient(
@@ -589,7 +603,7 @@ async def test_concurrent_kill_and_delete_share_one_release(
             wait_process_gone(shell_pid)
             (await client.get("/health")).raise_for_status()
     finally:
-        stop_terminal_plugin_service(service)
+        stop_developer_tools_plugin(service)
 
 
 @pytest.mark.asyncio
@@ -600,16 +614,18 @@ async def test_normal_shell_exit_reaps_term_resistant_descendant(
     e2e_workspace_root_path: str,
     e2e_service_ports: TestFilePorts,
     terminal_run_context: TestRunContext,
+    prepared_developer_tools_package: Path,
 ) -> None:
     backend_port = e2e_service_ports.port(86)
     workspace_root = create_terminal_scenario_workspace(
         e2e_workspace_root_path, "normal_exit_cleanup"
     )
     workspace_id = load_or_create_workspace_id(Path(workspace_root))
-    service = start_terminal_plugin_service(
-        backend_port=backend_port,
+    service = start_developer_tools_plugin(
+        plugin_id="terminal", backend_port=backend_port,
         workspace_root=workspace_root,
         artifacts_dir=terminal_run_context.artifacts_dir,
+        prepared_package_root=prepared_developer_tools_package,
     )
     try:
         async with httpx.AsyncClient(
@@ -663,7 +679,7 @@ async def test_normal_shell_exit_reaps_term_resistant_descendant(
             wait_process_gone(descendant_pid)
             wait_process_gone(worker_pid)
     finally:
-        stop_terminal_plugin_service(service)
+        stop_developer_tools_plugin(service)
 
 
 @pytest.mark.asyncio
@@ -674,6 +690,7 @@ async def test_pre_ready_exit_reaps_term_resistant_descendant(
     e2e_workspace_root_path: str,
     e2e_service_ports: TestFilePorts,
     terminal_run_context: TestRunContext,
+    prepared_developer_tools_package: Path,
 ) -> None:
     backend_port = e2e_service_ports.port(88)
     workspace_root = create_terminal_scenario_workspace(
@@ -681,10 +698,11 @@ async def test_pre_ready_exit_reaps_term_resistant_descendant(
     )
     child_pid_file = Path(workspace_root) / "pre-ready-child.pid"
     workspace_id = load_or_create_workspace_id(Path(workspace_root))
-    service = start_terminal_plugin_service(
-        backend_port=backend_port,
+    service = start_developer_tools_plugin(
+        plugin_id="terminal", backend_port=backend_port,
         workspace_root=workspace_root,
         artifacts_dir=terminal_run_context.artifacts_dir,
+        prepared_package_root=prepared_developer_tools_package,
     )
     try:
         async with httpx.AsyncClient(
@@ -716,7 +734,7 @@ async def test_pre_ready_exit_reaps_term_resistant_descendant(
             wait_process_gone(descendant_pid)
             assert (await client.get("/api/terminals")).json()["data"] == []
     finally:
-        stop_terminal_plugin_service(service)
+        stop_developer_tools_plugin(service)
 
 
 @pytest.mark.asyncio
@@ -724,11 +742,13 @@ async def test_shutdown_persist_failure_allows_explicit_retry(
     e2e_workspace_root_path: str,
     e2e_service_ports: TestFilePorts,
     terminal_run_context: TestRunContext,
+    prepared_developer_tools_package: Path,
 ) -> None:
     backend_port = e2e_service_ports.port(90)
     workspace_root = create_terminal_scenario_workspace(e2e_workspace_root_path, "shutdown_failure")
-    service = start_terminal_plugin_service(
-        backend_port=backend_port, workspace_root=workspace_root, artifacts_dir=terminal_run_context.artifacts_dir,
+    service = start_developer_tools_plugin(
+        plugin_id="terminal", backend_port=backend_port, workspace_root=workspace_root, artifacts_dir=terminal_run_context.artifacts_dir,
+        prepared_package_root=prepared_developer_tools_package,
     )
     state_file = Path(workspace_root) / ".boxteam/terminal-manager/terminals.sqlite"
     with sqlite3.connect(state_file) as connection:
@@ -753,4 +773,4 @@ async def test_shutdown_persist_failure_allows_explicit_retry(
     finally:
         with sqlite3.connect(state_file) as connection:
             connection.execute("DROP TRIGGER IF EXISTS fail_shutdown")
-        stop_terminal_plugin_service(service)
+        stop_developer_tools_plugin(service)

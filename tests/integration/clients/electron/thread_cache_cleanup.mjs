@@ -1,5 +1,5 @@
 import { TestRunContext } from '../../../harness/js/run-context.mjs';
-import { runThreadCacheCleanup } from '../web/quick_access/thread_cache_cleanup.mjs';
+import { runThreadCacheCleanup } from '../../../support/workbench/scenarios/thread_cache_cleanup.mjs';
 import { launchElectron } from './launch.mjs';
 
 await runThreadCacheCleanup({

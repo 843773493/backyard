@@ -40,13 +40,6 @@ from tests.integration.backend.sessions.test_rollout_fork_modes import (
     _fork_request,
     _production_fork_context,
 )
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
-    CommunicationCase,
-    _completed,
-)
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
-    communication_case as communication_case,  # noqa: PLC0414
-)
 from tests.integration.backend.sessions.test_thread_runtime_runner import (
     RuntimeCase,
     _session,
@@ -67,6 +60,13 @@ from tests.integration.backend.sessions.test_thread_runtime_runner import (
     runtime_case as runtime_case,  # noqa: PLC0414
 )
 from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.communication.cases import (
+    CommunicationCase,
+    _completed,
+)
+from tests.support.communication.cases import (
+    communication_case as communication_case,  # noqa: PLC0414
+)
 from tests.support.e2e_control.harness import control_request
 
 

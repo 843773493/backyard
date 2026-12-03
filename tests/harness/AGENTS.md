@@ -8,12 +8,13 @@ harness/
 │   └── run-context.mjs     JS 输出路径、结构化结果与资源清理
 └── python/
     ├── run_context.py        Python 输出路径、节点隔离、结果与资源清理
-    ├── terminal_backend.py   Terminal 插件 Gateway 的同步进程装具
-    ├── terminal_plugin.py    Terminal 插件 Gateway 与真实服务装配
+    ├── developer_tools_process.py   开发工具插件独立进程装具
+    ├── developer_tools_gateway.py   开发工具包 Gateway 与 Workspace 装配
+    ├── developer_tools_shutdown.py  实际辅助服务关闭场景装配
     └── process_output.py     辅助服务共用的日志输出载体
 ```
 
-这里组织运行上下文和进程生命周期；端口分配、工作区模板准备及跨测试复用的协议辅助函数位于 `tests/support/`，客户端页面动作位于 `tests/clients/drivers/`。
+这里组织运行上下文和进程生命周期。端口分配、工作区模板和共享协议工具位于 `tests/support/`。各宿主驱动位于 `tests/clients/drivers/`，Web 和 Electron 共用的 Workbench 页面步骤位于 `tests/support/workbench/`。
 
 测试上下文镜像测试文件生成正式 `output_root`，并在其下按测试运行 ID 和 xdist worker 分隔 `runs/<run-id>/`。pytest 用例与其启动的 JS 子进程继承当前用例 ID，将产物隔离到 `runs/<run-id>/nodes/<node-id>/artifacts/`；独立 JS 测试脚本使用 `runs/<run-id>/artifacts/`。节点 runtime 沿用 `runtime/<run-id>/node-<id>/`。共享测试工作区与 Gateway fixture 使用的 `boxteam-home/` 仍位于 `output_root/`。按节点隔离的 Python `BOXTEAM_HOME` 位于对应 runtime 节点目录。进程装具管理所启动的服务，输出载体只负责日志描述符。业务工作区可以嵌套或有多个，但辅助服务日志仍由调用方显式传入所属用例的 `artifacts_dir`，不能从工作区深度推导归属。
 

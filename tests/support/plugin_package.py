@@ -12,8 +12,10 @@ import sys
 import time
 from collections.abc import Awaitable, Callable
 from functools import cache
+from pathlib import Path
 from typing import Literal
 from uuid import uuid4
+from zipfile import ZipFile
 
 import httpx
 
@@ -22,6 +24,16 @@ from app.schemas.gateway.plugin_installation import PluginInstallOperationDTO
 _INSTALL_ENDPOINT = "/api/gateway/service-plugins/install"
 _INSTALL_OPERATION_ENDPOINT = "/api/gateway/service-plugins/install-operation"
 _INSTALL_WAIT_SECONDS = 60
+
+
+def write_prepared_node_dependencies(archive: ZipFile, prepared_root: Path) -> None:
+    """把已构建目录中的 Node 锁文件、本地制品和运行依赖一同写入测试包。"""
+    for name in ("package.json", "bun.lock"):
+        archive.write(prepared_root / name, name)
+    for directory in ("node_modules", "vendor"):
+        for file in sorted((prepared_root / directory).rglob("*")):
+            if file.is_file():
+                archive.write(file, file.relative_to(prepared_root).as_posix())
 
 
 @cache

@@ -16,15 +16,15 @@ from app.schemas.internal_v2.session_resource import (
 )
 from app.schemas.internal_v2.workspace_resource import WorkspaceResourceDTO
 from app.services.mapping import session_resource_mapper
-from tests.integration.backend.sessions.test_attachment_directory_shell import (
-    process_running,
-)
 from tests.integration.backend.sessions.test_persistent_tasks import _target
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     RuntimeSourceCase,
 )
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     source_case as source_case,  # noqa: PLC0414 - 沿当前文件路径隔离真实 Terminal。
+)
+from tests.support.terminal_runtime.attachment_shell import (
+    process_running,
 )
 
 

@@ -13,7 +13,7 @@ from time import monotonic
 
 import portalocker
 
-from tests.integration.workspace_services.mcp.schema_server import serve
+from tests.support.mcp.schema_server import serve
 
 
 def main() -> None:

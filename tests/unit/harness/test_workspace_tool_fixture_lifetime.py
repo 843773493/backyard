@@ -69,7 +69,7 @@ def fixture_lifetime(monkeypatch: pytest.MonkeyPatch) -> FixtureLifetime:
 
     session = SimpleNamespace(
         session_id="sess_00000000000070008000000000000001",
-        current_agent_id="default", current_model_plan_id="fixture-plan",
+        initial_thread_selection=SimpleNamespace(agent_id="default", model_plan_id="fixture-plan"),
     )
     admission = SimpleNamespace(execution_id="exec_00000000000070008000000000000002")
     claim = SimpleNamespace(

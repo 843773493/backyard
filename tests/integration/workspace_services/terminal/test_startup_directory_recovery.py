@@ -20,17 +20,19 @@ from app.services.business.workspace_resources.records import ThreadRef
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
+from tests.harness.python.developer_tools_gateway import (
+    developer_tools_gateway_for_workspace,
+)
 from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.terminal_plugin import terminal_plugin_gateway_for_workspace
 from tests.harness.python.terminal_state import read_terminal_state
-from tests.integration.backend.sessions.test_attachment_directory_entry import upload
-from tests.integration.workspace_services.terminal.test_terminal_startup_cleanup import (
+from tests.support.attachment_uploads import upload
+from tests.support.ports import TestFilePorts
+from tests.support.terminal_runtime.startup_failure import (
     is_executing,
     process_identity,
     wait_observed,
     workload,
 )
-from tests.support.ports import TestFilePorts
 from tests.support.workspace_tool_runtime import workspace_tool_runtime
 from tests.support.workspaces import (
     install_test_workspace_config,
@@ -50,9 +52,8 @@ def startup_shell(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: p
     ]) + "\n")
     shell.chmod(0o700)
     monkeypatch.setenv("SHELL", str(shell))
-    preload = Path.cwd() / "tests/integration/workspace_services/terminal/terminal_startup_failure.mjs"
+    preload = Path.cwd() / "tests/support/terminal_runtime/terminal_startup_failure.mjs"
     monkeypatch.setenv("NODE_OPTIONS", f"{os.environ.get('NODE_OPTIONS', '')} --import={preload.as_uri()}".strip())
-    monkeypatch.setenv("BOXTEAM_TEST_PROJECT_ROOT", str(Path.cwd()))
     monkeypatch.setenv("BOXTEAM_TEST_TERMINAL_CONTROL", str(control))
 
 
@@ -79,9 +80,10 @@ async def test_unverified_startup_keeps_directory_until_original_management_stop
     home = run.boxteam_home_for_node(request.node.nodeid)
     monkeypatch.setenv("BOXTEAM_HOME", str(home))
     async with (
-        terminal_plugin_gateway_for_workspace(
+        developer_tools_gateway_for_workspace(
             workspace_root=root, artifacts_dir=run.artifacts_dir,
             gateway_port=integration_service_ports.port(48), boxteam_home=home,
+            plugin_id="terminal",
             prepared_package_root=prepared_developer_tools_package,
         ) as plugin,
         workspace_tool_runtime(root) as (container, session_id, context),

@@ -11,8 +11,8 @@ import httpx
 import pytest
 
 from tests.harness.python.run_context import TestRunContext
-from tests.support.api_helpers import patch_main_thread_selection
 from tests.support.api_helpers import (
+    patch_main_thread_selection,
     read_llm_request_logs,
     with_message_run_operation_id,
 )
@@ -157,8 +157,8 @@ def e2e_backend_process(
         port=e2e_backend_port,
         log_name="chatgpt-oauth-provider-e2e",
         debugpy_port=debugpy_port,
+        boxteam_home=isolated_home,
         env_overrides={
-            "BOXTEAM_HOME": str(isolated_home),
             "CHATGPT_TOKEN_DIR": str(token_dir),
             "CHATGPT_AUTH_FILE": "auth.json",
         },

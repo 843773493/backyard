@@ -12,15 +12,15 @@ from app import main
 from app.schemas.internal_v2.common import JobStatus
 from app.services.infrastructure.config.source_document import parse_source_text
 from configs.installer import install_workspace_configuration
-from tests.integration.backend.sessions.test_mounted_workspace_lifespan import (
+from tests.support.api_helpers import with_message_run_operation_id
+from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
+from tests.support.resource_owners.workspace_lifespan import (
     MountedCase,
     _plan_model_call,
 )
-from tests.integration.backend.sessions.test_mounted_workspace_lifespan import (
+from tests.support.resource_owners.workspace_lifespan import (
     mounted_case as mounted_case,  # noqa: PLC0414 - 工作区及产物沿当前测试路径。
 )
-from tests.support.api_helpers import with_message_run_operation_id
-from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
 
 
 async def test_removed_agent_keeps_running_snapshot_and_requires_explicit_session_choice(

@@ -15,14 +15,14 @@ import httpx
 import pytest
 
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.clients.web.test_workspace_metadata_bootstrap import (
-    metadata_case as metadata_case,  # noqa: PLC0414
+from tests.support.developer_tools import (
+    enable_developer_tools_plugins,
+    seed_developer_tools_package,
 )
 from tests.support.model_stream.config import ModelStreamReplay
 from tests.support.paths import chromium_temporary_environment
-from tests.support.terminal_plugin import (
-    copy_prepared_developer_tools_package,
-    enable_developer_tools_plugins,
+from tests.support.workbench.metadata import (
+    metadata_case as metadata_case,  # noqa: PLC0414
 )
 from tests.support.workspaces import (
     install_test_workspace_config,
@@ -61,7 +61,7 @@ async def test_manage_runtime_resources_without_opening_details(
         ] = str(client.base_url).rstrip("/")
         config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     result_path = context.artifacts_dir / "runtime-actions.json"
-    copy_prepared_developer_tools_package(
+    seed_developer_tools_package(
         prepared_developer_tools_package, context.boxteam_home_for_node(request.node.nodeid),
     )
     gateway_id = (await client.get("/api/gateway/health")).raise_for_status().json()["data"]["gateway_id"]
@@ -73,10 +73,10 @@ async def test_manage_runtime_resources_without_opening_details(
         managed_targets.append(next(item for item in managed["items"] if item["name"] == name))
     a, b = managed_targets
     await enable_developer_tools_plugins(
-        client, gateway_id=gateway_id, workspace_id=a["workspace_id"], plugin_ids=("terminal", "browser"),
+        client, gateway_id=gateway_id, workspace_id=a["workspace_id"], package_version=prepared_developer_tools_package.name, plugin_ids=("terminal", "browser"),
     )
     await enable_developer_tools_plugins(
-        client, gateway_id=gateway_id, workspace_id=b["workspace_id"], plugin_ids=("terminal", "browser"),
+        client, gateway_id=gateway_id, workspace_id=b["workspace_id"], package_version=prepared_developer_tools_package.name, plugin_ids=("terminal", "browser"),
     )
     supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
     command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "180", "--",

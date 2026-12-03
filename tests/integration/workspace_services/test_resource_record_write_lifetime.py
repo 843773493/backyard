@@ -17,16 +17,16 @@ from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.workspace_services.browser.test_browser_owner_revision_drain import (
-    browser_client as browser_client,  # noqa: PLC0414
+from tests.support.browser_plugin_runtime import (
+    resource_client as resource_client,  # noqa: PLC0414
 )
-from tests.integration.workspace_services.browser.test_browser_owner_revision_drain import (
-    owner_mount as owner_mount,  # noqa: PLC0414
+from tests.support.browser_plugin_runtime import (
+    resource_owner_mount as resource_owner_mount,  # noqa: PLC0414
 )
-from tests.integration.workspace_services.test_resource_record_errors import (
+from tests.support.browser_plugin_runtime import (
     resource_workspace as resource_workspace,  # noqa: PLC0414
 )
-from tests.integration.workspace_services.test_resource_release import (
+from tests.support.resource_owners.api import (
     resource_api as resource_api,  # noqa: PLC0414
 )
 from tests.support.workspace_tool_runtime import workspace_tool_runtime
@@ -36,10 +36,10 @@ from tests.support.workspace_tool_runtime import workspace_tool_runtime
 @pytest.mark.parametrize("cancel", [False, True], ids=["complete", "cancel"])
 async def test_native_record_write_preserves_real_identity_and_original_request_lifetime(
     resource_workspace: tuple[BrowserManagerClient, Path, TestRunContext],
-    owner_mount: MountedWorkspace, monkeypatch: pytest.MonkeyPatch, resource_api, kind: str, cancel: bool,
+    resource_owner_mount: MountedWorkspace, monkeypatch: pytest.MonkeyPatch, resource_api, kind: str, cancel: bool,
 ) -> None:
     _browser, root, run = resource_workspace
-    async with workspace_tool_runtime(root, startup_mount=owner_mount) as (container, sid, _context):
+    async with workspace_tool_runtime(root, startup_mount=resource_owner_mount) as (container, sid, _context):
         owner = container.terminal_resource_owner if kind == "terminal" else container.browser_resource_owner
         async with resource_api(container, kind) as client:
             resources = []
@@ -138,10 +138,10 @@ async def test_native_record_write_preserves_real_identity_and_original_request_
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
 async def test_cancelled_initial_intent_is_closed_without_dispatching_a_real_resource(
     resource_workspace: tuple[BrowserManagerClient, Path, TestRunContext],
-    owner_mount: MountedWorkspace, monkeypatch: pytest.MonkeyPatch, resource_api, kind: str,
+    resource_owner_mount: MountedWorkspace, monkeypatch: pytest.MonkeyPatch, resource_api, kind: str,
 ) -> None:
     _browser, root, run = resource_workspace
-    async with workspace_tool_runtime(root, startup_mount=owner_mount) as (container, sid, _context):
+    async with workspace_tool_runtime(root, startup_mount=resource_owner_mount) as (container, sid, _context):
         owner = container.terminal_resource_owner if kind == "terminal" else container.browser_resource_owner
         async with resource_api(container, kind) as client:
             endpoint = f"/api/v1/resources/{kind}s"

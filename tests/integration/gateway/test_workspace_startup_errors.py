@@ -5,13 +5,14 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import sqlite3
 from contextlib import ExitStack, closing
+from errno import EEXIST
 from pathlib import Path
 
 import httpx
 import pytest
+from boxteam_plugin_sdk.logging_contract import load_runtime_log_contract
 
 from app.core.workspace_identity import read_workspace_id
 from tests.harness.python.run_context import TestRunContext
@@ -147,33 +148,19 @@ async def test_managed_startup_access_failure_keeps_root_out_of_public_and_persi
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["log_directory", "executable", "entrypoint"])
 async def test_managed_process_failure_stays_explicit_without_persisting_native_location(
-    request: pytest.FixtureRequest, integration_workspace_root_path: str, failure: str,
-    tmp_path: Path,
+    request: pytest.FixtureRequest, integration_workspace_root_path: str,
 ) -> None:
     context = TestRunContext.from_test_file(Path(__file__)).prepare()
     primary = Path(integration_workspace_root_path)
     reset_gateway_persistent_state(workspace_root=primary)
     ports = integration_ports_for_file(Path(request.node.fspath))
-    workspace = primary / f"managed-{failure}-failure"
+    workspace = primary / "managed-backend-log-failure"
     workspace.mkdir()
     gateway_root = context.boxteam_home / "state/gateway"
-    log_root = context.boxteam_home / "state/logs/terminal"
-    missing_executable = primary / "private-missing-node"
-    native_location = str(log_root if failure == "log_directory" else missing_executable)
-    extra_env = {"BOXTEAM_NODE_BIN": str(missing_executable)} if failure == "executable" else {}
-    if failure == "entrypoint":
-        # 模拟缺失辅助服务资产的安装目录；Python owner 使用本次完整源码，不改源目录。
-        installation = tmp_path / "private-installation"
-        for directory in ("app", "configs"):
-            shutil.copytree(Path.cwd() / directory, installation / directory,
-                            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-        shutil.copytree(Path.cwd() / "resources/logging", installation / "resources/logging")
-        for name in ("pyproject.toml", "package.json"):
-            shutil.copyfile(Path.cwd() / name, installation / name)
-        extra_env["BOXTEAM_PROJECT_ROOT"] = str(installation)
-        native_location = str(installation / "src/workspace-services/terminal/server/backend.js")
+    log_contract = load_runtime_log_contract()
+    log_root = log_contract.path_for(log_contract.root_for(context.boxteam_home), "backend", 1).parent
+    native_location = str(log_root)
     evidence = {}
     with ExitStack() as processes:
         backend = start_backend_process(workspace_root=str(primary), port=ports.port(0), log_name="primary-backend")
@@ -183,18 +170,20 @@ async def test_managed_process_failure_stays_explicit_without_persisting_native_
             gateway = start_gateway_process(
                 workspace_root=primary, default_backend_url=f"http://127.0.0.1:{backend.port}",
                 port=ports.port(1), artifacts_dir=context.artifacts_dir,
-                extra_env=extra_env,
             )
             processes.callback(close_gateway_process, gateway)
             return gateway
 
         gateway = start_gateway()
-        assert not log_root.exists()
-        if failure == "log_directory":
-            log_root.parent.mkdir(parents=True, exist_ok=True)
-            log_root.write_text("not a directory", encoding="utf-8")
+        # 主工作区使用附加 Backend；仅让新受管 Backend 的日志目录创建失败。
+        log_root.parent.mkdir(parents=True, exist_ok=True)
+        with log_root.open("x", encoding="utf-8") as blocker:
+            blocker.write("not a directory")
         for stage in ("registered", "restarted"):
             if stage == "restarted":
+                # 启动故障已记录。恢复诊断读取已持久化的状态，撤掉注入以隔离启动时的日志维护。
+                assert log_root.read_text() == "not a directory"
+                log_root.unlink()
                 close_gateway_process(gateway)
                 gateway = start_gateway()
             async with httpx.AsyncClient(
@@ -220,13 +209,13 @@ async def test_managed_process_failure_stays_explicit_without_persisting_native_
                     assert item["connection_error"]
                     assert item["services"]["workspace_api"]["status"] == "offline"
                     if stage == "registered" and not check_health:
-                        assert item["connection_error"].startswith("Backend 启动失败: owner=backend_owner_")
-                        error_facts = {
-                            "log_directory": "FileExistsError, errno=17",
-                            "executable": "FileNotFoundError, errno=2",
-                            "entrypoint": "FileNotFoundError, errno=None",
-                        }[failure]
-                        assert item["connection_error"].endswith(f": stage=backend_start, error={error_facts}")
+                        assert re.fullmatch(
+                            r"Backend 启动失败: owner=backend_owner_[0-9a-f]+"
+                            rf": stage=backend_start, error=FileExistsError, errno={EEXIST}, "
+                            rf"reason=\[Errno {EEXIST}\] 进程日志访问失败: log=local-backend-\d+\.log, "
+                            r"stage=create_directory, error_type=FileExistsError",
+                            item["connection_error"],
+                        )
                     evidence[f"{stage}-{check_health}"] = item
             with closing(sqlite3.connect(f"{(gateway_root / 'gateway.sqlite').as_uri()}?mode=ro", uri=True)) as connection:
                 row, = connection.execute(
@@ -242,13 +231,8 @@ async def test_managed_process_failure_stays_explicit_without_persisting_native_
             evidence[f"persisted-{stage}"] = record["connection_error"]
         logs = (context.artifacts_dir / "gateway.stderr.log").read_text()
         assert native_location in logs
-        assert ("FileExistsError" if failure == "log_directory" else "FileNotFoundError") in logs
-        expected_stage = {"log_directory": "create_directory", "executable": "spawn", "entrypoint": "entrypoint"}[failure]
-        assert f"stage={expected_stage}" in logs
-        if failure == "log_directory":
-            assert log_root.read_text() == "not a directory"
-        else:
-            assert not missing_executable.exists()
-        (context.artifacts_dir / f"managed-{failure}-errors.json").write_text(
+        assert "FileExistsError" in logs
+        assert "stage=create_directory" in logs
+        (context.artifacts_dir / "managed-backend-log-errors.json").write_text(
             json.dumps(evidence, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
         )

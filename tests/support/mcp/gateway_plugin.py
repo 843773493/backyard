@@ -22,7 +22,7 @@ from boxteam_plugin_sdk.commands import plugin_command_router
 from boxteam_plugin_sdk.logging import configure_application_logging
 
 from app.core.trace_middleware import TraceMiddleware
-from tests.integration.workspace_services.mcp.schema_server import (
+from tests.support.mcp.schema_server import (
     build_server,
 )
 

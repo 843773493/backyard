@@ -6,7 +6,6 @@ import asyncio
 import base64
 import json
 import sqlite3
-from collections.abc import Mapping
 from contextlib import closing
 from io import BytesIO
 from pathlib import Path
@@ -16,7 +15,6 @@ import httpx
 import pytest
 from PIL import Image
 
-from app.agents.providers.wire_finalize import ChatWireProfile
 from app.core.path_utils import get_session_path_resolver
 from app.core.resource_uri import (
     file_uri_child,
@@ -24,7 +22,6 @@ from app.core.resource_uri import (
     parse_resource_uri,
 )
 from app.domain.itemized.hashing import canonical_json_bytes
-from app.domain.itemized.serialization import normalize_wire_request
 from app.schemas.internal_v2.session import SessionForkResultDTO
 from app.services.infrastructure.attachment_blob_catalog.locator import (
     resolve_attachment_directory,
@@ -50,7 +47,11 @@ from tests.support.api_helpers import create_session, with_message_run_operation
 from tests.support.api_waiters import wait_for_job_done
 from tests.support.fork_deadline import ForkDeadlineRegistry
 from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
-from tests.support.sealed_request_audit import audit_sealed_requests
+from tests.support.sealed_request_audit import (
+    assert_frozen_requests,
+    audit_sealed_requests,
+    expected_replay_profile,
+)
 from tests.support.session_navigation.http_operations import submit_navigation_operation
 
 
@@ -90,21 +91,6 @@ def tool(name: str, arguments: dict[str, object], identity: str) -> dict[str, ob
     return {"tool_calls": [{"index": 0, "id": identity, "type": "function", "function": {
         "name": name, "arguments": json.dumps(arguments, ensure_ascii=False),
     }}]}
-
-
-def assert_frozen_requests(
-    saver: RolloutCheckpointSaver, session: str, thread: str, *,
-    assemblies: Mapping[str, str], frozen: Mapping[str, dict[str, object]],
-    captures: Mapping[str, dict[str, object]], profile: ChatWireProfile,
-) -> None:
-    """源与副本使用同一精确重建断言，不从 live 目录补历史输入。"""
-    for call, assembly in assemblies.items():
-        snapshot = saver.get_context_assembly(session, thread, assembly_id=assembly)
-        assert snapshot.to_dict() == frozen[call]
-        assert snapshot.provider_version == profile.identity()
-        rebuilt = saver.read_sealed_context_wire(session, thread, snapshot.as_sealed_plan())
-        assert rebuilt == normalize_wire_request(captures[call]["request"]) == snapshot.request_hash_preimage
-        snapshot.validate_hashes()
 
 
 @pytest.mark.asyncio
@@ -175,14 +161,26 @@ async def test_attachment_request_rebuild_survives_derived_edit_release_and_rest
         index = resolver.resolve_thread_node(session, thread) / "rollout/index.sqlite"
         canonical = index.with_name("rollout.jsonl").read_bytes()
         captures = {call: json.loads((target.replay.artifacts / (call + ".json")).read_text(encoding="utf-8")) for call in calls}
+        first_request = captures[calls[0]]["request"]
+        image_url, = [
+            part["image_url"]["url"]
+            for message in first_request["messages"]
+            if isinstance(message["content"], list)
+            for part in message["content"]
+            if part["type"] == "image_url"
+        ]
+        media_type, encoded_preview = image_url.split(",", 1)
+        assert media_type == "data:image/webp;base64"
+        with Image.open(BytesIO(base64.b64decode(encoded_preview, validate=True))) as preview:
+            assert preview.format == "WEBP" and preview.size == (800, 400)
         last_wire = canonical_json_bytes(captures[calls[-1]]["request"])
         assert frozen_text.strip().encode() in last_wire and changed_text.strip().encode() not in last_wire
-        assert base64.b64encode(original) in last_wire
-        assert b"data:image/webp;base64," in last_wire
-        profile = ChatWireProfile(
-            provider_id="primary", custom_llm_provider="openai", model="e2e-stub-model",
-            reasoning_content_replay=True, image_input_replay=True,
-        )
+        assert image_url.encode() in last_wire
+        assert base64.b64encode(original) not in last_wire
+        provider_version = expected_replay_profile(
+            target.workspace, gateway_id=gateway_id, workspace_id=target.backend.workspace_id,
+            image_input_replay=True,
+        ).identity()
         frozen = {}
         with closing(sqlite3.connect(index.as_uri() + "?mode=ro", uri=True)) as connection:
             assemblies = dict(connection.execute("SELECT model_call_id,assembly_id FROM model_calls"))
@@ -240,9 +238,6 @@ async def test_attachment_request_rebuild_survives_derived_edit_release_and_rest
             assert directory is not None and directory.release_pending == 0
             root = resolve_attachment_directory(store._attachments_root, directory.relative_locator)
             assert (root / "original/content").read_bytes() == original
-            assert (root / "preview/512.webp").is_file()
-            with Image.open(root / "preview/512.webp") as preview:
-                assert preview.size == (512, 256)
             assert (root / "derived/result.txt").read_text(encoding="utf-8") == changed_text
         with closing(AttachmentBlobStore(target.workspace, leases=ExternalResourceLeaseLedger(
                 state_path=target.workspace / ".boxteam/resources.sqlite",
@@ -263,7 +258,8 @@ async def test_attachment_request_rebuild_survives_derived_edit_release_and_rest
         assert (change["file_path"], change["after_preview"], change["reviewed"]) == (change_uri, frozen_text, True)
         with closing(AttachmentBlobStore(target.workspace)) as store:
             saver = RolloutCheckpointSaver(target.workspace / ".boxteam/sessions", attachment_store=store)
-            assert_frozen_requests(saver, session, thread, assemblies=assemblies, frozen=frozen, captures=captures, profile=profile)
+            assert_frozen_requests(saver, session, thread, assemblies=assemblies, frozen=frozen,
+                                   captures=captures, provider_versions=dict.fromkeys(assemblies, provider_version))
         assert index.with_name("rollout.jsonl").read_bytes() == canonical
         evidence = audit_sealed_requests(index, (resolver.resolve_session_node(session) / "logs/llm_requests").glob("*.json"), captures)
         deleted = await submit_navigation_operation(
@@ -283,7 +279,7 @@ async def test_attachment_request_rebuild_survives_derived_edit_release_and_rest
         with closing(AttachmentBlobStore(target.workspace)) as store:
             saver = RolloutCheckpointSaver(target.workspace / ".boxteam/sessions", attachment_store=store)
             assert_frozen_requests(saver, fork_session, fork_thread, assemblies=fork_assemblies, frozen=fork_frozen,
-                                   captures=fork_captures, profile=profile)
+                                   captures=fork_captures, provider_versions=dict.fromkeys(fork_assemblies, provider_version))
         removal, continuation = plan(target, fork_session, fork_thread, [
             tool("apply_patch", {
                 "target": ref["directory_uri"],
@@ -322,7 +318,7 @@ async def test_attachment_request_rebuild_survives_derived_edit_release_and_rest
             assert store._catalog.get_directory(aid).availability == "released"
             saver = RolloutCheckpointSaver(target.workspace / ".boxteam/sessions", attachment_store=store)
             assert_frozen_requests(saver, fork_session, fork_thread, assemblies=fork_assemblies, frozen=fork_frozen,
-                                   captures=fork_captures, profile=profile)
+                                   captures=fork_captures, provider_versions=dict.fromkeys(fork_assemblies, provider_version))
         rebuilt = await client.get("/api/v1/workspace/files/download", params={"path": ref["file_id"]})
         assert rebuilt.status_code == 200 and rebuilt.content == original, rebuilt.text
         assert (root / "original/content").read_bytes() == original

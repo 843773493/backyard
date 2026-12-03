@@ -18,13 +18,13 @@ from app.services.infrastructure.browser_manager_client import BrowserManagerCli
 from app.services.infrastructure.terminal_manager_client import TerminalManagerClient
 from app.services.infrastructure.workspace_state_store import WorkspaceActivityService
 from app.services.orchestration.thread_residency import ThreadResidencyTracker
-from tests.integration.backend.sessions.test_attachment_maintenance import (
-    maintenance_case as maintenance_case,  # noqa: PLC0414
-)
-from tests.integration.backend.sessions.test_mounted_workspace_lifespan import (
+from tests.support.resource_owners.workspace_lifespan import (
     MountedCase,
 )
-from tests.integration.backend.sessions.test_mounted_workspace_lifespan import (
+from tests.support.resource_owners.workspace_lifespan import (
+    maintenance_case as maintenance_case,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.resource_owners.workspace_lifespan import (
     mounted_case as mounted_case,  # noqa: PLC0414
 )
 

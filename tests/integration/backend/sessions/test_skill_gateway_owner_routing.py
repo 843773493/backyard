@@ -20,16 +20,16 @@ from app.services.business.session_context_query.resources import session_resour
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
 from tests.integration.backend.agents.test_resource_navigation import _tracking_counts
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
-    _completed,
-    _prepare_workspace,
-)
 from tests.support.api_helpers import create_session, with_message_run_operation_id
 from tests.support.communication import federation
+from tests.support.communication.cases import (
+    _completed,
+)
 from tests.support.communication.federation import (
     CommunicationNode,
     open_communication_triad,
 )
+from tests.support.communication.workspace import prepare_communication_workspace
 from tests.support.model_stream.config import ModelStreamReplay, model_stream_replay
 from tests.support.ports import integration_ports_for_file
 from tests.support.processes.workspace import start_backend_process
@@ -216,7 +216,7 @@ async def skill_gateways(request: pytest.FixtureRequest, monkeypatch: pytest.Mon
     ) as replay:
         environment.update({**replay.environment, "LITELLM_LOCAL_MODEL_COST_MAP": "true"})
         async with open_communication_triad(
-            context, _prepare_workspace, ports=ports, same_backend_routes=True,
+            context, prepare_communication_workspace, ports=ports, same_backend_routes=True,
             backend_asgi_app=OBSERVATION_APP,
             backend_environment=environment,
             gateway_environment={**observation_environment, "BOXTEAM_TEST_SKILL_OBSERVATION_ROLE": "gateway"},

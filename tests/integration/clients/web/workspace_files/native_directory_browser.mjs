@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { mkdir, writeFile } from "node:fs/promises";
 import { chromium } from "playwright";
 import { expect } from "playwright/test";
+import { filePreviewEditor, readFilePreviewText, replaceFilePreviewText } from "../../../../support/workbench/file-preview.mjs";
 
 import { configureChromiumTemporaryDirectory } from "./chromium-temporary-directory.mjs";
 
@@ -66,7 +67,6 @@ try {
   await page.goto(new URL("/", process.env.BOXTEAM_BROWSER_BASE_URL).href, { waitUntil: "domcontentloaded" });
   await expect(page.locator("#workbench .monaco-workbench")).toBeVisible();
   await selectSession();
-  const editor = thread.locator(".workspace-preview-text-editor:visible");
   const flushView = () => page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
   const verifyNativeContent = async (content) => {
     const editor = page.locator(".monaco-editor:visible");
@@ -138,10 +138,9 @@ try {
     assert.ok(file);
     await (await revealTreeRow(thread.getByTitle(file.path, { exact: true }))).click();
 
-    await editor.waitFor();
-    assert.equal(await editor.inputValue(), fixture.original);
-    await thread.getByRole("button", { name: "编辑文件", exact: true }).click();
-    await editor.fill(fixture.edited);
+    const editor = await filePreviewEditor(page, thread, file.path);
+    await expect.poll(() => readFilePreviewText(editor)).toBe(fixture.original);
+    await replaceFilePreviewText(page, thread, editor, fixture.edited);
     const saveResponse = page.waitForResponse((response) => response.request().method() === "PUT"
       && new URL(response.url()).pathname === "/api/v1/workspace/files/content");
     await thread.getByRole("button", { name: "保存", exact: true }).click();
@@ -157,14 +156,10 @@ try {
     assert.equal(settings.session_shortcuts.length, 1);
     shortcut = settings.session_shortcuts[0];
     assert.ok(shortcut.path.startsWith("boxteam://gateway/"));
-    await expect(editor).toHaveValue(fixture.edited);
+    await expect.poll(() => readFilePreviewText(editor)).toBe(fixture.edited);
     await flushView();
     await page.reload({ waitUntil: "domcontentloaded" });
     await selectSession();
-  }
-  if (fixture.persist_files) {
-    await editor.waitFor();
-    await expect(editor).toHaveValue(fixture.edited);
   }
   const shortcutRow = await revealTreeRow(thread.getByTitle(shortcut.path, { exact: true }).and(thread.locator("button.root")));
   assert.equal(await shortcutRow.getAttribute("title"), shortcut.path);
@@ -174,18 +169,23 @@ try {
     has: page.locator(".file-label").getByText(fixture.file_name, { exact: true }),
   }).first();
   await revealTreeRow(fileRow);
-  assert.ok((await fileRow.getAttribute("title"))?.startsWith(shortcut.path + "/"));
+  const previewUri = await fileRow.getAttribute("title");
+  assert.ok(previewUri?.startsWith(shortcut.path + "/"));
+  if (fixture.persist_files) {
+    const restored = await filePreviewEditor(page, thread, previewUri);
+    await expect.poll(() => readFilePreviewText(restored)).toBe(fixture.edited);
+  }
   await fileRow.click();
-  await editor.waitFor();
-  assert.equal(await editor.inputValue(), fixture.edited);
+  const editor = await filePreviewEditor(page, thread, previewUri);
+  await expect.poll(() => readFilePreviewText(editor)).toBe(fixture.edited);
+  const reopenedContent = await readFilePreviewText(editor);
   await Promise.all(pending);
   assert.deepEqual(pageErrors, []);
-  const previewUri = await fileRow.getAttribute("title");
   assert.ok(exchanges.some(item => new URL(item.url).pathname.endsWith("/files/content")
     && item.status === 200 && item.body.data.path === previewUri
     && item.body.data.content === fixture.edited), "重开必须从真实文件 owner 读取已保存正文");
   await flushView();
-  await writeFile(output, JSON.stringify({ shortcut_uri: shortcut.path, reopened_content: await editor.inputValue(),
+  await writeFile(output, JSON.stringify({ shortcut_uri: shortcut.path, reopened_content: reopenedContent,
     preview_uri: previewUri, expanded_restored: true, page_errors: pageErrors, exchanges }, null, 2) + "\n");
   }
   await page.screenshot({ path: `${artifacts}/native-directory-browser.png` });

@@ -6,19 +6,19 @@ import asyncio
 import json
 import sqlite3
 
-from tests.integration.backend.sessions.test_attachment_directory_entry import upload
 from tests.integration.backend.sessions.test_execution_queue_product_recovery import (
     _same_inputs,
     _state,
 )
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.attachment_uploads import upload
+from tests.support.communication.cases import (
     CommunicationCase,
     _completed,
 )
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.communication.cases import (
     communication_case as communication_case,  # noqa: PLC0414
 )
-from tests.support.api_helpers import create_session, with_message_run_operation_id
 from tests.support.e2e_control.harness import control_request
 
 

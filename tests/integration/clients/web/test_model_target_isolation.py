@@ -25,15 +25,9 @@ from tests.integration.backend.config.test_llm_discovery import (
 from tests.integration.clients.web.test_model_connection_probe import (
     probe_web_assets as probe_web_assets,  # noqa: PLC0414
 )
-from tests.integration.gateway.test_target_gateway_routing import TargetGatewayNetwork
-from tests.integration.gateway.test_target_gateway_routing import (
-    target_gateway_network as target_gateway_network,  # noqa: PLC0414
-)
-from tests.integration.gateway.test_target_gateway_routing import (
-    target_gateway_port as target_gateway_port,  # noqa: PLC0414
-)
 from tests.support.paths import chromium_temporary_environment
 from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
+from tests.support.target_gateway_network import TargetGatewayNetwork
 
 
 @pytest.fixture(autouse=True)

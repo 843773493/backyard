@@ -18,11 +18,13 @@ import pytest
 from app.core.workspace_identity import read_workspace_id
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.web_workbench import (
-    source_workbench_assets,
-)
+from tests.harness.python.web_workbench import source_workbench_assets
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
+)
+from tests.support.developer_tools import (
+    enable_developer_tools_plugins,
+    seed_developer_tools_package,
 )
 from tests.support.model_stream.config import ModelStreamReplay, model_stream_replay
 from tests.support.paths import chromium_temporary_environment
@@ -35,10 +37,6 @@ from tests.support.processes.gateway import (
 from tests.support.processes.workspace import (
     close_backend_process,
     start_backend_process,
-)
-from tests.support.terminal_plugin import (
-    copy_prepared_developer_tools_package,
-    enable_developer_tools_plugins,
 )
 
 
@@ -94,7 +92,6 @@ def change_document_backend(
             env_overrides={
                 "BOXTEAM_TEST_MODEL_API_KEY": "e2e-local-model-key",
                 "BOXTEAM_GATEWAY_URL": gateway_url,
-                "BOXTEAM_RUNTIME_CONTROL_TOKEN": LOCAL_TOKEN_HEADERS["X-Local-Token"],
                 **replay.environment,
             },
         )
@@ -138,7 +135,7 @@ async def test_diff_and_source_models_share_references_and_restore(
         frames=chat_completion_frames(response_id=f"change-documents-{index}", model="browser-chat-tool-loop-stub",
             deltas=[{"role": "assistant", **reply}], finish_reason="tool_calls" if "tool_calls" in reply else "stop"),
     ).raw["interactions"])[0] for index, reply in enumerate(replies)]
-    copy_prepared_developer_tools_package(prepared_developer_tools_package, boxteam_home)
+    seed_developer_tools_package(prepared_developer_tools_package, boxteam_home)
     gateway = await asyncio.to_thread(start_gateway_process, workspace_root=workspace, default_backend_url=backend,
         port=ports.port(20), boxteam_home=boxteam_home, artifacts_dir=context.artifacts_dir / "gateway",
         extra_env={"BOXTEAM_WEB_ASSETS": str(change_document_web_assets)})
@@ -151,7 +148,7 @@ async def test_diff_and_source_models_share_references_and_restore(
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS, timeout=40) as client:
             health = (await client.get('/api/gateway/health')).raise_for_status().json()['data']
             await enable_developer_tools_plugins(client, gateway_id=health['gateway_id'],
-                workspace_id=read_workspace_id(workspace), plugin_ids=('terminal', 'browser'))
+                workspace_id=read_workspace_id(workspace), package_version=prepared_developer_tools_package.name, plugin_ids=('terminal', 'browser'))
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
             completed = await asyncio.to_thread(subprocess.run, supervised_command, cwd=context.project_root,
                 env={**os.environ, **temporary, **replay.environment, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,

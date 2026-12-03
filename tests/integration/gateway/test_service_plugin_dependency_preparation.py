@@ -15,34 +15,12 @@ import commentjson
 import httpx
 import pytest
 
-from tests.harness.python.run_context import TestRunContext
 from tests.support.plugin_package import (
     expect_plugin_install_failure,
     install_plugin,
     native_plugin_target,
 )
-from tests.support.processes.gateway import (
-    LOCAL_TOKEN_HEADERS,
-    close_gateway_process,
-    start_gateway_process,
-)
-from tests.support.workspaces import (
-    clear_test_provider_api_keys,
-    install_test_workspace_config,
-    prepare_test_workspace,
-)
-
-
-def _dependency_wheel() -> bytes:
-    output = BytesIO()
-    with zipfile.ZipFile(output, "w") as archive:
-        archive.writestr("plugin_dependency/__init__.py", "VALUE = 'locked-dependency-ready'\n")
-        archive.writestr("plugin_dependency-1.0.0.dist-info/METADATA",
-            "Metadata-Version: 2.1\nName: plugin-dependency\nVersion: 1.0.0\n\n")
-        archive.writestr("plugin_dependency-1.0.0.dist-info/WHEEL",
-            "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
-        archive.writestr("plugin_dependency-1.0.0.dist-info/RECORD", "")
-    return output.getvalue()
+from tests.support.service_plugin_probe import probe_dependency_wheel, probe_python_lock
 
 
 def _plugin_source() -> str:
@@ -66,28 +44,6 @@ async def echo(request: Request):
 server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=int(os.environ['BOXTEAM_PLUGIN_PORT']), log_config=None))
 asyncio.run(server.serve())
 '''
-
-
-def _python_lock(dependency_version: str = "1.0.0") -> str:
-    lines = [
-        "version = 1",
-        "revision = 3",
-        f'requires-python = "=={sys.version_info.major}.{sys.version_info.minor}.*"',
-        "",
-        "[[package]]",
-        'name = "plugin-dependency"',
-        f'version = "{dependency_version}"',
-        'source = { registry = "https://example.invalid/simple" }',
-        "",
-        "[[package]]",
-        'name = "plugin-dependency-fixture"',
-        'version = "1.0.0"',
-        'source = { virtual = "." }',
-        "",
-        "[package.metadata]",
-        f'requires-dist = [{{ name = "plugin-dependency", specifier = "=={dependency_version}" }}]',
-    ]
-    return "\n".join(lines) + "\n"
 
 
 def _plugin_archive(path: Path, *, package_version: str, python_version: str = "1.0.0",
@@ -119,42 +75,30 @@ def _plugin_archive(path: Path, *, package_version: str, python_version: str = "
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr("plugin.jsonc", json.dumps(manifest))
         archive.writestr("pyproject.toml", project)
-        archive.writestr("uv.lock", _python_lock(lock_dependency_version or python_version))
+        archive.writestr("uv.lock", probe_python_lock(lock_dependency_version or python_version))
         archive.writestr("entry.py", entry_content or _plugin_source())
         if include_dependency:
-            with zipfile.ZipFile(BytesIO(_dependency_wheel())) as wheel:
+            with zipfile.ZipFile(BytesIO(probe_dependency_wheel())) as wheel:
                 for entry in wheel.infolist():
                     archive.writestr(f"python/site-packages/{entry.filename}", wheel.read(entry.filename))
     return path
 
 
-def _gateway_path_without_uv() -> str:
-    uv = shutil.which("uv")
-    if uv is None:
-        return os.environ.get("PATH", "")
-    uv_path = Path(uv).resolve()
-    entries = []
-    for entry in os.environ.get("PATH", "").split(os.pathsep):
-        if not entry:
-            entries.append(entry)
-            continue
-        directory = Path(entry)
-        if any(
-            candidate.exists() and candidate.resolve() == uv_path
-            for candidate in (directory / "uv", directory / "uv.exe")
-        ):
-            continue
-        entries.append(entry)
-    path = os.pathsep.join(entries)
+@pytest.fixture
+def plugin_control_environment() -> dict[str, str]:
+    """运行时与依赖安装工具位于同一目录时，仍保留 Node 的精确入口。"""
+    node = shutil.which("node")
+    assert node, "Gateway 依赖装具需要 Node 运行时"
+    path = os.pathsep.join(entry for entry in os.environ.get("PATH", "").split(os.pathsep)
+        if entry and shutil.which("uv", path=entry) is None)
     if shutil.which("uv", path=path) is not None:
         raise RuntimeError("无法从 Gateway 测试 PATH 中移除 uv")
-    return path
+    return {"PATH": path, "BOXTEAM_NODE_BIN": node}
 
 
 @pytest.fixture
-def dependency_plugin_gateway(request: pytest.FixtureRequest, integration_workspace_root_path: str,
-    unused_tcp_port: int):
-    context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
+def dependency_plugin_gateway(plugin_control_gateway):
+    client, context, _restart = plugin_control_gateway
     artifacts = context.artifacts_dir
     packages = {
         "good": _plugin_archive(artifacts / "dependency-plugin.zip", package_version="1.0.0"),
@@ -170,42 +114,7 @@ def dependency_plugin_gateway(request: pytest.FixtureRequest, integration_worksp
             entry_content=_plugin_source() + "\n# changed package contents\n",
         ),
     }
-    template = Path.cwd() / "tests/fixtures/workspaces/default_test_workspace"
-    config = Path.cwd() / "configs/tests/workspace/default.jsonc"
-    schema = Path.cwd() / "configs/workspace_schema.jsonc"
-    gateway_workspace = prepare_test_workspace(
-        workspace_root=Path(integration_workspace_root_path), template_root=template, template_items=(),
-    )
-    install_test_workspace_config(workspace_root=gateway_workspace, config_path=config, schema_path=schema)
-    gateway_url = f"http://127.0.0.1:{unused_tcp_port}"
-    config_path = gateway_workspace / ".boxteam/workspace.jsonc"
-    payload = commentjson.loads(config_path.read_text(encoding="utf-8"))
-    clear_test_provider_api_keys(payload)
-    payload["settings"]["workspace"].setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = gateway_url
-    config_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    gateway = start_gateway_process(
-        workspace_root=gateway_workspace,
-        default_backend_url=None,
-        port=unused_tcp_port,
-        boxteam_home=context.boxteam_home_for_node(request.node.nodeid),
-        artifacts_dir=context.artifacts_dir,
-        extra_env={"PATH": _gateway_path_without_uv()},
-    )
-    try:
-        with httpx.Client(base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS,
-            timeout=30, trust_env=False) as client:
-            active = client.get("/api/gateway/workspaces").raise_for_status().json()["data"]["active_workspace"]
-            client.headers.update({
-                "X-BoxTeam-Target-Gateway-Id": active["gateway_id"],
-                "X-BoxTeam-Gateway-Id": active["gateway_id"],
-                "X-BoxTeam-Workspace-Id": active["workspace_id"],
-            })
-            client.get("/api/v1/health").raise_for_status()
-            yield client, context, packages
-    finally:
-        close_gateway_process(gateway)
-
-
+    return client, context, packages
 
 def test_gateway_installs_runs_and_restarts_prepared_dependency_package(
     dependency_plugin_gateway,

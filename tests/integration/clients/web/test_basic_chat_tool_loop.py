@@ -17,11 +17,13 @@ from app.core.workspace_identity import read_workspace_id
 from app.prompting.validation import parse_root_section
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.web_workbench import (
-    source_workbench_assets,
-)
+from tests.harness.python.web_workbench import source_workbench_assets
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - pytest 显式导入共享构建装具
+)
+from tests.support.developer_tools import (
+    enable_developer_tools_plugins,
+    seed_developer_tools_package,
 )
 from tests.support.model_stream.config import ModelStreamReplay, model_stream_replay
 from tests.support.paths import chromium_temporary_environment
@@ -34,10 +36,6 @@ from tests.support.processes.gateway import (
 from tests.support.processes.workspace import (
     close_backend_process,
     start_backend_process,
-)
-from tests.support.terminal_plugin import (
-    copy_prepared_developer_tools_package,
-    enable_developer_tools_plugins,
 )
 
 
@@ -101,7 +99,6 @@ def chat_backend(
             env_overrides={
                 "BOXTEAM_TEST_MODEL_API_KEY": "e2e-local-model-key",
                 "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{port_block.port(20)}",
-                "BOXTEAM_RUNTIME_CONTROL_TOKEN": LOCAL_TOKEN_HEADERS["X-Local-Token"],
                 **replay.environment,
             },
         )
@@ -132,7 +129,7 @@ async def test_basic_chat_tool_loop_through_real_browser_composer(
 
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     port_block = integration_ports_for_file(Path(request.node.fspath))
-    copy_prepared_developer_tools_package(prepared_developer_tools_package, chat_backend_boxteam_home)
+    seed_developer_tools_package(prepared_developer_tools_package, chat_backend_boxteam_home)
     gateway = start_gateway_process(
         workspace_root=workspace_root,
         default_backend_url=backend_url,
@@ -169,7 +166,7 @@ async def test_basic_chat_tool_loop_through_real_browser_composer(
             ]) == 1
             await enable_developer_tools_plugins(
                 client, gateway_id=gateway_id, workspace_id=workspace_id,
-                plugin_ids=("terminal", "browser"),
+                package_version=prepared_developer_tools_package.name, plugin_ids=("terminal", "browser"),
             )
 
         environment = os.environ.copy()

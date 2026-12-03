@@ -1,6 +1,6 @@
 import { chromium } from 'playwright';
 import { TestRunContext } from '../../../../harness/js/run-context.mjs';
-import { runLocalization } from './localization_scenario.mjs';
+import { runLocalization } from '../../../../support/workbench/scenarios/localization.mjs';
 
 await runLocalization({
   run: TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/test_localization.py'),

@@ -15,9 +15,6 @@ import pytest
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
-from tests.integration.gateway.test_service_plugin_workspaces import (
-    workspace_plugin_case as workspace_plugin_case,  # noqa: PLC0414
-)
 from tests.support.paths import chromium_temporary_environment
 
 

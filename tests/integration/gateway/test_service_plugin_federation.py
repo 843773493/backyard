@@ -5,7 +5,6 @@ from __future__ import annotations
 import concurrent.futures
 import gzip
 import json
-from collections.abc import Callable
 
 import commentjson
 import httpx
@@ -16,17 +15,8 @@ from websockets.sync.client import connect
 from app.gateway.credentials import FederationCredentialStore
 from app.gateway.federation.ports import principal_ref_for_gateway
 from app.gateway.proxy_upstream import TARGET_GATEWAY_ID_HEADER
-from tests.integration.gateway.test_service_plugin_streams import install_stream_plugin
-from tests.integration.gateway.test_target_gateway_routing import TargetGatewayNetwork
-
-pytest_plugins = ["tests.integration.gateway.test_target_gateway_routing"]
-
-
-@pytest.fixture
-def target_gateway_port(unused_tcp_port_factory: Callable[[], int]) -> Callable[[int], int]:
-    # 复用双 Gateway 装具；独立端口由公共 TestFilePorts 分配并持有。
-    ports = {offset: unused_tcp_port_factory() for offset in (0, 1, 20, 21, 22, 2)}
-    return ports.__getitem__
+from tests.support.service_plugin_stream_probe import install_stream_plugin
+from tests.support.target_gateway_network import TargetGatewayNetwork
 
 
 def test_federated_services_use_native_instance_and_revoke_idle_streams(

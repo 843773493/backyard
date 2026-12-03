@@ -18,20 +18,14 @@ from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
-from tests.integration.clients.web.quick_access.test_file_model_coverage import (
-    file_search_web_assets as file_search_web_assets,  # noqa: PLC0414
-)
-from tests.integration.gateway import test_target_gateway_routing as gateway_support
-from tests.integration.gateway.test_target_gateway_routing import TargetGatewayNetwork
-from tests.integration.gateway.test_target_gateway_routing import (
-    target_gateway_network as target_gateway_network,  # noqa: PLC0414
-)
-from tests.integration.gateway.test_target_gateway_routing import (
-    target_gateway_port as target_gateway_port,  # noqa: PLC0414
-)
+from tests.support import target_gateway_network as gateway_support
 from tests.support.model_stream.config import ModelStreamReplay, model_stream_replay
 from tests.support.paths import chromium_temporary_environment
 from tests.support.processes.gateway import GatewayProcess, start_gateway_process
+from tests.support.target_gateway_network import TargetGatewayNetwork
+from tests.support.workbench.file_identity import (
+    file_search_web_assets as file_search_web_assets,  # noqa: PLC0414
+)
 
 
 def create_coverage_gateway_app() -> ASGIApp:

@@ -7,27 +7,27 @@ import json
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - 正式 Workbench 构建装具
 )
-from tests.integration.clients.web.test_mcp_connection_authorization import (
-    browser_runner as browser_runner,  # noqa: PLC0414 - 复用同一 Chromium 场景和初始化校验
-)
-from tests.integration.clients.web.test_mcp_connection_authorization import (
-    oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414 - 同一 OAuth/PKCE HTTP 资产
-)
-from tests.integration.clients.web.test_mcp_connection_authorization import (
-    product_case as product_case,  # noqa: PLC0414 - 同一真实 Gateway/Backend 装具
-)
-from tests.integration.clients.web.test_mcp_connection_authorization import (
-    recovery_case as recovery_case,  # noqa: PLC0414 - 按本文件隔离的正式工作区
-)
 from tests.support.api_helpers import create_session
 from tests.support.mcp.http_endpoint import (
     http_schema_endpoint_factory as http_schema_endpoint_factory,  # noqa: PLC0414 - 原 MCP handler
+)
+from tests.support.mcp.oauth_server import (
+    oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.mcp.product_control import (
+    product_case as product_case,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.mcp.product_control import (
+    product_workspace as product_workspace,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.mcp.web_authorization import (
+    mcp_browser_runner as mcp_browser_runner,  # noqa: PLC0414 - pytest fixture
 )
 from tests.support.resource_owners.lease_storage import read_lease_snapshot
 
 
 async def test_web_denial_original_deadline_and_disconnect_keep_authoritative_state(
-    product_case, oauth_endpoint_factory, http_schema_endpoint_factory, browser_runner, web_workbench_assets,
+    product_case, oauth_endpoint_factory, http_schema_endpoint_factory, mcp_browser_runner, web_workbench_assets,
 ):
     async with (
         oauth_endpoint_factory() as secure, http_schema_endpoint_factory("sibling") as sibling,
@@ -39,7 +39,7 @@ async def test_web_denial_original_deadline_and_disconnect_keep_authoritative_st
         thread = (await client.get(f"/api/v1/sessions/{session}/main-thread")).json()["data"]["thread_id"]
         ledger_path = case.mount.workspace_root / ".boxteam/resources.sqlite"
         before = {item["resource_id"]: item for item in read_lease_snapshot(ledger_path)["records"]}
-        observed = await browser_runner(case, base_url=str(client.base_url), session_title=title, session_id=session, thread_id=thread, mode="errors")
+        observed = await mcp_browser_runner(case, base_url=str(client.base_url), session_title=title, session_id=session, thread_id=thread, mode="errors")
         response = await client.get("/api/v1/mcp/connection-operations")
         assert response.status_code == 200, response.text
         latest, = response.json()["data"]

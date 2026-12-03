@@ -7,15 +7,18 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
-from fastapi import FastAPI
 import pytest
+from fastapi import FastAPI
 
 from app.core.trace_middleware import TraceMiddleware
 from app.gateway.auth import GatewayAuthContext, verify_gateway_access
 from app.gateway.federation.policy import FederationPolicyStore
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.server.service_plugins import router
-from app.schemas.gateway.service_plugin import PluginBinding, WorkspacePluginConfigurationDTO
+from app.schemas.gateway.service_plugin import (
+    PluginBinding,
+    WorkspacePluginConfigurationDTO,
+)
 
 
 class RuntimeStatusOwner:
@@ -80,7 +83,7 @@ async def test_runtime_status_events_send_complete_workspace_snapshot_and_wake_o
         first = json.loads(first_frame)["data"]
         assert first["configured_bindings"] == [binding.model_dump(mode="json")]
         assert first["workspace_configurations"] == [{
-            "workspace_id": workspace_id, "state": "waiting", "revision": None, "error": None,
+            "workspace_id": workspace_id, "state": "waiting", "revision": None, "error": None, "service_ui": [],
         }]
 
         workspace.states[workspace_id] = WorkspacePluginConfigurationDTO(
@@ -93,7 +96,7 @@ async def test_runtime_status_events_send_complete_workspace_snapshot_and_wake_o
         assert json.loads(second_frame)["event"] == "snapshot"
         second = json.loads(second_frame)["data"]
         assert second["workspace_configurations"] == [{
-            "workspace_id": workspace_id, "state": "ready", "revision": "workspace-revision", "error": None,
+            "workspace_id": workspace_id, "state": "ready", "revision": "workspace-revision", "error": None, "service_ui": [],
         }]
     finally:
         await incoming.put({"type": "http.disconnect"})

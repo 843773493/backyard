@@ -13,12 +13,12 @@ import psutil
 import pytest
 
 from tests.harness.python.run_context import TestRunContext
+from tests.support.developer_tools import seed_developer_tools_package
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
     start_gateway_process,
 )
-from tests.support.terminal_plugin import copy_prepared_developer_tools_package
 from tests.support.workspaces import (
     install_test_workspace_config,
     prepare_test_workspace,
@@ -63,7 +63,7 @@ def test_debug_plugin_runs_from_prepared_offline_package(
         config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     boxteam_home = context.boxteam_home_for_node(request.node.nodeid)
-    copy_prepared_developer_tools_package(prepared_developer_tools_package, boxteam_home)
+    seed_developer_tools_package(prepared_developer_tools_package, boxteam_home)
     gateway = start_gateway_process(
         workspace_root=Path(integration_workspace_root_path),
         default_backend_url=None,
@@ -95,7 +95,7 @@ def test_debug_plugin_runs_from_prepared_offline_package(
             config = commentjson.loads(document["jsonc"])
             config["settings"]["workspace"].setdefault("plugins", {})["runtime"] = {"entries": [{
                 "package_id": "boxteam.developer-tools",
-                "package_version": "0.1.1",
+                "package_version": prepared_developer_tools_package.name,
                 "plugin_id": "debugging",
                 "enabled": True,
             }]}

@@ -38,12 +38,12 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
 )
 from configs.runtime import read_jsonc_object
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.gateway.test_mcp_plugin_lifecycle import (
+from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.mcp.plugin_lifecycle import (
     _package,
     _plugin,
     _publish,
 )
-from tests.support.api_helpers import create_session, with_message_run_operation_id
 from tests.support.plugin_package import install_plugin_async
 from tests.support.ports import TestFilePorts
 from tests.support.processes.gateway import (
@@ -84,6 +84,7 @@ async def provider_case(
     request: pytest.FixtureRequest,
     integration_workspace_root_path: str, integration_workspace_config_path: str,
     integration_backend_port: int, integration_service_ports: TestFilePorts, prepared_mcp_stdio_package: Path,
+    prepared_mcp_stdio_version: str,
 ) -> AsyncIterator[ProviderCase]:
     if not os.environ.get("CCTQ_API_KEY"):
         pytest.fail("UNMET_PREREQUISITE: CCTQ_API_KEY 未配置；本验收不能回退到模型回放")
@@ -134,18 +135,18 @@ async def provider_case(
                     expected_digest=hashlib.sha256(package.read_bytes()).hexdigest(),
                 )
                 await _publish(plugin_target, {"plugins": {
-                    "runtime": {"entries": [{"package_id": "boxteam.mcp-stdio", "package_version": "0.1.1",
+                    "runtime": {"entries": [{"package_id": "boxteam.mcp-stdio", "package_version": prepared_mcp_stdio_version,
                                                "plugin_id": "stdio", "enabled": True}]},
                     "configuration": {"values": {"boxteam.mcp-stdio": {"stdio": {
                         "command": sys.executable,
-                        "args": [str(Path.cwd() / "tests/integration/workspace_services/mcp/schema_server.py"),
+                        "args": [str(Path.cwd() / "tests/support/mcp/schema_server.py"),
                                  str(definitions), str(receipts)],
                         "cwd": str(Path.cwd()),
                     }}}},
                 }, "mcp": {"servers": {"schema": {
                     "enabled": True, "transport": "plugin", "service": {
                         "gateway_id": gateway_id, "workspace_id": workspace_id,
-                        "package_id": "boxteam.mcp-stdio", "package_version": "0.1.1",
+                        "package_id": "boxteam.mcp-stdio", "package_version": prepared_mcp_stdio_version,
                         "plugin_id": "stdio", "service_id": "mcp",
                     },
                 }}}}, "mcp-provider-discovery-plugin")

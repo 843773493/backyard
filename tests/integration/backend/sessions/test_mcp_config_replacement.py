@@ -19,18 +19,6 @@ from app.schemas.internal_v2.common import JobStatus
 from app.services.infrastructure.mcp.extension_catalog import MCP_GUIDANCE_SOURCE_ID
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from configs.runtime import read_jsonc_object
-from tests.integration.backend.sessions.test_mounted_workspace_lifespan import (
-    MountedCase,
-    assert_closed,
-)
-from tests.integration.backend.sessions.test_mounted_workspace_lifespan import (
-    mounted_case as mounted_case,  # noqa: PLC0414 - 沿用当前正式测试路径的真实双挂载装具
-)
-from tests.integration.backend.sessions.test_runner_cancellation import (
-    RunnerCase,
-    _session,
-    _start_job,
-)
 from tests.support.api_helpers import with_message_run_operation_id
 from tests.support.mcp.http_endpoint import (
     http_schema_endpoint_factory as http_schema_endpoint_factory,  # noqa: PLC0414 - 复用真实 HTTP/MCP 协议 Server
@@ -40,6 +28,18 @@ from tests.support.mcp.http_endpoint import (
 )
 from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
 from tests.support.resource_owners.lease_storage import read_lease_snapshot
+from tests.support.resource_owners.workspace_lifespan import (
+    MountedCase,
+    assert_closed,
+)
+from tests.support.resource_owners.workspace_lifespan import (
+    mounted_case as mounted_case,  # noqa: PLC0414 - 沿用当前正式测试路径的真实双挂载装具
+)
+from tests.support.rollout.execution import (
+    RunnerCase,
+    _session,
+    _start_job,
+)
 
 
 async def wait_status(service, predicate):

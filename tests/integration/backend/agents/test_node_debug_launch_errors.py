@@ -16,16 +16,16 @@ from app.services.infrastructure.node_debug.session.session_store import (
     NodeDebugSessionStore,
 )
 from tests.harness.python.run_context import TestRunContext
+from tests.support.developer_tools import (
+    enable_developer_tools_plugins,
+    seed_developer_tools_package,
+)
 from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
     reset_gateway_persistent_state,
     start_gateway_process,
-)
-from tests.support.terminal_plugin import (
-    copy_prepared_developer_tools_package,
-    enable_developer_tools_plugins,
 )
 from tests.support.workspaces import (
     install_test_workspace_config,
@@ -122,7 +122,7 @@ async def test_missing_node_executable_preserves_safe_history_and_retries_after_
         Path.cwd() / "configs/workspace_schema.jsonc",
         home_config / "workspace_schema.jsonc",
     )
-    copy_prepared_developer_tools_package(prepared_developer_tools_package, boxteam_home)
+    seed_developer_tools_package(prepared_developer_tools_package, boxteam_home)
     evidence = {}
     gateway = start_gateway_process(
         workspace_root=gateway_root, default_backend_url=None, port=ports.port(1),
@@ -146,7 +146,7 @@ async def test_missing_node_executable_preserves_safe_history_and_retries_after_
             workspace_id = item["workspace_id"]
             enabled = await enable_developer_tools_plugins(
                 client, gateway_id=gateway_id, workspace_id=workspace_id,
-                plugin_ids=("debugging",),
+                package_version=prepared_developer_tools_package.name, plugin_ids=("debugging",),
             )
             assert enabled["debugging"]["state"] == "ready"
             client.headers.update({

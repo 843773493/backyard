@@ -5,23 +5,24 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+from pathlib import Path
 from uuid import uuid4
 
 import httpx
 import pytest
 
-from tests.harness.python.terminal_backend import (
-    start_terminal_plugin_service,
+from tests.harness.python.developer_tools_process import (
+    start_developer_tools_plugin,
 )
 from tests.harness.python.terminal_state import read_terminal_state
-from tests.integration.workspace_services.terminal.test_terminal_shutdown_signals import (
+from tests.support.terminal_runtime.shutdown_barrier import (
     TerminalService,
     wait_file,
 )
-from tests.integration.workspace_services.terminal.test_terminal_shutdown_signals import (
+from tests.support.terminal_runtime.shutdown_barrier import (
     terminal_service as terminal_service,  # noqa: PLC0414 - 复用原真实PTY屏障与精确收尾。
 )
-from tests.integration.workspace_services.terminal.test_terminal_startup_cleanup import (
+from tests.support.terminal_runtime.startup_failure import (
     is_executing,
     process_identity,
     workload,
@@ -30,7 +31,9 @@ from tests.integration.workspace_services.terminal.test_terminal_startup_cleanup
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="真实Linux PTY与Node硬退出；不代替Windows")
 
 
-async def test_native_creation_before_ready_keeps_cold_unknown_intent(terminal_service: TerminalService) -> None:
+async def test_native_creation_before_ready_keeps_cold_unknown_intent(
+    terminal_service: TerminalService, prepared_developer_tools_package: Path,
+) -> None:
     run, plugin, url, workspace_id, control, root = terminal_service
     terminal_id = f"term_{uuid4().hex}"
     headers = plugin.headers
@@ -59,8 +62,9 @@ async def test_native_creation_before_ready_keeps_cold_unknown_intent(terminal_s
                 await creating
             # 复用原磁盘启动真正的新Manager，不补写意图、身份或停止证明。
             restarted = await asyncio.to_thread(
-                start_terminal_plugin_service, backend_port=int(plugin.root_url.rsplit(":", 1)[1]), workspace_root=str(root),
+                start_developer_tools_plugin, plugin_id="terminal", backend_port=plugin.port, workspace_root=str(root),
                 artifacts_dir=run.artifacts_dir / "restarted",
+                prepared_package_root=prepared_developer_tools_package,
             )
             client.headers.update(restarted.headers)
             response = await client.get(f"/api/terminals/{terminal_id}")

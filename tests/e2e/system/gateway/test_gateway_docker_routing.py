@@ -34,19 +34,6 @@ from app.services.business.session_context_query.resources import (
 from app.services.infrastructure.gateway_session_context_client import (
     GatewaySessionContextClient,
 )
-from tests.e2e.system.gateway.gateway_docker import (
-    docker_daemon_error,
-    ensure_gateway_ssh_container,
-)
-from tests.e2e.system.gateway.gateway_target import (
-    GatewaySshTarget,
-    GatewayTargetE2EPaths,
-    build_remote_pair_command,
-    install_gateway_ssh_assets_for_e2e,
-    read_remote_workspace_owner,
-    start_remote_gateway_via_ssh,
-    stop_remote_gateway,
-)
 from tests.support.ports import e2e_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
@@ -55,6 +42,19 @@ from tests.support.processes.gateway import (
     start_gateway_process,
     workspace_id_from_response,
     write_gateway_remote_gateway_config,
+)
+from tests.support.processes.gateway_docker import (
+    docker_daemon_error,
+    ensure_gateway_ssh_container,
+)
+from tests.support.processes.gateway_ssh import (
+    GatewaySshTarget,
+    GatewayTargetE2EPaths,
+    build_remote_pair_command,
+    install_gateway_ssh_assets_for_e2e,
+    read_remote_workspace_owner,
+    start_remote_gateway_via_ssh,
+    stop_remote_gateway,
 )
 
 

@@ -10,7 +10,6 @@ import subprocess
 from collections.abc import AsyncIterator
 from pathlib import Path
 
-import commentjson
 import httpx
 import pytest
 
@@ -19,78 +18,25 @@ from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - 正式模块产物
 )
-from tests.support.model_stream.config import ModelStreamReplay, model_stream_replay
+from tests.support.model_stream.config import ModelStreamReplay
 from tests.support.paths import chromium_temporary_environment
 from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
-    close_gateway_process,
-    start_gateway_process,
 )
 from tests.support.processes.scope import capture_test_processes, register_test_process
 from tests.support.processes.workspace import (
     wait_for_http_ok,
 )
-from tests.support.workspaces import (
-    clear_test_provider_api_keys,
-    install_test_workspace_config,
-    prepare_default_test_workspace,
+from tests.support.workbench.metadata import (
+    metadata_case as metadata_case,  # noqa: PLC0414
 )
-
-
-@pytest.fixture(autouse=True)
-def metadata_web_assets(monkeypatch: pytest.MonkeyPatch, web_workbench_assets: Path) -> None:
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(web_workbench_assets))
-
-
-@pytest.fixture
-async def metadata_case(
-    request: pytest.FixtureRequest,
-) -> AsyncIterator[tuple[httpx.AsyncClient, TestRunContext, Path, ModelStreamReplay]]:
-    context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    ports = integration_ports_for_file(Path(request.node.path))
-    gateway_port = ports.port(20)
-    provider_port = ports.port(10)
-    (context.artifacts_dir / "port-allocation.json").write_text(
-        json.dumps({"gateway": gateway_port, "provider": {"port": provider_port, "transport": "model_stream_replay"}})
-        + "\n", encoding="utf-8",
-    )
-    workspace = prepare_default_test_workspace(
-        workspace_root=context.workspace_root / context.run_root.name / context.runtime_root_for_node(request.node.nodeid).name / "metadata",
-        template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
-    )
-    (workspace / ".boxteam/workspace-identity.json").unlink(missing_ok=True)
-    config_path = install_test_workspace_config(
-        workspace_root=workspace, config_path=Path.cwd() / "configs/tests/workspace/default.jsonc",
-        schema_path=Path.cwd() / "configs/workspace_schema.jsonc",
-    )
-    config = commentjson.loads(config_path.read_text())
-    clear_test_provider_api_keys(config, endpoint=f"http://127.0.0.1:{provider_port}/v1")
-    config["settings"]["workspace"]["llm"]["model_plans"]["default"]["fallbacks"] = []
-    config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n")
-    with model_stream_replay(
-        context.artifacts_dir, runtime_root=context.runtime_root_for_node(request.node.nodeid),
-        business_assertion="metadata-and-unregistered-native-directory-without-model-call",
-    ) as provider:
-        gateway = await asyncio.to_thread(
-            start_gateway_process, workspace_root=workspace, default_backend_url=None, port=gateway_port,
-            boxteam_home=context.boxteam_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir / "gateway",
-            extra_env=provider.environment,
-            asgi_app=getattr(request, "param", "app.gateway.main:app"),
-        )
-        try:
-            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway_port}", headers=LOCAL_TOKEN_HEADERS, timeout=90) as client:
-                yield client, context, workspace, provider
-        finally:
-            await asyncio.to_thread(close_gateway_process, gateway)
-
-
-async def metadata_data(client: httpx.AsyncClient, path: str):
-    response = await client.get(path)
-    assert response.status_code == 200, response.text
-    payload = response.json()
-    assert response.headers["X-Request-ID"] == payload["request_id"]
-    return payload["data"]
+from tests.support.workbench.metadata import (
+    metadata_data,
+)
+from tests.support.workbench.metadata import (
+    metadata_web_assets as metadata_web_assets,  # noqa: PLC0414
+)
 
 
 @pytest.fixture(params=["static", "vite"])
@@ -207,7 +153,7 @@ async def test_workspace_metadata_without_root_initializes_real_web(
     (context.artifacts_dir / "playwright.log").write_text(process.stdout + process.stderr)
     assert process.returncode == 0, process.stdout + process.stderr
     result = json.loads(result_path.read_text())
-    assert result["metadata"]["data"]["workspace_id"] == active["workspace_id"]
+    assert result["metadata"]["data"]["session"]["workspace_id"] == active["workspace_id"]
     assert result["page_errors"] == []
     assert result["route_stubs"] == []
     assert result["workspace_navigation_visible"] is True
@@ -218,7 +164,7 @@ async def test_workspace_metadata_without_root_initializes_real_web(
     assert theme_warning["asset_id"] == "0" * 64
     assert theme_warning["url"].endswith("/api/gateway/ui-assets/" + "0" * 64)
     assert theme_warning["notification"] == (
-        "主题背景图加载失败，已回退为无背景图：背景图片加载失败: " + theme_warning["url"]
+        "背景图加载失败，已清除展示图片，配置仍保留：背景图片加载失败: " + theme_warning["url"]
     )
     assert theme_warning["hosts"] >= 2
     assert result["settings_reload_rounds"] == [

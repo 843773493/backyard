@@ -2,9 +2,12 @@ import { afterAll, expect, test } from 'bun:test';
 import { writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { build } from '../../../../src/clients/workbench/node_modules/esbuild/lib/main.js';
+import { build } from '../../../support/workbench/build.mjs';
 import { buildSourcePlugin, pinnedUpstreamCommit, sourceTransform } from '../../../../src/clients/workbench/scripts/sourceTransform.mjs';
 import { TestRunContext } from '../../../harness/js/run-context.mjs';
+import { RealtimeTestSocket, useRealtimeSocket } from '../../../harness/js/realtime-socket.ts';
+
+useRealtimeSocket();
 
 const testFile = 'tests/integration/clients/web/plugin_command_subscriptions.test.mjs';
 const run = await TestRunContext.fromTestFile(testFile).prepare();
@@ -58,26 +61,29 @@ async function fixture(owners, callback) {
   m.workspaceContext.publish({ ...previous, gatewayId: gatewayA, workspaces: owners,
     activeId: owners[0] ? m.gatewayWorkspaceKey(owners[0]) : null, loading: false, error: null });
   m.installSessionApiFetchMock(({ path, init }) => {
-    if (path !== '/api/gateway/service-plugins/commands/events') throw new Error(`非预期请求：${path}`);
+    expect(path).toBe('/api/gateway/service-plugins/commands/events');
+    expect(init.method).toBe('POST');
     const target = JSON.parse(init.body), stream = { target, active: true };
     streams.push(stream);
     const body = new ReadableStream({ start(controller) {
-      stream.publish = value => controller.enqueue(new TextEncoder().encode(`event: snapshot\ndata: ${JSON.stringify(value)}\n\n`));
-      stream.close = () => { stream.active = false; controller.close(); };
+      stream.publish = data => controller.enqueue(new TextEncoder().encode(
+        JSON.stringify({ type: 'event', event: 'snapshot', id: null, data }) + '\n'));
       stream.publish(snapshot(target));
     }, cancel() { stream.active = false; } });
-    return new Response(body, { headers: { 'Content-Type': 'text/event-stream' } });
+    return new Response(body, { headers: { 'Content-Type': 'application/x-ndjson' } });
   });
   const owner = new m.PluginCommands(editors, groups, context, { error: error => errors.push(String(error)) });
   const active = () => streams.filter(stream => stream.active);
   try {
-    await until(() => streams.length > 0 && !!m.CommandsRegistry.getCommand(commandId('global')));
+    await until(() => errors.length > 0 || (streams.length > 0 && !!m.CommandsRegistry.getCommand(commandId('global'))));
+    expect(errors).toEqual([]);
     await callback({ streams, active, errors, owner, editors, groups, inputs, visibleChanged, activeChanged });
   } finally {
     owner.dispose();
     await until(() => active().length === 0);
     for (const input of inputs) input.dispose();
     for (const event of [activeChanged, visibleChanged, groupAdded, groupRemoved]) event.dispose();
+    m.invalidateGatewayToken(0);
     m.unwrapSessionApiFetch(); m.workspaceContext.publish(previous);
   }
 }
@@ -91,17 +97,19 @@ test('空窗口仍订阅Gateway，单工作区完整快照同时发布Gateway和
   checks.push('空窗口Gateway原入口；有工作区时共享完整快照，两个逻辑目标均实际注册');
 });
 
-test('两个Gateway的可见工作区只占两条命令流，不按焦点重复订阅', async () => {
+test('两个Gateway的可见工作区用同一WS承载两条订阅，焦点变化不新增订阅', async () => {
   await fixture([workspace(gatewayA, 'workspace-a'), workspace(gatewayB, 'workspace-b')], async f => {
     await until(() => f.active().length === 2);
     expect(f.active().map(stream => stream.target)).toEqual([
       { gateway_id: gatewayA, workspace_id: 'workspace-a' },
       { gateway_id: gatewayB, gateway_connection_id: 'connection-B', workspace_id: 'workspace-b' },
     ]);
+    expect(RealtimeTestSocket.sockets).toHaveLength(1);
+    expect(RealtimeTestSocket.sockets[0].commands.filter(command => command.type === 'subscribe')).toHaveLength(2);
     f.editors.activeEditor = f.inputs[1]; f.activeChanged.fire();
     expect(f.streams).toHaveLength(2); expect(f.errors).toEqual([]);
   });
-  checks.push('双Gateway完整归属，两条物理流，切焦点零新增请求');
+  checks.push('双Gateway完整归属，同一WS承载两个逻辑订阅，切焦点零新增订阅');
 });
 
 test('同Gateway只由稳定工作区来源发布全局命令，来源关闭后正常重建接管', async () => {
@@ -135,13 +143,15 @@ test('远端连接重连只释放并重建原目标的两个逻辑投影，本�
   checks.push('远端重连按原连接释放，不重启本地订阅；窗口释放结清所有reader');
 });
 
-test('断流释放所属Gateway与工作区贡献，焦点变化不重试且其它Gateway保持', async () => {
+test('无效快照释放所属Gateway与工作区贡献，焦点变化不重试且其它Gateway保持', async () => {
   await fixture([workspace(gatewayA, 'workspace-a'), workspace(gatewayB, 'workspace-b')], async f => {
     await until(() => f.active().length === 2 && globalTitles().length === 2);
     const local = f.active().find(stream => stream.target.gateway_id === gatewayA);
     const remote = f.active().find(stream => stream.target.gateway_id === gatewayB);
-    remote.close();
+    remote.publish({ ...snapshot(remote.target), publications: null });
     await until(() => f.errors.length === 1 && globalTitles().length === 1);
+    expect(f.errors[0]).toContain('插件贡献快照不符合公开合同');
+    await until(() => !remote.active);
     expect(m.MenuRegistry.getMenuItems(m.MenuId.CommandPalette)
       .filter(item => item.command?.id === commandId('workspace')).map(item => item.command.title)).toEqual(['workspace-a']);
     f.editors.activeEditor = f.inputs[1]; f.activeChanged.fire();
@@ -149,7 +159,7 @@ test('断流释放所属Gateway与工作区贡献，焦点变化不重试且其�
     m.notifyPluginCommandGatewayReconnected('connection-B');
     await until(() => f.streams.length === 3 && globalTitles().length === 2);
   });
-  checks.push('断流的两个逻辑投影一起释放；失效槽位不随焦点重试，显式重连重新取得完整快照');
+  checks.push('快照校验失败释放对应投影和订阅，焦点变化不重试，显式重连重新取得完整快照');
 });
 
 test('凭据失效释放旧流与投影，仅用新订阅发布后续贡献', async () => {
@@ -167,6 +177,6 @@ test('凭据失效释放旧流与投影，仅用新订阅发布后续贡献', as
 
 afterAll(async () => {
   await writeFile(join(run.artifactsDir, 'subscriptions.json'), JSON.stringify({
-    boundary: '真实PluginCommands、原贡献Registry与SSE消费；编辑器事件、上下文键与HTTP响应为具名DI，不替代真实浏览器连接容量验收', checks,
+    boundary: '真实PluginCommands、贡献Registry与共享WS订阅；编辑器事件、上下文键与Gateway的NDJSON来源为测试装具', checks,
   }, null, 2) + '\n');
 });

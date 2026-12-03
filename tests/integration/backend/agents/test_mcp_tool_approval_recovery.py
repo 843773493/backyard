@@ -11,25 +11,25 @@ from app.domain.itemized.serialization import normalize_wire_request
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
-from tests.integration.backend.agents.test_mcp_tool_approval import (
-    approval_plan as approval_plan,  # noqa: PLC0414 - 同一回放响应资产
-)
-from tests.integration.backend.agents.test_mcp_tool_approval import (
-    oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414 - 同一未授权兄弟连接
-)
-from tests.integration.backend.agents.test_mcp_tool_approval import (
-    product_case as product_case,  # noqa: PLC0414 - 原 Gateway／Backend 装具
-)
-from tests.integration.backend.agents.test_mcp_tool_approval import (
-    product_workspace as product_workspace,  # noqa: PLC0414 - 本文件正式隔离工作区
-)
-from tests.integration.backend.agents.test_mcp_tool_approval import (
-    read_approvals as read_approvals,  # noqa: PLC0414 - 读取产品审批入口
-)
 from tests.support.api_helpers import create_session, with_message_run_operation_id
 from tests.support.api_waiters import wait_for_job_done
+from tests.support.mcp.approvals import (
+    approval_plan as approval_plan,  # noqa: PLC0414 - 同一回放响应资产
+)
+from tests.support.mcp.approvals import (
+    read_approvals as read_approvals,  # noqa: PLC0414 - 读取产品审批入口
+)
 from tests.support.mcp.http_endpoint import (
     http_schema_endpoint_factory as http_schema_endpoint_factory,  # noqa: PLC0414 - 原真实 MCP
+)
+from tests.support.mcp.oauth_server import (
+    oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414 - 同一未授权兄弟连接
+)
+from tests.support.mcp.product_control import (
+    product_case as product_case,  # noqa: PLC0414 - 原 Gateway／Backend 装具
+)
+from tests.support.mcp.product_control import (
+    product_workspace as product_workspace,  # noqa: PLC0414 - 本文件正式隔离工作区
 )
 from tests.support.processes.workspace import start_backend_process, terminate_process
 from tests.support.resource_owners.lease_storage import read_lease_snapshot
@@ -65,8 +65,9 @@ async def test_process_exit_during_approval_rejects_old_decision_and_allows_new_
         restarted = await asyncio.to_thread(
             start_backend_process, workspace_root=str(case.mount.workspace_root), port=backends[0].port,
             log_name="mcp-approval-restarted", asgi_app="tests.support.e2e_control.backend_app:app",
+            boxteam_home=case.context.boxteam_home_for_node(f"mcp-product-gateway:{case.mount.workspace_id}"),
+            refresh_user_configuration=False,
             env_overrides={**replay.environment,
-                "BOXTEAM_HOME": str(case.context.boxteam_home_for_node(f"mcp-product-gateway:{case.mount.workspace_id}")),
                 "BOXTEAM_GATEWAY_URL": str(client.base_url).rstrip("/")},
         )
         backends.append(restarted)

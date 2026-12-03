@@ -3,14 +3,11 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
 from datetime import timedelta
-from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
-from app.core.resource_uri import parse_resource_uri, resource_display_uri
+from app.core.resource_uri import parse_resource_uri
 from app.services.business.workspace_resources.owner import ResourceConflict
 from app.services.business.workspace_resources.records import ThreadRef
 from tests.support.resource_owners.sessions import (
@@ -19,17 +16,16 @@ from tests.support.resource_owners.sessions import (
     SESSION_B,
     THREAD_A,
     THREAD_B,
-    WORKSPACE_ID,
 )
 from tests.support.resource_owners.terminal import (
     TerminalOwnerFixture,
-    build_terminal_owner_fixture,
 )
-
-
-@pytest.fixture
-def terminal_owner(tmp_path: Path) -> TerminalOwnerFixture:
-    return build_terminal_owner_fixture(tmp_path)
+from tests.support.resource_owners.terminal import (
+    managed_directory as managed_directory,  # noqa: PLC0414
+)
+from tests.support.resource_owners.terminal import (
+    terminal_owner as terminal_owner,  # noqa: PLC0414
+)
 
 
 async def test_association_changes_preserve_only_previously_authorized_surviving_connections(
@@ -70,24 +66,6 @@ async def test_list_has_command_summary_and_detail_has_selected_output(terminal_
     assert all(item["last_command"] == "printf output" and item["sequence"] == 7 for item in listed)
     detail = await terminal_owner.owner.get_resource(first["resource_id"])
     assert detail["buffer"] == detail["display_buffer"] == "第一个终端输出"
-
-
-@pytest.fixture
-def managed_directory(terminal_owner: TerminalOwnerFixture) -> str:
-    """仅替换目录准入端口；Terminal owner、记录及持久 lease 均用真实实现。"""
-    uri = resource_display_uri(scope="workspace", scope_id=WORKSPACE_ID, kind="attachments", tail_segments=("att_" + "a" * 32,))
-
-    @asynccontextmanager
-    async def admit(_target: Path) -> AsyncIterator[str | None]:
-        yield uri
-
-    async def settle(reference: str) -> None:
-        assert reference == uri
-
-    terminal_owner.owner._working_directories = SimpleNamespace(
-        admit_working_directory=admit, settle_working_directory=settle,
-    )
-    return uri
 
 
 @pytest.mark.parametrize("status,reconciliation,settled", [

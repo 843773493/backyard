@@ -17,13 +17,7 @@ from tests.harness.python.web_workbench import (
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
-from tests.integration.gateway.test_mcp_plugin_lifecycle import McpPluginCase
-from tests.integration.gateway.test_mcp_plugin_lifecycle import (
-    mcp_plugin_case as mcp_plugin_case,  # noqa: PLC0414
-)
-from tests.integration.gateway.test_mcp_plugin_lifecycle import (
-    mcp_plugin_tool_restrictions as mcp_plugin_tool_restrictions,  # noqa: PLC0414
-)
+from tests.support.mcp.plugin_lifecycle import McpPluginCase
 from tests.support.paths import chromium_temporary_environment
 from tests.support.workspaces import (
     install_test_workspace_config,

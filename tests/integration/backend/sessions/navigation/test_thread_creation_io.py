@@ -33,9 +33,12 @@ from tests.integration.backend.sessions.navigation.test_public_errors import (
 from tests.integration.backend.sessions.navigation.test_public_errors import (
     startup_container as startup_container,  # noqa: PLC0414
 )
-from tests.unit.core.session_deletion.test_operation_replay_gc import _entered, _turns
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     native_step as native_step,  # noqa: PLC0414
+)
+from tests.support.processes.native_step import (
+    wait_for_native_step,
+    yield_event_loop_turns,
 )
 from tests.unit.core.session_deletion.test_thread_creation_io import CreationWait
 from tests.unit.core.session_deletion.test_thread_creation_io import (
@@ -105,7 +108,7 @@ async def test_navigation_delete_settles_unpublished_child_io_and_resumes_origin
             }],
         })
         assert accepted.status_code == 202, accepted.text
-        await _entered(probe.step)
+        await wait_for_native_step(probe.step)
         pending = await _receipt(client, operation_id)
         assert pending.state == "committed" and pending.settlement == "pending"
         journal = resolver.catalog_store.get_subtree_delete_record(operation_id)
@@ -114,7 +117,7 @@ async def test_navigation_delete_settles_unpublished_child_io_and_resumes_origin
         if stop_worker:
             stopping = asyncio.create_task(operations.stop())
         holder_waiter = asyncio.create_task(same_holder())
-        await _turns()
+        await yield_event_loop_turns()
         assert not worker.done() and (stopping is None or not stopping.done())
         assert not holder_entered.is_set() and resolver._delete_service._key_lock(operation_id).locked()
         response = await client.get(

@@ -12,7 +12,14 @@ from typing import NamedTuple
 
 import pytest
 
-from tests.e2e.system.workspace_services.terminal.terminal_process_helpers import (
+from tests.harness.python.developer_tools_process import (
+    start_developer_tools_plugin,
+    stop_developer_tools_plugin,
+)
+from tests.harness.python.run_context import TestRunContext
+from tests.harness.python.terminal_state import read_terminal_state
+from tests.support.ports import TestFilePorts
+from tests.support.terminal_runtime.process_observation import (
     create_long_running_terminal,
     create_terminal_scenario_workspace,
     prepare_empty_terminal_e2e_workspace,
@@ -21,13 +28,6 @@ from tests.e2e.system.workspace_services.terminal.terminal_process_helpers impor
     wait_terminal_process_metadata,
     wait_terminal_snapshot,
 )
-from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.terminal_backend import (
-    start_terminal_plugin_service,
-    stop_terminal_plugin_service,
-)
-from tests.harness.python.terminal_state import read_terminal_state
-from tests.support.ports import TestFilePorts
 
 
 class ProcessSnapshot(NamedTuple):
@@ -175,13 +175,15 @@ def test_terminal_manager_sigterm_preserves_registered_owner_for_reconciliation(
     e2e_workspace_root_path: str,
     e2e_service_ports: TestFilePorts,
     terminal_run_context: TestRunContext,
+    prepared_developer_tools_package: Path,
 ):
     backend_port = e2e_service_ports.port(70)
     root = create_terminal_scenario_workspace(e2e_workspace_root_path, "sigterm")
-    plugin = start_terminal_plugin_service(
-        backend_port=backend_port,
+    plugin = start_developer_tools_plugin(
+        plugin_id="terminal", backend_port=backend_port,
         workspace_root=root,
         artifacts_dir=terminal_run_context.artifacts_dir,
+        prepared_package_root=prepared_developer_tools_package,
     )
     original = None
     try:
@@ -198,7 +200,7 @@ def test_terminal_manager_sigterm_preserves_registered_owner_for_reconciliation(
         assert record["release_reason"] == "terminal_manager_sigterm"
         assert _registered_process_snapshot(original) is not None
     finally:
-        stop_terminal_plugin_service(plugin)
+        stop_developer_tools_plugin(plugin)
         if original is not None:
             _reap_registered_process(original)
 
@@ -208,13 +210,15 @@ def test_terminal_manager_restart_preserves_identity_without_claiming_pty_recove
     e2e_workspace_root_path: str,
     e2e_service_ports: TestFilePorts,
     terminal_run_context: TestRunContext,
+    prepared_developer_tools_package: Path,
 ):
     backend_port = e2e_service_ports.port(72)
     root = create_terminal_scenario_workspace(e2e_workspace_root_path, "startup")
-    plugin = start_terminal_plugin_service(
-        backend_port=backend_port,
+    plugin = start_developer_tools_plugin(
+        plugin_id="terminal", backend_port=backend_port,
         workspace_root=root,
         artifacts_dir=terminal_run_context.artifacts_dir,
+        prepared_package_root=prepared_developer_tools_package,
     )
     original = None
     try:
@@ -227,10 +231,11 @@ def test_terminal_manager_restart_preserves_identity_without_claiming_pty_recove
         original = terminal_state_record(root, terminal_id)
         plugin.process.kill()
         plugin.process.wait(timeout=10)
-        plugin = start_terminal_plugin_service(
-            backend_port=backend_port,
+        plugin = start_developer_tools_plugin(
+            plugin_id="terminal", backend_port=backend_port,
             workspace_root=root,
             artifacts_dir=terminal_run_context.artifacts_dir,
+            prepared_package_root=prepared_developer_tools_package,
         )
         snapshot = wait_terminal_snapshot(plugin, terminal_id)
         record = _assert_preserved_transport(root, original, workspace_id)
@@ -240,6 +245,6 @@ def test_terminal_manager_restart_preserves_identity_without_claiming_pty_recove
         assert record["last_input"] == original["last_input"]
         assert record["sequence"] == original["sequence"]
     finally:
-        stop_terminal_plugin_service(plugin)
+        stop_developer_tools_plugin(plugin)
         if original is not None:
             _reap_registered_process(original)

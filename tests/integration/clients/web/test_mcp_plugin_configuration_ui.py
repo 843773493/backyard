@@ -15,30 +15,22 @@ from pathlib import Path
 import pytest
 
 from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.web_workbench import (
-    source_workbench_assets,
-)
+from tests.harness.python.web_workbench import source_workbench_assets
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - 正式共享构建
 )
-from tests.integration.gateway.test_mcp_gateway_scope import (
+from tests.support.mcp.gateway_scope import (
     bind_gateway_mcp,
     gateway_mcp_package,
 )
-from tests.integration.gateway.test_mcp_plugin_lifecycle import (
+from tests.support.mcp.http_endpoint import (
+    http_schema_endpoint_factory as http_schema_endpoint_factory,  # noqa: PLC0414 - 官方 SDK HTTP 服务
+)
+from tests.support.mcp.plugin_lifecycle import (
     McpPluginCase,
     _package,
     _plugin,
     _publish,
-)
-from tests.integration.gateway.test_mcp_plugin_lifecycle import (
-    mcp_plugin_case as mcp_plugin_case,  # noqa: PLC0414 - 真实 Gateway 与 Backend
-)
-from tests.integration.gateway.test_mcp_plugin_lifecycle import (
-    mcp_plugin_tool_restrictions as mcp_plugin_tool_restrictions,  # noqa: PLC0414 - mcp_plugin_case 的 fixture 依赖
-)
-from tests.support.mcp.http_endpoint import (
-    http_schema_endpoint_factory as http_schema_endpoint_factory,  # noqa: PLC0414 - 官方 SDK HTTP 服务
 )
 from tests.support.paths import chromium_temporary_environment
 from tests.support.plugin_package import install_plugin_async
@@ -87,10 +79,10 @@ async def test_add_plugin_service_and_http_from_original_workbench(
         await bind_gateway_mcp(case)
     else:
         await _publish(case, {"plugins": {
-            "runtime": {"entries": [{"package_id": "boxteam.mcp-stdio", "package_version": "0.1.1", "plugin_id": "stdio", "enabled": True}]},
+            "runtime": {"entries": [{"package_id": "boxteam.mcp-stdio", "package_version": case.package_version, "plugin_id": "stdio", "enabled": True}]},
             "configuration": {"values": {"boxteam.mcp-stdio": {"stdio": {
                 "command": sys.executable,
-                "args": [str(Path.cwd() / "tests/integration/workspace_services/mcp/schema_server.py"), str(definitions), str(receipts)],
+                "args": [str(Path.cwd() / "tests/support/mcp/schema_server.py"), str(definitions), str(receipts)],
                 "cwd": str(Path.cwd()),
             }}}},
         }}, "ui-enable-plugin")
@@ -110,6 +102,7 @@ async def test_add_plugin_service_and_http_from_original_workbench(
                      "BOXTEAM_BROWSER_ARTIFACTS": str(browser_artifacts), "BOXTEAM_BROWSER_FIXTURE": json.dumps({
                          "baseUrl": str(case.client.base_url), "gatewayId": case.gateway_id,
                          "workspaceId": case.workspace_id, "endpoint": external.url, "scope": scope,
+                         "packageVersion": case.package_version,
                          "managementOnly": scenario == "service-management",
                      })})
         (browser_artifacts / "browser.log").write_text(result.stdout + result.stderr, encoding="utf-8")
@@ -131,7 +124,7 @@ async def test_add_plugin_service_and_http_from_original_workbench(
         assert len({item["operation_id"] for item in observed["mcpOperations"]}) == 2
         assert observed["mcpManagementEntries"] == {
             "owner": {"gatewayId": case.gateway_id, "workspaceId": case.workspace_id},
-            "parameterScope": scope, "exactVersion": "0.1.1", "cancelledWithoutWrite": True,
+            "parameterScope": scope, "exactVersion": case.package_version, "cancelledWithoutWrite": True,
             "resourcesTemplatesUnavailable": True,
         }
         entries = [{"source_id": "management-disabled", "protocol_version": 1, "enabled": False}]

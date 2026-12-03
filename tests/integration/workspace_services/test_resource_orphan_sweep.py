@@ -5,21 +5,21 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
-from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from app.container import WorkspaceContainerRegistry
-from app.core.mounted_workspaces import MountedWorkspace, MountedWorkspaceRegistry
-from app.core.path_utils import catalog_provider_scope
+from app.core.mounted_workspaces import MountedWorkspace
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.schemas.internal_v2.session import SessionCreateRequest
 from app.services.business.workspace_resources import owner as owner_module
+from tests.harness.python.developer_tools_gateway import (
+    developer_tools_gateway_for_workspace,
+)
 from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.terminal_plugin import terminal_plugin_gateway_for_workspace
 from tests.harness.python.terminal_state import read_terminal_state
+from tests.support.resource_owners.cold_runtime import cold_resource_workspace
 from tests.support.workspaces import (
     install_test_workspace_config,
     prepare_default_test_workspace,
@@ -47,9 +47,9 @@ async def resource_workspace(
         )
         home = run.boxteam_home_for_node(request.node.nodeid)
         monkeypatch.setenv("BOXTEAM_HOME", str(home))
-        async with terminal_plugin_gateway_for_workspace(
+        async with developer_tools_gateway_for_workspace(
             root, run.artifacts_dir, unused_tcp_port, home,
-            prepared_package_root=prepared_developer_tools_package, plugin_ids=frozenset({kind}),
+            prepared_package_root=prepared_developer_tools_package, plugin_id=kind,
         ):
             yield MountedWorkspace(load_or_create_workspace_id(root), root), run
 
@@ -63,15 +63,7 @@ async def test_real_orphan_reclaim_keeps_one_budget_and_reconciles_a_lost_delete
     root = owner_mount.workspace_root
     # 本场景直接装配正式 owner，避免另一个周期 worker 抢先回收被测候选。
     # 完整 Workspace 启停由 lifecycle 场景验证，这里仍使用真实 Session、SQL 和插件 HTTP。
-    with (
-        WorkspaceContainerRegistry(
-            mounted_workspaces=MountedWorkspaceRegistry([owner_mount]), project_root=Path.cwd(),
-        ) as registry,
-        catalog_provider_scope(registry),
-        ExitStack() as cleanup,
-    ):
-        container = registry.get(owner_mount.workspace_id)
-        cleanup.callback(container.workspace_activity_service.store.close)
+    async with cold_resource_workspace(owner_mount) as container:
         session = await container.session_service.create(SessionCreateRequest(title="孤儿回收核实"))
         session_id = session.session_id
         owner = container.terminal_resource_owner if kind == "terminal" else container.browser_resource_owner

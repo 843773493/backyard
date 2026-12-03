@@ -16,16 +16,16 @@ from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - 正式 Workbench 产物
 )
+from tests.support.developer_tools import (
+    enable_developer_tools_plugins,
+    seed_developer_tools_package,
+)
 from tests.support.paths import chromium_temporary_environment
 from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
     start_gateway_process,
-)
-from tests.support.terminal_plugin import (
-    copy_prepared_developer_tools_package,
-    enable_developer_tools_plugins,
 )
 
 
@@ -65,7 +65,7 @@ async def test_manual_browser_creation_attaches_and_accepts_first_navigation(
     workspace_config_path.write_text(
         json.dumps(workspace_config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
     )
-    copy_prepared_developer_tools_package(prepared_developer_tools_package, gateway_home)
+    seed_developer_tools_package(prepared_developer_tools_package, gateway_home)
     with ExitStack() as lifetime:
         gateway = start_gateway_process(
             workspace_root=workspace_root,
@@ -90,7 +90,7 @@ async def test_manual_browser_creation_attaches_and_accepts_first_navigation(
             gateway_id = owner["gateway_id"]
             await enable_developer_tools_plugins(
                 client, gateway_id=gateway_id, workspace_id=workspace_id,
-                plugin_ids=("browser",),
+                package_version=prepared_developer_tools_package.name, plugin_ids=("browser",),
             )
             client.headers.update({"X-BoxTeam-Workspace-Id": workspace_id,
                                    "X-BoxTeam-Target-Gateway-Id": gateway_id})

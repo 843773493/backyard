@@ -4,40 +4,38 @@ from __future__ import annotations
 
 import asyncio
 import json
-from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
 
-from app.container import WorkspaceContainerRegistry
-from app.core.mounted_workspaces import MountedWorkspace, MountedWorkspaceRegistry
-from app.core.path_utils import catalog_provider_scope
+from app.core.mounted_workspaces import MountedWorkspace
 from app.services.business.workspace_resources.recovery import RecoveryVersion
 from app.services.infrastructure.browser_manager_client import BrowserManagerClient
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.workspace_services.browser.test_browser_owner_revision_drain import (
-    browser_client as browser_client,  # noqa: PLC0414
+from tests.support.browser_plugin_runtime import (
+    resource_client as resource_client,  # noqa: PLC0414
 )
-from tests.integration.workspace_services.browser.test_browser_owner_revision_drain import (
-    owner_mount as owner_mount,  # noqa: PLC0414
+from tests.support.browser_plugin_runtime import (
+    resource_owner_mount as resource_owner_mount,  # noqa: PLC0414
 )
-from tests.integration.workspace_services.test_resource_release import (
+from tests.support.resource_owners.api import (
     resource_api as resource_api,  # noqa: PLC0414
 )
+from tests.support.resource_owners.cold_runtime import cold_resource_workspace
 from tests.support.workspace_tool_runtime import workspace_tool_runtime
 
 
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
 async def test_cold_peer_recovers_while_first_real_listing_receipt_is_pending(
-    browser_client: tuple[BrowserManagerClient, Path, TestRunContext], owner_mount: MountedWorkspace,
+    resource_client: tuple[BrowserManagerClient, Path, TestRunContext], resource_owner_mount: MountedWorkspace,
     resource_api, monkeypatch: pytest.MonkeyPatch, kind: str,
 ) -> None:
-    _client, root, run = browser_client
+    _client, root, run = resource_client
     async with (
-        workspace_tool_runtime(root, startup_mount=owner_mount) as (container, sid, _context),
+        workspace_tool_runtime(root, startup_mount=resource_owner_mount) as (container, sid, _context),
         resource_api(container, kind) as api,
     ):
         created = []
@@ -48,15 +46,7 @@ async def test_cold_peer_recovers_while_first_real_listing_receipt_is_pending(
             assert response.status_code == 200, response.text
             created.append(response.json()["data"])
     # 经原服务图退出后冷建owner；关键资源均由正式创建入口生成。
-    with (
-        WorkspaceContainerRegistry(
-            mounted_workspaces=MountedWorkspaceRegistry([owner_mount]), project_root=Path.cwd(),
-        ) as registry,
-        catalog_provider_scope(registry),
-        ExitStack() as cleanup,
-    ):
-        container = registry.get(owner_mount.workspace_id)
-        cleanup.callback(container.workspace_activity_service.store.close)
+    async with cold_resource_workspace(resource_owner_mount) as container:
         owner = container.terminal_resource_owner if kind == "terminal" else container.browser_resource_owner
         rid, peer = (resource["resource_id"] for resource in created)
         originals = [await owner._transport.get_resource(resource_id) for resource_id in (rid, peer)]
@@ -138,17 +128,17 @@ async def test_cold_peer_recovers_while_first_real_listing_receipt_is_pending(
 
 @pytest.mark.parametrize("action", ["stop", "delete"])
 async def test_cold_management_can_close_context_after_cancelled_recovery(
-    browser_client: tuple[BrowserManagerClient, Path, TestRunContext], owner_mount: MountedWorkspace,
+    resource_client: tuple[BrowserManagerClient, Path, TestRunContext], resource_owner_mount: MountedWorkspace,
     resource_api, action: str,
 ) -> None:
-    client, root, run = browser_client
+    client, root, run = resource_client
     started_marker, stopped_marker = "cold-script-started", "cold-script-context-closed"
 
     def script_events() -> str:
         return "\n".join(path.read_text() for path in run.artifacts_dir.glob("browser-backend-*.stderr.log"))
 
     async with (
-        workspace_tool_runtime(root, startup_mount=owner_mount) as (container, sid, _context),
+        workspace_tool_runtime(root, startup_mount=resource_owner_mount) as (container, sid, _context),
         resource_api(container, "browser") as api,
     ):
         resources = []
@@ -181,15 +171,7 @@ async def test_cold_management_can_close_context_after_cancelled_recovery(
         assert script_events().count(started_marker) == 1
         assert script_events().count(stopped_marker) == 0
     # 原服务图关闭后冷建owner，不启动周期worker或手填资源/队列状态。
-    with (
-        WorkspaceContainerRegistry(
-            mounted_workspaces=MountedWorkspaceRegistry([owner_mount]), project_root=Path.cwd(),
-        ) as registry,
-        catalog_provider_scope(registry),
-        ExitStack() as cleanup,
-    ):
-        container = registry.get(owner_mount.workspace_id)
-        cleanup.callback(container.workspace_activity_service.store.close)
+    async with cold_resource_workspace(resource_owner_mount) as container:
         owner = container.browser_resource_owner
         original_revision = original["transport_owner_revision"]
         assert isinstance(original_revision, (int, float))

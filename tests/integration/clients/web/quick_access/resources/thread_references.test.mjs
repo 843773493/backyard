@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { join, resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { build } from '../../../../../../src/clients/workbench/node_modules/esbuild/lib/main.js';
+import { build } from '../../../../../support/workbench/build.mjs';
 import { buildSourcePlugin, pinnedUpstreamCommit, sourceTransform } from '../../../../../../src/clients/workbench/scripts/sourceTransform.mjs';
 import { TestRunContext } from '../../../../../harness/js/run-context.mjs';
 
@@ -64,12 +64,16 @@ test('地址响应期间 Gateway 身份改变时丢弃迟到结果', async () =>
   expect(result.outcome.value).toBeUndefined();
 });
 
-test('最近打开 Thread 沿既有“复制资源 URI”按钮，只请求地址且不打开 Thread', async () => {
+test('最近打开 Thread 先确认目录可见性，复制 URI 不读取正文或打开 Thread', async () => {
   const result = await exercise('threadReferenceContract', 'quick-access-copy');
   expect(result.commandIds).toEqual(['boxteam.resource.copyUri']);
   expect(result.clipboard).toEqual([result.expected]); expect(result.errors).toEqual([]);
-  expect(result.requests).toHaveLength(1); expect(result.requests[0].path).toBe('/api/gateway/resource-addresses/thread');
-  expect(result.requests[0].body.thread_id).toBe(`thr_${'e'.repeat(32)}`);
+  expect(result.requests).toHaveLength(2);
+  expect(result.requests[0]).toEqual({ path: `/api/v1/sessions/${result.sessionId}/thread-directory`, method: 'GET',
+    scope: 'active', recent: [result.childThreadId], gatewayId: `gateway_${'a'.repeat(32)}`,
+    workspaceId: '019a0000-0000-7000-8000-000000000001' });
+  expect(result.requests[1]).toMatchObject({ path: '/api/gateway/resource-addresses/thread', method: 'POST',
+    body: { session_id: result.sessionId, thread_id: result.childThreadId } });
   expect(result.buttonLabels).toContain('复制资源 URI');
 });
 

@@ -11,15 +11,15 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from tests.harness.python.terminal_backend import start_terminal_plugin_service
+from tests.harness.python.developer_tools_process import start_developer_tools_plugin
 from tests.harness.python.terminal_state import read_terminal_state
-from tests.integration.workspace_services.terminal.test_terminal_startup_cleanup import (
+from tests.support.terminal_runtime.startup_failure import (
     TerminalService,
     is_executing,
     wait_observed,
     workload,
 )
-from tests.integration.workspace_services.terminal.test_terminal_startup_cleanup import (
+from tests.support.terminal_runtime.startup_failure import (
     terminal_service as terminal_service,  # noqa: PLC0414 - 复用真实服务与精确身份收尾。
 )
 
@@ -30,6 +30,7 @@ pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="真实Linux PTY
 @pytest.mark.parametrize("action", ["kill", "delete"])
 async def test_late_creation_without_stop_proof_can_reconcile_original_identity(
     terminal_service: TerminalService, monkeypatch: pytest.MonkeyPatch, cold: bool, action: str,
+    prepared_developer_tools_package: Path,
 ) -> None:
     service = terminal_service
     terminal_id = f"term_{uuid4().hex}"
@@ -60,12 +61,12 @@ async def test_late_creation_without_stop_proof_can_reconcile_original_identity(
             service.process.process.kill()
             assert await asyncio.to_thread(service.process.process.wait, timeout=5) == -9
             with monkeypatch.context() as env:
-                env.setenv("NODE_OPTIONS", f"--import={(Path.cwd() / 'tests/integration/workspace_services/terminal/terminal_startup_failure.mjs').as_uri()}")
-                env.setenv("BOXTEAM_TEST_PROJECT_ROOT", str(Path.cwd()))
+                env.setenv("NODE_OPTIONS", f"--import={(Path.cwd() / 'tests/support/terminal_runtime/terminal_startup_failure.mjs').as_uri()}")
                 env.setenv("BOXTEAM_TEST_TERMINAL_CONTROL", str(service.control))
-                service.process = start_terminal_plugin_service(
-                    backend_port=int(service.process.root_url.rsplit(":", 1)[1]), workspace_root=str(service.root),
+                service.process = start_developer_tools_plugin(
+                    plugin_id="terminal", backend_port=service.process.port, workspace_root=str(service.root),
                     artifacts_dir=service.run.artifacts_dir / "restarted",
+                    prepared_package_root=prepared_developer_tools_package,
                 )
             client.headers.update(service.process.headers)
         current = await client.get(f"/api/terminals/{terminal_id}")

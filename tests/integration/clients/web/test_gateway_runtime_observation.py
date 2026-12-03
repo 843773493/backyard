@@ -20,10 +20,10 @@ from tests.harness.python.web_workbench import (
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
-from tests.integration.clients.web.test_workspace_metadata_bootstrap import (
+from tests.support.paths import chromium_temporary_environment
+from tests.support.workbench.metadata import (
     metadata_case as metadata_case,  # noqa: PLC0414
 )
-from tests.support.paths import chromium_temporary_environment
 
 
 @pytest.fixture(autouse=True)

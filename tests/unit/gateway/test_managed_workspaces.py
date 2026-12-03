@@ -273,7 +273,7 @@ async def test_creation_http_keeps_owner_failure_facts_and_recovers_by_original_
     registry = creation_registry
     root = tmp_path / "selected"
     root.mkdir()
-    primary = error_type(f"startup failed: {native_location}")
+    primary = error_type(f"startup failed: {native_location}, token=test-create-credential")
     creation_boundary.error = primary
     creation_boundary.fail_validation = fail_validation
     request_id = "req_creation_failure"
@@ -282,22 +282,30 @@ async def test_creation_http_keeps_owner_failure_facts_and_recovers_by_original_
         expected_status = 400 if error_type is ValueError else (500 if endpoint == "workspaces/local" else 502)
         assert response.status_code == expected_status, response.text
         assert response.json()["request_id"] == response.headers["X-Request-ID"] == request_id
-        assert "create-failure" not in response.text and str(root) not in response.text
+        assert "startup failed:" in response.text and "test-create-credential" not in response.text
         target, = registry.targets()
         owner = registry.backend_owner(target.workspace_id)
         assert owner is not None and owner.process is None and not owner.unpublished_runtimes
         expected = f"Backend 启动失败: owner={owner.contract.owner_id}: stage=backend_start, error={error_type.__name__}"
         if error_type is PermissionError:
             expected += ", errno=None"
-        assert owner.error == target.connection_error == expected
+        assert owner.error == target.connection_error
+        assert owner.error.startswith(f"{expected}, reason=startup failed:")
+        assert "test-create-credential" not in owner.error
         assert creation_boundary.request_ids == [request_id]
         if fail_validation:
             assert not creation_boundary.processes
         else:
             assert creation_boundary.processes[0].closed
-        assert any(record.exc_info and record.exc_info[1] is primary for record in caplog.records)
+        diagnostic, = (
+            record for record in caplog.records if record.name == "app.core.failures"
+            and "stage=backend_start" in record.getMessage()
+        )
+        assert diagnostic.exc_info is None
+        assert f"{error_type.__name__}: startup failed:" in diagnostic.getMessage()
+        assert "test-create-credential" not in diagnostic.getMessage()
         cold = GatewayWorkspaceRegistry(gateway_id=GATEWAY_ID, storage_path=registry._storage_path, state_store=registry._state_store)
-        assert cold.resolve(target.workspace_id).connection_error == expected
+        assert cold.resolve(target.workspace_id).connection_error == owner.error
         cold_owner = cold.backend_owner(target.workspace_id)
         assert cold_owner is not None and cold_owner.contract == owner.contract
         generation = owner.contract.generation
@@ -321,7 +329,7 @@ async def test_creation_observer_failure_keeps_published_runtime_and_original_ex
     registry = creation_registry
     root = tmp_path / "selected"
     root.mkdir()
-    primary = RuntimeError(f"observer failed: {root}/private-observer")
+    primary = RuntimeError("observer failed, token=test-observer-credential")
 
     def observer():
         if any(registry.has_runtime(target.workspace_id) for target in registry.targets()):
@@ -332,7 +340,7 @@ async def test_creation_observer_failure_keeps_published_runtime_and_original_ex
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=creation_app), base_url="http://gateway") as client:
             response = await client.post(f"/api/gateway/{endpoint}", json={"root_path": str(root)}, headers={"X-Request-ID": "req_creation_observer"})
         assert response.status_code == (500 if endpoint == "workspaces/local" else 502), response.text
-        assert "private-observer" not in response.text and str(root) not in response.text
+        assert "observer failed" in response.text and "test-observer-credential" not in response.text
         assert response.json()["request_id"] == response.headers["X-Request-ID"] == "req_creation_observer"
         target, = registry.targets()
         owner = registry.backend_owner(target.workspace_id)
@@ -341,7 +349,10 @@ async def test_creation_observer_failure_keeps_published_runtime_and_original_ex
         process = creation_boundary.processes[0]
         assert owner.process is process and not process.closed
         assert not owner.unpublished_runtimes
-        assert any(record.exc_info and record.exc_info[1] is primary for record in caplog.records)
+        diagnostic, = (record for record in caplog.records if record.name == "app.core.failures")
+        assert diagnostic.exc_info is None
+        assert "RuntimeError: observer failed" in diagnostic.getMessage()
+        assert "test-observer-credential" not in diagnostic.getMessage()
         cold = GatewayWorkspaceRegistry(gateway_id=GATEWAY_ID, storage_path=registry._storage_path, state_store=registry._state_store)
         assert cold.resolve(target.workspace_id).connection_error is None
         cold_owner = cold.backend_owner(target.workspace_id)
@@ -356,7 +367,7 @@ async def test_creation_cancellation_preserves_identity_and_owner_cleanup(
     creation_app: FastAPI, creation_registry: GatewayWorkspaceRegistry, creation_boundary: CreationBoundary,
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sink_fails: bool,
 ) -> None:
-    primary = asyncio.CancelledError(f"cancelled: {tmp_path}/private-cancel")
+    primary = asyncio.CancelledError("cancelled by caller, token=test-cancel-credential")
     creation_boundary.error = primary
     if sink_fails:
         def fail_log(*_, **__):
@@ -373,7 +384,7 @@ async def test_creation_cancellation_preserves_identity_and_owner_cleanup(
     assert owner is not None and owner.process is None and not owner.unpublished_runtimes
     assert owner.error is not None and owner.error == target.connection_error
     assert "error=CancelledError" in owner.error
-    assert "private-cancel" not in owner.error
+    assert "reason=cancelled by caller" in owner.error and "test-cancel-credential" not in owner.error
     assert creation_boundary.processes[0].closed
     assert creation_boundary.request_ids == ["req_creation_cancel"]
     assert ("diagnostic_sink_error=RuntimeError" in owner.error) is sink_fails
@@ -384,7 +395,7 @@ async def test_creation_recording_failure_does_not_replace_original_start_error(
     creation_app: FastAPI, creation_registry: GatewayWorkspaceRegistry, creation_boundary: CreationBoundary,
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
 ) -> None:
-    primary = RuntimeError(f"start failed: {tmp_path}/private-primary")
+    primary = RuntimeError("start failed, token=test-primary-credential")
     secondary = OSError(5, "record failed", str(tmp_path / "private-record"))
     creation_boundary.error = primary
 
@@ -396,9 +407,18 @@ async def test_creation_recording_failure_does_not_replace_original_start_error(
     root.mkdir()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=creation_app), base_url="http://gateway") as client:
         response = await client.post("/api/gateway/managed-workspaces", json={"root_path": str(root)})
-    assert response.status_code == 502 and "private-" not in response.text
-    assert response.json()["detail"] == "工作区创建失败: stage=workspace_create, error=RuntimeError"
-    assert any(record.exc_info and record.exc_info[1] is primary for record in caplog.records)
+    assert response.status_code == 502
+    assert "private-record" not in response.text and "test-primary-credential" not in response.text
+    assert response.json()["detail"].startswith(
+        "工作区创建失败: stage=workspace_create, error=RuntimeError, reason=start failed"
+    )
+    diagnostic, = (
+        record for record in caplog.records if record.name == "app.core.failures"
+        and "stage=workspace_create" in record.getMessage()
+    )
+    assert diagnostic.exc_info is None
+    assert "RuntimeError: start failed" in diagnostic.getMessage()
+    assert "test-primary-credential" not in diagnostic.getMessage()
     assert any("记录Backend启动失败状态出错" in note and "private-record" in note for note in primary.__notes__)
     assert creation_boundary.processes[0].closed
 
@@ -638,7 +658,7 @@ async def test_remote_management_request_forwards_federation_and_request_ids(
 
     client_class = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient", lambda **options: client_class(
-        **options, transport=httpx.MockTransport(respond), trust_env=False,
+        **options, transport=httpx.MockTransport(respond),
     ))
 
     result = await request_remote_gateway_management(

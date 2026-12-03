@@ -14,7 +14,7 @@ from tests.integration.backend.sessions.rollout_context.test_agent_production_co
     factory_context,
     registry_db,
 )
-from tests.integration.backend.sessions.rollout_test_workspace import (
+from tests.support.rollout.workspace import (
     prepare_rollout_workspace,
 )
 

@@ -66,7 +66,7 @@ Thread 分支候选合同同时运行真实名称查询与最近编辑器投影�
 
 `test_search_disconnect` 使用独立本地 HTTP 故障服务与生产 `_encode_search_sse`，按真实 Content-Length 截断区分网络错误和正常 EOF；Chromium 原 API 与 Python 搜索 SDK 分别覆盖首范围事件前后，消费确认屏障控制断连。响应头观察器只放行原响应，不替换正文或协议解码；核原 request_id、原网络 cause／HTTPX 类型和零自动重试。该传输检查不替代真实 Gateway 产品页面；Provider 的错误展示及已完成分支保留由 `default_contract` 显式宿主装具另证。
 
-整份编辑器设置使用 `tests/support/workbench/settings.mjs` 经真实剪贴板粘贴、保存，并只读实际存储核对 JSON；不要用逐键多行插入留下自动补括号生成的无效配置，也不要直接预写 IndexedDB 替产品完成保存。真实搜索观察同样复用该 support 目录；`query_faults.mjs` 只控制本组显式故障装具，不供 E2E 调用。
+整份编辑器设置使用 `tests/support/workbench/settings.mjs` 聚焦原 Monaco 输入、全选后一次插入完整 JSON 并保存，再只读实际存储核对。避免逐键输入触发自动补括号，也不要直接预写 IndexedDB。真实搜索观察同样复用该 support 目录。`query_faults.mjs` 只控制本组显式故障装具。
 
 页面端口复用本目录 `conftest.py` 的 fixture，向公共 `TestFilePorts` 申请 Gateway 实际端口并记录；随机选择、占用跳过和绑定持有统一在公共 owner，不再由页面 fixture 扫描候选或重复租约。
 
@@ -114,7 +114,7 @@ Thread 分支候选合同同时运行真实名称查询与最近编辑器投影�
 
 `test_localization` 经过真实 Gateway／Workspace 与正式 Workbench，英文浏览器在无偏好时默认中文，语言只经原 Quick Pick／清除命令改变；多 Thread 草稿、脏文件及分屏从产品入口生成，核取消重载、双向重载恢复、插件管理双语和晚创建 Markdown 的本地翻译。第三个 Thread 经 Composer 接受实际执行，复用 model_stream 的精确调用身份与响应屏障，核两次语言重载期间同一 Job 保持运行、一次模型调用及释放后的原文回复；只在本组 fixture 选择既有受控 ASGI 装配，不改变通用 metadata fixture。`BOXTEAM_LOCALIZATION_WEB_ASSETS` 可显式复用本批已成功构建的不可变产物，收据保留路径、版本及主包指纹；未设置时沿公共构建 fixture。端口、Home、工作区及进程监督仍沿本测试 owner，不使用开发实例，不以页面通过代替 Electron 验收。
 
-`localization_scenario.mjs` 只共享这组语言业务步骤；Web 与真实 Electron 分别创建自己的运行 owner、工作区、端口及客户端。原生入口额外核同窗口重载和正常关窗恢复，不由 Web 页面结果代替。
+`tests/support/workbench/scenarios/localization.mjs` 共享这组语言业务步骤；Web 与真实 Electron 分别创建自己的运行 owner、工作区、端口及客户端。原生入口额外核同窗口重载和正常关窗恢复。
 
 `thread_cache_cleanup.mjs` 共享明确 Thread 镜像清理与受保护恢复业务步骤，产品执行状态由 `cache_cleanup_case` 通过真实消息入口生成。Web 沿原展示提交与刷新，Electron 沿正常关窗与同 profile 重启；两者分别核文件历史、dirty 备份、分屏视图、草稿、设置及其它 Thread 保留，不预写历史或恢复状态。
 

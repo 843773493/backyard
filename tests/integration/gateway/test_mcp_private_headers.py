@@ -16,13 +16,13 @@ from starlette.datastructures import Headers
 
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.backend.agents.test_debug_prompt_flow import _tool_call
 from tests.support.api_helpers import create_session, with_message_run_operation_id
 from tests.support.api_waiters import wait_for_job_done
 from tests.support.mcp.http_endpoint import (
     http_schema_endpoint_factory as http_schema_endpoint_factory,  # noqa: PLC0414 - 沿当前文件正式输出路径复用原 HTTP MCP
 )
 from tests.support.model_stream.config import ModelStreamReplay, model_stream_replay
+from tests.support.model_stream.debug_tool_calls import _tool_call
 from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,

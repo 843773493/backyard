@@ -24,12 +24,12 @@ from tests.integration.backend.sessions.rollout_context.test_execution_history_s
 from tests.integration.backend.sessions.rollout_context.test_execution_history_storage import (
     history_target as history_target,  # noqa: PLC0414
 )
+from tests.support.developer_tools import (
+    enable_developer_tools_plugins,
+    seed_developer_tools_package,
+)
 from tests.support.paths import chromium_temporary_environment
 from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
-from tests.support.terminal_plugin import (
-    copy_prepared_developer_tools_package,
-    enable_developer_tools_plugins,
-)
 
 
 @pytest.fixture(autouse=True)
@@ -107,7 +107,7 @@ async def test_thread_main_child_reference_copy_and_composer_file_picker(
     assert chromium, "Thread 规范引用页面验收需要 Chromium"
     (workspace / "thread-reference-source.txt").write_text("未打开的文件正文不能读取", encoding="utf-8")
     interaction = _interaction(workspace)
-    copy_prepared_developer_tools_package(
+    seed_developer_tools_package(
         prepared_developer_tools_package, workspace.parent / "boxteam-home",
     )
     result_path = context.artifacts_dir / "thread-references-browser.json"
@@ -137,7 +137,7 @@ async def test_thread_main_child_reference_copy_and_composer_file_picker(
         )
         await enable_developer_tools_plugins(
             client, gateway_id=owner["gateway_id"], workspace_id=owner["workspace_id"],
-            plugin_ids=("terminal", "browser"),
+            package_version=prepared_developer_tools_package.name, plugin_ids=("terminal", "browser"),
         )
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
             completed = await asyncio.to_thread(

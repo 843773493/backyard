@@ -16,11 +16,11 @@ from app.abstractions.browser_resources import BrowserRequestError
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.services.infrastructure.browser_manager_client import BrowserManagerClient
 from app.services.infrastructure.config_service import ConfigService
-from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.terminal_plugin import (
-    TerminalPluginGateway,
-    browser_plugin_gateway_for_workspace,
+from tests.harness.python.developer_tools_gateway import (
+    DeveloperToolsGateway,
+    developer_tools_gateway_for_workspace,
 )
+from tests.harness.python.run_context import TestRunContext
 from tests.support.workspaces import prepare_default_test_workspace
 
 
@@ -28,7 +28,7 @@ from tests.support.workspaces import prepare_default_test_workspace
 async def browser_service(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, unused_tcp_port: int,
     prepared_developer_tools_package: Path,
-) -> AsyncIterator[tuple[BrowserManagerClient, TestRunContext, Path, Path, TerminalPluginGateway]]:
+) -> AsyncIterator[tuple[BrowserManagerClient, TestRunContext, Path, Path, DeveloperToolsGateway]]:
     with TestRunContext.from_test_file(Path(request.path)) as run:
         runtime = run.runtime_root_for_node(request.node.nodeid)
         runtime.mkdir(parents=True, exist_ok=True)
@@ -65,9 +65,9 @@ if (path.basename(process.argv[1] || "") === "backend.js") {
         monkeypatch.setenv("BOXTEAM_TEST_BROWSER_STORAGE_CONTROL", str(control))
         home = run.boxteam_home_for_node(request.node.nodeid)
         monkeypatch.setenv("BOXTEAM_HOME", str(home))
-        async with browser_plugin_gateway_for_workspace(
+        async with developer_tools_gateway_for_workspace(
             root, run.artifacts_dir, unused_tcp_port, home,
-            prepared_package_root=prepared_developer_tools_package,
+            plugin_id="browser", prepared_package_root=prepared_developer_tools_package,
         ) as gateway:
             yield BrowserManagerClient(workspace_id=load_or_create_workspace_id(root),
                 config_service=ConfigService(workspace_root=root), gateway_url=gateway.gateway_url,
@@ -76,7 +76,7 @@ if (path.basename(process.argv[1] || "") === "backend.js") {
 
 @pytest.mark.parametrize("fail_sink", [False, True], ids=["healthy-log", "failed-log"])
 async def test_real_screenshot_storage_failure_keeps_operation_and_retry(
-    browser_service: tuple[BrowserManagerClient, TestRunContext, Path, Path, TerminalPluginGateway], fail_sink: bool,
+    browser_service: tuple[BrowserManagerClient, TestRunContext, Path, Path, DeveloperToolsGateway], fail_sink: bool,
 ) -> None:
     client, run, root, control, gateway = browser_service
     browser_id = f"browser_{uuid4().hex}"

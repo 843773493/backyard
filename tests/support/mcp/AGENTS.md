@@ -5,9 +5,17 @@
 ```text
 mcp/
 ├── configuration.py   写入隔离工作区 MCP 配置
+├── schema_server.py   协议、真实插件及独立发行验收共用的固定 MCP Server
 ├── http_endpoint.py   通过真实 SDK 启动共享 Streamable HTTP schema Server
+├── oauth_server.py    真实 OAuth HTTP Server，复用共享 MCP handler
+├── schema_runtime.py  原 MCP 目录 owner、schema 与调用归属
 ├── gateway_plugin.py  测试包中的多会话 HTTP MCP 入口，复用 SDK 和相同响应资产
+├── gateway_scope.py   构建 Gateway 级测试包并通过正式配置入口绑定
+├── plugin_lifecycle.py 真实 Gateway／Backend、stdio 插件与 Agent 结果探针
 ├── bridge_endpoint.py 运行正式 stdio 插件桥，供协议及实际断线验证
+├── product_control.py、config_recovery.py  真实产品连接及冷恢复装具
+├── authorization.py、approvals.py  授权等待、审批及工具发现模型回放
+├── web_authorization.py、web_authorization.mjs  本地与联邦共用的真实 Workbench 授权场景及浏览器驱动
 ├── frozen_catalog.py  隔离工作区及真实 Provider 上下文封存 fixture
 ├── tool_discovery.py  工具发现的发布目录、结果存储和调用上下文 fixture
 └── session_doubles.py MCP session、工厂和 relist 控制替身

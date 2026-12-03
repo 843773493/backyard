@@ -26,24 +26,34 @@ from app.domain.itemized.serialization import normalize_wire_request
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
-from tests.integration.backend.agents import test_debug_prompt_flow as debug_case
-from tests.integration.backend.agents.test_debug_prompt_flow import (
+from tests.support.api_helpers import with_message_run_operation_id
+from tests.support.api_waiters import wait_for_job_done
+from tests.support.messages import last_assistant_message
+from tests.support.model_stream.developer_tools import (
     ScriptedModelState,
     _plan_debug_calls,
     _session_main_thread_id,
     _write_debug_fixture,
 )
-from tests.support.api_helpers import with_message_run_operation_id
-from tests.support.api_waiters import wait_for_job_done
-from tests.support.messages import last_assistant_message
+from tests.support.model_stream.developer_tools import (
+    scripted_client as scripted_client,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.model_stream.developer_tools import (
+    scripted_debug_backend_port as scripted_debug_backend_port,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.model_stream.developer_tools import (
+    scripted_debug_gateway_port as scripted_debug_gateway_port,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.model_stream.developer_tools import (
+    scripted_gateway_process as scripted_gateway_process,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.model_stream.developer_tools import (
+    scripted_model_info as scripted_model_info,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.model_stream.developer_tools import (
+    scripted_model_replay as scripted_model_replay,  # noqa: PLC0414 - pytest fixture
+)
 from tests.support.trace import get_trace_payload
-
-# 显式登记共享 fixture；测试模块同时被收集时不依赖 pytest_plugins 的全局注册。
-scripted_model_replay = debug_case.scripted_model_replay
-scripted_model_info = debug_case.scripted_model_info
-scripted_debug_backend_port = debug_case.scripted_debug_backend_port
-scripted_backend_process = debug_case.scripted_backend_process
-scripted_client = debug_case.scripted_client
 
 
 def _tool_names(request: dict[str, Any]) -> set[str]:
@@ -80,9 +90,7 @@ async def test_fixed_extension_envelope_seals_binding_and_preserves_toolset_pref
     scripted_client: httpx.AsyncClient,
     integration_workspace_root_path: str,
     scripted_model_replay: ScriptedModelState,
-    scripted_backend_process: object,
 ) -> None:
-    del scripted_backend_process
     state = scripted_model_replay
     workspace_root = Path(integration_workspace_root_path).resolve()
     fixture_path, worker_path = _write_debug_fixture(workspace_root)

@@ -41,7 +41,7 @@ from app.services.infrastructure.mcp.session_runtime import (
 )
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.workspace_services.mcp.oauth_server import (
+from tests.support.mcp.oauth_server import (
     oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414 - 唯一真实 OAuth 资产
 )
 from tests.support.workspaces import prepare_test_workspace

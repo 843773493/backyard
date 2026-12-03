@@ -8,17 +8,17 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 
-from tests.integration.backend.agents.test_mcp_connection_control import (
-    product_case as product_case,  # noqa: PLC0414 - 复用唯一 Gateway／Backend 产品装具
-)
-from tests.integration.backend.agents.test_mcp_connection_control import (
-    product_workspace as product_workspace,  # noqa: PLC0414 - 本文件独立的正式工作区与产物
-)
-from tests.integration.workspace_services.mcp.oauth_server import (
-    oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414 - 唯一标准 OAuth HTTP 资产
-)
 from tests.support.mcp.http_endpoint import (
     http_schema_endpoint_factory as http_schema_endpoint_factory,  # noqa: PLC0414 - 唯一 schema MCP HTTP 资产
+)
+from tests.support.mcp.oauth_server import (
+    oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414 - 唯一标准 OAuth HTTP 资产
+)
+from tests.support.mcp.product_control import (
+    product_case as product_case,  # noqa: PLC0414 - 复用唯一 Gateway／Backend 产品装具
+)
+from tests.support.mcp.product_control import (
+    product_workspace as product_workspace,  # noqa: PLC0414 - 本文件独立的正式工作区与产物
 )
 
 

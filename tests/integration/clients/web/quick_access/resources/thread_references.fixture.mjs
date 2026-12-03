@@ -32,8 +32,17 @@ export async function threadReferenceContract(mode) {
   const previous = workspaceContext.getSnapshot(), requests = [], clipboard = [], errors = [], commandIds = [];
   let releaseAddress;
   workspaceContext.publish({ ...previous, gatewayId: gatewayA, loading: false, error: null });
-  installSessionApiFetchMock(({ path, method, init }) => {
+  installSessionApiFetchMock(({ path, method, init, url }) => {
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    if (mode === 'quick-access-copy' && path === `/api/v1/sessions/${sessionId}/thread-directory`) {
+      const query = new URL(url, location.origin).searchParams, headers = new Headers(init?.headers);
+      requests.push({ path, method, scope: query.get('scope'), recent: query.getAll('recent'),
+        gatewayId: headers.get('X-BoxTeam-Target-Gateway-Id'), workspaceId: headers.get('X-BoxTeam-Workspace-Id') });
+      return ok({ session_node_revision: 1, thread_catalog_revision: 2, items: [], recent: [{
+        workspace_id: workspaceId, session_id: sessionId, thread_id: childThreadId,
+        thread_uri: threadUri(owner(gatewayA, childThreadId)), kind: 'child', title: '原 child', session_title: '来源会话',
+      }] });
+    }
     requests.push({ path, method, body });
     if (path !== endpoint) throw new Error(`Thread 引用不得读取或打开资源: ${method} ${path}`);
     if (mode === 'identity-changed') return new Promise(resolve => { releaseAddress = () => resolve(ok(responseAddress(body))); });
@@ -98,7 +107,7 @@ export async function threadReferenceContract(mode) {
         buttons.fire({ item, button: copyButton });
         await Promise.all(commandPromises);
         return { requests, clipboard, errors, commandIds, buttonLabels: item.buttons.map(button => button.tooltip),
-          expected: threadUri({ gatewayId: gatewayA, workspaceId, sessionId, threadId: childThreadId }) };
+          expected: threadUri({ gatewayId: gatewayA, workspaceId, sessionId, threadId: childThreadId }), sessionId, childThreadId };
       } finally { lifetime.dispose(); cancellation.dispose(true); provider.dispose(); changes.dispose(); buttons.dispose(); input.dispose(); }
     }
 

@@ -14,7 +14,6 @@ from pathlib import Path
 import httpx
 import pytest
 
-from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
     source_workbench_assets,
@@ -22,34 +21,15 @@ from tests.harness.python.web_workbench import (
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
-from tests.integration.clients.web import (
-    test_workspace_metadata_bootstrap as metadata_support,
-)
-from tests.integration.clients.web.test_workspace_metadata_bootstrap import (
-    metadata_case as metadata_case,  # noqa: PLC0414
-)
 from tests.support.model_stream.config import ModelStreamReplay
 from tests.support.paths import chromium_temporary_environment
-from tests.support.ports import integration_ports_for_file
-
-
-@pytest.fixture
-def localization_execution_interaction(
-    request: pytest.FixtureRequest,
-    metadata_case: tuple[httpx.AsyncClient, TestRunContext, Path, ModelStreamReplay],
-) -> str:
-    _, _, workspace, _ = metadata_case
-    config = json.loads((workspace / ".boxteam/workspace.jsonc").read_text(encoding="utf-8"))
-    llm = config["settings"]["workspace"]["llm"]
-    primary = llm["model_plans"]["default"]["primary"]
-    model = llm["providers"][primary["provider_id"]]["models"][primary["model_id"]]["model"]
-    cassette = build_cassette(
-        asset_id='localization-running-execution', model=model,
-        url=f'http://127.0.0.1:{integration_ports_for_file(Path(request.node.path)).port(10)}/v1/chat/completions',
-        frames=chat_completion_frames(response_id='localization-running-execution', model=model,
-            deltas=[{'role': 'assistant', 'content': '语言切换后执行完成 /home/alice/{0}'}], finish_reason='stop'),
-    )
-    return json.dumps(cassette.raw['interactions'], ensure_ascii=False)
+from tests.support.workbench.localization import (
+    localization_execution_interaction as localization_execution_interaction,  # noqa: PLC0414
+)
+from tests.support.workbench.metadata import (
+    metadata_case as metadata_case,  # noqa: PLC0414
+)
+from tests.support.workbench.metadata import metadata_data
 
 
 @pytest.fixture(autouse=True)
@@ -82,7 +62,7 @@ async def test_builtin_languages_reload_preserves_thread_drafts_and_dirty_file(
         "![blocked remote image](http://127.0.0.1:9/blocked.png)\n",
         encoding="utf-8",
     )
-    await metadata_support.metadata_data(client, "/api/gateway/workspaces")
+    await metadata_data(client, "/api/gateway/workspaces")
     result_path = context.artifacts_dir / "localization.json"
     supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
     command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "180", "--",

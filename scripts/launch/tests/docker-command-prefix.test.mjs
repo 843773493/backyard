@@ -47,7 +47,7 @@ test("Docker前缀与Python真实入口保留引号、转义、空参数并拒�
   // 直接调用既有Python入口；生成用shlex.join，不能以JS解析结果充当期望值。
   writeFileSync(observerPath, `import json, os, shlex, sys
 from pathlib import Path
-from tests.e2e.system.gateway.gateway_docker import docker_command_prefix
+from tests.support.processes.gateway_docker import docker_command_prefix
 source=json.loads(Path(sys.argv[1]).read_text())
 records=[]
 for raw in source['cases'] + [shlex.join(argv) for argv in source['arguments']]:

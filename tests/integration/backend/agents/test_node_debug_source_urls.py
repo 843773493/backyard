@@ -11,6 +11,10 @@ import httpx
 import pytest
 
 from tests.harness.python.run_context import TestRunContext
+from tests.support.developer_tools import (
+    enable_developer_tools_plugins,
+    seed_developer_tools_package,
+)
 from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
@@ -21,10 +25,6 @@ from tests.support.processes.gateway import (
 from tests.support.processes.workspace import (
     close_backend_process,
     start_backend_process,
-)
-from tests.support.terminal_plugin import (
-    copy_prepared_developer_tools_package,
-    enable_developer_tools_plugins,
 )
 
 
@@ -81,14 +81,13 @@ async def test_native_source_urls_use_the_same_file_owner_as_file_urls(
             )
             cases.append((scope, form, source, code, entry))
     reset_gateway_persistent_state(workspace_root=root)
-    copy_prepared_developer_tools_package(prepared_developer_tools_package, boxteam_home)
+    seed_developer_tools_package(prepared_developer_tools_package, boxteam_home)
     evidence = []
     with ExitStack() as processes:
         backend = start_backend_process(
             workspace_root=str(root), port=ports.port(0), log_name="source-url-backend",
             env_overrides={
                 "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{ports.port(1)}",
-                "BOXTEAM_RUNTIME_CONTROL_TOKEN": LOCAL_TOKEN_HEADERS["X-Local-Token"],
             },
         )
         processes.callback(close_backend_process, backend)
@@ -106,7 +105,7 @@ async def test_native_source_urls_use_the_same_file_owner_as_file_urls(
             gateway_id, workspace_id = active["gateway_id"], active["workspace_id"]
             installed = await enable_developer_tools_plugins(
                 client, gateway_id=gateway_id, workspace_id=workspace_id,
-                plugin_ids=("debugging",),
+                package_version=prepared_developer_tools_package.name, plugin_ids=("debugging",),
             )
             assert installed["debugging"]["state"] == "ready"
             client.headers.update({

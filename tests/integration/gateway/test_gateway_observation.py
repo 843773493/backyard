@@ -14,7 +14,6 @@ import httpx
 import pytest
 
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.gateway.test_service_plugins import PYTHON_PLUGIN
 from tests.support.plugin_package import install_plugin, native_plugin_target
 from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
@@ -22,6 +21,7 @@ from tests.support.processes.gateway import (
     close_gateway_process,
     start_gateway_process,
 )
+from tests.support.service_plugin_probe import PYTHON_PLUGIN
 
 
 @pytest.fixture

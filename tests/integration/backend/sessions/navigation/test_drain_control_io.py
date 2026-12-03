@@ -26,13 +26,16 @@ from tests.integration.backend.sessions.navigation.test_public_errors import (
 from tests.integration.backend.sessions.navigation.test_public_errors import (
     startup_container as startup_container,  # noqa: PLC0414
 )
+from tests.support.processes.native_step import (
+    native_step as native_step,  # noqa: PLC0414
+)
+from tests.support.processes.native_step import (
+    wait_for_native_step,
+    yield_event_loop_turns,
+)
 from tests.unit.core.session_deletion.test_drain_control_io import ControlWait
 from tests.unit.core.session_deletion.test_drain_control_io import (
     control_wait as control_wait,  # noqa: PLC0414
-)
-from tests.unit.core.session_deletion.test_operation_replay_gc import _entered, _turns
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
-    native_step as native_step,  # noqa: PLC0414
 )
 
 
@@ -65,7 +68,7 @@ async def test_navigation_control_wait_settles_original_connection_before_recove
             }],
         })
         assert accepted.status_code == 202, accepted.text
-        await _entered(probe.step)
+        await wait_for_native_step(probe.step)
         pending = await _receipt(client, operation_id)
         assert pending.state == "committed" and pending.settlement == "pending"
         record = resolver.catalog_store.get_subtree_delete_record(operation_id)
@@ -78,7 +81,7 @@ async def test_navigation_control_wait_settles_original_connection_before_recove
             assert len(probe.opened) == 1 and not probe.closed
         if stop_worker:
             stopping = asyncio.create_task(operations.stop())
-        await _turns()
+        await yield_event_loop_turns()
         assert not worker.done() and (stopping is None or not stopping.done())
         assert resolver._delete_service._key_lock(operation_id).locked()
         async with resolver._delete_service._session_gate.exclusive(peer.session_id):

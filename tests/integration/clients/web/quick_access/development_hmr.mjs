@@ -214,6 +214,11 @@ try {
   const command = id => page.evaluate(id => globalThis.workbench.commands.executeCommand(id), id);
   const quick = page.locator('.quick-input-widget');
   const owner = result.initialization.find(item => item.path === '/api/gateway/workspaces').data.active_workspace;
+  // 源码重载后，外壳和命令可能先于 Gateway 身份恢复；选择器必须从已就绪的工作区发起。
+  const workspaceKey = JSON.stringify([owner.gateway_id, owner.workspace_id]);
+  const readyWorkspace = page.getByTestId(`workspace-node-${workspaceKey}`)
+    .and(page.locator('.ready[aria-current="location"]'));
+  await expect(readyWorkspace).toBeVisible({ timeout: 30000 });
   const previewUri = `boxteam://${owner.gateway_id}/workspace/${owner.workspace_id}/resources/files/root/development-locale.md`;
   await page.evaluate(uri => globalThis.workbench.commands.executeCommand('workbench.action.quickOpen', uri), previewUri);
   const candidate = quick.locator(`[data-quick-input-id="link:${previewUri}"]`);

@@ -656,7 +656,7 @@ async def test_proxy_bounds_hung_upstream_response_headers_and_releases_connecti
     )
     request.state.request_id = "req_hung_upstream"
     monkeypatch.setattr(
-        "app.gateway.proxy_upstream.UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS",
+        "app.gateway.server.workspace_proxy.UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS",
         0.2,
     )
 

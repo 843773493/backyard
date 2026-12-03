@@ -19,14 +19,14 @@ from app.services.business.session_context_query.resources import (
     workspace_session_inventory_identity,
     workspace_session_inventory_uri,
 )
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.communication.cases import (
     _completed,
     _tool,
 )
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.communication.cases import (
     communication_triad as communication_triad,  # noqa: PLC0414 - 正式 fixture 按当前测试路径隔离
 )
-from tests.support.api_helpers import create_session, with_message_run_operation_id
 
 AMBIGUOUS_SESSION = "ses_019c390d6a707c858709afddc785bf93"
 

@@ -3,6 +3,7 @@ import { writeFile } from "node:fs/promises";
 import { chromium } from "playwright";
 import { expect } from "playwright/test";
 import { TestRunContext } from "../../../harness/js/run-context.mjs";
+import { filePreviewEditor, readFilePreviewText, replaceFilePreviewText } from "../../../support/workbench/file-preview.mjs";
 
 function required(name) {
   const value = process.env[name];
@@ -51,8 +52,17 @@ try {
   await card.getByRole("button", { name: `在右侧打开附件：${fixture.attachment.name}`, exact: true }).click();
   const preview = thread.getByRole("region", { name: `附件预览：${fixture.attachment.name}` });
   // section 有显式名称，按可访问角色取得真实附件预览。
+  const adding = page.waitForResponse((response) => response.request().method() === "POST"
+    && new URL(response.url()).pathname === `/api/v1/sessions/${fixture.sessionId}/file-tree-shortcuts`);
   await preview.getByRole("button", { name: "添加附件目录快捷路径", exact: true }).click();
-  await preview.getByText("附件目录已添加到当前会话文件树", { exact: true }).waitFor({ state: "visible" });
+  const added = await adding;
+  assert.equal(added.status(), 200, await added.text());
+  const receipt = await added.json();
+  assert.equal(added.headers()["x-request-id"], receipt.request_id);
+  assert.ok(receipt.data.effective_shortcuts.some((shortcut) => shortcut.path === fixture.directoryUri));
+  const owner = await added.request().allHeaders();
+  assert.equal(owner["x-boxteam-workspace-id"], fixture.workspaceId);
+  assert.equal(owner["x-boxteam-target-gateway-id"], fixture.gatewayId);
   const openResult = async () => {
     await thread.getByRole("tab", { name: "文件", exact: true }).click();
     const tree = thread.getByRole("tree", { name: "工作区文件树", exact: true });
@@ -63,15 +73,11 @@ try {
     const derived = tree.getByText("derived", { exact: true }).locator("..");
     if (await derived.locator(".codicon-chevron-down").count() === 0) await derived.click();
     await tree.getByText("result.txt", { exact: true }).click();
-    const editor = thread.locator("textarea.workspace-preview-text-editor:visible");
-    await editor.waitFor({ state: "visible" });
-    return editor;
+    return filePreviewEditor(page, thread, fixture.directoryUri + "/derived/result.txt");
   };
   const editor = await openResult();
-  assert.equal(await editor.inputValue(), fixture.content);
-  await thread.getByRole("button", { name: "编辑文件", exact: true }).click();
-  await editor.click();
-  await editor.fill(fixture.edited);
+  await expect.poll(() => readFilePreviewText(editor)).toBe(fixture.content);
+  await replaceFilePreviewText(page, thread, editor, fixture.edited);
   const saving = page.waitForResponse((response) => response.request().method() === "PUT"
     && new URL(response.url()).pathname === "/api/v1/workspace/files/content");
   await thread.getByRole("button", { name: "保存", exact: true }).click();
@@ -91,7 +97,8 @@ try {
   await page.reload({ waitUntil: "domcontentloaded" });
   await expect(thread).toBeVisible();
   await expect(thread.getByRole("tab", { name: "文件", exact: true })).toHaveAttribute("aria-selected", "true");
-  await expect(editor).toHaveValue(fixture.edited);
+  const reopened = await filePreviewEditor(page, thread, fixture.directoryUri + "/derived/result.txt");
+  await expect.poll(() => readFilePreviewText(reopened)).toBe(fixture.edited);
   const restored = await restoredRead;
   assert.equal(restored.status(), 200, await restored.text());
   assert.equal((await restored.json()).data.content, fixture.edited);

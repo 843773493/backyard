@@ -17,15 +17,15 @@ import pytest
 from app.core.resource_uri import parse_resource_uri, resource_display_uri
 from app.services.infrastructure.workspace_files.receiving import wire_chunk_hash
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.communication.cases import (
     CommunicationCase,
     _completed,
     _tool,
 )
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.communication.cases import (
     communication_case as communication_case,  # noqa: PLC0414 - fixture 按当前文件隔离
 )
-from tests.support.api_helpers import create_session, with_message_run_operation_id
 
 TRANSFER = "/api/v1/workspace/files/transfers"
 

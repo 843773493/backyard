@@ -24,17 +24,17 @@ from tests.harness.python.run_context import TestRunContext
 from tests.integration.backend.sessions.rollout_context.test_execution_history_storage import (
     _fork,
 )
-from tests.integration.backend.sessions.test_attachment_directory_entry import upload
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.attachment_uploads import upload
+from tests.support.communication.cases import (
     CommunicationCase,
     _completed,
-    _prepare_workspace,
     _tool,
 )
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.communication.cases import (
     communication_case as communication_case,  # noqa: PLC0414
 )
-from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.communication.workspace import prepare_communication_workspace
 from tests.support.fork_deadline import ForkDeadlineRegistry
 
 
@@ -45,7 +45,7 @@ def _sqlite_sidecar_boundary_workspace(context: TestRunContext, model_port: int,
         padding = 258 - len(str(index))
         assert padding > 1, str(index)
         context = replace(context, workspace_root=context.workspace_root / ("x" * (padding - 1)))
-    return _prepare_workspace(context, model_port, gateway_port)
+    return prepare_communication_workspace(context, model_port, gateway_port)
 
 
 @pytest.mark.parametrize("communication_case", [{"resources": True, "prepare_workspace": _sqlite_sidecar_boundary_workspace}], indirect=True)

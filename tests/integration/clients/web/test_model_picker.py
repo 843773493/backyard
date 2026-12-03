@@ -17,7 +17,6 @@ import httpx
 import pytest
 
 from app.core.workspace_identity import read_workspace_id
-from configs.installer import install_user_configuration
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
@@ -32,6 +31,7 @@ from tests.integration.clients.web.test_model_connection_probe import (
 from tests.integration.clients.web.test_model_connection_probe import (
     probe_web_assets as probe_web_assets,  # noqa: PLC0414
 )
+from tests.support.gateway_config import prepare_test_home
 from tests.support.paths import chromium_temporary_environment
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
@@ -72,7 +72,7 @@ async def test_model_picker_uses_native_controls_and_backend_identity(
     options = deepcopy(config["profiles"]["provider.primary"]["settings"]["model_options"])
     options.update({"endpoint": catalog.endpoint, "api_key": f"secret:{secret_id}"})
     home = context.boxteam_home_for_node(request.node.nodeid)
-    install_user_configuration(config_root=home / "config", profile="default", project_root=Path.cwd())
+    prepare_test_home(home)
     user_source = home / "config/workspace.jsonc"
     user_source.write_text(json.dumps({
         "config_version": 6, "extends": "builtin:workspace",

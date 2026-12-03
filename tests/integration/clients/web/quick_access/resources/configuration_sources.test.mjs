@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { join, resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { build } from '../../../../../../src/clients/workbench/node_modules/esbuild/lib/main.js';
+import { build } from '../../../../../support/workbench/build.mjs';
 import { buildSourcePlugin, pinnedUpstreamCommit, sourceTransform } from '../../../../../../src/clients/workbench/scripts/sourceTransform.mjs';
 import { TestRunContext } from '../../../../../harness/js/run-context.mjs';
 
@@ -20,7 +20,7 @@ beforeAll(async () => { browser = await chromium.launch({ executablePath: proces
   headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] }); run.addCleanup('Chromium', () => browser.close()); });
 afterAll(() => run.close());
 async function exercise(mode, contract = 'configurationSourcesContract', locale = 'zh-cn') {
-  const page = await browser.newPage(), errors = [];
+  const page = await browser.newPage({ permissions: ['clipboard-read', 'clipboard-write'] }), errors = [];
   page.on('pageerror', cause => errors.push(String(cause)));
   try {
     await page.goto(server.url.href);
@@ -81,18 +81,18 @@ for (const mode of ['open', 'side', 'pinned', 'background', 'no-preview']) test(
   } });
   expect(result.requests.every(item => item.method === 'GET' && !/\/config\/sources\//.test(item.path))).toBe(true);
 });
-test('配置权限失败独立显示原request_id，其它owner仍可打开', async () => {
+test('配置权限失败可复制原request_id，其它owner仍可打开', async () => {
   const result = await exercise('failure');
   expect(result.rows.filter(item => item.selectable)).toHaveLength(2);
   const failed = result.rows.find(item => item.label.includes('权限已撤销'));
-  expect(failed.detail).toContain('source-denied'); expect(failed.selectable).toBe(false); expect(result.commands).toEqual([]);
+  expect(result.diagnostic).toContain('request_id: source-denied'); expect(failed.selectable).toBe(false); expect(result.commands).toEqual([]);
 });
 test('英文来源失败摘要保留稳定候选身份、原始原因与request_id', async () => {
   const result = await exercise('failure', 'configurationSourcesContract', 'en');
   const failed = result.rows.find(item => item.label.includes('配置读取权限已撤销'));
   expect(failed.id).toBe(JSON.stringify([result.owners[0].gatewayId, result.owners[0].workspaceId]) + '/配置 /failed');
-  expect(failed.label).toBe('Configuration source unavailable: 请求失败 403 : 配置读取权限已撤销');
-  expect(failed.detail).toBe('request_id: source-denied'); expect(failed.selectable).toBe(false);
+  expect(failed.label).toBe('Configuration source unavailable: 配置读取权限已撤销');
+  expect(result.diagnostic).toContain('request_id: source-denied'); expect(failed.selectable).toBe(false);
   expect(result.rows.filter(item => item.selectable)).toHaveLength(2); expect(result.commands).toEqual([]);
   expect(result.requests.every(item => item.method === 'GET')).toBe(true);
 });

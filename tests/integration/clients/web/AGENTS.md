@@ -16,6 +16,7 @@
 web/
 ├── components/        独立挂载组件的 Vite/Chromium 装具及其生命周期检查
 ├── itemized_context/  条目化上下文的页面场景与受控 Provider
+├── plugin_management/  插件安装、设置来源、目标选择与日志导航场景
 ├── workspace_files/   文件 owner、浏览器意图与最小 HTTP 支撑
 └── *.py / *.mjs       其余 Gateway/工作区/完整页面组合场景
 ```
@@ -59,7 +60,7 @@ web/
   - 会话右键复制失败只替换浏览器Clipboard API及既有兼容复制为显式拒绝；从真实会话树打开菜单，核原版通知完整错误及发起Gateway／工作区／Session身份、单次调用与输入草稿保持，随后恢复原浏览器方法并继续原聊天断言。没有业务HTTP替身，不能将浏览器能力拒绝称为系统剪贴板权限验收。
 
 - 历史边界及元数据初始化页面也使用正式 Workbench 产物；Thread 内正文通过可穿透 ShadowRoot 的作用域 locator 读取，不能以 document 全局查询的空结果证明成功。元数据在打开对应 Thread 后核对；边界状态、工具顺序及清理失败断言保持。
-  - 元数据场景同时覆盖 Gateway 静态产物和真实 Workbench Vite 源码入口；业务工作区与未注册目录按 run／测试节点隔离，两个参数不能共用目录。通过原版命令打开主窗口当前工作区的底部终端面板，按需读取工作区元数据，核原 metadata／owner／request_id，再通过 native_output.mjs 验收真实日志通道、owner／request_id、原生窗口日志、筛选和隐藏停止读取，然后关闭面板继续原文件操作；不依赖聊天前置的重复查询。Vite 与 Gateway 通过公共 TestFilePorts 分别申请并持有端口，服务关闭后由公共 owner 释放，将实际端口写入同一 port-allocation.json，不终止未知进程或更改宿主端口设置。Vite 变体显式指定本用例 runtime 的静态资源输出及派生缓存，核 JSON health、Vite 客户端、源码首页和三条真实 Gateway 初始化接口，再复用相同的浏览器文件／设置／刷新／日志持久化断言。Vite 子进程组取得后立即登记回收，不允许以静态首页回退掩盖开发入口失败。
+  - 元数据场景同时覆盖 Gateway 静态产物和真实 Workbench Vite 源码入口；业务工作区与未注册目录按 run／测试节点隔离，两个参数不能共用目录。从会话索引打开目标 Thread，核实际 bootstrap 的 Gateway／Workspace／Session／Thread 归属及 request_id。随后通过原版底部终端面板和 native_output.mjs 验收真实日志通道、owner／request_id、原生窗口日志、筛选和隐藏停止读取，再关闭面板，通过共用预览装具读写目标目录中的文件。Vite 与 Gateway 通过公共 TestFilePorts 分别申请并持有端口，服务关闭后由公共 owner 释放，将实际端口写入同一 port-allocation.json，不终止未知进程或更改宿主端口设置。Vite 变体显式指定本用例 runtime 的静态资源输出及派生缓存，核 JSON health、Vite 客户端、源码首页和三条真实 Gateway 初始化接口，再复用相同的浏览器文件／设置／刷新／日志持久化断言。Vite 子进程组取得后立即登记回收，不允许以静态首页回退掩盖开发入口失败。
   - 元数据场景还通过原版工作区设置编辑器连续三次保存并直接刷新，核对 JSON 与实际编辑器字体恢复；不预写 IndexedDB，不提前调用关闭 flush。设置可能使用原版 modal editor，按对话框与可见代码行定位；存储关闭错误仍须审计，不能由已知原版关闭日志豁免。
   - Vite 场景直接启动产品 dev 命令指定的 Node／scripts/dev.mjs，让 PID 监听探针观察实际服务 owner；不把 bun run 包装进程冒充监听者，也不移除监听归属检查或放宽原期限。
   - 主题迁移通过原生设置 JSON 编辑器保存网络背景，使用隔离 Gateway 中不存在的合法资源摘要取得原始 404／request_id，核对原版通知 toast 和导航／精确 Thread 宿主的无图片主题；恢复默认背景后聊天仍可操作。没有图片 HTTP 替身或数据库预写，组件 collector 不能代替此接线验收。

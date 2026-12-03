@@ -12,11 +12,11 @@ from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
 from tests.support.resource_owners.browser import BrowserOwnerFixture
-from tests.support.resource_owners.sessions import CHILD_THREAD_A, SESSION_A, THREAD_A
-from tests.support.resource_owners.terminal import TerminalOwnerFixture
-from tests.unit.services.business.test_resource_operation_close_deadline import (
+from tests.support.resource_owners.operation_fixtures import (
     advance_clock as advance_clock,  # noqa: PLC0414
 )
+from tests.support.resource_owners.sessions import CHILD_THREAD_A, SESSION_A, THREAD_A
+from tests.support.resource_owners.terminal import TerminalOwnerFixture
 from tests.unit.services.business.test_workspace_resource_locking import (
     bundle as bundle,  # noqa: PLC0414
 )

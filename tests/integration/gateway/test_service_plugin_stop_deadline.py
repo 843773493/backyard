@@ -14,10 +14,8 @@ import pytest
 
 from app.schemas.gateway.service_plugin import PluginSlotStatusDTO
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.gateway.test_service_plugins import PYTHON_PLUGIN
 from tests.support.plugin_package import install_plugin, native_plugin_target
-
-pytest_plugins = ["tests.integration.gateway.test_service_plugins"]
+from tests.support.service_plugin_probe import PYTHON_PLUGIN
 
 
 @pytest.mark.parametrize("remove_binding", [False, True], ids=["disable", "unbind"])

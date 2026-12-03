@@ -11,23 +11,17 @@ import pytest
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
-    source_workbench_assets,
-)
-from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
 from tests.support.paths import chromium_temporary_environment
 from tests.support.processes.gateway import close_gateway_process, start_gateway_process
+from tests.support.workbench.file_identity import (
+    file_search_web_assets as file_search_web_assets,  # noqa: PLC0414
+)
 from tests.support.workspaces import (
     install_test_workspace_config,
     prepare_default_test_workspace,
 )
-
-
-@pytest.fixture
-def file_search_web_assets(request: pytest.FixtureRequest) -> Path:
-    prepared = os.getenv("BOXTEAM_SEARCH_WEB_ASSETS")
-    return source_workbench_assets(request, prepared)
 
 
 async def test_dirty_model_coverage_reaches_target_before_page_allocation(

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from pathlib import Path
 
 import pytest
 
@@ -16,16 +15,13 @@ from app.services.infrastructure.external_resource_leases import (
 from tests.support.resource_owners.sessions import SESSION_A, THREAD_A
 from tests.support.resource_owners.terminal import (
     TerminalOwnerFixture,
-    build_terminal_owner_fixture,
 )
-from tests.unit.services.business.test_terminal_resource_owner import (
+from tests.support.resource_owners.terminal import (
     managed_directory as managed_directory,  # noqa: PLC0414
 )
-
-
-@pytest.fixture
-def terminal_owner(tmp_path: Path) -> TerminalOwnerFixture:
-    return build_terminal_owner_fixture(tmp_path)
+from tests.support.resource_owners.terminal import (
+    terminal_owner as terminal_owner,  # noqa: PLC0414
+)
 
 
 @pytest.fixture(params=["get", "read", "write", "background", "claim", "finish", "complete"])

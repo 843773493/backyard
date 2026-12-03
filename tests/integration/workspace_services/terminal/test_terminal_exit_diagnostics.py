@@ -4,10 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import sys
-from collections.abc import Iterator
-from contextlib import suppress
 from pathlib import Path
 from uuid import uuid4
 
@@ -15,135 +12,23 @@ import httpx
 import psutil
 import pytest
 
-from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.terminal_backend import (
-    TerminalPluginService,
-    start_terminal_plugin_service,
-    stop_terminal_plugin_service,
+from tests.harness.python.developer_tools_process import (
+    start_developer_tools_plugin,
+    stop_developer_tools_plugin,
 )
 from tests.harness.python.terminal_state import read_terminal_state
-from tests.support.ports import TestFilePorts
-from tests.support.workspaces import prepare_default_test_workspace
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="真实Linux PTY父子及信号；不代替Windows验收")
-TerminalService = tuple[TestRunContext, TerminalPluginService, str, str, Path, Path, list[psutil.Process]]
-
-
-@pytest.fixture
-def terminal_service(integration_backend_port: int, integration_service_ports: TestFilePorts, monkeypatch: pytest.MonkeyPatch,
-                     request: pytest.FixtureRequest) -> Iterator[TerminalService]:
-    with TestRunContext.from_test_file(Path(request.node.path)) as run:
-        root = prepare_default_test_workspace(
-            workspace_root=run.workspace_root / uuid4().hex,
-            template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
-        )
-        control = run.artifacts_dir / "control"
-        control.mkdir()
-        (control / "log-parent").write_text("真实ENOTDIR", encoding="utf-8")
-        preload = control / "exit-diagnostics.mjs"
-        preload.write_text("""
-import { appendFileSync, existsSync, writeFileSync } from "node:fs";
-import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import { pathToFileURL } from "node:url";
-
-// 故障仅在原生退出、信号、真实Worker错误事件及诊断writer；不替换停止算法或状态。
-const control = process.env.BOXTEAM_TEST_TERMINAL_EXIT_CONTROL;
-if (path.basename(process.argv[1] || "") === "ptyWorker.js") {
-  const exit = process.exit.bind(process);
-  process.exit = code => {
-    if (existsSync(path.join(control, "retain-worker"))) {
-      appendFileSync(path.join(control, "worker-exit-attempts.jsonl"), JSON.stringify({ pid: process.pid, code }) + "\\n");
-      return;
-    }
-    exit(code);
-  };
-}
-if (path.basename(process.argv[1] || "") === "backend.js") {
-  const root = process.env.BOXTEAM_TEST_PROJECT_ROOT;
-  process.on("unhandledRejection", reason => {
-    // 只观察原致命处理器开始前的产品文件，不处理或改变拒绝。
-    const db = new DatabaseSync(path.join(process.env.WORKSPACE_ROOT,
-      ".boxteam/terminal-manager/terminals.sqlite"), { readOnly: true });
-    const state = { terminals: db.prepare("SELECT payload FROM terminal_records ORDER BY position").all().map(row => JSON.parse(row.payload)) };
-    db.close();
-    writeFileSync(path.join(control, "before-fatal.json"), JSON.stringify({ message: reason.message, state }));
-  });
-  const write = process.stderr.write.bind(process.stderr);
-  process.stderr.write = (chunk, ...args) => {
-    if (typeof chunk === "string" && chunk.includes("[terminal-session]")) {
-      appendFileSync(path.join(control, "attempts.jsonl"), JSON.stringify({ chunk }) + "\\n");
-      if (existsSync(path.join(control, "fail-sink"))) {
-        appendFileSync(path.join(control, "log-parent/diagnostic.log"), chunk);
-      }
-    }
-    return write(chunk, ...args);
-  };
-  const { IsolatedPtyProcess } = await import(pathToFileURL(path.join(root,
-    "plugins/developer-tools/src/terminal/server/processes/isolatedPtyProcess.js")));
-  const start = IsolatedPtyProcess.prototype.start;
-  IsolatedPtyProcess.prototype.start = async function (options) {
-    const ready = await start.call(this, options);
-    const worker = this.workerProcess;
-    const killWorker = worker.kill.bind(worker);
-    worker.kill = signal => {
-      if (existsSync(path.join(control, "retain-worker"))) {
-        appendFileSync(path.join(control, "worker-signal-attempts.jsonl"), JSON.stringify({ pid: worker.pid, signal }) + "\\n");
-        return false;
-      }
-      return killWorker(signal);
-    };
-    appendFileSync(path.join(control, "starts.jsonl"), JSON.stringify({ pid: ready.pid, worker_pid: worker.pid }) + "\\n");
-    const kill = process.kill.bind(process);
-    let rejectedStop = false;
-    process.kill = (pid, signal) => {
-      if (!rejectedStop && pid === ready.pid && signal === "SIGTERM" && existsSync(path.join(control, "fail-stop"))) {
-        rejectedStop = true;
-        throw Object.assign(new Error(`受控首次停止失败: ${control}/private-stop`), { code: "EPERM" });
-      }
-      return kill(pid, signal);
-    };
-    const interval = setInterval(() => {
-      if (!existsSync(path.join(control, "fail-worker"))) return;
-      clearInterval(interval);
-      worker.emit("error", new Error(`受控Worker I/O失败: ${control}/private-pty`));
-    }, 10);
-    interval.unref();
-    return ready;
-  };
-}
-""", encoding="utf-8")
-        with monkeypatch.context() as env:
-            env.setenv("NODE_OPTIONS", f"{os.environ.get('NODE_OPTIONS', '')} --import={preload.as_uri()}".strip())
-            env.setenv("BOXTEAM_TEST_PROJECT_ROOT", str(Path.cwd()))
-            env.setenv("BOXTEAM_TEST_TERMINAL_EXIT_CONTROL", str(control))
-            process = start_terminal_plugin_service(
-                backend_port=integration_service_ports.port(63), workspace_root=str(root), artifacts_dir=run.artifacts_dir,
-            )
-        tracked: list[psutil.Process] = []
-        try:
-            yield run, process, process.http_url, process.workspace_id, root, control, tracked
-        finally:
-            try:
-                stop_terminal_plugin_service(process)
-            finally:
-                # 产品停止证明失败时才兜底回收本例已冻结创建时间的精确实例。
-                for observed in tracked:
-                    with suppress(psutil.NoSuchProcess):
-                        if executing(observed):
-                            observed.kill()
-
-
-def executing(process: psutil.Process) -> bool:
-    try:
-        return process.is_running() and process.status() not in {psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD}
-    except psutil.NoSuchProcess:
-        return False
+from tests.support.terminal_runtime.exit_diagnostics import TerminalService, executing
+from tests.support.terminal_runtime.exit_diagnostics import (
+    terminal_service as terminal_service,  # noqa: PLC0414 - pytest fixture
+)
 
 
 @pytest.mark.parametrize("fail_sink", [False, True], ids=["healthy-log", "failed-log"])
 async def test_worker_error_stops_real_tree_and_persists_before_diagnostic_failure_exit(
     terminal_service: TerminalService, fail_sink: bool,
+    prepared_developer_tools_package: Path,
 ) -> None:
     run, plugin, url, workspace_id, root, control, tracked = terminal_service
     backend = plugin.process
@@ -216,14 +101,14 @@ while True: signal.pause()
             diagnostics = "\n".join(file.read_text() for file in run.artifacts_dir.glob("terminal-plugin-*.stderr.log"))
             assert "受控Worker I/O失败" in diagnostics and "ENOTDIR" in diagnostics
             # 独立重启只读原产品发布记录；不代填恢复状态或重发Worker故障。
-            cold = start_terminal_plugin_service(backend_port=int(plugin.root_url.rsplit(":", 1)[1]), workspace_root=str(root), artifacts_dir=run.artifacts_dir)
+            cold = start_developer_tools_plugin(plugin_id="terminal", backend_port=plugin.port, workspace_root=str(root), artifacts_dir=run.artifacts_dir, prepared_package_root=prepared_developer_tools_package)
             try:
                 client.headers.update(cold.headers)
                 current = await client.get(f"/api/terminals/{terminal_id}")
                 assert current.status_code == 200, current.text
                 assert all(current.json()["data"][key] == value for key, value in record.items())
             finally:
-                stop_terminal_plugin_service(cold)
+                stop_developer_tools_plugin(cold)
         run.write_result("passed", {"fail_sink": fail_sink, "identities": identities,
                                    "scope": "真实HTTP/Node/PTY父子及Worker错误、日志writer、冷Manager读取；不代Gateway/Web、Windows或未知停止接管"})
 
@@ -232,6 +117,7 @@ while True: signal.pause()
 @pytest.mark.parametrize("action", ["kill", "delete"])
 async def test_unknown_exit_without_worker_can_retry_management_with_original_process_identity(
     terminal_service: TerminalService, cold: bool, action: str,
+    prepared_developer_tools_package: Path,
 ) -> None:
     run, plugin, url, workspace_id, root, control, tracked = terminal_service
     backend = plugin.process
@@ -281,9 +167,9 @@ while True: signal.pause()
         assert "受控首次停止失败" in diagnostics[1] and "EPERM" in diagnostics[1]
         active_plugin = plugin
         if cold:
-            stop_terminal_plugin_service(plugin)
+            stop_developer_tools_plugin(plugin)
             assert executing(root_process) and executing(child)
-            active_plugin = start_terminal_plugin_service(backend_port=int(plugin.root_url.rsplit(":", 1)[1]), workspace_root=str(root), artifacts_dir=run.artifacts_dir)
+            active_plugin = start_developer_tools_plugin(plugin_id="terminal", backend_port=plugin.port, workspace_root=str(root), artifacts_dir=run.artifacts_dir, prepared_package_root=prepared_developer_tools_package)
             client.headers.update(active_plugin.headers)
             url = active_plugin.http_url
         try:
@@ -319,7 +205,7 @@ while True: signal.pause()
                                        "scope": "原HTTP管理重试、真实PTY父子停止及冷Manager原身份核验；不代Python lease、Gateway/Web、Windows或无PID接管"})
         finally:
             if cold:
-                stop_terminal_plugin_service(active_plugin)
+                stop_developer_tools_plugin(active_plugin)
 
 
 @pytest.mark.parametrize("action", ["kill", "delete"])

@@ -27,26 +27,39 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
 )
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.backend.agents import test_debug_prompt_flow as replay_case
-from tests.integration.gateway.test_mcp_plugin_lifecycle import (
+from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.api_waiters import wait_for_job_done
+from tests.support.mcp.plugin_lifecycle import (
     _package,
     _plugin,
     _publish,
 )
-from tests.integration.workspace_services.mcp.schema_server import (
+from tests.support.mcp.schema_server import (
     RESULT_AUDIO_BASE64,
     RESULT_IMAGE_BASE64,
 )
-from tests.support.api_helpers import create_session, with_message_run_operation_id
-from tests.support.api_waiters import wait_for_job_done
+from tests.support.model_stream.debug_tool_calls import _tool_call
+from tests.support.model_stream.developer_tools import (
+    ScriptedGatewayState,
+    ScriptedModelState,
+)
+from tests.support.model_stream.developer_tools import (
+    scripted_client as scripted_client,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.model_stream.developer_tools import (
+    scripted_debug_backend_port as scripted_debug_backend_port,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.model_stream.developer_tools import (
+    scripted_debug_gateway_port as scripted_debug_gateway_port,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.model_stream.developer_tools import (
+    scripted_gateway_process as scripted_gateway_process,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.model_stream.developer_tools import (
+    scripted_model_replay as scripted_model_replay,  # noqa: PLC0414 - pytest fixture
+)
 from tests.support.plugin_package import install_plugin_async
 from tests.support.resource_owners.lease_storage import read_lease_snapshot
-
-scripted_model_replay = replay_case.scripted_model_replay
-scripted_debug_backend_port = replay_case.scripted_debug_backend_port
-scripted_debug_gateway_port = replay_case.scripted_debug_gateway_port
-scripted_gateway_process = replay_case.scripted_gateway_process
-scripted_client = replay_case.scripted_client
 
 
 @pytest.fixture(scope="module")
@@ -90,10 +103,11 @@ def integration_workspace_config_path(
 
 @pytest.fixture
 async def result_client(
-    scripted_gateway_process: replay_case.ScriptedGatewayState,
+    scripted_gateway_process: ScriptedGatewayState,
     scripted_client: httpx.AsyncClient,
     request: pytest.FixtureRequest,
     result_server_receipts_path: Path, prepared_mcp_stdio_package: Path,
+    prepared_mcp_stdio_version: str,
 ) -> AsyncIterator[httpx.AsyncClient]:
     client = scripted_client
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
@@ -108,11 +122,11 @@ async def result_client(
     )
     definitions = result_server_receipts_path.with_name("definitions.json")
     plugin_configuration = {
-        "runtime": {"entries": [{"package_id": "boxteam.mcp-stdio", "package_version": "0.1.1",
+        "runtime": {"entries": [{"package_id": "boxteam.mcp-stdio", "package_version": prepared_mcp_stdio_version,
                                    "plugin_id": "stdio", "enabled": True}]},
         "configuration": {"values": {"boxteam.mcp-stdio": {"stdio": {
             "command": sys.executable,
-            "args": [str(Path.cwd() / "tests/integration/workspace_services/mcp/schema_server.py"),
+            "args": [str(Path.cwd() / "tests/support/mcp/schema_server.py"),
                      str(definitions), str(result_server_receipts_path)],
             "cwd": str(Path.cwd()),
         }}}},
@@ -120,7 +134,7 @@ async def result_client(
     await _publish(target, {"plugins": plugin_configuration, "mcp": {"servers": {"result": {
         "enabled": True, "transport": "plugin", "service": {
             "gateway_id": gateway_id, "workspace_id": workspace_id,
-            "package_id": "boxteam.mcp-stdio", "package_version": "0.1.1",
+            "package_id": "boxteam.mcp-stdio", "package_version": prepared_mcp_stdio_version,
             "plugin_id": "stdio", "service_id": "mcp",
         },
     }}}}, f"mcp-result-plugin-{request.node.name}")
@@ -129,7 +143,7 @@ async def result_client(
 
 
 async def test_product_discovery_parallel_results_and_cold_checkpoint(
-    result_client, scripted_model_replay: replay_case.ScriptedModelState,
+    result_client, scripted_model_replay: ScriptedModelState,
     integration_workspace_root_path: str, result_server_receipts_path: Path,
 ) -> None:
     client = result_client
@@ -138,8 +152,8 @@ async def test_product_discovery_parallel_results_and_cold_checkpoint(
     response = await client.get(f"/api/v1/sessions/{session}/main-thread")
     assert response.status_code == 200, response.text
     thread = response.json()["data"]["thread_id"]
-    search = replay_case._tool_call(call_index=0, name="search_tools", arguments={"tool_ids": ["mcp__result__probe"]})
-    calls = [replay_case._tool_call(
+    search = _tool_call(call_index=0, name="search_tools", arguments={"tool_ids": ["mcp__result__probe"]})
+    calls = [_tool_call(
         call_index=index, name="invoke_extension_tool",
         arguments={"tool_name": "mcp__result__probe", "arguments": {"result_mode": mode}},
     ) for index, mode in enumerate(("success", "error"), start=1)]
@@ -230,7 +244,7 @@ async def test_product_discovery_parallel_results_and_cold_checkpoint(
 
 
 async def test_product_progress_then_disconnect_keeps_unknown_in_cold_history(
-    result_client, scripted_model_replay: replay_case.ScriptedModelState,
+    result_client, scripted_model_replay: ScriptedModelState,
     integration_workspace_root_path: str, result_server_receipts_path: Path,
 ) -> None:
     client, state = result_client, scripted_model_replay
@@ -238,7 +252,7 @@ async def test_product_progress_then_disconnect_keeps_unknown_in_cold_history(
     thread_response = await client.get(f"/api/v1/sessions/{session}/main-thread")
     assert thread_response.status_code == 200, thread_response.text
     thread = thread_response.json()["data"]["thread_id"]
-    calls = [replay_case._tool_call(
+    calls = [_tool_call(
         call_index=index, name="invoke_extension_tool",
         arguments={"tool_name": "mcp__result__probe", "arguments": {"call_mode": mode}},
     ) for index, mode in enumerate(("progress", "disconnect"))]

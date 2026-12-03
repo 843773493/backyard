@@ -19,7 +19,6 @@ from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_control_state import (
     ContextSourceOwnerKey,
 )
-from tests.integration.backend.sessions.test_runner_cancellation import _session
 from tests.integration.backend.sessions.test_thread_runtime_runner import (
     RuntimeCase,
     _child,
@@ -37,6 +36,7 @@ from tests.integration.backend.sessions.test_thread_runtime_runner import (
 from tests.integration.backend.sessions.test_thread_runtime_runner import (
     thread_message_history_client as thread_message_history_client,  # noqa: PLC0414 - 复用真实 HTTP 入口
 )
+from tests.support.rollout.execution import _session
 
 
 def _durable_snapshot(

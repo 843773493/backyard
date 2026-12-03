@@ -19,16 +19,16 @@ from app.core.resource_uri import file_uri_child, parse_resource_uri
 from tests.integration.backend.sessions.attachments.process_lifecycle import (
     directory_snapshot,
 )
-from tests.integration.backend.sessions.test_attachment_directory_entry import upload
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.attachment_uploads import upload
+from tests.support.communication.cases import (
     CommunicationCase,
     _completed,
     _tool,
 )
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.communication.cases import (
     communication_case as communication_case,  # noqa: PLC0414
 )
-from tests.support.api_helpers import create_session, with_message_run_operation_id
 from tests.support.e2e_control.harness import control_request
 from tests.support.resource_owners.lease_storage import read_lease_snapshot
 

@@ -14,11 +14,11 @@ import httpx
 import pytest
 
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.clients.web.test_workspace_metadata_bootstrap import (
-    metadata_case as metadata_case,  # noqa: PLC0414
-)
 from tests.support.model_stream.config import ModelStreamReplay
 from tests.support.paths import chromium_temporary_environment
+from tests.support.workbench.metadata import (
+    metadata_case as metadata_case,  # noqa: PLC0414
+)
 from tests.support.workspaces import (
     install_test_workspace_config,
     prepare_default_test_workspace,

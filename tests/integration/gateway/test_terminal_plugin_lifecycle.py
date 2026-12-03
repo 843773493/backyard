@@ -18,20 +18,23 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.sync.client import connect
 
 from tests.harness.python.run_context import TestRunContext
+from tests.support.developer_tools import seed_developer_tools_package
 from tests.support.paths import chromium_temporary_environment
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
     start_gateway_process,
 )
-from tests.support.terminal_plugin import copy_prepared_developer_tools_package
+from tests.support.service_plugin_probe import (
+    receive_terminal_output,
+    wait_for_terminal_plugin,
+)
 from tests.support.workspaces import (
     install_test_workspace_config,
     prepare_test_workspace,
 )
 
 PACKAGE_ID = "boxteam.developer-tools"
-PACKAGE_VERSION = "0.1.1"
 PLUGIN_ID = "terminal"
 
 
@@ -49,6 +52,7 @@ def _cas_workspace_binding(
     gateway_id: str,
     workspace_id: str,
     enabled: bool,
+    package_version: str,
     idempotency_key: str,
 ) -> dict[str, Any]:
     source_path = f"/api/v1/workspaces/{workspace_id}/config/sources/workspace_root_mutable_override"
@@ -60,7 +64,7 @@ def _cas_workspace_binding(
     source["settings"]["workspace"].setdefault("plugins", {})["runtime"] = {
         "entries": [{
             "package_id": PACKAGE_ID,
-            "package_version": PACKAGE_VERSION,
+            "package_version": package_version,
             "plugin_id": PLUGIN_ID,
             "enabled": enabled,
         }],
@@ -79,40 +83,6 @@ def _cas_workspace_binding(
     }))
     assert response["data"]["edit"]["state"] == "active"
     return response
-
-
-def _wait_for_plugin(
-    client: httpx.Client,
-    *,
-    gateway_id: str,
-    workspace_id: str,
-    state: str,
-    timeout_seconds: float = 90,
-) -> dict[str, Any]:
-    deadline = time.monotonic() + timeout_seconds
-    last: dict[str, Any] | None = None
-    while time.monotonic() < deadline:
-        payload = _json(client.post("/api/gateway/service-plugins/status", json={"gateway_id": gateway_id}))["data"]
-        if not isinstance(payload, dict):
-            raise TypeError("插件状态缺少 data 对象")
-        last = next((item for item in payload.get("plugins", [])
-            if item.get("binding", {}).get("plugin_id") == PLUGIN_ID
-            and item.get("binding", {}).get("workspace_id") == workspace_id), None)
-        if last is not None and last.get("state") == state:
-            return last
-        time.sleep(0.2)
-    raise TimeoutError(f"Terminal 插件状态未收敛: expected={state}, last={last}")
-
-
-def _receive_output(socket, marker: str, *, timeout_seconds: float = 15) -> dict[str, Any]:
-    deadline = time.monotonic() + timeout_seconds
-    observed: list[dict[str, Any]] = []
-    while time.monotonic() < deadline:
-        message = json.loads(socket.recv(timeout=max(0.1, deadline - time.monotonic())))
-        observed.append(message)
-        if message.get("type") == "output" and marker in str(message.get("data", "")):
-            return message
-    raise TimeoutError(f"Terminal 没有输出命令标记 {marker!r}: {observed}")
 
 
 def _wait_for_close(socket, *, timeout_seconds: float = 10, expected_code: int | None = None) -> None:
@@ -244,7 +214,8 @@ def test_terminal_package_runs_through_gateway_owner_and_exact_instance_routes(
         config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     gateway_home = context.boxteam_home_for_node(request.node.nodeid)
-    copy_prepared_developer_tools_package(prepared_developer_tools_package, gateway_home)
+    package_version = prepared_developer_tools_package.name
+    seed_developer_tools_package(prepared_developer_tools_package, gateway_home)
     gateway = start_gateway_process(
         workspace_root=gateway_workspace,
         default_backend_url=None,
@@ -270,8 +241,8 @@ def test_terminal_package_runs_through_gateway_owner_and_exact_instance_routes(
                 if item["gateway_id"] == gateway_id and item["name"] == "Terminal plugin lifecycle"
             )
             _cas_workspace_binding(client, gateway_id=gateway_id, workspace_id=workspace_id,
-                enabled=True, idempotency_key="terminal-plugin-lifecycle-enable")
-            ready = _wait_for_plugin(client, gateway_id=gateway_id, workspace_id=workspace_id, state="ready")
+                enabled=True, package_version=package_version, idempotency_key="terminal-plugin-lifecycle-enable")
+            ready = wait_for_terminal_plugin(client, gateway_id=gateway_id, workspace_id=workspace_id, state="ready")
             old_instance = ready["instance"]
             assert old_instance["services"] == [
                 {"service_id": "http", "service_type": "terminal", "protocol": "http"},
@@ -296,7 +267,7 @@ def test_terminal_package_runs_through_gateway_owner_and_exact_instance_routes(
                 f"/api/gateway/service-plugins/{PACKAGE_ID}/{PLUGIN_ID}/instances/"
                 f"{old_instance['instance_id']}/services/http"
             )
-            plugin_query = {"package_version": PACKAGE_VERSION, "workspace_id": workspace_id}
+            plugin_query = {"package_version": package_version, "workspace_id": workspace_id}
             missing_owner = client.get(
                 f"{plugin_http_root}/api/terminals", params=plugin_query,
                 headers={"X-BoxTeam-Workspace-Id": workspace_id},
@@ -331,7 +302,7 @@ def test_terminal_package_runs_through_gateway_owner_and_exact_instance_routes(
             assert service == {
                 "gateway_id": gateway_id,
                 "package_id": PACKAGE_ID,
-                "package_version": PACKAGE_VERSION,
+                "package_version": package_version,
                 "plugin_id": PLUGIN_ID,
                 "instance_id": old_instance["instance_id"],
                 "service_id": "socket",
@@ -370,7 +341,7 @@ def test_terminal_package_runs_through_gateway_owner_and_exact_instance_routes(
                     time.sleep(0.05)
                 marker = f"gateway-plugin-{time.time_ns()}"
                 socket.send(json.dumps({"type": "input", "data": f"printf '{marker}\\n'\n"}))
-                output = _receive_output(socket, marker)
+                output = receive_terminal_output(socket, marker)
                 assert output["terminalId"] == resource["resource_id"]
 
                 def connect_thread(thread):
@@ -399,8 +370,8 @@ def test_terminal_package_runs_through_gateway_owner_and_exact_instance_routes(
                     # 新增关联不踢掉仍合法的Thread和workspace面板连接。
                     marker_a = f"still-associated-{time.time_ns()}"
                     socket_a.send(json.dumps({"type": "input", "data": f"printf '{marker_a}\\n'\n"}))
-                    _receive_output(socket_a, marker_a)
-                    _receive_output(socket, marker_a)
+                    receive_terminal_output(socket_a, marker_a)
+                    receive_terminal_output(socket, marker_a)
                     with connect_thread(thread_b) as socket_b:
                         detached = _json(client.post(
                             f"/api/v1/resources/{resource['resource_id']}/detach", headers=workspace_headers,
@@ -414,8 +385,8 @@ def test_terminal_package_runs_through_gateway_owner_and_exact_instance_routes(
                         assert denied.status_code == 409, denied.text
                         marker_b = f"surviving-association-{time.time_ns()}"
                         socket_b.send(json.dumps({"type": "input", "data": f"printf '{marker_b}\\n'\n"}))
-                        _receive_output(socket_b, marker_b)
-                        _receive_output(socket, marker_b)
+                        receive_terminal_output(socket_b, marker_b)
+                        receive_terminal_output(socket, marker_b)
                         _json(client.post(
                             f"/api/v1/resources/{resource['resource_id']}/detach", headers=workspace_headers,
                             json={"expected_revision": detached["owner_revision"], "thread": thread_b},
@@ -438,7 +409,7 @@ def test_terminal_package_runs_through_gateway_owner_and_exact_instance_routes(
                     f"/api/gateway/workspaces/{workspace_id}/runtime/restart-safe",
                     timeout=150,
                 ).raise_for_status()
-                after_backend_restart = _wait_for_plugin(
+                after_backend_restart = wait_for_terminal_plugin(
                     client, gateway_id=gateway_id, workspace_id=workspace_id, state="ready",
                 )
                 assert after_backend_restart["instance"]["instance_id"] == old_instance["instance_id"]
@@ -485,7 +456,7 @@ def test_terminal_package_runs_through_gateway_owner_and_exact_instance_routes(
                 assert reattached["type"] == "attached", reattached
                 marker_after_restart = f"gateway-backend-restart-{time.time_ns()}"
                 socket.send(json.dumps({"type": "input", "data": f"printf '{marker_after_restart}\\n'\n"}))
-                _receive_output(socket, marker_after_restart)
+                receive_terminal_output(socket, marker_after_restart)
 
                 closed = _json(client.post(
                     f"/api/v1/resources/{resource['resource_id']}/stop", headers=workspace_headers,
@@ -513,7 +484,7 @@ def test_terminal_package_runs_through_gateway_owner_and_exact_instance_routes(
                     "gateway_id": gateway_id,
                     "workspace_id": workspace_id,
                     "package_id": PACKAGE_ID,
-                    "package_version": PACKAGE_VERSION,
+                    "package_version": package_version,
                     "plugin_id": PLUGIN_ID,
                     "revision": after_backend_restart["revision"],
                 }))["data"]
@@ -526,7 +497,7 @@ def test_terminal_package_runs_through_gateway_owner_and_exact_instance_routes(
                 old_http_route = (
                     f"/api/gateway/service-plugins/{PACKAGE_ID}/{PLUGIN_ID}/instances/"
                     f"{old_instance['instance_id']}/services/http/api/terminals"
-                    f"?package_version={PACKAGE_VERSION}&workspace_id={workspace_id}"
+                    f"?package_version={package_version}&workspace_id={workspace_id}"
                 )
                 assert client.get(old_http_route, headers={
                     "X-BoxTeam-Resource-Owner": "workspace-terminal",
@@ -554,14 +525,14 @@ def test_terminal_package_runs_through_gateway_owner_and_exact_instance_routes(
                 assert {record["terminal_id"] for record in records
                         if record["status"] == "deleted" and record["reconciliation_status"] == "verified"} == page_resources
 
-                _cas_workspace_binding(client, gateway_id=gateway_id, workspace_id=workspace_id,
+                _cas_workspace_binding(client, gateway_id=gateway_id, workspace_id=workspace_id, package_version=package_version,
                     enabled=False, idempotency_key="terminal-plugin-lifecycle-disable")
-                stopped = _wait_for_plugin(client, gateway_id=gateway_id, workspace_id=workspace_id, state="stopped")
+                stopped = wait_for_terminal_plugin(client, gateway_id=gateway_id, workspace_id=workspace_id, state="stopped")
                 assert stopped["instance"] is None
                 blocked = client.post("/api/gateway/service-plugins/uninstall", json={
                     "gateway_id": gateway_id,
                     "package_id": PACKAGE_ID,
-                    "package_version": PACKAGE_VERSION,
+                    "package_version": package_version,
                 })
                 assert blocked.status_code == 409, blocked.text
             finally:

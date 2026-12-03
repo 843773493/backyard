@@ -9,12 +9,12 @@ from tests.harness.python.run_context import TestRunContext
 from tests.support.workspaces import prepare_default_test_workspace
 
 if TYPE_CHECKING:
-    from tests.e2e.system.gateway.gateway_target import GatewayTargetE2EPaths
+    from tests.support.processes.gateway_ssh import GatewayTargetE2EPaths
 
 
 @pytest.fixture(scope="module")
 def docker_e2e_paths(request: pytest.FixtureRequest) -> GatewayTargetE2EPaths:
-    from tests.e2e.system.gateway.gateway_target import GatewayTargetE2EPaths
+    from tests.support.processes.gateway_ssh import GatewayTargetE2EPaths
 
     project_root = Path.cwd().resolve()
     tests_root = project_root / "tests"

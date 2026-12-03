@@ -8,7 +8,6 @@ import os
 import shutil
 import subprocess
 import zipfile
-from collections.abc import Iterator
 from pathlib import Path
 
 import commentjson
@@ -17,128 +16,23 @@ import psutil
 import pytest
 
 from app.schemas.gateway.service_plugin import PluginSlotStatusDTO
-from configs.installer import install_user_configuration
 from tests.harness.python.run_context import TestRunContext
 from tests.support.plugin_package import (
     expect_plugin_install_failure,
     install_plugin,
     native_plugin_target,
+    write_prepared_node_dependencies,
 )
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
     start_gateway_process,
 )
+from tests.support.service_plugin_probe import NODE_PLUGIN, PYTHON_PLUGIN
 from tests.support.workspaces import (
     clear_test_provider_api_keys,
     install_test_workspace_config,
 )
-
-PYTHON_PLUGIN = '''
-import asyncio, json, os, sys
-import local_module
-sys.path.insert(0, os.environ['BOXTEAM_PROJECT_ROOT'])
-from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
-import uvicorn
-from boxteam_plugin_sdk.logging import configure_application_logging
-from app.core.trace_middleware import TraceMiddleware
-from boxteam_plugin_sdk.commands import plugin_command_router
-configure_application_logging(service='lifecycle-probe')
-identity = json.loads(os.environ['BOXTEAM_PLUGIN_INSTANCE'])
-assert all(set(service) == {'service_id', 'service_type', 'protocol'} for service in identity['services'])
-mode = sys.argv[1] if len(sys.argv) > 1 else ''
-async def shutdown(): server.should_exit = True
-app = FastAPI()
-app.add_middleware(TraceMiddleware)
-@app.middleware('http')
-async def controlled_fault(request, call_next):
-    if request.headers.get('X-Local-Token') != os.environ['BOXTEAM_RUNTIME_CONTROL_TOKEN']:
-        return JSONResponse({'detail': 'invalid token'}, status_code=403)
-    if request.url.path == '/internal/plugin/status' and mode in ('bad-ready', 'bad-capabilities'):
-        return JSONResponse({**identity, 'status': 'ready', 'process_id': os.getpid(),
-            'plugin_id': 'wrong-plugin' if mode == 'bad-ready' else identity['plugin_id'],
-            'capabilities': ['status', 'shutdown'], 'log_sink': json.loads(os.environ['BOXTEAM_RUNTIME_LOG_SINK'])})
-    if request.url.path == '/internal/plugin/shutdown' and mode == 'bad-shutdown':
-        return JSONResponse({'accepted': True, 'process_id': os.getpid(), 'instance_id': 'wrong-instance'})
-    return await call_next(request)
-app.include_router(plugin_command_router({}, shutdown=shutdown))
-@app.get('/services/echo/{resource:path}')
-async def echo(request: Request, resource: str):
-    if resource == 'failure': return JSONResponse({'detail': 'probe failure'}, status_code=500)
-    return {'pid': os.getpid(), 'instance_id': identity['instance_id'],
-            'version': identity['package_version'], 'cwd': os.getcwd(),
-            'request_id': request.headers.get('X-Request-ID')}
-@app.post('/services/echo/crash')
-async def crash(): os._exit(17)
-server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=int(os.environ['BOXTEAM_PLUGIN_PORT']), log_config=None))
-asyncio.run(server.serve())
-'''
-
-NODE_PLUGIN = '''
-import http from 'node:http';
-const { createPluginRuntimeManagement } = await import('@boxteam/plugin-sdk/runtime');
-const { createRuntimeLogger } = await import('@boxteam/plugin-sdk/logging');
-const logger = createRuntimeLogger('lifecycle-probe');
-const readJson = async request => { let body=''; for await(const chunk of request) body+=chunk; return body ? JSON.parse(body) : {}; };
-const management = createPluginRuntimeManagement({ service:'lifecycle-probe', logger, readJson,
-  shutdown: () => new Promise((resolve,reject) => server.close(error => error ? reject(error) : resolve())) });
-const identity = management.identity;
-if (identity.services.some(service => Object.keys(service).sort().join(',') !== 'protocol,service_id,service_type')) {
-  throw new Error('运行服务描述不得包含展示声明');
-}
-const server = http.createServer(async(req,res) => {
-  try {
-    if(await management.handleRequest(req,res,new URL(req.url,'http://localhost').pathname)) return;
-    if(req.headers['x-local-token']!==management.token){res.writeHead(403);res.end();return;}
-    res.writeHead(200,{'Content-Type':'application/json'});
-    res.end(JSON.stringify({pid:process.pid,instance_id:identity.instance_id,
-      version:identity.package_version,request_id:req.headers['x-request-id']}));
-  } catch(error) { logger.error('probe request failed',error); res.writeHead(error.statusCode ?? 500);res.end('{}'); }
-});
-server.listen(management.port,'127.0.0.1');
-'''
-
-
-def _prepare_probe_home(home: Path) -> None:
-    install_user_configuration(config_root=home / "config", profile="default", project_root=Path.cwd())
-    config_path = home / "config/gateway.jsonc"
-    config = commentjson.loads(config_path.read_text())
-    # 本装具只安装受控测试包，不继承未安装的产品默认插件。
-    config.setdefault("settings", {}).setdefault("gateway", {}).setdefault("plugins", {})["workspace_defaults"] = {"entries": []}
-    config_path.write_text(json.dumps(config))
-
-
-def _write_node_dependencies(archive: zipfile.ZipFile, prepared_root: Path) -> None:
-    for name in ("package.json", "bun.lock"):
-        archive.write(prepared_root / name, name)
-    for directory in ("node_modules", "vendor"):
-        for file in sorted((prepared_root / directory).rglob("*")):
-            if file.is_file():
-                archive.write(file, file.relative_to(prepared_root).as_posix())
-
-
-@pytest.fixture
-def plugin_gateway(request: pytest.FixtureRequest, integration_workspace_root_path: str, unused_tcp_port: int
-) -> Iterator[tuple[httpx.Client, TestRunContext]]:
-    context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    workspace = Path(integration_workspace_root_path)
-    config_path = install_test_workspace_config(workspace_root=workspace,
-        config_path=Path("configs/tests/workspace/default.jsonc"), schema_path=Path("configs/workspace_schema.jsonc"))
-    config = commentjson.loads(config_path.read_text(encoding="utf-8"))
-    clear_test_provider_api_keys(config)
-    config_path.write_text(json.dumps(config), encoding="utf-8")
-    home = context.boxteam_home_for_node(request.node.nodeid)
-    _prepare_probe_home(home)
-    gateway = start_gateway_process(workspace_root=workspace, default_backend_url=None,
-        port=unused_tcp_port,
-        boxteam_home=home, artifacts_dir=context.artifacts_dir)
-    try:
-        with httpx.Client(base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS,
-            timeout=30, trust_env=False) as client:
-            yield client, context
-    finally:
-        close_gateway_process(gateway)
 
 
 def test_multi_plugin_package_install_enable_restart_switch_and_uninstall(
@@ -215,7 +109,7 @@ def test_multi_plugin_package_install_enable_restart_switch_and_uninstall(
                  "requires": [{"extension_point": "configuration", "version": 1}],
                  "contributes": {"configuration": {"type": "object", "properties": {}}}}]}
         with zipfile.ZipFile(path, "w") as archive:
-            _write_node_dependencies(archive, prepared_developer_tools_package)
+            write_prepared_node_dependencies(archive, prepared_developer_tools_package)
             archive.writestr("plugin.jsonc", json.dumps(manifest))
             archive.writestr("nested/custom/entry.py", PYTHON_PLUGIN.replace(
                 "'version': identity['package_version'], 'cwd': os.getcwd(),",
@@ -471,7 +365,6 @@ def test_saved_plugin_without_runtime_reports_failure_and_preserves_other_bindin
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     workspace = Path(integration_workspace_root_path)
     home = context.boxteam_home_for_node(request.node.nodeid)
-    _prepare_probe_home(home)
     config_path = install_test_workspace_config(workspace_root=workspace,
         config_path=Path("configs/tests/workspace/default.jsonc"), schema_path=Path("configs/workspace_schema.jsonc"))
     config = commentjson.loads(config_path.read_text(encoding="utf-8"))
@@ -525,7 +418,7 @@ def test_saved_plugin_without_runtime_reports_failure_and_preserves_other_bindin
                             "protocol": "http"}]}} for runtime in runtimes]}
                 with zipfile.ZipFile(archive_path, "w") as archive:
                     if "node" in runtimes:
-                        _write_node_dependencies(archive, prepared_developer_tools_package)
+                        write_prepared_node_dependencies(archive, prepared_developer_tools_package)
                     archive.writestr("plugin.jsonc", json.dumps(manifest))
                     if "node" in runtimes:
                         archive.writestr("entry.mjs", NODE_PLUGIN)

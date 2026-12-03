@@ -1,8 +1,8 @@
 # 目录用途
 
-存放 Python 测试运行上下文、Terminal 测试进程装具及共享进程输出载体。Workspace FastAPI 后端与 Gateway 进程、端口分配和工作区模板准备位于 `tests/support/`。
+存放 Python 测试运行上下文、开发工具插件进程装具及共享进程输出载体。Workspace FastAPI 后端与 Gateway 进程、端口分配和工作区模板准备位于 `tests/support/`。
 
-`terminal_backend.py` 管 Terminal 插件测试用服务进程；Terminal 和 Browser attach 页面均通过 Gateway 插件运行时提供。工作区运行上下文归 `run_context.py`。新增装具先确定实际管理的资源范围，避免为产品已经托管的插件重复启动测试进程。
+`developer_tools_process.py` 从制品清单启动独立的开发工具插件测试进程。Terminal 和 Browser attach 页面由 Gateway 直接发布，运行服务由插件提供。工作区运行上下文归 `run_context.py`。新增装具先确定实际管理的资源范围，避免为产品已经托管的插件重复启动测试进程。
 
 ```text
 python/
@@ -11,7 +11,9 @@ python/
 ├── integration_gate.py    集成/E2E session跨worktree独占运行名额
 ├── artifacts.py           pytest 节点收据、失败现场及成功运行的临时目录回收
 ├── retention.py           文件级整次运行保留及共享证据引用回收
-├── terminal_backend.py    Terminal 后端的启动及启动失败清理
+├── developer_tools_process.py    开发工具插件独立启动与清理
+├── developer_tools_shutdown.py  Terminal／Browser 关闭测试的进程与工作区 fixture
+├── developer_tools_gateway.py  使用正式 Gateway 运行时装配选定的开发工具插件
 └── process_output.py      测试进程共用的日志输出
 ```
 
@@ -54,6 +56,7 @@ out/tests/<test-id>/
 - 启动前检查端口占用，冲突时明确失败；退出只终止持有的进程句柄，不按端口杀未知监听进程。
 - 多进程装具在每个进程创建成功后立即登记清理，后续启动失败或被中断时也要释放已持有的资源。
 - `spawn_logged_process`在父进程日志副本关闭后、返回和等待就绪前向同一 process scope 登记；正常停止复用 `terminate_process` 解除登记，不由组合装具重复登记。
-- Terminal 独立服务装具显式传入 `BOXTEAM_PROJECT_ROOT`，工作区路径与进程 cwd 不作为发行资源根。Browser 插件只通过 `GatewayPluginRuntime` 启动，并沿插件实例 HTTP/WS 路由访问；不直接启动 Browser 后端进程。
+- 独立服务装具显式传入 `BOXTEAM_PROJECT_ROOT`。工作区路径与进程 cwd 不作为发行资源根。Browser 的产品链路经 `GatewayPluginRuntime` 启动并通过插件实例 HTTP/WS 路由访问。独立插件进程测试从已装配的制品清单启动实际 Node 入口。
+- 同进程的开发工具装具使用正式 Gateway 插件交接与 readiness 检查。工作区启动的 generation 由装具持有，配置交付读取当前测试 Workspace 的 `ConfigService`。
 - Terminal 独立服务进程通过 `process_output.py::spawn_logged_process` 将 stdout/stderr 写入专用日志，不接无人读取的 PIPE。子进程继承日志描述符后，父进程关闭自己的副本；启动或关闭失败复用已有句柄清理，不另建进程 owner。
 - 所有辅助服务启动装具与输出载体都必须接收显式 `artifacts_dir`，由调用测试传入 `TestRunContext.artifacts_dir` 等正式产物根；不根据业务工作区父目录猜路径。嵌套或多个工作区共用所属测试的产物根，日志由进程前缀和唯一后缀区分，不在工作区树里另建日志目录。

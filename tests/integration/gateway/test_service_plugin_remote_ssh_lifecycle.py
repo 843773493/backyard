@@ -41,8 +41,8 @@ from app.schemas.gateway.service_plugin import (
     PluginRuntimeStatusDTO,
     PluginSlotStatusDTO,
 )
-from configs.installer import install_user_configuration
 from tests.harness.python.run_context import TestRunContext
+from tests.support.gateway_config import prepare_test_home
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
@@ -61,7 +61,12 @@ _ENVIRONMENT_NAME = "REMOTE_PLUGIN_ACCEPTANCE_SECRET"
 _TARGET_ENVIRONMENT_VALUE = "windows-target-owned-environment"
 _RELAY_ENVIRONMENT_VALUE = "linux-relay-must-not-resolve"
 _JSON_OBJECT_ADAPTER = TypeAdapter(dict[str, JsonValue])
-pytest_plugins = ["tests.integration.packaging.test_service_plugin_distribution"]
+from tests.support.packaged_plugin_runtime import (
+    distribution_gateway as distribution_gateway,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.packaged_plugin_runtime import (
+    distribution_model_stream as distribution_model_stream,  # noqa: PLC0414 - pytest fixture
+)
 
 
 @dataclass(frozen=True)
@@ -402,12 +407,9 @@ def remote_gateway_clients(
         schema_path=Path("configs/workspace_schema.jsonc"),
     )
     home = context.boxteam_home_for_node(request.node.nodeid)
-    install_user_configuration(config_root=home / "config", profile="default", project_root=Path.cwd())
-    gateway_config_path = home / "config/gateway.jsonc"
+    gateway_config_path = prepare_test_home(home)
     gateway_config = commentjson.loads(gateway_config_path.read_text(encoding="utf-8"))
-    # A 只中继远端插件，不在未安装开发工具包的本机创建默认插件绑定。
     gateway_settings = gateway_config.setdefault("settings", {}).setdefault("gateway", {})
-    gateway_settings.setdefault("plugins", {})["workspace_defaults"] = {"entries": []}
     from app.gateway.ssh_config import resolve_user_ssh_host
 
     remote = resolve_user_ssh_host(remote_alias)

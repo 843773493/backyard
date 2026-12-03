@@ -6,15 +6,15 @@ import json
 
 import pytest
 
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.communication.cases import (
     CommunicationCase,
     _completed,
     _tool,
 )
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.communication.cases import (
     communication_case as communication_case,  # noqa: PLC0414 - fixture 沿当前文件隔离
 )
-from tests.support.api_helpers import create_session, with_message_run_operation_id
 
 
 @pytest.fixture(autouse=True)

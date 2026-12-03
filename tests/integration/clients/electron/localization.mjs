@@ -1,6 +1,6 @@
 import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../harness/js/run-context.mjs';
-import { runLocalization } from '../web/quick_access/localization_scenario.mjs';
+import { runLocalization } from '../../../support/workbench/scenarios/localization.mjs';
 import { launchElectron } from './launch.mjs';
 
 const result = await runLocalization({

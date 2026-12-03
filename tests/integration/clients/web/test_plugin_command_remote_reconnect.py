@@ -19,17 +19,11 @@ from app.gateway.federation.ports import principal_ref_for_gateway
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
-from tests.integration.gateway.test_target_gateway_routing import (
-    TargetGatewayNetwork,
-)
-from tests.integration.gateway.test_target_gateway_routing import (
-    target_gateway_network as target_gateway_network,  # noqa: PLC0414
-)
-from tests.integration.gateway.test_target_gateway_routing import (
-    target_gateway_port as target_gateway_port,  # noqa: PLC0414
-)
 from tests.support.paths import chromium_temporary_environment
 from tests.support.plugin_package import install_plugin, native_plugin_target
+from tests.support.target_gateway_network import (
+    TargetGatewayNetwork,
+)
 
 
 @pytest.fixture(autouse=True)

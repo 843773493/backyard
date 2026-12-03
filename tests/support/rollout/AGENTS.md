@@ -5,6 +5,9 @@
 ```text
 rollout/
 ├── context_registry.py    正式 schema 的 Session、执行准入与 registry 数据库 fixture
+├── workspace.py           按测试路径准备工作区与会话 catalog
+├── execution.py           Runner 装配、执行准入与持久状态观察
+├── itemized_projection.py  投影 fixture、历史快照和结果观察
 ├── fixture_output.py      经真实执行 owner 提交静态历史输出
 ├── compaction_application.py  真实冻结、摘要生成和候选采用
 ├── skill_catalog.py       局部合同的冻结 Skill 输入，经正式 load 激活

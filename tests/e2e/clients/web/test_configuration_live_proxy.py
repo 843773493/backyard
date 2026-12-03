@@ -19,12 +19,15 @@ import httpx
 import pytest
 from dotenv import dotenv_values
 
-from configs.installer import install_user_configuration
 from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.web_workbench import source_workbench_assets
+from tests.harness.python.web_workbench import (
+    source_workbench_assets,
+)
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
+from tests.support.developer_tools import seed_developer_tools_package
+from tests.support.gateway_config import prepare_test_home
 from tests.support.paths import chromium_temporary_environment
 from tests.support.ports import e2e_ports_for_file
 from tests.support.processes.gateway import (
@@ -32,7 +35,6 @@ from tests.support.processes.gateway import (
     close_gateway_process,
     start_gateway_process,
 )
-from tests.support.terminal_plugin import copy_prepared_developer_tools_package
 from tests.support.workspaces import (
     install_test_workspace_config,
     prepare_test_workspace,
@@ -94,7 +96,7 @@ async def _run_configuration_live_proxy(request: pytest.FixtureRequest, prepared
     environment_digest = hashlib.sha256(json.dumps([[name, values.get(name)] for name in PROXY_VARIABLES],
         ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
     home = context.boxteam_home_for_node(request.node.nodeid)
-    install_user_configuration(config_root=home / "config", profile="default", project_root=project)
+    prepare_test_home(home)
     copied_env = home / "config/.env"
     shutil.copy2(source_env, copied_env)
     copied_env.chmod(0o600)
@@ -119,15 +121,11 @@ async def _run_configuration_live_proxy(request: pytest.FixtureRequest, prepared
     business = document["settings"]["workspace"]
     business.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = base_url
     business.setdefault("plugins", {}).setdefault("runtime", {})["entries"] = [{"package_id": "boxteam.developer-tools",
-        "package_version": "0.1.1", "plugin_id": "terminal", "enabled": True}]
+        "package_version": prepared_developer_tools_package.name, "plugin_id": "terminal", "enabled": True}]
     business["llm"]["model_plans"]["default"]["fallbacks"] = []
     document["settings"]["network"] = {"proxy": {"mode": "environment"}}
     source.write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    copy_prepared_developer_tools_package(prepared_developer_tools_package, home)
-    gateway_source = home / "config/gateway.jsonc"
-    gateway_config = commentjson.loads(gateway_source.read_text(encoding="utf-8"))
-    gateway_config["settings"].setdefault("gateway", {}).setdefault("plugins", {})["workspace_defaults"] = {"entries": []}
-    gateway_source.write_text(json.dumps(gateway_config) + "\n", encoding="utf-8")
+    seed_developer_tools_package(prepared_developer_tools_package, home)
     proxy_url = urlsplit(proxy)
     evidence = {"phase": "starting", "env_source": str(source_env), "isolated_home": str(home),
         "env_copied_without_changes": True, "proxy": {"scheme": proxy_url.scheme,

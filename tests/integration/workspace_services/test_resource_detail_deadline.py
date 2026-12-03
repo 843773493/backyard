@@ -15,13 +15,13 @@ from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.workspace_services.browser.test_browser_owner_revision_drain import (
-    browser_client as browser_client,  # noqa: PLC0414
+from tests.support.browser_plugin_runtime import (
+    resource_client as resource_client,  # noqa: PLC0414
 )
-from tests.integration.workspace_services.browser.test_browser_owner_revision_drain import (
-    owner_mount as owner_mount,  # noqa: PLC0414
+from tests.support.browser_plugin_runtime import (
+    resource_owner_mount as resource_owner_mount,  # noqa: PLC0414
 )
-from tests.integration.workspace_services.test_resource_release import (
+from tests.support.resource_owners.api import (
     resource_api as resource_api,  # noqa: PLC0414
 )
 from tests.support.workspace_tool_runtime import workspace_tool_runtime
@@ -30,11 +30,11 @@ from tests.support.workspace_tool_runtime import workspace_tool_runtime
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
 @pytest.mark.parametrize("stage", ["lock", "receipt"])
 async def test_real_detail_deadline_keeps_the_live_resource_and_original_lease_for_retry(
-    browser_client: tuple[BrowserManagerClient, Path, TestRunContext], owner_mount: MountedWorkspace,
+    resource_client: tuple[BrowserManagerClient, Path, TestRunContext], resource_owner_mount: MountedWorkspace,
     monkeypatch: pytest.MonkeyPatch, resource_api, kind: str, stage: str,
 ) -> None:
-    _client, root, run = browser_client
-    async with workspace_tool_runtime(root, startup_mount=owner_mount) as (container, sid, _context):
+    _client, root, run = resource_client
+    async with workspace_tool_runtime(root, startup_mount=resource_owner_mount) as (container, sid, _context):
         owner = container.terminal_resource_owner if kind == "terminal" else container.browser_resource_owner
         tid = container.session_catalog.resolver.main_thread_id(sid)
         async with resource_api(container, kind) as client:

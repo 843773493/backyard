@@ -62,9 +62,20 @@ def inject_write_fault(publish_case: PublishCase) -> Callable[[pytest.MonkeyPatc
         fault = WriteFault(failure if failure is not None else OSError(errno.EIO, f"private-write-marker {case.path}", str(case.path)))
 
         def prepare(path: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False) -> None:
-            if stage == "prepare" and path == case.path.parent:
+            if path == case.path.parent:
                 raise fault.error
             mkdir(path, mode, parents, exist_ok)
+
+        if stage == "prepare":
+            save = case.store._save
+
+            def save_with_prepare_fault(credentials: dict[str, FederationCredential]) -> None:
+                # 锁目录准备已先于发布。只在原子写入的准备阶段注入故障。
+                with patch.context() as publication:
+                    publication.setattr(Path, "mkdir", prepare)
+                    save(credentials)
+
+            patch.setattr(case.store, "_save", save_with_prepare_fault)
 
         def create_temp(*, prefix: str, dir: Path) -> tuple[int, str]:
             if stage == "create_temp":
@@ -125,7 +136,6 @@ def inject_write_fault(publish_case: PublishCase) -> Callable[[pytest.MonkeyPatc
                 raise fault.error
             publish(source, target)
 
-        patch.setattr(Path, "mkdir", prepare)
         patch.setattr(credentials_module.tempfile, "mkstemp", create_temp)
         patch.setattr(credentials_module.os, "fdopen", open_stream)
         patch.setattr(credentials_module, "restrict_private_path_access", permissions)
@@ -297,7 +307,7 @@ def test_encoding_failure_keeps_type_and_original_authorization(publish_case: Pu
     assert "artifact=federation_credentials" in str(caught.value)
     assert str(case.path) not in str(caught.value)
     assert case.path.read_bytes() == case.original
-    assert list(case.path.parent.iterdir()) == [case.path]
+    assert set(case.path.parent.iterdir()) == {case.path, case.path.with_suffix(".lock")}
     assert case.store.verify(case.credential.token) == case.credential
 
 
@@ -316,4 +326,4 @@ def test_completed_publication_does_not_report_failure_from_an_absent_temporary(
         patch.setattr(Path, "unlink", reject_absent_temporary)
         case.store.put(replace(case.credential, token="published-secret"))
     assert case.store.get(case.credential.connection_id).token == "published-secret"
-    assert list(case.path.parent.iterdir()) == [case.path]
+    assert set(case.path.parent.iterdir()) == {case.path, case.path.with_suffix(".lock")}

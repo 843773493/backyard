@@ -54,7 +54,7 @@ browser/
 
 `test_browser_storage_diagnostics.py`通过真实Node/HTTP/Chromium截图、原生目录冲突及日志writer的真实ENOTDIR次错，核对原失败操作、公开查询、冷磁盘记录和显式重试后的PNG字节；关键资源状态由正式创建／截图入口生成，故障文件仅制造fs边界冲突。suite `integration-browser-storage-diagnostics`固定60秒/4GiB；不代其它存储出口的网络验收、Gateway/Web、Python业务owner、Backend重启或Windows实机。
 
-性能测试经 `browser_plugin_gateway_for_workspace` 启动正式 Gateway Browser 插件，再通过插件 HTTP/WS 路由测量资源治理、帧传输与进程树资源；插件 owner 重启后核对原 Browser 身份和页面状态恢复。`psutil` 遍历插件进程的子进程：CPU累计用户态和系统态秒数；Linux采样PSS，Windows/macOS采样USS，并记录指标名。
+性能测试经 `developer_tools_gateway_for_workspace` 启动明确选定的 Browser 插件，再通过插件 HTTP/WS 路由测量资源治理、帧传输与进程树资源；插件 owner 重启后核对原 Browser 身份和页面状态恢复。`psutil` 遍历插件进程的子进程：CPU累计用户态和系统态秒数；Linux采样PSS，Windows/macOS采样USS，并记录指标名。
 
 `browser_shutdown_operations.mjs`另经正式创建与交互生成两个真实页面，仅暂停其中一项原context释放：核整次关闭观察到期、peer的真实检查点和context终态、同Promise重入不重复释放、原执行结束后共享运行时关闭及两个原ID冷恢复表单。它验证协作式等待及关闭接管，不证明任意脚本可强制终止或生产进程退出；默认30秒与跨阶段预算由定向Manager单测核对。
 

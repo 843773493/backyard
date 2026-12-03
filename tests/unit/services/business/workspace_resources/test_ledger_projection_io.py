@@ -12,13 +12,13 @@ import pytest
 from app.abstractions.workspace_resources import ResourceSnapshot
 from app.services.business.terminal_resources.operations import TerminalOperations
 from tests.support.resource_owners.browser import BrowserOwnerFixture
-from tests.support.resource_owners.terminal import TerminalOwnerFixture
-from tests.unit.services.business.test_resource_operation_close_deadline import (
+from tests.support.resource_owners.operation_fixtures import (
     advance_clock as advance_clock,  # noqa: PLC0414
 )
-from tests.unit.services.business.test_resource_operation_close_deadline import (
+from tests.support.resource_owners.operation_fixtures import (
     bundle as bundle,  # noqa: PLC0414
 )
+from tests.support.resource_owners.terminal import TerminalOwnerFixture
 from tests.unit.services.business.workspace_resources.test_operation_release_io import (
     LeasedOperation,
     ReleaseWrite,

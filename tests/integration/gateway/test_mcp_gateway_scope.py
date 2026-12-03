@@ -5,77 +5,23 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import zipfile
 from dataclasses import replace
 from pathlib import Path
 
-import commentjson
 import httpx
 
-from tests.integration.gateway.test_mcp_plugin_lifecycle import (
+from tests.support.mcp.gateway_scope import bind_gateway_mcp, gateway_mcp_package
+from tests.support.mcp.plugin_lifecycle import (
     McpPluginCase,
     _agent_call,
     _assert_tool_skill_source,
     _publish,
-    _skill_package,
-)
-from tests.integration.gateway.test_mcp_plugin_lifecycle import (
-    mcp_plugin_case as mcp_plugin_case,  # noqa: PLC0414 - 复用真实产品装具
-)
-from tests.integration.gateway.test_mcp_plugin_lifecycle import (
-    mcp_plugin_tool_restrictions as mcp_plugin_tool_restrictions,  # noqa: PLC0414 - mcp_plugin_case 的 fixture 依赖
 )
 from tests.support.plugin_package import install_plugin_async
 from tests.support.workspaces import (
     install_test_workspace_config,
     prepare_default_test_workspace,
 )
-
-
-def gateway_mcp_package(path: Path, prepared_package: Path) -> Path:
-    prepared = _skill_package(path.with_suffix(".skills.zip"), prepared_package)
-    with zipfile.ZipFile(prepared) as source, zipfile.ZipFile(path, "w") as archive:
-        manifest = commentjson.loads(source.read("plugin.jsonc").decode())
-        plugin, = manifest["plugins"]
-        plugin.update(instance_scope="gateway", entrypoint=["shared_http.py"])
-        plugin["contributes"]["configuration"] = {"type": "object", "additionalProperties": False,
-            "required": ["definitions", "receipts", "calls"],
-            "properties": {key: {"type": "string"} for key in ("definitions", "receipts", "calls")}}
-        for entry in source.infolist():
-            if entry.filename == "bridge.py":
-                continue
-            archive.writestr(entry, json.dumps(manifest).encode() if entry.filename == "plugin.jsonc" else source.read(entry))
-        archive.writestr("shared_http.py", Path("tests/support/mcp/gateway_plugin.py").read_bytes())
-    prepared.unlink()
-    return path
-
-
-async def bind_gateway_mcp(case: McpPluginCase, *, enabled: bool = True) -> dict:
-    path = "/api/gateway/config/sources/gateway_mutable_override"
-    document = (await case.client.get(path)).raise_for_status().json()["data"]
-    source = commentjson.loads(document["jsonc"])
-    artifacts = case.context.artifacts_dir
-    source.setdefault("settings", {}).setdefault("gateway", {}).setdefault("plugins", {}).update({
-        # 此隔离装具只安装 MCP 测试包，不继承产品默认的开发工具包绑定。
-        "workspace_defaults": {"entries": []},
-        "runtime": {"entries": [{"package_id": "boxteam.mcp-stdio", "package_version": "0.1.1",
-            "plugin_id": "stdio", "enabled": enabled}]},
-        "configuration": {"values": {"boxteam.mcp-stdio": {"stdio": {
-            key: str(artifacts / f"shared-{key}.jsonl") for key in ("definitions", "receipts", "calls")}}}},
-    })
-    response = await case.client.put(path, json={"gateway_id": case.gateway_id,
-        "source_key": "gateway_mutable_override", "jsonc": json.dumps(source),
-        "base_file_digest": document["file_digest"], "base_layer_revision": document["layer_revision"],
-        "base_layer_digest": document["layer_digest"], "expected_active_revision": document["active_revision"],
-        "expected_active_digest": document["active_digest"], "idempotency_key": f"shared-mcp-{enabled}"})
-    assert response.status_code == 200, response.text
-    assert response.json()["data"]["edit"]["state"] == "active", response.text
-    status = (await case.client.post("/api/gateway/service-plugins/status",
-        json={"gateway_id": case.gateway_id})).raise_for_status().json()["data"]
-    slot, = [item for item in status["plugins"] if item["binding"]["package_id"] == "boxteam.mcp-stdio"]
-    assert slot["binding"].get("workspace_id") is None
-    assert slot["state"] == ("ready" if enabled else "stopped"), slot
-    return slot
 
 
 async def test_gateway_mcp_shares_process_without_merging_workspace_sessions(
@@ -107,7 +53,7 @@ async def test_gateway_mcp_shares_process_without_merging_workspace_sessions(
                                  timeout=90, trust_env=False) as client:
         sibling = replace(case, client=client, workspace_id=second_id, workspace_root=second)
         service = {"gateway_id": case.gateway_id, "package_id": "boxteam.mcp-stdio",
-            "package_version": "0.1.1", "plugin_id": "stdio", "service_id": "mcp"}
+            "package_version": case.package_version, "plugin_id": "stdio", "service_id": "mcp"}
         for index, owner in enumerate((case, sibling)):
             await _publish(owner, {"mcp": {"servers": {"probe": {
                 "enabled": True, "transport": "plugin", "service": service}}}}, f"shared-connect-{index}")

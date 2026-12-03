@@ -105,10 +105,10 @@ ACCEPTANCE_MATRIX = (
     ),
     AcceptanceCase(
         "gateway-connection-identity",
-        "tests/unit/gateway/test_gateway_config.py",
+        "tests/unit/configs/test_runtime_logging_migration.py",
         (
-            "test_gateway_connection_id_migration_is_comment_preserving_and_idempotent",
-            "test_gateway_connection_id_migration_recovers_after_interrupted_file_write",
+            "test_gateway_connection_ids_are_frozen_once_and_reuse_existing_identity",
+            "test_v3_connection_ledger_can_resume_or_restore_after_database_publication",
         ),
     ),
     AcceptanceCase(
@@ -139,8 +139,8 @@ ACCEPTANCE_MATRIX = (
         "jsonc-deletion-rename",
         "tests/unit/services/infrastructure/test_config_service.py",
         (
-            "test_sqlite_migrated_source_deletion_writes_absent_tombstone",
-            "test_jsonc_rename_to_temp_creates_tombstone_and_restore_reimports_source",
+            "test_reachable_user_source_deletion_rejects_candidate_and_keeps_active",
+            "test_jsonc_rename_to_temp_rejects_candidate_then_restores_source",
         ),
     ),
     AcceptanceCase(

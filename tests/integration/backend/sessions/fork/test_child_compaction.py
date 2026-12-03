@@ -31,21 +31,25 @@ from tests.integration.backend.sessions.fork.test_thread_rewind import (
     complete,
     fork_child,
 )
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.api_helpers import (
+    create_session,
+    patch_main_thread_selection,
+    with_message_run_operation_id,
+)
+from tests.support.communication.cases import (
     CommunicationCase,
     _completed,
-    _prepare_workspace,
     _tool,
 )
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.communication.cases import (
     communication_case as communication_case,  # noqa: PLC0414 - 复用真实进程与唯一模型协议装具
 )
-from tests.support.api_helpers import create_session, patch_main_thread_selection, with_message_run_operation_id
+from tests.support.communication.workspace import prepare_communication_workspace
 from tests.support.sealed_request_audit import audit_sealed_requests
 
 
 def _prepare_child_workspace(context: TestRunContext, model_port: int, gateway_port: int) -> Path:
-    workspace = _prepare_workspace(context, model_port, gateway_port)
+    workspace = prepare_communication_workspace(context, model_port, gateway_port)
     path = workspace / ".boxteam/workspace.jsonc"
     config = json.loads(path.read_text(encoding="utf-8"))
     settings = config["settings"]["workspace"]

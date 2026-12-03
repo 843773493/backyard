@@ -13,7 +13,7 @@ from typing import Literal
 import psutil
 import pytest
 
-from tests.harness.python import terminal_backend
+from tests.harness.python import developer_tools_process
 from tests.integration.gateway import (
     test_navigation_actor_scope_proxy as navigation_case,
 )
@@ -207,9 +207,10 @@ def test_backend_start_preserves_existing_port_owner(
     )
     with pytest.raises(RuntimeError, match="测试端口已被占用"):
         if service == "terminal":
-            terminal_backend.start_terminal_plugin_service(
-                backend_port=port, workspace_root=str(tmp_path),
+            developer_tools_process.start_developer_tools_plugin(
+                plugin_id="terminal", backend_port=port, workspace_root=str(tmp_path),
                 artifacts_dir=tmp_path / "artifacts",
+                prepared_package_root=tmp_path,
             )
         elif service == "navigation-scope":
             navigation_case._start_navigation_scope_backend(workspace_root=tmp_path, port=port)

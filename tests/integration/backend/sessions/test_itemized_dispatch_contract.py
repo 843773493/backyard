@@ -141,12 +141,12 @@ from tests.integration.backend.sessions.itemized_dispatch_helpers import (
     seed_dispatch_history,
     seed_dispatch_overlay,
 )
-from tests.integration.backend.sessions.itemized_projection_helpers import (
-    register_projection_draft,
-)
-from tests.integration.workspace_services.mcp.schema_server import (
+from tests.support.mcp.schema_server import (
     RESULT_AUDIO_BASE64,
     RESULT_IMAGE_BASE64,
+)
+from tests.support.rollout.itemized_projection import (
+    register_projection_draft,
 )
 from tests.support.workspaces import (
     install_test_workspace_config,
@@ -2232,7 +2232,7 @@ async def test_real_bridge_dispatch_uses_seal_projection_without_post_ack_reread
     monkeypatch.setattr(storage, "open_read_snapshot", open_snapshot)
     monkeypatch.setattr(case.saver, "project_context_plan_for_dispatch", cold_project)
     snapshot = await case.dispatch("single-seal-receipt")
-    (handle,) = case.dispatches
+    assert len(case.dispatches) == 1
     assert acknowledged == [snapshot.assembly_id]
     assert cold_projection_calls == []
     assert post_ack_snapshots == []

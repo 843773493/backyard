@@ -6,19 +6,26 @@ import asyncio
 import json
 import os
 import shutil
+import sqlite3
+import sys
 import time
 from collections.abc import Iterator
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from pathlib import Path
 
 import httpx
 import pytest
+from boxteam_plugin_sdk.logging_contract import load_runtime_log_contract
 
 from app.core.workspace_identity import read_workspace_id
 from app.testing.model_stream import ModelStreamCassette, load_cassette
-from configs.runtime import read_jsonc_object, validate_config
+from configs.runtime import read_jsonc_object, validate_config_document_payload
 from tests.harness.python.run_context import TestRunContext
 from tests.support.api_helpers import with_message_run_operation_id
+from tests.support.developer_tools import (
+    enable_developer_tools_plugins,
+    seed_developer_tools_package,
+)
 from tests.support.model_stream.config import ModelStreamReplay, model_stream_replay
 from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
@@ -26,10 +33,6 @@ from tests.support.processes.gateway import (
     close_gateway_process,
     reset_gateway_persistent_state,
     start_gateway_process,
-)
-from tests.support.terminal_plugin import (
-    copy_prepared_developer_tools_package,
-    enable_developer_tools_plugins,
 )
 
 
@@ -113,7 +116,7 @@ def shutdown_environment(
     workspace_settings.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})[
         "url"
     ] = f"http://127.0.0.1:{integration_ports_for_file(Path(request.node.path)).port(21)}"
-    validate_config(config, schema_path=Path.cwd() / "configs/workspace_schema.jsonc")
+    validate_config_document_payload(config, schema=read_jsonc_object(Path.cwd() / "configs/workspace_schema.jsonc"))
     with ExitStack() as lifetime:
         lifetime.callback(config_path.write_bytes, before)
         config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2))
@@ -126,7 +129,7 @@ def shutdown_environment(
         yield {"TMPDIR": short_path, "TMP": short_path, "TEMP": short_path}
 
 
-@pytest.mark.skipif(os.name != "posix", reason="该集成验收使用 Linux 精确 PID 与目录 fd")
+@pytest.mark.skipif(sys.platform != "linux", reason="该集成验收使用 Linux /proc 核实 PID 与目录 fd")
 @pytest.mark.asyncio
 async def test_non_preserve_gateway_shutdown_drains_resources_before_auxiliary_exit(
     request: pytest.FixtureRequest, integration_workspace_root_path: str,
@@ -139,10 +142,10 @@ async def test_non_preserve_gateway_shutdown_drains_resources_before_auxiliary_e
     output.mkdir(parents=True, exist_ok=True)
     ports = integration_ports_for_file(Path(request.node.path))
     boxteam_home = Path(os.environ["BOXTEAM_HOME"])
-    copy_prepared_developer_tools_package(prepared_developer_tools_package, boxteam_home)
+    seed_developer_tools_package(prepared_developer_tools_package, boxteam_home)
     gateway = start_gateway_process(
         workspace_root=workspace, default_backend_url=None, port=ports.port(21),
-        boxteam_home=boxteam_home,
+        boxteam_home=boxteam_home, artifacts_dir=output,
         extra_env=shutdown_environment | shutdown_replay.environment | {
             "BOXTEAM_DEFAULT_BACKEND_PORT": str(ports.port(10)),
         },
@@ -172,7 +175,7 @@ async def test_non_preserve_gateway_shutdown_drains_resources_before_auxiliary_e
             assert target["connection_kind"] == "local"
             plugins = await enable_developer_tools_plugins(
                 client, gateway_id=owner["gateway_id"], workspace_id=owner["workspace_id"],
-                plugin_ids=("terminal", "browser"),
+                package_version=prepared_developer_tools_package.name, plugin_ids=("terminal", "browser"),
             )
             terminal = plugins["terminal"]
             browser = plugins["browser"]
@@ -256,13 +259,26 @@ async def test_non_preserve_gateway_shutdown_drains_resources_before_auxiliary_e
                 assert record["owner_revision"] > original["owner_revision"], record
                 assert record["status"] == ("deleted" if original["retention_scope"] == "thread" else "running"), record
                 if original["retention_scope"] == "workspace":
-                    node_state = json.loads((workspace / ".boxteam" / f"{kind}-manager/{kind}s.json").read_text())
-                    observed = next(item for item in node_state[f"{kind}s"] if item[f"{kind}_id"] == record["resource_id"])
+                    if kind == "terminal":
+                        database = workspace / ".boxteam/terminal-manager/terminals.sqlite"
+                        with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as connection:
+                            row = connection.execute(
+                                "SELECT payload FROM terminal_records WHERE terminal_id = ?",
+                                (record["resource_id"],),
+                            ).fetchone()
+                        assert row is not None, record
+                        observed = json.loads(row[0])
+                    else:
+                        node_state = json.loads((workspace / ".boxteam/browser-manager/browsers.json").read_text())
+                        observed = next(item for item in node_state["browsers"] if item["browser_id"] == record["resource_id"])
                     assert observed["transport_owner_revision"] == record["owner_revision"], observed
                 after.append(record)
-        logs = workspace.parent / "boxteam-home/state/logs"
-        combined = "\n".join(path.read_text(errors="replace") for path in logs.glob("*/*.log"))
-        combined += (workspace / ".boxteam/logs/gateway.stderr.log").read_text()
+        log_root = load_runtime_log_contract().root_for(boxteam_home)
+        runtime_logs = sorted(log_root.rglob("*.log"))
+        assert runtime_logs, f"缺少本次受管进程日志: {log_root}"
+        combined = "\n".join(path.read_text(encoding="utf-8", errors="replace") for path in [
+            output / "gateway.stdout.log", output / "gateway.stderr.log", *runtime_logs,
+        ])
         assert "Application shutdown failed" not in combined
         assert "ConnectionRefusedError" not in combined
         for pid in pids.values():
@@ -273,27 +289,22 @@ async def test_non_preserve_gateway_shutdown_drains_resources_before_auxiliary_e
             "resources": after, "pids": pids, "group_members": survivors,
         }, indent=2))
     finally:
-        close_gateway_process(gateway)
-        # 失败时重新观察原服务组，收回关闭期间新加入的成员；拒绝复用 leader。
-        for pid, started in pid_instances.items():
-            try:
-                actual = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
-            except FileNotFoundError:
-                continue
-            assert actual == started, f"owned group leader 已被替换，拒绝清理: {pid}"
-        group_members.update(_active_group_members(set(pids.values())))
-        # 失败清理只回收健康握手登记的同一 PID 实例，绝不按端口找进程。
-        for pid, started in pid_instances.items():
-            try:
-                actual = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
-            except FileNotFoundError:
-                continue
-            if actual == started and os.getpgid(pid) == pid:
-                os.killpg(pid, 9)
-        for pid, (group, started) in group_members.items():
-            try:
-                fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
-            except FileNotFoundError:
-                continue
-            if fields[19] == started and fields[0] not in {"Z", "X"} and os.getpgid(pid) == group:
-                os.killpg(group, 9)
+        # 优雅关闭只测一次。失败后即使 Gateway 已非零退出，也收回已登记的进程并保留原失败。
+        with ExitStack() as cleanup:
+            if gateway.process.poll() != 0:
+                cleanup.callback(close_gateway_process, gateway, force=True)
+            for pid, started in pid_instances.items():
+                try:
+                    actual = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+                except FileNotFoundError:
+                    continue
+                assert actual == started, f"owned group leader 已被替换，拒绝清理: {pid}"
+            group_members.update(_active_group_members(set(pids.values())))
+            # 只回收健康握手登记的同一 PID 实例。
+            for pid, (group, started) in group_members.items():
+                try:
+                    fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+                except FileNotFoundError:
+                    continue
+                if fields[19] == started and fields[0] not in {"Z", "X"} and os.getpgid(pid) == group:
+                    os.killpg(group, 9)

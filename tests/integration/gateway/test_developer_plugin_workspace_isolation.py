@@ -13,20 +13,18 @@ import psutil
 import pytest
 from websockets.sync.client import connect
 
-from tests.integration.gateway.test_browser_plugin_lifecycle import _receive_message
-from tests.integration.gateway.test_service_plugin_lifecycle import _same_process
-from tests.integration.gateway.test_service_plugin_workspaces import (
-    workspace_plugin_case as workspace_plugin_case,  # noqa: PLC0414 - 原真实 Gateway／双工作区装具
-)
-from tests.integration.gateway.test_terminal_plugin_lifecycle import _receive_output
-from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
-from tests.support.terminal_plugin import (
-    copy_prepared_developer_tools_package,
+from tests.support.developer_tools import (
     enable_developer_tools_plugins,
+    seed_developer_tools_package,
+)
+from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
+from tests.support.processes.scope import process_is_alive
+from tests.support.service_plugin_probe import (
+    receive_plugin_socket_message,
+    receive_terminal_output,
 )
 
 PACKAGE = "boxteam.developer-tools"
-VERSION = "0.1.1"
 
 
 async def test_developer_plugins_isolate_resources_and_release_package_references(
@@ -34,7 +32,8 @@ async def test_developer_plugins_isolate_resources_and_release_package_reference
 ) -> None:
     sync_client, context, workspaces = workspace_plugin_case
     home = context.boxteam_home_for_node(request.node.nodeid)
-    package_root = copy_prepared_developer_tools_package(prepared_developer_tools_package, home)
+    package_root = seed_developer_tools_package(prepared_developer_tools_package, home)
+    package_version = package_root.name
     async with httpx.AsyncClient(base_url=str(sync_client.base_url), headers=LOCAL_TOKEN_HEADERS,
         trust_env=False, timeout=90) as client:
         gateway = (await client.get("/api/gateway/health")).raise_for_status().json()["data"]["gateway_id"]
@@ -52,7 +51,7 @@ async def test_developer_plugins_isolate_resources_and_release_package_reference
             target = next(item["workspace_id"] for item in response.json()["data"]["items"] if item["name"] == name)
             targets.append(target)
             slots.append(await enable_developer_tools_plugins(client, gateway_id=gateway,
-                workspace_id=target, plugin_ids=("terminal", "browser")))
+                workspace_id=target, package_version=package_version, plugin_ids=("terminal", "browser")))
             headers = {"X-BoxTeam-Workspace-Id": target}
             session = (await client.post("/api/v1/sessions", headers=headers,
                 json={"title": "同名资源隔离"})).raise_for_status().json()["data"]
@@ -71,7 +70,7 @@ async def test_developer_plugins_isolate_resources_and_release_package_reference
                 instance = slots[-1][kind]["instance"]
                 assert grant["service"]["instance_id"] == instance["instance_id"]
                 assert grant["service"]["workspace_id"] == target
-                query = urlencode({"workspace_id": target, "package_version": VERSION,
+                query = urlencode({"workspace_id": target, "package_version": package_version,
                     "target_gateway_id": gateway, "token": LOCAL_TOKEN_HEADERS["X-Local-Token"]})
                 url = (str(client.base_url).replace("http://", "ws://").rstrip("/")
                     + f"/api/gateway/service-plugins/{PACKAGE}/{kind}/instances/{instance['instance_id']}"
@@ -79,11 +78,11 @@ async def test_developer_plugins_isolate_resources_and_release_package_reference
                 with connect(url, open_timeout=10, close_timeout=3) as socket:
                     socket.send(json.dumps({"type": "attach", f"{kind}Id": resource["resource_id"],
                         "grantToken": grant["grant_token"]}))
-                    attached = _receive_message(socket, "attached")
+                    attached = receive_plugin_socket_message(socket, "attached")
                     assert attached[f"{kind}Id"] == resource["resource_id"]
                     if kind == "terminal":
                         socket.send(json.dumps({"type": "input", "data": f"printf 'isolation-%s\\n' '{index}'\n"}))
-                        output = _receive_output(socket, f"isolation-{index}")
+                        output = receive_terminal_output(socket, f"isolation-{index}")
                         assert output["terminalId"] == resource["resource_id"]
                     else:
                         assert resource["metadata"]["pages"][0]["title"] == f"isolation-{index}"
@@ -100,7 +99,7 @@ async def test_developer_plugins_isolate_resources_and_release_package_reference
                 assert denied.status_code == 404, denied.text
                 instance = slots[index][kind]["instance"]["instance_id"]
                 wrong_route = await client.get(f"/api/gateway/service-plugins/{PACKAGE}/{kind}/instances/{instance}/services/http/api/{kind}s",
-                    params={"workspace_id": targets[1 - index], "package_version": VERSION},
+                    params={"workspace_id": targets[1 - index], "package_version": package_version},
                     headers={"X-BoxTeam-Resource-Owner": f"workspace-{kind}"})
                 assert wrong_route.status_code == 409, wrong_route.text
 
@@ -109,7 +108,7 @@ async def test_developer_plugins_isolate_resources_and_release_package_reference
             headers = {"X-BoxTeam-Workspace-Id": target}
             document = (await client.get(path, headers=headers)).raise_for_status().json()["data"]
             config = commentjson.loads(document["jsonc"])
-            config["settings"]["workspace"]["plugins"]["runtime"]["entries"] = [{"package_id": PACKAGE, "package_version": VERSION,
+            config["settings"]["workspace"]["plugins"]["runtime"]["entries"] = [{"package_id": PACKAGE, "package_version": package_version,
                 "plugin_id": plugin_id, "enabled": True} for plugin_id in plugin_ids]
             response = await client.put(path, headers=headers, json={"gateway_id": gateway, "workspace_id": target,
                 "source_key": "workspace_root_mutable_override", "jsonc": json.dumps(config),
@@ -129,13 +128,13 @@ async def test_developer_plugins_isolate_resources_and_release_package_reference
                 resource = (await client.get(f"/api/v1/resources/{resources[index][kind]['resource_id']}",
                     headers={"X-BoxTeam-Workspace-Id": targets[index]})).raise_for_status().json()["data"]
                 assert resource["status"] == "running"
-        uninstall = {"gateway_id": gateway, "package_id": PACKAGE, "package_version": VERSION}
+        uninstall = {"gateway_id": gateway, "package_id": PACKAGE, "package_version": package_version}
         blocked = await client.post("/api/gateway/service-plugins/uninstall", json=uninstall)
         assert blocked.status_code == 409 and package_root.is_dir(), blocked.text
         for target in targets:
             await save_entries(target, (), f"isolation-unbind-{target}")
         async with asyncio.timeout(10):
-            while any(_same_process(process) for process in processes):
+            while any(process_is_alive(process) for process in processes):
                 await asyncio.sleep(0.05)
         removed = (await client.post("/api/gateway/service-plugins/uninstall", json=uninstall)).raise_for_status().json()
         assert removed["data"]["uninstalled"] and not package_root.exists()

@@ -155,7 +155,7 @@ async def test_independent_sdk_maintenance_commands_logging_and_drain(offline_ru
 async def test_complete_mcp_bridge_uses_bundled_sdk_without_product_imports(offline_runtime) -> None:
     root, environment, context, port = offline_runtime
     server = root / "schema_server.py"
-    shutil.copyfile(Path.cwd() / "tests/integration/workspace_services/mcp/schema_server.py", server)
+    shutil.copyfile(Path.cwd() / "tests/support/mcp/schema_server.py", server)
     definitions, receipts = root / "definitions.json", root / "receipts.jsonl"
     definitions.write_text(json.dumps({"probe": {"type": "object"}}))
     environment["BOXTEAM_PLUGIN_PARAMETERS"] = json.dumps({"command": sys.executable,

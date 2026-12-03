@@ -16,11 +16,13 @@ import httpx
 import pytest
 
 from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.web_workbench import (
-    source_workbench_assets,
-)
+from tests.harness.python.web_workbench import source_workbench_assets
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - 正式 Workbench 构建装具
+)
+from tests.support.developer_tools import (
+    enable_developer_tools_plugins,
+    seed_developer_tools_package,
 )
 from tests.support.model_stream.config import model_stream_replay
 from tests.support.paths import chromium_temporary_environment
@@ -29,10 +31,6 @@ from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
     start_gateway_process,
-)
-from tests.support.terminal_plugin import (
-    copy_prepared_developer_tools_package,
-    enable_developer_tools_plugins,
 )
 
 
@@ -73,7 +71,7 @@ async def test_persistent_resources_through_real_workbench(
             artifacts, runtime_root=runtime, business_assertion="persistent-resource-lifecycle",
         ))
         gateway_home = scope.boxteam_home_for_node(request.node.nodeid)
-        copy_prepared_developer_tools_package(prepared_developer_tools_package, gateway_home)
+        seed_developer_tools_package(prepared_developer_tools_package, gateway_home)
         gateway = start_gateway_process(
             workspace_root=workspace, default_backend_url=None, port=ports.port(21),
             boxteam_home=gateway_home, artifacts_dir=artifacts / "gateway",
@@ -93,7 +91,7 @@ async def test_persistent_resources_through_real_workbench(
             gateway_id = owner["gateway_id"]
             await enable_developer_tools_plugins(
                 client, gateway_id=gateway_id, workspace_id=workspace_id,
-                plugin_ids=("terminal", "browser"),
+                package_version=prepared_developer_tools_package.name, plugin_ids=("terminal", "browser"),
             )
         environment = os.environ | temporary_environment | replay.environment | {
             "BOXTEAM_BROWSER_BASE_URL": base_url, "BOXTEAM_BROWSER_WORKSPACE_ID": workspace_id,

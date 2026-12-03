@@ -89,7 +89,10 @@ async def test_original_remote_management_contract_and_close(remote_logs, monkey
             assert error.reason == "file_changed" and error.http_status == 409 and str(error) == "原文件变化"
     assert len(calls) == 1 and calls[0]["path"] == "/api/gateway/federation/diagnostics/query"
     assert calls[0]["request_id"] == "req_remote_logs" and calls[0]["stream"]
-    assert calls[0]["credential"].token and calls[0]["payload"] == payload.model_dump(mode="json")
+    assert calls[0]["credential"].token
+    assert calls[0]["payload"] == {
+        "scope": {"source": "workspace", "workspace_ids": [WORKSPACE]}, "query": "😀词", "limit": 50,
+    }
     assert releases == ["logs-remote"] and all(response.is_closed for response in responses)
 
 

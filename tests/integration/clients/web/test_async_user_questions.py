@@ -25,13 +25,11 @@ from tests.integration.clients.web.test_basic_chat_tool_loop import (
 from tests.support.paths import chromium_temporary_environment
 from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import close_gateway_process, start_gateway_process
-from tests.support.terminal_plugin import copy_prepared_developer_tools_package
 
 
-async def test_questions_and_queue_reorder_through_real_workbench(chat_backend, chat_backend_boxteam_home, chat_loop_web_assets, prepared_developer_tools_package, request):
+async def test_questions_and_queue_reorder_through_real_workbench(chat_backend, chat_backend_boxteam_home, chat_loop_web_assets, request):
     backend_url, workspace, replay = chat_backend
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    copy_prepared_developer_tools_package(prepared_developer_tools_package, chat_backend_boxteam_home)
     ports = integration_ports_for_file(Path(request.node.path))
     gateway = start_gateway_process(workspace_root=workspace, default_backend_url=backend_url,
         port=ports.port(20), boxteam_home=chat_backend_boxteam_home,

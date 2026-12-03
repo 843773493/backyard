@@ -37,7 +37,7 @@ def _source_files() -> Iterator[Path]:
 
 def test_proto_is_the_only_public_protocol_source() -> None:
     assert (PROJECT_ROOT / "proto" / "boxteam" / "common" / "v1").is_dir()
-    assert (PROJECT_ROOT / "proto" / "boxteam" / "gateway" / "v1").is_dir()
+    assert (PROJECT_ROOT / "proto" / "boxteam" / "gateway" / "v2").is_dir()
     assert (PROJECT_ROOT / "proto" / "boxteam" / "workspace" / "v2").is_dir()
     assert (PROJECT_ROOT / "proto" / "boxteam" / "terminal" / "v1").is_dir()
     assert (PROJECT_ROOT / "proto" / "boxteam" / "browser" / "v1").is_dir()
@@ -45,7 +45,7 @@ def test_proto_is_the_only_public_protocol_source() -> None:
         PROJECT_ROOT / "proto" / "boxteam" / "workspace" / "v2" / "public.proto"
     ).is_file()
     assert (
-        PROJECT_ROOT / "proto" / "boxteam" / "gateway" / "v1" / "public.proto"
+        PROJECT_ROOT / "proto" / "boxteam" / "gateway" / "v2" / "public.proto"
     ).is_file()
     assert (PROJECT_ROOT / "scripts" / "generate_protocol.mjs").is_file()
     assert not (PROJECT_ROOT / "scripts" / "generate_public_types.mjs").exists()

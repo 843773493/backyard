@@ -11,33 +11,33 @@ from pathlib import Path
 
 import pytest
 
-from tests.integration.clients.electron.test_packaged_workbench import _run_process
-from tests.integration.clients.electron.test_packaged_workbench import (
-    electron_service_ports as electron_service_ports,  # noqa: PLC0414
-)
-from tests.integration.clients.electron.test_packaged_workbench import (
-    packaged_electron as packaged_electron,  # noqa: PLC0414
-)
-from tests.integration.clients.web.quick_access.test_recent_history import (
-    ThreadCacheCleanupCase,
-    assert_cache_cleanup_result,
-)
-from tests.integration.clients.web.quick_access.test_recent_history import (
-    browser_backend as browser_backend,  # noqa: PLC0414
-)
-from tests.integration.clients.web.quick_access.test_recent_history import (
-    cache_cleanup_case as cache_cleanup_case,  # noqa: PLC0414
-)
-from tests.integration.clients.web.quick_access.test_recent_history import (
-    history_cache_case as history_cache_case,  # noqa: PLC0414
-)
-from tests.integration.clients.web.quick_access.test_recent_history import (
-    metadata_web_assets as metadata_web_assets,  # noqa: PLC0414
-)
-from tests.integration.clients.web.quick_access.test_recent_history import (
+from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
 from tests.support.paths import chromium_temporary_environment
+from tests.support.workbench.electron_package import (
+    electron_service_ports as electron_service_ports,  # noqa: PLC0414
+)
+from tests.support.workbench.electron_package import (
+    packaged_electron as packaged_electron,  # noqa: PLC0414
+)
+from tests.support.workbench.electron_package import run_electron_process
+from tests.support.workbench.recent_history import (
+    ThreadCacheCleanupCase,
+    assert_cache_cleanup_result,
+)
+from tests.support.workbench.recent_history import (
+    cache_cleanup_case as cache_cleanup_case,  # noqa: PLC0414
+)
+from tests.support.workbench.recent_history import (
+    history_cache_case as history_cache_case,  # noqa: PLC0414
+)
+from tests.support.workbench.recent_history import (
+    metadata_web_assets as metadata_web_assets,  # noqa: PLC0414
+)
+from tests.support.workbench.view_backend import (
+    browser_backend as browser_backend,  # noqa: PLC0414
+)
 
 
 async def test_packaged_electron_cleanup_preserves_history_backups_and_split_views(
@@ -56,7 +56,7 @@ async def test_packaged_electron_cleanup_preserves_history_backups_and_split_vie
         "--memory-limit-kb", "4194304", "--timeout-seconds", "180", "--", "xvfb-run", "-a",
         node, "tests/integration/clients/electron/thread_cache_cleanup.mjs"]
     with chromium_temporary_environment(runtime / "native-tmp") as temporary:
-        exit_code = await asyncio.to_thread(_run_process, command, cwd=context.project_root,
+        exit_code = await asyncio.to_thread(run_electron_process, command, cwd=context.project_root,
             log=artifacts / "driver.log", timeout=195, environment={**os.environ, **temporary,
                 "BOXTEAM_ELECTRON_EXECUTABLE": str(packaged_electron),
                 "BOXTEAM_ELECTRON_GATEWAY": case.gateway_url,

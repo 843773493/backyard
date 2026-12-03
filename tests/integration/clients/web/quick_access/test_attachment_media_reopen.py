@@ -26,9 +26,6 @@ from tests.harness.python.web_workbench import (
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
-from tests.integration.clients.web.test_browser_view_sessions import (
-    browser_backend as browser_backend,  # noqa: PLC0414
-)
 from tests.support.api_helpers import with_message_run_operation_id
 from tests.support.api_waiters import wait_for_job_done
 from tests.support.model_stream.config import ModelStreamReplay
@@ -42,6 +39,9 @@ from tests.support.processes.gateway import (
 from tests.support.processes.workspace import (
     close_backend_process,
     start_backend_process,
+)
+from tests.support.workbench.view_backend import (
+    browser_backend as browser_backend,  # noqa: PLC0414
 )
 from tests.support.workspaces import (
     install_test_workspace_config,

@@ -11,15 +11,20 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from app.agents.providers.wire_finalize import (
+    ChatWireProfile,
     finalize_chat_wire,
     provider_wire_params,
     wire_request_params,
 )
 from app.domain.itemized.dispatch_ref import SealedContextDispatchRef
 from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
+from app.domain.itemized.identity.model_source import ModelSource
 from app.domain.itemized.serialization import normalize_wire_request
 from app.services.infrastructure.rollout_context.assembly.plans.registry import (
     read_registration,
+)
+from app.services.infrastructure.rollout_context.checkpoint.saver import (
+    RolloutCheckpointSaver,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
     require_historical_scope,
@@ -30,6 +35,41 @@ from app.services.infrastructure.rollout_context.storage.catalog.item_reader imp
 from app.services.infrastructure.rollout_context.storage.checkpoint_state_values import (
     read_state_value,
 )
+from configs.runtime import read_jsonc_object
+
+
+def expected_replay_profile(
+    workspace: Path, *, gateway_id: str, workspace_id: str, image_input_replay: bool = False,
+) -> ChatWireProfile:
+    """从测试的公开目标和模型配置构造期望来源，冷读时沿用发送端身份。"""
+    config = read_jsonc_object(workspace / ".boxteam/workspace.jsonc")
+    provider = config["settings"]["workspace"]["llm"]["providers"]["primary"]
+    model = provider["models"]["default"]["model"]
+    endpoint = config["profiles"]["provider.primary"]["settings"]["model_options"]["endpoint"]
+    return ChatWireProfile(
+        provider_id="primary", custom_llm_provider="openai", model=model,
+        reasoning_content_replay=True, image_input_replay=image_input_replay,
+        model_source=ModelSource(
+            gateway_id=gateway_id, workspace_id=workspace_id, provider_id="primary",
+            model_id="default", protocol="chat_completions", endpoint=endpoint.rstrip("/"),
+            model=model, authentication="none",
+        ),
+    )
+
+
+def assert_frozen_requests(
+    saver: RolloutCheckpointSaver, session: str, thread: str, *,
+    assemblies: Mapping[str, str], frozen: Mapping[str, dict[str, object]],
+    captures: Mapping[str, dict[str, object]], provider_versions: Mapping[str, str],
+) -> None:
+    """源与副本使用同一精确重建断言。"""
+    for call, assembly in assemblies.items():
+        snapshot = saver.get_context_assembly(session, thread, assembly_id=assembly)
+        assert snapshot.to_dict() == frozen[call]
+        assert snapshot.provider_version == provider_versions[call], call
+        rebuilt = saver.read_sealed_context_wire(session, thread, snapshot.as_sealed_plan())
+        assert rebuilt == normalize_wire_request(captures[call]["request"]) == snapshot.request_hash_preimage
+        snapshot.validate_hashes()
 
 
 def logged_provider_wire(attempt: dict[str, object], *, target_format: str) -> dict[str, object]:

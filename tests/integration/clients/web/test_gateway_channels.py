@@ -16,13 +16,7 @@ from tests.harness.python.web_workbench import (
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
-from tests.integration.gateway.test_gateway_channels import ChannelGatewayCase
-from tests.integration.gateway.test_gateway_channels import (
-    channel_gateway_case as channel_gateway_case,  # noqa: PLC0414
-)
-from tests.integration.gateway.test_gateway_channels import (
-    prepared_channel_provider_package as prepared_channel_provider_package,  # noqa: PLC0414
-)
+from tests.support.channel_gateway import ChannelGatewayCase
 from tests.support.paths import chromium_temporary_environment
 
 
@@ -34,7 +28,7 @@ def channel_workbench_assets(request: pytest.FixtureRequest, monkeypatch: pytest
     monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
 
 
-# Gateway 装具在原通道集成模块中唯一维护，页面与 HTTP 验收共用同一业务入口。
+# 通道 Gateway 装具归 tests/support/channel_gateway.py，页面与 HTTP 验收共用同一业务入口。
 @pytest.mark.asyncio
 async def test_channel_management_binding_and_reply_in_real_workbench(channel_gateway_case: ChannelGatewayCase) -> None:
     case = channel_gateway_case

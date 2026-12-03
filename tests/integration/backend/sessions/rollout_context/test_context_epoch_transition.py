@@ -76,11 +76,11 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     SkillCatalogBinding,
 )
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.backend.sessions.itemized_projection_helpers import (
-    copy_rollout_snapshot,
-)
 from tests.support.rollout.compaction_application import (
     generate_compaction_candidate,
+)
+from tests.support.rollout.itemized_projection import (
+    copy_rollout_snapshot,
 )
 
 RULES_URI = "boxteam://workspace/agent-spec/epoch-test"

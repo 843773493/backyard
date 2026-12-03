@@ -89,12 +89,11 @@ from app.services.orchestration.initial_execution_binding_worker import (
     InitialExecutionBindingWorker,
 )
 from app.testing.model_stream import build_cassette, chat_completion_frames
-from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.terminal_plugin import (
-    install_terminal_plugin_gateway_components,
-    prepare_terminal_plugin_configuration,
-    terminal_plugin_gateway_for_workspace,
+from tests.harness.python.developer_tools_gateway import (
+    developer_tools_gateway_for_workspace,
+    install_developer_tools_gateway_components,
 )
+from tests.harness.python.run_context import TestRunContext
 from tests.integration.backend.sessions.test_session_generation_strategies import (
     _accepted_generation,
     _check_generation,
@@ -106,6 +105,7 @@ from tests.support.api_helpers import (
     read_job_trace,
     with_message_run_operation_id,
 )
+from tests.support.developer_tools import prepare_developer_tools_configuration
 from tests.support.e2e_control.harness import E2ETestControlHarness, control_request
 from tests.support.e2e_control.runtime_ports import (
     ControlledIdentifiers,
@@ -115,16 +115,13 @@ from tests.support.e2e_control.tool_observations import ObservedCanonicalItemSin
 from tests.support.fork_deadline import ForkDeadlineRegistry
 from tests.support.goal_control import goal_control_payload
 from tests.support.model_stream.config import ModelStreamReplay, model_stream_replay
+from tests.support.model_stream.workspace import prepare_source_workspace
 from tests.support.ports import integration_ports_for_file
 from tests.support.processes.workspace import (
     BackendProcess,
     close_backend_process,
     start_backend_process,
     terminate_process,
-)
-from tests.support.workspaces import (
-    install_test_workspace_config,
-    prepare_default_test_workspace,
 )
 
 
@@ -204,44 +201,6 @@ class RuntimeSourceCase(ModelReplayCase):
             return connection.execute(query, params).fetchall()
 
 
-def _prepare_source_workspace(
-    context: TestRunContext, port: int, *, delegated_report: bool = False,
-    workspace_template: str = "default_test_workspace",
-) -> Path:
-    workspace = prepare_default_test_workspace(
-        workspace_root=context.workspace_root,
-        template_root=Path.cwd() / "tests/fixtures/workspaces" / workspace_template,
-    )
-    config_path = install_test_workspace_config(
-        workspace_root=workspace,
-        config_path=Path.cwd() / "configs/tests/workspace/default.jsonc",
-        schema_path=Path.cwd() / "configs/workspace_schema.jsonc",
-    )
-    config = commentjson.loads(config_path.read_text(encoding="utf-8"))
-    workspace_settings = config["settings"]["workspace"]
-    for provider in workspace_settings["llm"]["providers"].values():
-        profile_name = provider["config_ref"].removeprefix("#/profiles/")
-        profile = config["profiles"][profile_name]
-        if "auth" in profile["settings"]["model_options"]:
-            continue
-        profile["settings"]["model_options"] = {
-            "endpoint": f"http://127.0.0.1:{port}/v1",
-            "api_key": "${BOXTEAM_E2E_MODEL_KEY}", "custom_llm_provider": "openai",
-            "api_mode": {"protocol": "chat_completions", "model_info": {
-                "supports_function_calling": True, "supports_reasoning": True,
-            }, "supports_reasoning": {"reasoning_content": True}},
-        }
-        provider["models"]["default"]["model"] = "e2e-stub-model"
-    workspace_settings.setdefault("runtime", {}).setdefault("agent", {}).setdefault("run", {})["mode"] = "team"
-    workspace_settings["llm"]["model_plans"]["default"].update(
-        primary={"provider_id": "primary", "model_id": "default"}, fallbacks=[])
-    for agent in workspace_settings["agents"].values():
-        agent["model_plan_id"] = "default"
-        agent.setdefault("execution", {})["require_delegated_report"] = delegated_report
-    config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    return workspace
-
-
 @asynccontextmanager
 async def _managed_gateway_skill_source(
     *, workspace: Path, workspace_id: str, boxteam_home: Path, port: int,
@@ -286,16 +245,17 @@ async def _managed_gateway_skill_source(
         await external_http.start({"proxy": {"mode": "direct"}})
         api.state.external_http_transport = external_http
         if terminal or browser:
+            assert prepared_package_root is not None
             plugin_ids = frozenset(
                 plugin_id for plugin_id, enabled in (("terminal", terminal), ("browser", browser)) if enabled
             )
-            prepare_terminal_plugin_configuration(
-                workspace, f"http://127.0.0.1:{port}", plugin_ids=plugin_ids,
+            prepare_developer_tools_configuration(
+                workspace, f"http://127.0.0.1:{port}", plugin_ids=plugin_ids, package_version=prepared_package_root.name,
             )
-            plugins = await components.enter_async_context(install_terminal_plugin_gateway_components(
+            plugins = await components.enter_async_context(install_developer_tools_gateway_components(
                 app=api, registry=registry, gateway_id=gateway_id,
                 boxteam_home=boxteam_home, workspace_root=lambda _workspace_id: workspace,
-                artifacts_dir=artifacts_dir / "terminal-plugin-package",
+                artifacts_dir=artifacts_dir / "developer-tools-package",
                 prepared_package_root=prepared_package_root,
             ))
             bindings = WorkspacePluginBindings(registry, plugins.runtime)
@@ -331,7 +291,7 @@ async def source_case(
         request.getfixturevalue("prepared_developer_tools_package")
         if options.get("terminal") or options.get("browser") else None
     )
-    workspace = _prepare_source_workspace(
+    workspace = prepare_source_workspace(
         context, port, delegated_report=options.get("delegated_report", False),
         workspace_template=options.get("workspace_template", "default_test_workspace"),
     )
@@ -388,7 +348,7 @@ async def source_case(
                     plugin_id for plugin_id, enabled in (("terminal", options.get("terminal", False)),
                         ("browser", options.get("browser", False))) if enabled
                 )
-                plugin_gateway = await managed_services.enter_async_context(terminal_plugin_gateway_for_workspace(
+                plugin_gateway = await managed_services.enter_async_context(developer_tools_gateway_for_workspace(
                     workspace_root=workspace, artifacts_dir=artifacts_dir,
                     gateway_port=integration_ports_for_file(Path(request.node.path)).port(40),
                     boxteam_home=boxteam_home,
@@ -2400,7 +2360,7 @@ async def restart_source_case(
     monkeypatch.setenv("BOXTEAM_E2E_MODEL_KEY", "e2e-local-model-key")
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     ports = integration_ports_for_file(Path(request.node.path))
-    workspace = _prepare_source_workspace(context, ports.port(10))
+    workspace = prepare_source_workspace(context, ports.port(10))
     params = getattr(request, "param", {})
     if "agents_content" in params:
         (workspace / "AGENTS.md").write_text(params["agents_content"], encoding="utf-8")

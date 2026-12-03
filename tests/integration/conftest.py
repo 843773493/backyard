@@ -6,6 +6,7 @@ import shutil
 import subprocess
 from collections.abc import AsyncIterator, Generator
 from pathlib import Path
+from zipfile import ZipFile
 
 import httpx
 import pytest
@@ -17,17 +18,48 @@ from app.runtime.model_stream import (
     configure_model_stream_from_environment,
 )
 from tests.harness.python.run_context import TestRunContext
+from tests.support.browser_plugin_runtime import (
+    browser_plugin as browser_plugin,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.channel_gateway import (
+    channel_gateway_case as channel_gateway_case,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.channel_gateway import prepare_channel_provider_package
 from tests.support.e2e_control.runtime_ports import ControlledIdentifiers
+from tests.support.federated_search import (
+    federated_search_network as federated_search_network,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.mcp.plugin_lifecycle import (
+    mcp_plugin_case as mcp_plugin_case,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.mcp.plugin_lifecycle import (
+    mcp_plugin_tool_restrictions as mcp_plugin_tool_restrictions,  # noqa: PLC0414 - pytest fixture
+)
 from tests.support.model_stream.config import ModelStreamReplay, model_stream_replay
 from tests.support.paths import output_root_for_test
 from tests.support.plugin_package import native_plugin_target
 from tests.support.ports import TestFilePorts, integration_ports_for_file
-from tests.support.processes.gateway import reset_gateway_persistent_state
+from tests.support.processes.gateway import (
+    LOCAL_TOKEN_HEADERS,
+    reset_gateway_persistent_state,
+)
 from tests.support.processes.workspace import (
     close_backend_process,
     resolve_workspace_python_executable,
     start_backend_process,
     workspace_backend_id_for_root,
+)
+from tests.support.service_plugin_probe import (
+    plugin_gateway as plugin_gateway,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.service_plugin_probe import (
+    plugin_source as plugin_source,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.target_gateway_network import (
+    target_gateway_network as target_gateway_network,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.workspace_plugin_probe import (
+    workspace_plugin_case as workspace_plugin_case,  # noqa: PLC0414 - pytest fixture
 )
 from tests.support.workspaces import (
     install_test_workspace_config,
@@ -125,6 +157,18 @@ def prepared_mcp_stdio_package() -> Path:
         timeout=600,
     )
     return output
+
+
+@pytest.fixture(scope="session")
+def prepared_channel_provider_package() -> Path:
+    context = TestRunContext.from_test_file(Path(__file__)).prepare()
+    return prepare_channel_provider_package(context)
+
+
+@pytest.fixture(scope="session")
+def prepared_mcp_stdio_version(prepared_mcp_stdio_package: Path) -> str:
+    with ZipFile(prepared_mcp_stdio_package) as package:
+        return json.loads(package.read("plugin.jsonc"))["version"]
 
 
 @pytest.fixture(scope="module")
@@ -237,9 +281,6 @@ async def integration_client(
     async with httpx.AsyncClient(
         base_url=f"http://127.0.0.1:{integration_backend_port}",
         timeout=None if integration_is_debug else 60,
-        headers={
-            "X-Local-Token": "local-dev-token",
-            "X-BoxTeam-Workspace-Id": backend_workspace_id,
-        },
+        headers=LOCAL_TOKEN_HEADERS | {"X-BoxTeam-Workspace-Id": backend_workspace_id},
     ) as client:
         yield client

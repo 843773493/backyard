@@ -275,10 +275,10 @@ def health_error(request: pytest.FixtureRequest) -> RuntimeError:
 
 
 @pytest.fixture(params=[False, True], ids=["log", "failed-log"])
-def health_sink_error(request: pytest.FixtureRequest, health_error: RuntimeError, monkeypatch: pytest.MonkeyPatch) -> OSError | None:
+def health_sink_error(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> OSError | None:
     if not request.param:
         return None
-    error = OSError(5, "diagnostic sink rejected", str(health_error))
+    error = OSError(5, "diagnostic sink rejected", "/private/health-log-sink")
 
     def reject(*_args: object, **_kwargs: object) -> None:
         raise error
@@ -447,12 +447,13 @@ async def test_health_failure_facts_cross_http_persistence_and_cold_read(
     monkeypatch.setattr(graph.owner, "assert_healthy", assert_healthy)
     monkeypatch.setattr("app.gateway.registry.httpx.AsyncClient", lambda **options: original_client(**options, transport=httpx.MockTransport(response)))
     listed = await health_list_http(registry, check_health=fault != "backend")
-    assert "health-source" not in listed.text
+    assert "health-log-sink" not in listed.text
     items = listed.json()["data"]["items"]
     assert len(items) == 2
     for item in items:
         detail = item["config_reload"]["error"] if fault == "config" else item["services"]["workspace_api"]["error"]
         assert f"stage={stage}, error=RuntimeError" in detail
+        assert f"reason={health_error}" in detail
         assert ("diagnostic_sink_error=OSError" in detail) == (health_sink_error is not None)
         assert item["backend_generation"] == graph.owner.contract.generation
         assert item["affected_workspace_ids"] == list(graph.owner.contract.workspace_ids)
@@ -463,13 +464,16 @@ async def test_health_failure_facts_cross_http_persistence_and_cold_read(
             assert item["status"] == "offline" and item["connection_error"] == graph.owner.error
             assert registry.resolve(item["workspace_id"]).connection_error == item["connection_error"]
     if health_sink_error is None:
-        assert any(record.exc_info and record.exc_info[1] is health_error for record in caplog.records)
+        assert any(
+            f"\nRuntimeError: {health_error}\n" in record.getMessage()
+            for record in caplog.records if record.name == "app.core.failures"
+        )
     else:
         assert any(str(health_sink_error) in note for note in health_error.__notes__)
     if fault == "config":
         assert health_registry_state.load_workspace_registry() == before
     else:
-        assert graph.owner.error and "health-source" not in graph.owner.error
+        assert graph.owner.error and str(health_error) in graph.owner.error
 
     # 原探针故障消失不代表完整组已恢复，必须继续保留原错误直到生命周期owner发布恢复。
     fault_enabled = False
@@ -489,7 +493,7 @@ async def test_health_failure_facts_cross_http_persistence_and_cold_read(
     ):
         assert cold_state.load_workspace_registry() == persisted_failure
         cold_response = await health_list_http(cold, check_health=False)
-        assert "health-source" not in cold_response.text
+        assert "health-log-sink" not in cold_response.text
         if fault != "config":
             # 冷registry尚无进程，列表报告当前未运行；持久原故障不能因此被改写。
             for item in cold_response.json()["data"]["items"]:

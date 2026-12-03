@@ -14,21 +14,21 @@ import httpx
 import pytest
 
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.clients.electron.test_packaged_workbench import _run_process
-from tests.integration.clients.electron.test_packaged_workbench import (
-    electron_service_ports as electron_service_ports,  # noqa: PLC0414
-)
-from tests.integration.clients.electron.test_packaged_workbench import (
-    packaged_electron as packaged_electron,  # noqa: PLC0414
-)
-from tests.integration.clients.web.test_workspace_metadata_bootstrap import (
-    metadata_case as metadata_case,  # noqa: PLC0414
+from tests.support.developer_tools import (
+    enable_developer_tools_plugins,
+    seed_developer_tools_package,
 )
 from tests.support.paths import chromium_temporary_environment
 from tests.support.ports import TestFilePorts
-from tests.support.terminal_plugin import (
-    copy_prepared_developer_tools_package,
-    enable_developer_tools_plugins,
+from tests.support.workbench.electron_package import (
+    electron_service_ports as electron_service_ports,  # noqa: PLC0414
+)
+from tests.support.workbench.electron_package import (
+    packaged_electron as packaged_electron,  # noqa: PLC0414
+)
+from tests.support.workbench.electron_package import run_electron_process
+from tests.support.workbench.metadata import (
+    metadata_case as metadata_case,  # noqa: PLC0414
 )
 from tests.support.workspaces import (
     install_test_workspace_config,
@@ -50,7 +50,7 @@ async def test_packaged_electron_quick_access_stops_runtime_resource(
 ) -> None:
     client, context, _workspace, _provider = metadata_case
     assert sys.platform == "linux"
-    copy_prepared_developer_tools_package(prepared_developer_tools_package,
+    seed_developer_tools_package(prepared_developer_tools_package,
         context.boxteam_home_for_node(request.node.nodeid))
     workspace = prepare_default_test_workspace(
         workspace_root=context.workspace_root / context.run_root.name / "native-runtime-action",
@@ -70,7 +70,7 @@ async def test_packaged_electron_quick_access_stops_runtime_resource(
     })).raise_for_status().json()["data"]
     owner = next(item for item in registered["items"] if item["name"] == "Native Runtime Action")
     enabled = await enable_developer_tools_plugins(client, gateway_id=owner["gateway_id"],
-        workspace_id=owner["workspace_id"], plugin_ids=("terminal", "browser"))
+        workspace_id=owner["workspace_id"], package_version=prepared_developer_tools_package.name, plugin_ids=("terminal", "browser"))
     assert all(plugin["state"] == "ready" for plugin in enabled.values())
     owner_headers = {"X-BoxTeam-Target-Gateway-Id": owner["gateway_id"],
         "X-BoxTeam-Workspace-Id": owner["workspace_id"]}
@@ -108,7 +108,7 @@ async def test_packaged_electron_quick_access_stops_runtime_resource(
             "BOXTEAM_NATIVE_ACTION_OWNER": json.dumps(owner),
             "BOXTEAM_NATIVE_ACTION_RESOURCE": json.dumps(resource),
         }
-        exit_code = await asyncio.to_thread(_run_process, command, cwd=context.project_root,
+        exit_code = await asyncio.to_thread(run_electron_process, command, cwd=context.project_root,
             log=artifacts / "native-runtime-action-driver.log", timeout=195, environment=environment)
     assert exit_code == 0, f"Electron Quick Access 运行资源动作验收失败：{artifacts}"
     result = json.loads(result_path.read_text(encoding="utf-8"))

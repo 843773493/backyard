@@ -18,12 +18,12 @@ from app.core.session_subtree_delete import (
     SessionSubtreeDeleteService,
     SubtreeDeleteResult,
 )
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     NativeStep,
-    _entered,
-    _turns,
+    wait_for_native_step,
+    yield_event_loop_turns,
 )
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     native_step as native_step,  # noqa: PLC0414
 )
 from tests.unit.core.test_session_subtree_delete import (
@@ -134,7 +134,7 @@ async def test_isolation_keeps_original_execution_until_io_settles(
         await original_observe(operation_id, phase)
         if wait_kind == "pool" and phase == f"deletion.fence_closed/{node.node_id}":
             queued = loop.run_in_executor(None, pool_step.block)
-            await _entered(pool_step)
+            await wait_for_native_step(pool_step)
             pool_queued.set()
 
     monkeypatch.setattr(deletion, "observe_phase", observe)
@@ -149,10 +149,10 @@ async def test_isolation_keeps_original_execution_until_io_settles(
             loop.set_default_executor(executor)
         deleting = asyncio.create_task(service.delete(idempotency_key=key, root_node_id=node.node_id))
         if wait_kind == "native":
-            await _entered(native_step)
+            await wait_for_native_step(native_step)
         else:
             await asyncio.wait_for(pool_queued.wait(), 2)
-            await _turns()
+            await yield_event_loop_turns()
             assert not native_step.calls and not renames
         record = store.get_subtree_delete_record(key)
         assert record.state == "deleting" and record.drained_session_ids == ()
@@ -167,7 +167,7 @@ async def test_isolation_keeps_original_execution_until_io_settles(
             advance_delete_clock(31)
         gate_waiter = asyncio.create_task(same_gate())
         retry = asyncio.create_task(service.delete(idempotency_key=key, root_node_id=node.node_id))
-        await _turns()
+        await yield_event_loop_turns()
         assert not deleting.done() and not retry.done() and not gate_entered.is_set()
         async with service._session_gate.exclusive(peer.node_id):
             assert store.get_node(peer.node_id).state == "active"

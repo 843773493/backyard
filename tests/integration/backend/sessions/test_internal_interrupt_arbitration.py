@@ -22,8 +22,8 @@ from app.core.trace_middleware import reset_current_gateway_id, set_current_gate
 from app.prompting import PromptSection, internal_message_factory
 from app.schemas.internal_v2.common import JobStatus
 from app.services.orchestration.execution_step.model_call import StepModelCallAdapter
-from tests.integration.backend.sessions.test_runner_cancellation import _session
 from tests.integration.backend.sessions.test_thread_runtime_runner import RuntimeCase
+from tests.support.rollout.execution import _session
 
 pytest_plugins = ["tests.integration.backend.sessions.test_thread_interrupt_identity"]
 

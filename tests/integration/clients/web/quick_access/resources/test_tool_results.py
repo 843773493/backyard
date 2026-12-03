@@ -22,6 +22,10 @@ from tests.integration.clients.web.test_basic_chat_tool_loop import (
 from tests.integration.clients.web.test_basic_chat_tool_loop import (
     chat_backend_boxteam_home as chat_backend_boxteam_home,  # noqa: PLC0414
 )
+from tests.support.developer_tools import (
+    enable_developer_tools_plugins,
+    seed_developer_tools_package,
+)
 from tests.support.model_stream.config import ModelStreamReplay
 from tests.support.paths import chromium_temporary_environment
 from tests.support.ports import integration_ports_for_file
@@ -29,10 +33,6 @@ from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
     start_gateway_process,
-)
-from tests.support.terminal_plugin import (
-    copy_prepared_developer_tools_package,
-    enable_developer_tools_plugins,
 )
 
 
@@ -59,7 +59,7 @@ async def test_real_child_tool_result_quick_access_locates_original_tool_row(
     assert chromium, "工具结果 Quick Access 页面验收需要 Chromium"
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     port_block = integration_ports_for_file(Path(request.node.fspath))
-    copy_prepared_developer_tools_package(prepared_developer_tools_package, chat_backend_boxteam_home)
+    seed_developer_tools_package(prepared_developer_tools_package, chat_backend_boxteam_home)
     gateway = start_gateway_process(
         workspace_root=workspace,
         default_backend_url=backend_url,
@@ -93,7 +93,7 @@ async def test_real_child_tool_result_quick_access_locates_original_tool_row(
             assert workspaces_response.json()["data"]["active_workspace"]["gateway_id"] == health["gateway_id"]
             await enable_developer_tools_plugins(
                 client, gateway_id=health["gateway_id"], workspace_id=workspace_id,
-                plugin_ids=("terminal", "browser"),
+                package_version=prepared_developer_tools_package.name, plugin_ids=("terminal", "browser"),
             )
 
         fixture = {

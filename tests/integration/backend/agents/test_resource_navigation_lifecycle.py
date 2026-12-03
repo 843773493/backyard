@@ -14,10 +14,8 @@ import pytest
 
 from app.core.resource_uri import resource_display_uri
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
-    _prepare_workspace,
-)
 from tests.support.communication.federation import open_communication_triad
+from tests.support.communication.workspace import prepare_communication_workspace
 
 
 @pytest.fixture
@@ -25,7 +23,7 @@ async def navigation_lifecycle(request):
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     artifacts = context.artifacts_dir / request.node.name / uuid4().hex
     artifacts.mkdir(parents=True)
-    async with open_communication_triad(context, _prepare_workspace,
+    async with open_communication_triad(context, prepare_communication_workspace,
         backend_asgi_app="tests.integration.backend.agents.resource_navigation_lifecycle_backend:app",
         backend_environment={"BOXTEAM_TEST_NAVIGATION_ARTIFACTS": str(artifacts)}) as nodes:
         try:

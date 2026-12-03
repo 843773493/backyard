@@ -12,13 +12,21 @@ import httpx
 import pytest
 
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.backend.agents.test_gateway_http_skill_flow import (
-    HttpSkillServer,
+from tests.support.api_helpers import with_message_run_operation_id
+from tests.support.ports import integration_ports_for_file
+from tests.support.processes.gateway import (
+    LOCAL_TOKEN_HEADERS,
+    close_gateway_process,
+    start_gateway_process,
 )
-from tests.integration.backend.agents.test_gateway_http_skill_flow import (
+from tests.support.skill_sources.http_source import (
+    HttpSkillServer,
+    _reload,
+)
+from tests.support.skill_sources.http_source import (
     http_skill_server as http_skill_server,  # noqa: PLC0414 - pytest 显式重导出共享 HTTP fixture。
 )
-from tests.integration.backend.agents.test_gateway_skill_source_flow import (
+from tests.support.skill_sources.model_replay import (
     ENDPOINT,
     FRONTMATTER,
     SKILL_NAME,
@@ -29,34 +37,9 @@ from tests.integration.backend.agents.test_gateway_skill_source_flow import (
     _text_reply,
     _wait_job,
 )
-from tests.integration.backend.agents.test_gateway_skill_source_flow import (
+from tests.support.skill_sources.model_replay import (
     scripted_model as scripted_model,  # noqa: PLC0414 - 复用唯一 model_stream 回放入口。
 )
-from tests.support.api_helpers import with_message_run_operation_id
-from tests.support.ports import integration_ports_for_file
-from tests.support.processes.gateway import (
-    LOCAL_TOKEN_HEADERS,
-    close_gateway_process,
-    start_gateway_process,
-)
-
-
-async def _reload(client: httpx.AsyncClient, path: Path, config: dict) -> dict:
-    before = (await client.get("/api/v1/config/reload-status")).json()["data"]
-    candidate = path.with_suffix(".candidate")
-    candidate.write_text(json.dumps(config, ensure_ascii=False))
-    candidate.replace(path)
-    async with asyncio.timeout(10):
-        while True:
-            reply = await client.get("/api/v1/config/reload-status")
-            assert reply.status_code == 200, reply.text
-            assert reply.headers["X-Request-ID"] == reply.json()["request_id"]
-            status = reply.json()["data"]
-            if status["revision"] != before["revision"]:
-                assert status["healthy"] and status["state"] == "active" and not status["restart_required"], status
-                assert not status["deferred_paths"]
-                return status
-            await asyncio.sleep(0.05)
 
 
 async def test_private_http_skill_updates_rebinds_explicitly_and_replays_frozen_history(

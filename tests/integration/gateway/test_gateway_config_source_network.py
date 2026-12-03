@@ -10,12 +10,10 @@ import httpx
 
 from app.gateway.credentials import FederationCredentialStore
 from app.gateway.federation.ports import principal_ref_for_gateway
-from tests.integration.gateway.test_target_gateway_routing import (
+from tests.support.target_gateway_network import (
     TargetGatewayNetwork,
-    _observations,
+    read_http_observations,
 )
-
-pytest_plugins = ["tests.integration.gateway.test_target_gateway_routing"]
 
 
 def test_paired_gateway_principal_edits_only_native_gateway_source(
@@ -137,11 +135,11 @@ def test_paired_gateway_principal_edits_only_native_gateway_source(
             assert len(accepted) == 1 and accepted[0]["result"] == "applied"
             assert accepted[0]["candidate_id"] == result["edit"]["candidate_id"]
             for request_id in ("gateway-source-preview", "gateway-source-save", "gateway-source-misbound"):
-                observed, = _observations(network.observation_paths["gateway-b"], request_id)
+                observed, = read_http_observations(network.observation_paths["gateway-b"], request_id)
                 assert observed["sender_gateway_id"] == gateway_a
-                assert _observations(network.observation_paths["gateway-a"], request_id) == []
-                assert _observations(network.observation_paths["backend-a"], request_id) == []
-                assert _observations(network.observation_paths["backend-b"], request_id) == []
+                assert read_http_observations(network.observation_paths["gateway-a"], request_id) == []
+                assert read_http_observations(network.observation_paths["backend-a"], request_id) == []
+                assert read_http_observations(network.observation_paths["backend-b"], request_id) == []
             publish_policy([], "gateway-source-revoke")
             revoked = exchange(peer, "GET", source_path, "gateway-source-revoked")
             assert revoked.status_code == 403, revoked.text

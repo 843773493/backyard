@@ -7,53 +7,32 @@ import hashlib
 import json
 import secrets
 
-import pytest
-
 from app.core.path_utils import get_session_path_resolver
 from app.domain.itemized.hash.request_hash import context_request_hash
 from app.domain.itemized.serialization import normalize_wire_request
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
-from app.testing.model_stream import build_cassette, chat_completion_frames
-from tests.integration.backend.agents.test_debug_prompt_flow import _tool_call
-from tests.integration.backend.agents.test_mcp_connection_control import (
-    oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414 - 同一真实 OAuth Server
-)
-from tests.integration.backend.agents.test_mcp_connection_control import (
-    product_case as product_case,  # noqa: PLC0414 - 同一 Gateway／Backend 装具
-)
-from tests.integration.backend.agents.test_mcp_connection_control import (
-    product_workspace as product_workspace,  # noqa: PLC0414 - 本文件正式工作区
-)
-from tests.integration.backend.agents.test_mcp_connection_wait import authorize
 from tests.support.api_helpers import create_session, with_message_run_operation_id
 from tests.support.api_waiters import wait_for_job_done
+from tests.support.mcp.authorization import (
+    authorize,
+)
+from tests.support.mcp.authorization import (
+    discovery_plan as discovery_plan,  # noqa: PLC0414 - pytest fixture
+)
 from tests.support.mcp.http_endpoint import (
     http_schema_endpoint_factory as http_schema_endpoint_factory,  # noqa: PLC0414 - 同一真实 MCP Server
 )
-
-
-@pytest.fixture
-def discovery_plan():
-    def plan(replay, session, thread, operations, *, key):
-        interactions = []
-        for index in range(len(operations) + 1):
-            delta = {"content": "已核查目录与连接事实。"} if index == len(operations) else {
-                "tool_calls": [_tool_call(call_index=index, name=operations[index][0], arguments=operations[index][1])],
-            }
-            interaction = build_cassette(
-                asset_id=f"{key}-{index}", model="control-replay-model",
-                url="https://opencode.ai/zen/v1/chat/completions",
-                frames=chat_completion_frames(
-                    response_id=f"chatcmpl-{key}-{index}", model="control-replay-model",
-                    deltas=({"role": "assistant", **delta},), finish_reason="stop" if index == len(operations) else "tool_calls",
-                ),
-            ).raw["interactions"]
-            assert isinstance(interaction, list) and isinstance(interaction[0], dict)
-            interactions.append(interaction[0])
-        return replay.control.plan_model_calls(session, thread, interactions)
-    return plan
+from tests.support.mcp.oauth_server import (
+    oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414 - 同一真实 OAuth Server
+)
+from tests.support.mcp.product_control import (
+    product_case as product_case,  # noqa: PLC0414 - 同一 Gateway／Backend 装具
+)
+from tests.support.mcp.product_control import (
+    product_workspace as product_workspace,  # noqa: PLC0414 - 本文件正式工作区
+)
 
 
 async def observe_operation(client, operation_id, status):

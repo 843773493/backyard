@@ -23,17 +23,12 @@ from tests.harness.python.web_workbench import (
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
-from tests.integration.gateway.test_target_gateway_routing import (
-    TargetGatewayNetwork,
-    _observations,
-)
-from tests.integration.gateway.test_target_gateway_routing import (
-    target_gateway_network as target_gateway_network,  # noqa: PLC0414
-)
 from tests.support.paths import chromium_temporary_environment
 from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
-
-pytest_plugins = ["tests.integration.gateway.test_target_gateway_routing"]
+from tests.support.target_gateway_network import (
+    TargetGatewayNetwork,
+    read_http_observations,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -213,7 +208,7 @@ async def test_skill_management_commands_use_gateway_and_workspace_owners(
                for item in remote_navigation_responses)
 
     for browser_request in remote_metadata_responses:
-        forwarded = _observations(network.observation_paths["gateway-b"], browser_request["requestId"])
+        forwarded = read_http_observations(network.observation_paths["gateway-b"], browser_request["requestId"])
         assert any(item["path"] == (
             f"/api/gateway/skill-source-connections/{remote_gateway_id}/workspaces/{workspace_id}/metadata")
             and item["method"] == "GET" and item["status"] == 200

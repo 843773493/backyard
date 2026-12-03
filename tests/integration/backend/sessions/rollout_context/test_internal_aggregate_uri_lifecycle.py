@@ -23,9 +23,6 @@ from app.services.infrastructure.rollout_context.activation.common import (
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
-from tests.integration.backend.sessions.itemized_projection_helpers import (
-    copy_rollout_snapshot,
-)
 from tests.integration.backend.sessions.rollout_context.test_agent_production_context import (
     factory_context as factory_context,  # noqa: PLC0414 - 复用真实 factory，工作区按当前测试文件隔离
 )
@@ -40,6 +37,9 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
 from tests.support.api_helpers import create_session
 from tests.support.rollout.context_registry import (
     registry_db as registry_db,  # noqa: PLC0414 - 显式注入 pytest fixture
+)
+from tests.support.rollout.itemized_projection import (
+    copy_rollout_snapshot,
 )
 
 

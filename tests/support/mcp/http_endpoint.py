@@ -32,7 +32,7 @@ from app.services.infrastructure.mcp.session_runtime import (
     _McpServerSession,
 )
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.workspace_services.mcp.schema_server import build_server
+from tests.support.mcp.schema_server import build_server
 
 
 @dataclass(frozen=True, slots=True)

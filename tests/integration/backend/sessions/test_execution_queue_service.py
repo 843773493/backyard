@@ -61,11 +61,11 @@ from app.services.orchestration.owner_thread_creation_factory import (
     OwnerThreadCreationFactory,
 )
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.backend.sessions.itemized_projection_helpers import (
-    copy_rollout_snapshot,
-)
 from tests.integration.backend.sessions.rollout_context._channel_version_fixtures import (
     restore_schema24,
+)
+from tests.support.rollout.itemized_projection import (
+    copy_rollout_snapshot,
 )
 from tests.unit.core.catalog_workspace_helper import (
     CatalogWorkspaceContext,

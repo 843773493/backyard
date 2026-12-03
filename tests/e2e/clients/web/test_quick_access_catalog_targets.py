@@ -13,11 +13,13 @@ import pytest
 
 from app.core.workspace_identity import read_workspace_id
 from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.terminal_plugin import prepare_terminal_plugin_configuration
+from tests.support.developer_tools import (
+    prepare_developer_tools_configuration,
+    seed_developer_tools_package,
+)
 from tests.support.paths import chromium_temporary_environment
 from tests.support.ports import e2e_ports_for_file
 from tests.support.processes.gateway import close_gateway_process, start_gateway_process
-from tests.support.terminal_plugin import copy_prepared_developer_tools_package
 from tests.support.workspaces import (
     install_test_workspace_config,
     prepare_test_workspace,
@@ -68,8 +70,9 @@ async def test_quick_access_catalog_targets_use_original_navigation_and_exact_th
                                   schema_path=workspace / ".boxteam/workspace_schema.jsonc")
     gateway_url = f"http://127.0.0.1:{catalog_gateway_port}"
     plugin_ids = frozenset({"terminal", "browser"})
-    prepare_terminal_plugin_configuration(workspace, gateway_url, plugin_ids=plugin_ids)
-    prepare_terminal_plugin_configuration(other, gateway_url, plugin_ids=plugin_ids)
+    for target_workspace in (workspace, other):
+        prepare_developer_tools_configuration(target_workspace, gateway_url, plugin_ids=plugin_ids,
+            package_version=prepared_developer_tools_package.name)
     (workspace / "uri@target.txt").write_text("URI link A\n", encoding="utf-8")
     (other / "uri@target.txt").write_text("URI link B\n", encoding="utf-8")
     (workspace / "uri-image.png").write_bytes(base64.b64decode(
@@ -84,7 +87,7 @@ async def test_quick_access_catalog_targets_use_original_navigation_and_exact_th
         )
     result_path = context.artifacts_dir / "catalog-targets.json"
     gateway_home = context.boxteam_home_for_node(request.node.nodeid)
-    copy_prepared_developer_tools_package(prepared_developer_tools_package, gateway_home)
+    seed_developer_tools_package(prepared_developer_tools_package, gateway_home)
     gateway = start_gateway_process(
         workspace_root=workspace, default_backend_url=None, port=catalog_gateway_port,
         boxteam_home=gateway_home, artifacts_dir=context.artifacts_dir / "gateway",

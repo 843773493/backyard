@@ -9,10 +9,7 @@ from app.schemas.search_federation import (
     MAX_SEARCH_OUTPUT_BYTES,
     FederatedSearchEventDTO,
 )
-from tests.integration.gateway.test_federated_search import Network
-from tests.integration.gateway.test_federated_search import (
-    network as network,  # noqa: PLC0414 - 沿原双后端、辅助服务及端口租约 fixture
-)
+from tests.support.federated_search import FederatedSearchNetwork
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
@@ -20,19 +17,19 @@ from tests.support.processes.gateway import (
 from tests.support.processes.workspace import workspace_backend_id_for_root
 
 
-async def test_two_roots_resume_subset_with_new_page_budget(network: Network) -> None:
-    gateway = await asyncio.to_thread(network.start)
+async def test_two_roots_resume_subset_with_new_page_budget(federated_search_network: FederatedSearchNetwork) -> None:
+    gateway = await asyncio.to_thread(federated_search_network.start)
     observations = []
     try:
-        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{network.gateway_port}", headers=LOCAL_TOKEN_HEADERS,
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{federated_search_network.gateway_port}", headers=LOCAL_TOKEN_HEADERS,
                                      timeout=25, trust_env=False) as client:
-            workspace_id = workspace_backend_id_for_root(network.workspace)
-            client.headers.update({"X-BoxTeam-Target-Gateway-Id": network.gateway_id,
+            workspace_id = workspace_backend_id_for_root(federated_search_network.workspace)
+            client.headers.update({"X-BoxTeam-Target-Gateway-Id": federated_search_network.gateway_id,
                                    "X-BoxTeam-Workspace-Id": workspace_id})
             roots = await client.get("/api/v1/workspace/files/roots")
             roots.raise_for_status()
             root = roots.json()["data"]["workspace_uri"]
-            owner = {"gateway_id": network.gateway_id, "workspace_id": workspace_id}
+            owner = {"gateway_id": federated_search_network.gateway_id, "workspace_id": workspace_id}
 
             async def search(payload: dict[str, object], request_id: str) -> list[FederatedSearchEventDTO]:
                 async with client.stream("POST", "/api/gateway/search", json=payload,
@@ -50,14 +47,14 @@ async def test_two_roots_resume_subset_with_new_page_budget(network: Network) ->
                 return events
 
             # Gateway 所在 A 和目标 B 有同名文件、相反规则；查询必须由 B 原 owner 解释。
-            for workspace, excluded in ((network.workspace, "hidden.txt"), (network.secondary, "keep.txt")):
+            for workspace, excluded in ((federated_search_network.workspace, "hidden.txt"), (federated_search_network.secondary, "keep.txt")):
                 selected = workspace / "ignore-owner"
                 selected.mkdir()
                 (selected / ".gitignore").write_text(excluded + "\n", encoding="utf-8")
                 for name in ("hidden.txt", "keep.txt"):
-                    (selected / name).write_text("ignore-proof " + ("relay-a" if workspace == network.workspace else "target-b"), encoding="utf-8")
-            remote_id = workspace_backend_id_for_root(network.secondary)
-            remote_owner = {"gateway_id": network.gateway_id, "workspace_id": remote_id}
+                    (selected / name).write_text("ignore-proof " + ("relay-a" if workspace == federated_search_network.workspace else "target-b"), encoding="utf-8")
+            remote_id = workspace_backend_id_for_root(federated_search_network.secondary)
+            remote_owner = {"gateway_id": federated_search_network.gateway_id, "workspace_id": remote_id}
             remote_roots = await client.get("/api/v1/workspace/files/roots", headers={"X-BoxTeam-Workspace-Id": remote_id})
             remote_roots.raise_for_status()
             remote_root = remote_roots.json()["data"]["workspace_uri"] + "/ignore-owner"
@@ -141,7 +138,7 @@ async def test_two_roots_resume_subset_with_new_page_budget(network: Network) ->
                         assert resources == [branch.branch.resource_uri + "/" + name
                                              for name in ("needle-a.txt", "needle-b.txt", "needle-c.md")]
     finally:
-        (network.artifacts / "file-page-budgets.json").write_text(
+        (federated_search_network.artifacts / "file-page-budgets.json").write_text(
             json.dumps(observations, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
         )
         await asyncio.to_thread(close_gateway_process, gateway)

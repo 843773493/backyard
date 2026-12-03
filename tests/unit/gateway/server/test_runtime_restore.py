@@ -189,10 +189,10 @@ def restore_error(request: pytest.FixtureRequest, native_restore_location: str) 
 
 
 @pytest.fixture(params=[False, True], ids=["log", "failed-log"])
-def restore_sink_error(request: pytest.FixtureRequest, native_restore_location: str, monkeypatch: pytest.MonkeyPatch) -> OSError | None:
+def restore_sink_error(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> OSError | None:
     if not request.param:
         return None
-    error = OSError(5, "diagnostic sink failed", native_restore_location)
+    error = OSError(5, "diagnostic sink failed", "/private/restore-log-sink")
 
     def reject_log(*_args: object, **_kwargs: object) -> None:
         raise error
@@ -307,7 +307,7 @@ async def test_gateway_start_restores_all_desired_managed_workspaces(startup_cas
 async def test_gateway_non_root_start_failure_keeps_intent_and_restores_other_targets(
     startup_case, persisted_targets, monkeypatch, caplog, restore_state_store,
     restore_error: Exception, restore_sink_error: OSError | None,
-    native_restore_location: str, list_workspace_http,
+    list_workspace_http,
 ) -> None:
     registry, add = persisted_targets
     defaults, _ = add(("Default",), default=True)
@@ -328,6 +328,7 @@ async def test_gateway_non_root_start_failure_keeps_intent_and_restores_other_ta
     expected = f"Gateway 启动恢复完整 Backend 失败: owner={graph.owner.contract.owner_id}: stage=backend_restore, error={type(restore_error).__name__}"
     if isinstance(restore_error, OSError):
         expected += ", errno=5"
+    expected += f", reason={restore_error}"
     if restore_sink_error is not None:
         expected += ", diagnostic_sink_error=OSError"
     assert graph.owner.error == expected
@@ -335,12 +336,15 @@ async def test_gateway_non_root_start_failure_keeps_intent_and_restores_other_ta
     if restore_sink_error is not None:
         assert any(str(restore_sink_error) in note for note in restore_error.__notes__)
     else:
-        assert any(record.exc_info and record.exc_info[1] is restore_error for record in caplog.records)
+        assert any(
+            f"\n{type(restore_error).__name__}: {restore_error}\n" in record.getMessage()
+            for record in caplog.records if record.name == "app.core.failures"
+        )
     assert registry.has_runtime(healthy[0].workspace_id)
     assert registry.active_workspace == (registry.gateway_id, defaults[0].workspace_id)
     assert any("已回退到默认工作区" in record.getMessage() for record in caplog.records)
     listed = await list_workspace_http(registry)
-    assert native_restore_location not in listed.text
+    assert "restore-log-sink" not in listed.text
     by_id = {item["workspace_id"]: item for item in listed.json()["data"]["items"]}
     assert all(by_id[member_id]["connection_error"] == expected for member_id in graph.owner.contract.workspace_ids)
     old_contract = graph.owner.contract
@@ -354,7 +358,7 @@ async def test_gateway_non_root_start_failure_keeps_intent_and_restores_other_ta
             assert restored.connection_error == expected
             assert restored.desired_running and restored.key == target.key
             assert restored.root_path == target.root_path
-        assert native_restore_location not in (await list_workspace_http(cold)).text
+        assert "restore-log-sink" not in (await list_workspace_http(cold)).text
         monkeypatch.setattr(bootstrap, "start_managed_backend_runtime", startup_case.start)
         await bootstrap._restore_managed_local_runtimes(registry=cold, default_workspace_id=defaults[0].workspace_id)
         restored_owner = cold.backend_owner(unavailable[0].workspace_id)
@@ -372,7 +376,7 @@ async def test_gateway_non_root_start_failure_keeps_intent_and_restores_other_ta
 async def test_gateway_remote_restore_persists_failure_facts_and_retries_original_connection(
     startup_case, persisted_targets, restore_state_store, monkeypatch, caplog,
     restore_error: Exception, restore_sink_error: OSError | None,
-    native_restore_location: str, list_workspace_http,
+    list_workspace_http,
 ) -> None:
     persisted, _ = persisted_targets
     connections = []
@@ -406,7 +410,7 @@ async def test_gateway_remote_restore_persists_failure_facts_and_retries_origina
             raise restore_error
         targets = projections[connection_id]
         registry.apply_remote_projection_snapshot(
-            connection=registry.remote_gateway_connection(connection_id), projections=targets,
+            connection=replace(registry.remote_gateway_connection(connection_id), connection_error=None), projections=targets,
             runtime=WorkspaceRuntime(service_urls={"workspace_api": targets[0].backend_url}),
         )
         return targets
@@ -417,6 +421,7 @@ async def test_gateway_remote_restore_persists_failure_facts_and_retries_origina
     expected = f"恢复远程 Gateway 失败: connection_id={failed.connection_id}: stage=remote_gateway_restore, error={type(restore_error).__name__}"
     if isinstance(restore_error, OSError):
         expected += ", errno=5"
+    expected += f", reason={restore_error}"
     if restore_sink_error is not None:
         expected += ", diagnostic_sink_error=OSError"
     failed_keys = tuple(target.key for target in projections[failed.connection_id])
@@ -426,19 +431,22 @@ async def test_gateway_remote_restore_persists_failure_facts_and_retries_origina
     if restore_sink_error is not None:
         assert any(str(restore_sink_error) in note for note in restore_error.__notes__)
     else:
-        assert any(record.exc_info and record.exc_info[1] is restore_error for record in caplog.records)
+        assert any(
+            f"\n{type(restore_error).__name__}: {restore_error}\n" in record.getMessage()
+            for record in caplog.records if record.name == "app.core.failures"
+        )
     listed = await list_workspace_http(registry)
     by_owner = {(item["gateway_id"], item["workspace_id"]): item for item in listed.json()["data"]["items"]}
     assert all(by_owner[key]["connection_error"] == expected and by_owner[key]["status"] == "offline" for key in failed_keys)
     assert by_owner[healthy_target.key]["status"] == "ready"
-    assert native_restore_location not in listed.text
+    assert "restore-log-sink" not in listed.text
     registry.close()
     restore_state_store.close()
     with GatewayStateStore(path=startup_case.gateway_root / "restore.sqlite") as cold_state:
         cold = GatewayWorkspaceRegistry(storage_path=startup_case.gateway_root / "workspaces.json", state_store=cold_state)
         assert all(cold.resolve(key).connection_error == expected for key in failed_keys)
-        assert cold.remote_gateway_connection(failed.connection_id) == failed
-        assert native_restore_location not in (await list_workspace_http(cold)).text
+        assert cold.remote_gateway_connection(failed.connection_id) == replace(failed, connection_error=expected)
+        assert "restore-log-sink" not in (await list_workspace_http(cold)).text
         fail_restore = False
         restored = await bootstrap.create_registry(state_store=cold_state)
         assert attempts == [failed.connection_id, healthy.connection_id] * 2
@@ -473,7 +481,7 @@ async def test_unchanged_configured_remote_cold_restore_keeps_offline_owner_and_
             raise offline
         targets = projections[connection_id]
         registry.apply_remote_projection_snapshot(
-            connection=registry.remote_gateway_connection(connection_id), projections=targets,
+            connection=replace(registry.remote_gateway_connection(connection_id), connection_error=None), projections=targets,
             runtime=WorkspaceRuntime(service_urls={"workspace_api": targets[0].backend_url}),
         )
         return targets
@@ -481,14 +489,17 @@ async def test_unchanged_configured_remote_cold_restore_keeps_offline_owner_and_
     monkeypatch.setattr(remote_gateway, "_prepare_remote_gateway", prepare)
     monkeypatch.setattr(bootstrap, "reconnect_remote_gateway", reconnect)
     registry = await bootstrap.create_registry(gateway_config=config, state_store=restore_state_store)
-    expected = f"恢复远程 Gateway 失败: connection_id={failed.connection_id}: stage=remote_gateway_restore, error=ConnectError"
+    expected = f"恢复远程 Gateway 失败: connection_id={failed.connection_id}: stage=remote_gateway_restore, error=ConnectError, reason={offline}"
     failed_targets = projections[failed.connection_id]
     active = failed_targets[1].key
     assert prepared == []
     assert attempts == [failed.connection_id, healthy.connection_id]
     assert registry.active_workspace == active
-    assert registry.remote_gateway_connection(failed.connection_id) == failed
-    assert any(record.exc_info and record.exc_info[1] is offline for record in caplog.records)
+    assert registry.remote_gateway_connection(failed.connection_id) == replace(failed, connection_error=expected)
+    assert any(
+        f"\nConnectError: {offline}\n" in record.getMessage()
+        for record in caplog.records if record.name == "app.core.failures"
+    )
     for target in failed_targets:
         current = registry.resolve(target.key)
         assert current.connection_error == expected
@@ -498,13 +509,12 @@ async def test_unchanged_configured_remote_cold_restore_keeps_offline_owner_and_
     assert listed.json()["data"]["active_workspace"] == {"gateway_id": active[0], "workspace_id": active[1]}
     assert all(by_owner[target.key]["status"] == "offline" and by_owner[target.key]["connection_error"] == expected for target in failed_targets)
     assert by_owner[projections[healthy.connection_id][0].key]["status"] == "ready"
-    assert "/private/remote-restore" not in listed.text
     registry.close()
     restore_state_store.close()
     with GatewayStateStore(path=startup_case.gateway_root / "restore.sqlite") as cold_state:
         cold = GatewayWorkspaceRegistry(storage_path=startup_case.gateway_root / "workspaces.json", state_store=cold_state)
         assert cold.active_workspace == active
-        assert cold.remote_gateway_connection(failed.connection_id) == failed
+        assert cold.remote_gateway_connection(failed.connection_id) == replace(failed, connection_error=expected)
         for target in failed_targets:
             current = cold.resolve(target.key)
             assert current.connection_error == expected

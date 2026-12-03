@@ -24,12 +24,12 @@ from tests.integration.backend.sessions.navigation.test_public_errors import (
 from tests.integration.backend.sessions.navigation.test_public_errors import (
     startup_container as startup_container,  # noqa: PLC0414
 )
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     NativeStep,
-    _entered,
-    _turns,
+    wait_for_native_step,
+    yield_event_loop_turns,
 )
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     native_step as native_step,  # noqa: PLC0414
 )
 
@@ -85,10 +85,10 @@ async def test_product_deleted_node_gc_keeps_loop_and_original_gate(
 
     waiter: asyncio.Task[None] | None = None
     try:
-        await _entered(native_step)
+        await wait_for_native_step(native_step)
         collecting.cancel("取消真实回收等待")
         waiter = asyncio.create_task(same_gate())
-        await _turns()
+        await yield_event_loop_turns()
         assert not collecting.done() and not gate_entered.is_set()
         response = await client.get(
             "/api/v1/session-catalog/roots", headers={"X-Request-ID": "replay-gc-probe"},

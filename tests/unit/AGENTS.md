@@ -16,12 +16,12 @@
 
 ```text
 workspace 前提
-├── 需要模板里的项目文件、配置或资产 -> workspace_scope
+├── 需要模板里的项目文件、配置或资产 -> 在本测试 fixture 中显式复制所需模板项
 └── 只需要 workspace identity 与当前上下文 -> empty_workspace_scope
 ```
 
 `empty_workspace_scope` 仍创建工作区 identity 并注入上下文，但不复制默认项目模板；从空目录创建文件的测试应优先使用它。
-两种函数级装具都将工作区置于当前 run／worker／node 的 runtime 下，不重建集成测试使用的文件级共享 `workspace/`。
+函数级装具使用 `tmp_path` 将工作区置于当前 run／worker／node 的 runtime 下，不重建集成测试使用的文件级共享 `workspace/`。
 
 ## 规范
 

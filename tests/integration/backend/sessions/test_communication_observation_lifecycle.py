@@ -62,11 +62,11 @@ from app.services.orchestration.communication.observation_persistence import (
 )
 from app.services.orchestration.communication.service import SessionCommunicationService
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.communication.cases import (
     CommunicationCase,
     _completed,
 )
-from tests.support.api_helpers import create_session, with_message_run_operation_id
 from tests.support.e2e_control.harness import control_request
 from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
 from tests.support.session_navigation.http_operations import submit_navigation_operation

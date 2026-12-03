@@ -1,4 +1,4 @@
-"""未知目标的原始输入只留诊断，失败不得修改权威注册表。"""
+"""未知目标保留安全诊断，失败不得修改权威注册表。"""
 
 from collections.abc import Callable, Iterator
 from contextlib import closing
@@ -89,12 +89,15 @@ def test_unknown_target_preserves_error_category_and_committed_registry(
     with pytest.raises(error_type) as caught:
         workspace_actions[operation](UNKNOWN_WORKSPACE_ID)
     assert type(caught.value) is error_type
-    assert UNKNOWN_WORKSPACE_ID not in str(caught.value)
+    assert UNKNOWN_WORKSPACE_ID in str(caught.value)
     assert "stage=gateway-workspace-" in str(caught.value)
     cause = caught.value.__cause__
     assert cause is not None
     assert type(cause) is error_type and UNKNOWN_WORKSPACE_ID in cause.args[0]
-    assert any(record.exc_info is not None and record.exc_info[1] is cause for record in caplog.records)
+    diagnostic, = (record for record in caplog.records if record.name == "app.core.failures")
+    assert diagnostic.exc_info is None
+    assert f"{error_type.__name__}: " in diagnostic.getMessage()
+    assert UNKNOWN_WORKSPACE_ID in diagnostic.getMessage()
     assert state.load_workspace_registry() == original
     assert [asdict(target) for target in registry.targets()] == targets
     assert (registry.registry_revision, registry.active_workspace) == (revision, active)
@@ -128,7 +131,10 @@ def test_malformed_workspace_id_preserves_diagnostics_and_committed_registry(
     cause = caught.value.__cause__
     assert cause is not None and type(cause) is ValueError
     assert any(repr(workspace_id) in note for note in cause.__notes__)
-    assert any(record.exc_info is not None and record.exc_info[1] is cause for record in caplog.records)
+    diagnostic, = (record for record in caplog.records if record.name == "app.core.failures")
+    assert diagnostic.exc_info is None
+    assert f"ValueError: {cause}" in diagnostic.getMessage()
+    assert repr(workspace_id) in diagnostic.getMessage()
     assert state.load_workspace_registry() == original
     assert [asdict(target) for target in registry.targets()] == targets
     assert (registry.registry_revision, registry.active_workspace) == (revision, active)
@@ -164,7 +170,8 @@ def test_lookup_failure_survives_diagnostic_sink_failure(
     with pytest.raises(error_type) as caught:
         registry.resolve(workspace_id)
     assert type(caught.value) is error_type
-    assert workspace_id not in str(caught.value) and "sink-marker" not in str(caught.value)
+    assert (workspace_id in str(caught.value)) is (workspace_id == UNKNOWN_WORKSPACE_ID)
+    assert "sink-marker" not in str(caught.value)
     assert "diagnostic_sink_error=OSError" in str(caught.value)
     cause = caught.value.__cause__
     assert cause is not None and type(cause) is cause_type
@@ -202,12 +209,14 @@ def test_remote_lookup_preserves_committed_state_and_can_resolve_known_connectio
     with pytest.raises(LookupError) as caught:
         lookup(native_path)
     assert type(caught.value) is LookupError
-    assert "remote-lookup-marker" not in str(caught.value)
+    assert "未知远程 Gateway 连接" in str(caught.value)
     assert "stage=gateway-remote-" in str(caught.value)
     cause = caught.value.__cause__
     assert cause is not None and type(cause) is LookupError
     assert native_path in cause.args[0]
-    assert any(record.exc_info and record.exc_info[1] is cause for record in caplog.records)
+    diagnostic, = (record for record in caplog.records if record.name == "app.core.failures")
+    assert diagnostic.exc_info is None
+    assert f"LookupError: {cause}" in diagnostic.getMessage()
     assert state.load_workspace_registry() == original
     assert [asdict(target) for target in registry.targets()] == targets
     assert (registry.registry_revision, registry.active_workspace) == (revision, active)

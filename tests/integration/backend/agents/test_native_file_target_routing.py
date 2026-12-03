@@ -15,13 +15,13 @@ import pytest
 from app.core.identifier import create_prefixed_id
 from app.core.resource_uri import parse_resource_uri, resource_display_uri
 from app.services.infrastructure.workspace_files.receiving import wire_chunk_hash
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.communication.cases import (
     CommunicationCase,
 )
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.communication.cases import (
     communication_case as communication_case,  # noqa: PLC0414 - fixture 按当前文件隔离
 )
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.communication.cases import (
     communication_triad as communication_triad,  # noqa: PLC0414 - fixture 按当前文件隔离
 )
 

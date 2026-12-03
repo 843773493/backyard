@@ -9,8 +9,10 @@ import pytest
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app import main
+from app.abstractions.workspace_resources import ResourceChanges
 from app.core.path_utils import workspace_context
 from app.schemas.internal_v2.session import SessionCreateRequest
+from app.services.business.terminal_resources.owner import TerminalResourceOwner
 from app.services.infrastructure.attachment_blob_catalog.maintenance import (
     AttachmentMaintenanceBusyError,
     AttachmentMaintenanceLock,
@@ -18,13 +20,13 @@ from app.services.infrastructure.attachment_blob_catalog.maintenance import (
 from app.services.infrastructure.browser_manager_client import BrowserManagerClient
 from app.services.infrastructure.terminal_manager_client import TerminalManagerClient
 from app.services.infrastructure.workspace_state_store import WorkspaceActivityService
-from tests.integration.backend.sessions.test_attachment_maintenance import (
-    maintenance_case as maintenance_case,  # noqa: PLC0414
-)
-from tests.integration.backend.sessions.test_mounted_workspace_lifespan import (
+from tests.support.resource_owners.workspace_lifespan import (
     MountedCase,
 )
-from tests.integration.backend.sessions.test_mounted_workspace_lifespan import (
+from tests.support.resource_owners.workspace_lifespan import (
+    maintenance_case as maintenance_case,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.resource_owners.workspace_lifespan import (
     mounted_case as mounted_case,  # noqa: PLC0414
 )
 
@@ -52,22 +54,22 @@ def terminal_snapshot_fault(
             errors.append(error)
             raise
 
-    async def terminal_snapshot(client: TerminalManagerClient, **query) -> list[dict[str, object]]:
-        if client._workspace_id == workspace_id:
+    async def terminal_snapshot(owner: TerminalResourceOwner, **query) -> list[dict[str, object]]:
+        if owner.workspace_id == workspace_id:
             calls.append(workspace_id)
             entered.set()
-            # 只替换外设传输：原监控、owner恢复、关闭链与存储仍走产品实现。
+            # 监控等待的是 owner 的查询回执，空工作区不会向实际插件读取清单。
             await run_cleanup_shielded(settle)
         return []
 
     async def browser_snapshot(_client: BrowserManagerClient) -> list[dict[str, object]]:
         return []
 
-    async def terminal_changes(_client: TerminalManagerClient) -> AsyncIterator[None]:
+    async def terminal_changes(_client: TerminalManagerClient) -> AsyncIterator[ResourceChanges]:
         yield None
         await asyncio.Event().wait()
 
-    monkeypatch.setattr(TerminalManagerClient, "list_resources", terminal_snapshot)
+    monkeypatch.setattr(TerminalResourceOwner, "list_resources", terminal_snapshot)
     monkeypatch.setattr(TerminalManagerClient, "changes", terminal_changes)
     monkeypatch.setattr(BrowserManagerClient, "list_resources", browser_snapshot)
     return entered, release, errors, calls

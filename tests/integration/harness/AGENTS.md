@@ -54,7 +54,7 @@ JS 控制客户端测试使用本用例创建的 TCP 服务替身，覆盖跨 UT
 
 `test_windows_gateway_target.py` 只在原生 Windows 上运行。它在本测试的 `out/tests/integration/harness/test_windows_gateway_target/` 下创建临时仓库、fake Uvicorn 和独立 HTTP 端口，真实执行生成的 PowerShell 启动、健康探测与进程树清理命令；不连接 SSH 目标、不清理共享端口，也不启动用户开发 profile。Linux 上的跳过结果不能作为 Windows 原生验证证据。
 
-`test_posix_gateway_target.py` 在 Linux/macOS 上经本机 `sh` 执行与远端相同的 POSIX Gateway 启动、健康探测和清理命令；用路径含空格及单引号的隔离仓库核对配置复制、运行 manifest、环境变量和真实 HTTP 健康响应。进程回收另用本测试创建的 Python 子进程核实 TERM 清理与僵尸态识别；不连接 SSH 目标，fixture 最后仍负责回收本用例进程。
+`test_posix_gateway_target.py` 在 Linux/macOS 上经本机 `sh` 执行与远端相同的 POSIX Gateway 启动、健康探测和清理命令；用路径含空格及单引号的隔离仓库核对源码测试 Home 初始化、运行 manifest、环境变量和真实 HTTP 健康响应。进程回收另用本测试创建的 Python 子进程核实 TERM 清理与僵尸态识别；不连接 SSH 目标，fixture 最后仍负责回收本用例进程。
 
 ## 可修改内容
 

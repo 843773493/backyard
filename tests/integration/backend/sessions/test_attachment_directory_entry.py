@@ -95,13 +95,9 @@ from tests.integration.backend.sessions.test_thread_runtime_runner import (
     runtime_case as runtime_case,  # noqa: PLC0414
 )
 from tests.support.api_helpers import new_message_operation_id
+from tests.support.attachment_uploads import upload
 from tests.support.message_service import accept_queued_message
 from tests.support.workspace_file_transfers import deliver_upload
-
-
-def upload(data: bytes, *, mime: str = "text/plain") -> AttachmentRef:
-    return AttachmentRef(file_id="inline:input", name="输入文件", content_type=mime,
-                         data_url="data:" + mime + ";base64," + base64.b64encode(data).decode())
 
 
 async def test_message_uploads_are_independent_and_canonical_acceptance_protects_them(startup_container: AppContainer) -> None:

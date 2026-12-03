@@ -22,7 +22,7 @@ from tests.support.processes import scope as process_scope
 class ProcessStartup:
     module: ModuleType
     start: Callable[
-        [],
+        ...,
         workspace_processes.BackendProcess | gateway_processes.GatewayProcess,
     ]
     close: Callable[..., None]
@@ -54,8 +54,8 @@ def startup(
     monkeypatch.setattr(module, "terminate_process", terminate)
     monkeypatch.setattr(module, "register_test_process", Mock())
     monkeypatch.setattr(module, "unregister_test_process", Mock())
+    monkeypatch.setattr(module, "prepare_test_home", Mock())
     if request.param == "workspace":
-        monkeypatch.setattr(module, "install_user_configuration", Mock())
         monkeypatch.setattr(module, "resolve_backend_workspace_id", lambda *_args: "00000000-0000-4000-8000-000000000001")
         monkeypatch.setattr(module, "wait_for_backend_ready", ready)
         start = partial(workspace_processes.start_backend_process,
@@ -63,8 +63,7 @@ def startup(
         )
         close = workspace_processes.close_backend_process
     else:
-        monkeypatch.setattr(module, "install_user_configuration", Mock())
-        monkeypatch.setattr(module.shutil, "which", lambda _name: "node")
+        monkeypatch.setattr(module.shutil, "which", lambda _name, *, path: "node")
         monkeypatch.setattr(module, "wait_for_gateway_ready", ready)
         start = partial(gateway_processes.start_gateway_process,
             workspace_root=workspace, default_backend_url=None, port=18040,
@@ -72,7 +71,9 @@ def startup(
         close = gateway_processes.close_gateway_process
     return ProcessStartup(
         module, start, close, spawn, ready, terminate,
-        {} if request.param == "workspace" else {"timeout_seconds": 150, "stdin_eof": True, "owned_children": ANY},
+        {} if request.param == "workspace" else {
+            "force": False, "timeout_seconds": 150, "stdin_eof": True, "owned_children": ANY,
+        },
     )
 
 
@@ -132,18 +133,18 @@ def test_ready_handle_owns_logs_until_close(startup: ProcessStartup) -> None:
     startup.terminate.assert_called_once_with(handle.process, **startup.termination_kwargs)
 
 
-@pytest.mark.parametrize("startup", ["workspace"], indirect=True)
-def test_explicit_backend_home_is_used_for_config_and_process(
+@pytest.mark.parametrize("startup", ["workspace", "gateway"], indirect=True)
+def test_explicit_home_is_used_for_config_and_process(
     startup: ProcessStartup, tmp_path: Path,
 ) -> None:
     isolated_home = tmp_path / "runtime/run-current/node-current/boxteam-home"
     artifacts = tmp_path / "runs/run-current/nodes/node-current/artifacts"
-    handle = partial(startup.start, boxteam_home=isolated_home, artifacts_dir=artifacts)()
+    is_workspace = startup.module is workspace_processes
+    environment_key = "env_overrides" if is_workspace else "extra_env"
+    launcher_options = {environment_key: {"BOXTEAM_HOME": str(tmp_path / "another-home")}}
+    handle = startup.start(boxteam_home=isolated_home, artifacts_dir=artifacts, **launcher_options)
     try:
-        workspace_processes.install_user_configuration.assert_called_once_with(
-            config_root=isolated_home / "config", profile="default",
-            project_root=Path.cwd().resolve(), force=True,
-        )
+        startup.module.prepare_test_home.assert_called_once_with(isolated_home, force=is_workspace)
         assert startup.spawn.call_args.kwargs["env"]["BOXTEAM_HOME"] == str(isolated_home)
         assert Path(handle.stdout_file.name).parent == artifacts
         assert Path(handle.stderr_file.name).parent == artifacts
@@ -188,7 +189,7 @@ async def test_cancelled_thread_start_releases_process_and_logs(
     def start() -> None:
         try:
             startup.start()
-        except BaseException as error:
+        except BaseException as error:  # noqa: BLE001 - 刻意记录已取消等待方看不到的线程异常。
             errors.append(error)
         finally:
             finished.set()

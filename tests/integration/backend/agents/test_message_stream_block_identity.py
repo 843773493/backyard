@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import json
 
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.communication.cases import (
     CommunicationCase,
     _completed,
     _tool,
 )
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.communication.cases import (
     communication_case as communication_case,  # noqa: PLC0414 — 复用隔离进程及 model_stream
 )
-from tests.support.api_helpers import create_session, with_message_run_operation_id
 
 
 async def test_product_snapshots_keep_original_block_model_calls_after_restart(

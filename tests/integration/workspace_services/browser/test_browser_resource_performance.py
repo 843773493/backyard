@@ -16,11 +16,12 @@ import psutil
 import pytest
 import websockets
 
-from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.terminal_plugin import (
-    TerminalPluginGateway,
-    browser_plugin_gateway_for_workspace,
+from tests.harness.python.developer_tools_gateway import (
+    DeveloperToolsGateway,
+    developer_tools_gateway_for_workspace,
 )
+from tests.harness.python.run_context import TestRunContext
+from tests.support.browser_plugin_runtime import browser_process_health
 from tests.support.http_server import running_http_server
 from tests.support.ports import integration_ports_for_file
 
@@ -63,18 +64,18 @@ def _create_options(workspace_id: str, url: str) -> dict[str, object]:
     return {"workspace_id": workspace_id, "browser_id": f"browser_{uuid4().hex}", "owner_revision": 1, "url": url}
 
 
-def _browser_api_path(gateway: TerminalPluginGateway, suffix: str) -> str:
-    return f"{urlsplit(gateway.http_service_url).path}/api/browsers{suffix}"
+def _browser_api_path(gateway: DeveloperToolsGateway, suffix: str) -> str:
+    return urlsplit(gateway.http_service_url(f"/api/browsers{suffix}")).path
 
 
-def _browser_websocket_url(gateway: TerminalPluginGateway) -> str:
+def _browser_websocket_url(gateway: DeveloperToolsGateway) -> str:
     return (
         f"{gateway.websocket_url}&target_gateway_id={gateway.gateway_id}"
         f"&token={gateway.client.headers['X-Local-Token']}"
     )
 
 
-def _plugin_http_client(gateway: TerminalPluginGateway) -> httpx.Client:
+def _plugin_http_client(gateway: DeveloperToolsGateway) -> httpx.Client:
     return httpx.Client(
         base_url=gateway.gateway_url,
         headers=gateway.workspace_headers,
@@ -179,7 +180,7 @@ async def _ack_browser_frame(
     return metadata
 
 
-async def _measure_attached_stream(gateway: TerminalPluginGateway, browser_id: str) -> dict[str, float]:
+async def _measure_attached_stream(gateway: DeveloperToolsGateway, browser_id: str) -> dict[str, float]:
     started_at = time.monotonic()
     workspace_id = gateway.workspace_id
     frames: list[tuple[float, int]] = []
@@ -251,7 +252,7 @@ async def _measure_attached_stream(gateway: TerminalPluginGateway, browser_id: s
     }
 
 
-async def _measure_static_stream(gateway: TerminalPluginGateway, browser_id: str) -> dict[str, float]:
+async def _measure_static_stream(gateway: DeveloperToolsGateway, browser_id: str) -> dict[str, float]:
     started_at = time.monotonic()
     workspace_id = gateway.workspace_id
     frames: list[tuple[float, int]] = []
@@ -287,7 +288,7 @@ async def _measure_static_stream(gateway: TerminalPluginGateway, browser_id: str
     }
 
 
-async def _measure_latest_frame_delivery(gateway: TerminalPluginGateway, browser_id: str) -> dict[str, float]:
+async def _measure_latest_frame_delivery(gateway: DeveloperToolsGateway, browser_id: str) -> dict[str, float]:
     workspace_id = gateway.workspace_id
     async with httpx.AsyncClient(base_url=gateway.gateway_url, headers=gateway.workspace_headers,
         params={"package_version": gateway.binding.package_version, "workspace_id": workspace_id}, trust_env=False) as client:
@@ -356,30 +357,31 @@ def dynamic_page_server(request: pytest.FixtureRequest) -> Generator[str, None, 
         yield f"http://127.0.0.1:{port}/"
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 async def browser_plugin_gateway(
     request: pytest.FixtureRequest,
     integration_workspace_root_path: str,
     prepared_developer_tools_package: Path,
-) -> AsyncIterator[TerminalPluginGateway]:
+) -> AsyncIterator[DeveloperToolsGateway]:
     workspace_root = Path(integration_workspace_root_path).resolve()
     run = TestRunContext.from_test_file(Path(request.node.fspath)).prepare()
     artifacts = run.run_root / "artifacts"
     artifacts.mkdir(parents=True, exist_ok=True)
     gateway_port = integration_ports_for_file(Path(request.node.fspath)).port(60)
     home = run.boxteam_home_for_node("browser-resource-performance")
-    async with browser_plugin_gateway_for_workspace(
+    async with developer_tools_gateway_for_workspace(
         workspace_root,
         artifacts,
         gateway_port,
         home,
-        prepared_developer_tools_package,
+        plugin_id="browser",
+        prepared_package_root=prepared_developer_tools_package,
     ) as gateway:
         yield gateway
 
 
 def _run_browser_resource_governance(
-    gateway: TerminalPluginGateway,
+    gateway: DeveloperToolsGateway,
     dynamic_page_server: str,
     artifacts: Path,
     event_loop: asyncio.AbstractEventLoop,
@@ -442,7 +444,7 @@ def _run_browser_resource_governance(
         shared_runtime_memory_kib, shared_runtime_memory_metric = (
             _process_tree_memory_kib(int(gateway.instance["process_id"]))
         )
-        health = client.get(f"{urlsplit(gateway.http_service_url).path}/health").json()
+        health = asyncio.run_coroutine_threadsafe(browser_process_health(gateway), event_loop).result(timeout=6)
         assert health["browser_runtime"]["context_count"] == 5
         assert shared_runtime_memory_kib <= MAX_SHARED_RUNTIME_PROCESS_MEMORY_KIB
 
@@ -580,7 +582,7 @@ def _run_browser_resource_governance(
 
 @pytest.mark.asyncio
 async def test_browser_resource_governance_meets_first_ci_budget(
-    browser_plugin_gateway: TerminalPluginGateway,
+    browser_plugin_gateway: DeveloperToolsGateway,
     dynamic_page_server: str,
     request: pytest.FixtureRequest,
 ) -> None:

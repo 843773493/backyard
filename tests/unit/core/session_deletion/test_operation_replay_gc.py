@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from collections.abc import Awaitable, Iterator
+from collections.abc import Awaitable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -15,6 +14,14 @@ import pytest
 import app.core.session_subtree_delete as deletion
 from app.core.session_catalog_store import SessionCatalogStore, SubtreeDeleteRecord
 from app.core.session_subtree_delete import SessionSubtreeDeleteService
+from tests.support.processes.native_step import (
+    NativeStep,
+    wait_for_native_step,
+    yield_event_loop_turns,
+)
+from tests.support.processes.native_step import (
+    native_step as native_step,  # noqa: PLC0414
+)
 from tests.unit.core.test_session_subtree_delete import create_physical_session
 from tests.unit.core.test_session_subtree_delete import (
     service as service,  # noqa: PLC0414
@@ -23,39 +30,6 @@ from tests.unit.core.test_session_subtree_delete import (
     sessions_root as sessions_root,  # noqa: PLC0414
 )
 from tests.unit.core.test_session_subtree_delete import store as store  # noqa: PLC0414
-
-
-@dataclass
-class NativeStep:
-    entered: threading.Event = field(default_factory=threading.Event)
-    release: threading.Event = field(default_factory=threading.Event)
-    calls: list[int] = field(default_factory=list)
-
-    def block(self) -> None:
-        self.calls.append(threading.get_ident())
-        self.entered.set()
-        if not self.release.wait(5):
-            raise TimeoutError("测试原生故障点未被事件循环释放")
-
-
-@pytest.fixture
-def native_step() -> Iterator[NativeStep]:
-    step = NativeStep()
-    try:
-        yield step
-    finally:
-        step.release.set()
-
-
-async def _turns() -> None:
-    for _ in range(10):
-        await asyncio.sleep(0)
-
-
-async def _entered(step: NativeStep) -> None:
-    async with asyncio.timeout(2):
-        while not step.entered.is_set():
-            await asyncio.sleep(0.001)
 
 
 @pytest.mark.parametrize("stage", ["remove", "barrier"])
@@ -104,7 +78,7 @@ async def test_gc_keeps_gate_and_loop_available_until_original_io_finishes(
         nonlocal queued
         if wait_kind == "pool" and operation == service._collect_operation_replay and queued is None:
             queued = loop.run_in_executor(None, pool_step.block)
-            await _entered(pool_step)
+            await wait_for_native_step(pool_step)
             gc_queued.set()
         return await original_worker(operation, *args, **kwargs)
 
@@ -119,17 +93,17 @@ async def test_gc_keeps_gate_and_loop_available_until_original_io_finishes(
             loop.set_default_executor(executor)
         collecting = asyncio.create_task(service.collect_expired_operation_replays(now=now))
         if wait_kind == "native":
-            await _entered(native_step)
+            await wait_for_native_step(native_step)
         else:
             await gc_queued.wait()
-            await _turns()
+            await yield_event_loop_turns()
             assert not native_step.calls, "原回收应仍在唯一线程池中排队"
         assert not collecting.done()
         if cancel:
             collecting.cancel("取消原回收等待")
         same_gate = asyncio.create_task(take_same_gate())
         concurrent = asyncio.create_task(service.collect_expired_operation_replays(now=now))
-        await _turns()
+        await yield_event_loop_turns()
         assert not collecting.done() and not concurrent.done() and not gate_entered.is_set()
         async with service._session_gate.exclusive(peer.node_id):
             assert store.get_node(peer.node_id).state == "active"

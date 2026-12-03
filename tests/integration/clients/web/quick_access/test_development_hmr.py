@@ -20,14 +20,14 @@ from tests.harness.python.web_workbench import source_workbench_assets
 from tests.integration.clients.web.quick_access.source_snapshot import (
     snapshot_workbench_sources,
 )
-from tests.integration.clients.web.test_workspace_metadata_bootstrap import (
-    metadata_case as metadata_case,  # noqa: PLC0414
-)
 from tests.support.model_stream.config import ModelStreamReplay
 from tests.support.paths import chromium_temporary_environment
 from tests.support.ports import integration_ports_for_file
 from tests.support.processes.scope import capture_test_processes, register_test_process
 from tests.support.processes.workspace import wait_for_http_ok
+from tests.support.workbench.metadata import (
+    metadata_case as metadata_case,  # noqa: PLC0414
+)
 
 
 @pytest.fixture(autouse=True)
@@ -75,7 +75,9 @@ async def test_source_update_reaches_real_workbench_without_manual_reload(
     (context.artifacts_dir / "frontend-port.json").write_text(json.dumps({
         "port": port, "probes": probes,
     }, indent=2) + "\n", encoding="utf-8")
-    command = [node, "scripts/dev.mjs", "--port", str(port), "--gateway", str(client.base_url).rstrip("/"),
+    # 为 esbuild、Vite 转换和 V8 原生分配留出进程外 4 GiB 上限内的空间。
+    command = [node, "--max-old-space-size=2304", "scripts/dev.mjs", "--port", str(port),
+               "--gateway", str(client.base_url).rstrip("/"),
                "--outdir", str(runtime / "assets/dist"), "--cache", str(runtime / "vite-cache")]
     shared_i18n_path = (development_snapshot / "src/clients/shared/core/i18n/index.ts").resolve()
     shared_i18n_url = "/@fs/" + str(shared_i18n_path).replace("\\", "/").lstrip("/")

@@ -39,12 +39,12 @@ from app.services.infrastructure.workspace_files.text_patch.parser import (
 )
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
-    _prepare_workspace,
+from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.communication.cases import (
     _tool,
 )
-from tests.support.api_helpers import create_session, with_message_run_operation_id
 from tests.support.communication.federation import open_communication_triad
+from tests.support.communication.workspace import prepare_communication_workspace
 from tests.support.model_stream.config import model_stream_replay
 from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
@@ -66,7 +66,7 @@ async def mutation_case(request, mutation_model):
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     artifacts = context.artifacts_dir / request.node.name / uuid4().hex
     artifacts.mkdir(parents=True, exist_ok=True)
-    async with open_communication_triad(context, _prepare_workspace,
+    async with open_communication_triad(context, prepare_communication_workspace,
         backend_asgi_app="tests.integration.backend.agents.resource_text_mutation_fault_backend:app",
         backend_environment={**mutation_model.environment, "BOXTEAM_TEST_MUTATION_ARTIFACTS": str(artifacts)}) as nodes:
         source, target = nodes["b"], nodes["c"]

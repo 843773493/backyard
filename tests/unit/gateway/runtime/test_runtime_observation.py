@@ -165,15 +165,22 @@ def test_gateway_observation_uses_original_config_layers(tmp_path: Path) -> None
     ("statistics", "collection_interval_ms", 999), ("statistics", "collection_interval_ms", 60001),
 ])
 def test_observation_schema_rejects_out_of_bounds_settings(domain: str, field: str, value: float) -> None:
-    payload = read_jsonc_object(Path.cwd() / "configs/gateway_inline.jsonc")
-    payload["settings"]["gateway"][domain]["runtime"][field] = value
-    with pytest.raises(ValueError):
-        validate_config(payload, schema_path=Path.cwd() / "configs/gateway_schema.jsonc")
+    configs = Path.cwd() / "configs"
+    schema = configs / "gateway_schema.jsonc"
+    payload = load_gateway_config(config_path=configs / "gateway_inline.jsonc", schema_path=schema).payload
+    validate_config(payload, schema_path=schema)
+    payload[domain]["runtime"][field] = value
+    with pytest.raises(ValueError, match=r"rule=(?:minimum|maximum)$"):
+        validate_config(payload, schema_path=schema)
 
 
 @pytest.mark.parametrize("domain", ["telemetry", "statistics"])
 def test_workspace_cannot_override_gateway_collection(domain: str) -> None:
-    payload = read_jsonc_object(Path.cwd() / "configs/workspace_inline.jsonc")
+    document = read_jsonc_object(Path.cwd() / "configs/workspace_inline.jsonc")
+    settings = document["settings"]
+    payload = {**settings["workspace"], "network": settings["network"], "config_version": document["config_version"]}
+    schema = Path.cwd() / "configs/workspace_schema.jsonc"
+    validate_config(payload, schema_path=schema)
     payload[domain] = {"runtime": {"enabled": True}}
-    with pytest.raises(ValueError):
-        validate_config(payload, schema_path=Path.cwd() / "configs/workspace_schema.jsonc")
+    with pytest.raises(ValueError, match=r"rule=additionalProperties$"):
+        validate_config(payload, schema_path=schema)

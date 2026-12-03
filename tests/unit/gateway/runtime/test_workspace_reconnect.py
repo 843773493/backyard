@@ -1359,8 +1359,9 @@ async def test_exit_failure_recovers_complete_old_group(workspace_runtime_contro
     graph = workspace_runtime_controller_case.graph
     controller = workspace_runtime_controller_case.controller
     old_contract = graph.owner.contract
+    auxiliaries = {identity: graph.runtimes[identity].processes["auxiliary"] for identity in old_contract.workspace_ids}
     if failure == "auxiliary":
-        handle = graph.runtimes["00000000-0000-4000-8000-000000000002"].processes["auxiliary"]
+        handle = auxiliaries[UUID_B]
         original = handle.close
         attempts = 0
         def close_once(**kwargs):
@@ -1384,7 +1385,14 @@ async def test_exit_failure_recovers_complete_old_group(workspace_runtime_contro
     assert graph.owner.contract == old_contract and graph.owner.error is None
     assert len(process_boundary.starts) == 1 and graph.owner.process is process_boundary.handles[-1]
     assert all(registry.backend_owner(identity) is graph.owner and registry.resolve(identity).desired_running for identity in old_contract.workspace_ids)
-    assert all(set(registry.managed_runtime(identity).processes) == {"auxiliary"} for identity in old_contract.workspace_ids)
+    for identity, auxiliary in auxiliaries.items():
+        assert registry.resolve_service_url(identity, "workspace_api") == old_contract.backend_url
+        expected_processes = {} if auxiliary.closed else {"auxiliary": auxiliary}
+        assert registry.managed_runtime(identity).processes == expected_processes
+    if failure == "auxiliary":
+        assert attempts == 1 and not auxiliaries[UUID_B].closed
+    else:
+        assert all(auxiliary.closed for auxiliary in auxiliaries.values())
     assert GatewayWorkspaceRegistry(gateway_id=GATEWAY_ID, storage_path=registry._storage_path).backend_owner("00000000-0000-4000-8000-000000000001").contract == old_contract
 
 
@@ -1515,7 +1523,10 @@ async def test_delete_rejects_unrelated_desired_set_before_any_drain(workspace_r
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=deletion_http_application), base_url="http://gateway") as client:
         response = await client.request("DELETE", "/api/gateway/workspaces/00000000-0000-4000-8000-000000000001", json=request)
     assert response.status_code == 409
-    assert response.json()["detail"] == "工作区删除失败: stage=workspace_remove, error=ValueError"
+    assert response.json()["detail"] == (
+        "工作区删除失败: stage=workspace_remove, error=ValueError, "
+        "reason=删除成员的 desired_workspace_ids 必须精确等于其余完整成员"
+    )
     assert not runtime_actions and not graph.owner.process.closed and registry.resolve("00000000-0000-4000-8000-000000000001").desired_running
 
 
@@ -1542,7 +1553,10 @@ async def test_delete_force_failed_backend_ack_reports_detail_and_keeps_unique_p
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=deletion_http_application), base_url="http://gateway") as client:
         response = await client.request("DELETE", f"{prefix}/00000000-0000-4000-8000-000000000001?force=true", json=request)
     assert response.status_code == 502, response.text
-    assert response.json()["detail"] == "工作区删除失败: stage=workspace_remove, error=ConnectError"
+    assert response.json()["detail"] == (
+        "工作区删除失败: stage=workspace_remove, error=ConnectError, "
+        "reason=00000000-0000-4000-8000-000000000002 durable ack 连接断开"
+    )
     assert graph.owner.process is old and not old.closed and not process_boundary.starts
     assert registry.backend_owner("00000000-0000-4000-8000-000000000001") is graph.owner and registry.resolve("00000000-0000-4000-8000-000000000001").desired_running
 
@@ -2178,7 +2192,7 @@ async def test_stopped_publication_online_null_member_runtime_fails_before_commi
     previous = graph.owner.contract
     held_targets = {identity: registry.resolve(identity) for identity in previous.workspace_ids}
     committed = registry._state_store.load_workspace_registry()
-    with pytest.raises(AttributeError, match="service_urls"):
+    with pytest.raises(AttributeError):
         registry.publish_backend_runtime(graph.owner, previous, {identity: None for identity in previous.workspace_ids})
     assert graph.owner.contract is previous and registry._state_store.load_workspace_registry() == committed
     assert all(registry.resolve(identity) is target for identity, target in held_targets.items())

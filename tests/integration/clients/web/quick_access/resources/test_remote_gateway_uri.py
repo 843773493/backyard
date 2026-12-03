@@ -21,18 +21,12 @@ from tests.integration.clients.web.quick_access.resources.test_thread_references
     _configure_gateway_url,
     _interaction,
 )
-from tests.integration.gateway import (
-    test_target_gateway_routing as target_gateway_support,
+from tests.support import (
+    target_gateway_network as target_gateway_support,
 )
-from tests.integration.gateway.test_target_gateway_routing import (
-    ObservedHttp,
-    TargetGatewayNetwork,
-)
-from tests.integration.gateway.test_target_gateway_routing import (
-    target_gateway_network as target_gateway_network,  # noqa: PLC0414
-)
-from tests.integration.gateway.test_target_gateway_routing import (
-    target_gateway_port as target_gateway_port,  # noqa: PLC0414
+from tests.support.developer_tools import (
+    enable_developer_tools_plugins,
+    seed_developer_tools_package,
 )
 from tests.support.model_stream.config import ModelStreamReplay, model_stream_replay
 from tests.support.paths import chromium_temporary_environment
@@ -46,9 +40,9 @@ from tests.support.processes.workspace import (
     start_backend_process,
     terminate_process,
 )
-from tests.support.terminal_plugin import (
-    copy_prepared_developer_tools_package,
-    enable_developer_tools_plugins,
+from tests.support.target_gateway_network import (
+    ObservedHttp,
+    TargetGatewayNetwork,
 )
 
 
@@ -97,12 +91,12 @@ def remote_uri_environment(
         yield replay
 
 
-async def _prepare_history_runtime(client: httpx.Client, gateway_id: str, workspace_id: str) -> None:
+async def _prepare_history_runtime(client: httpx.Client, gateway_id: str, workspace_id: str, package_version: str) -> None:
     async with httpx.AsyncClient(base_url=str(client.base_url), headers=LOCAL_TOKEN_HEADERS, timeout=45) as asynchronous:
         await _configure_gateway_url(asynchronous, gateway_id=gateway_id, workspace_id=workspace_id,
                                      gateway_url=str(client.base_url).rstrip("/"))
         await enable_developer_tools_plugins(asynchronous, gateway_id=gateway_id, workspace_id=workspace_id,
-                                            plugin_ids=("terminal", "browser"))
+                                            package_version=package_version, plugin_ids=("terminal", "browser"))
 
 
 @pytest.mark.parametrize("scenario", ("connection-capacity", "resources"))
@@ -123,8 +117,8 @@ def test_remote_gateway_uri_keeps_owner_across_open_copy_restore_and_route_reuse
     for marker, workspace in zip(("A", "B"), network.workspace_roots, strict=True):
         (workspace / "same-uri.txt").write_text(f"REMOTE-TEXT-{marker} 😀\n", encoding="utf-8")
         (workspace / "AGENTS.md").write_text(f"# 相同名称\nREMOTE-AGENTS-{marker} 😀\n", encoding="utf-8")
-    copy_prepared_developer_tools_package(prepared_developer_tools_package, network.gateway_homes[1])
-    asyncio.run(_prepare_history_runtime(client_b, gateway_b, network.workspace_id))
+    seed_developer_tools_package(prepared_developer_tools_package, network.gateway_homes[1])
+    asyncio.run(_prepare_history_runtime(client_b, gateway_b, network.workspace_id, prepared_developer_tools_package.name))
 
     def register_remote(port: int) -> dict[str, object]:
         response = client_a.post("/api/gateway/remote-gateways", json={
@@ -190,7 +184,7 @@ def test_remote_gateway_uri_keeps_owner_across_open_copy_restore_and_route_reuse
                     default_backend_url=f"http://127.0.0.1:{topology['ports'][0]}", port=original_port,
                     boxteam_home=context.runtime_root_for_node(request.node.nodeid) / "reused-gateway-home",
                     artifacts_dir=reused_log,
-                    asgi_app="tests.integration.gateway.test_target_gateway_routing:create_gateway_app",
+                    asgi_app="tests.support.target_gateway_network:create_gateway_app",
                     extra_env={"BOXTEAM_TEST_TARGET_HTTP_LOG": str(reused_log / "http.jsonl")},
                 )
                 cleanup.callback(close_gateway_process, replacement)

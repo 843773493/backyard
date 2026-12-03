@@ -18,6 +18,7 @@
 - `test_maintenance_concurrency.py` 使用独立测试组合缩短活动维护周期，在原存储 worker 入口设置屏障；经真实 Gateway 读取同一活动表，再释放原 SQL 并核有效记录保留。它不提供性能样本，不修改生产周期、SQL 或引用资格；引用保护由原 owner 场景验证。
 
 - Gateway 本身必须作为真实独立进程启动。
+- 只验安装、重绑与卸载的场景复用 `plugin_control_gateway`。只有依赖工作区业务的场景才启动对应 Backend。
 - 下游替身必须作为独立本地 HTTP 服务启动并显式清理。
 - 导航 scope 下游装具在启动成功前由 `ExitStack` 管理日志，成功后由返回句柄接管；就绪失败或中断仍释放进程和全部日志，清理失败独立汇总并保留启动异常。诊断引用原始日志路径，不全量读取追加日志。
 - 正式产物写入 `out/tests/integration/gateway/`。

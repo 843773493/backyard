@@ -21,23 +21,23 @@ def navigation_store(tmp_path: Path) -> tuple[navigation.WorkspaceNavigationStor
     return store, path
 
 
-@pytest.mark.parametrize("content, category", [
-    (b"[]", RuntimeError),
-    (b'{"schema_version":1,"nodes":"/private/navigation-secret"}', RuntimeError),
-    (b'{"schema_version":1,"nodes":[{"kind":"/private/navigation-secret"}]}', ValueError),
-    (b'{"schema_version":1,"nodes":[{"node_id":"x","kind":"workspace_folder","name":"x","position":"/private/navigation-secret"}]}', ValueError),
-    (b'{"schema_version":1,"nodes":[{"node_id":"x","kind":"workspace_folder","name":"x","parent_node_id":"/private/navigation-secret"}]}', ValueError),
-    (b'{"schema_version":1,"nodes":"/private/navigation-secret",}', ValueError),
-    (b'\xff/private/navigation-secret', ValueError),
+@pytest.mark.parametrize("content, category, reason", [
+    (b"[]", RuntimeError, "必须是 JSON 对象"),
+    (b'{"schema_version":2,"nodes":"/private/navigation-secret"}', RuntimeError, "nodes 必须是数组"),
+    (b'{"schema_version":2,"nodes":[{"node_id":"x","name":"x","kind":"/private/navigation-secret"}]}', ValueError, "literal_error"),
+    (b'{"schema_version":2,"nodes":[{"node_id":"x","kind":"workspace_folder","name":"x","position":"/private/navigation-secret"}]}', ValueError, "int_parsing"),
+    (b'{"schema_version":2,"nodes":[{"node_id":"x","kind":"workspace_folder","name":"x","parent_node_id":"/private/navigation-secret"}]}', ValueError, "父节点不存在"),
+    (b'{"schema_version":2,"nodes":"/private/navigation-secret",}', ValueError, "JSONDecodeError"),
+    (b'\xff/private/navigation-secret', ValueError, "UnicodeDecodeError"),
 ])
 def test_corrupt_navigation_is_rejected_without_rewrite_or_input_echo(
-    navigation_store, content: bytes, category: type[Exception],
+    navigation_store, content: bytes, category: type[Exception], reason: str,
 ) -> None:
     store, path = navigation_store
     original = path.read_bytes()
     path.write_bytes(content)
     for operation in (lambda: store.list_tree(()), lambda: store.create_folder(WorkspaceFolderCreateRequest(name="不能写入"), ())):
-        with pytest.raises(category) as caught:
+        with pytest.raises(category, match=reason) as caught:
             operation()
         assert str(path) not in str(caught.value)
         assert "navigation-secret" not in str(caught.value)

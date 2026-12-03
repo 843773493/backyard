@@ -6,15 +6,7 @@ import { parse } from 'jsonc-parser';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 
-// 断言原文中的私有节点；继承值由产品预检结果验证。
-const localModelOptions = (document, providerId, modelId) => {
-  const provider = document.settings.workspace.llm.providers[providerId];
-  let reference = modelId === undefined ? provider.config_ref : provider.models[modelId].config_ref;
-  if (reference === `context:provider/${providerId}`) reference = provider.config_ref;
-  assert(reference.startsWith('#/profiles/'), '本场景必须检查本来源的显式 profile');
-  const name = decodeURIComponent(reference.slice('#/profiles/'.length)).replaceAll('~1', '/').replaceAll('~0', '~');
-  return document.profiles[name].settings.model_options ?? {};
-};
+import { localModelOptions } from '../../../support/workbench/settings.mjs';
 
 const fixture = JSON.parse(process.env.BOXTEAM_ENTITIES_FIXTURE);
 const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACTS;

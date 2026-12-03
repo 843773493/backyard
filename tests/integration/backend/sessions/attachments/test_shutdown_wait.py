@@ -26,16 +26,16 @@ from app.services.infrastructure.attachment_blob_catalog.maintenance import (
 from app.services.infrastructure.attachment_blob_catalog.store import (
     AttachmentBlobStore,
 )
-from tests.integration.backend.sessions.test_attachment_directory_entry import upload
-from tests.integration.backend.sessions.test_mounted_workspace_lifespan import (
+from tests.support.api_helpers import with_message_run_operation_id
+from tests.support.attachment_uploads import upload
+from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
+from tests.support.resource_owners.workspace_lifespan import (
     MountedCase,
     _plan_model_call,
 )
-from tests.integration.backend.sessions.test_mounted_workspace_lifespan import (
+from tests.support.resource_owners.workspace_lifespan import (
     mounted_case as mounted_case,  # noqa: PLC0414 - 工作区沿本测试文件隔离。
 )
-from tests.support.api_helpers import with_message_run_operation_id
-from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
 
 
 @pytest.mark.parametrize("wait_kind", ["connection", "queue"])

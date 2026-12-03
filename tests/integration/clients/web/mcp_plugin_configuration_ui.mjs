@@ -4,7 +4,7 @@ import path from 'node:path';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { parse, modify, applyEdits } from 'jsonc-parser';
-import { pluginScopeAction } from './service_plugin_controls.mjs';
+import { pluginScopeAction, selectPluginSource } from '../../../support/workbench/service_plugin_controls.mjs';
 
 const fixture = JSON.parse(process.env.BOXTEAM_BROWSER_FIXTURE);
 const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACTS;
@@ -78,7 +78,7 @@ try {
   result.phase = 'plugin-service-add';
   await start('ui-plugin');
   await pick('已就绪的 MCP 插件服务');
-  await pick('boxteam.mcp-stdio@0.1.1');
+  await pick(`boxteam.mcp-stdio@${fixture.packageVersion}`);
   await quick.getByText('启用此 Server', { exact: true }).click();
   const pluginSave = page.waitForResponse(response => response.request().method() === 'PUT'
     && new URL(response.url()).pathname.endsWith('/config/sources/workspace_root_mutable_override'));
@@ -360,7 +360,7 @@ try {
   const schemaStart = result.managementReads.length;
   await pluginParameters.click();
   await expect(quick).toContainText('查看参数 schema');
-  await expect(quick).toContainText('boxteam.mcp-stdio/stdio@0.1.1');
+  await expect(quick).toContainText(`boxteam.mcp-stdio/stdio@${fixture.packageVersion}`);
   await quick.locator('input').first().press('Escape');
   await expect(quick).not.toBeVisible();
   assert.deepEqual(result.managementReads.slice(schemaStart).filter(item => item.kind === 'schemas').map(item => item.target), [{
@@ -383,7 +383,7 @@ try {
   await quick.locator('input').first().press('Escape');
   assert.equal(result.writes.length, 2, '查看及取消管理入口不能提交配置');
   result.mcpManagementEntries = { owner: { gatewayId: fixture.gatewayId, workspaceId: fixture.workspaceId },
-    parameterScope: fixture.scope, exactVersion: '0.1.1', cancelledWithoutWrite: true, resourcesTemplatesUnavailable: true };
+    parameterScope: fixture.scope, exactVersion: fixture.packageVersion, cancelledWithoutWrite: true, resourcesTemplatesUnavailable: true };
 
   result.phase = 'download-source-management';
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
@@ -403,7 +403,7 @@ try {
   assert.equal(result.externalRequests.length, externalBefore);
   const sourceAction = await pluginScopeAction(page, '管理插件下载源');
   await sourceAction.click({ delay: 150 });
-  await pick('gateway_mutable_override');
+  await selectPluginSource(page, 'gateway_mutable_override');
   await expect(settings).toBeVisible();
   await expect(settings.locator('.settings-context-label')).toContainText(fixture.gatewayId);
   await expect(settings.locator('.settings-category-context select[aria-label="配置范围"] option:checked')).toHaveText('Gateway 设置');

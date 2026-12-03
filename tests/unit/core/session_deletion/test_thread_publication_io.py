@@ -16,12 +16,12 @@ import app.core.thread_creation as creation
 from app.core.session_control_store import SessionControlStore
 from app.core.session_lifecycle_gate import OperationHolderGate
 from app.core.thread_creation import ThreadCreationAbortedError, ThreadCreationService
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     NativeStep,
-    _entered,
-    _turns,
+    wait_for_native_step,
+    yield_event_loop_turns,
 )
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     native_step as native_step,  # noqa: PLC0414
 )
 from tests.unit.core.test_thread_creation import (
@@ -141,7 +141,7 @@ async def test_child_publication_settles_original_io_before_releasing_owner(
             )
             if selected and not queued.is_set():
                 tasks.append(loop.run_in_executor(None, pool_step.block))
-                await _entered(pool_step)
+                await wait_for_native_step(pool_step)
                 queued.set()
             return await worker(operation, *args, **kwargs)
 
@@ -169,13 +169,13 @@ async def test_child_publication_settles_original_io_before_releasing_owner(
             await asyncio.wait_for(queued.wait(), 2)
             assert not native_step.calls
         else:
-            await _entered(native_step)
+            await wait_for_native_step(native_step)
         tasks.extend(asyncio.create_task(contend(index)) for index in range(len(gates)))
         if ending == "cancel":
             creating.cancel("取消原child发布等待")
         elif ending == "deadline":
             budget.reschedule(loop.time())
-        await _turns()
+        await yield_event_loop_turns()
         assert not creating.done() and service._key_lock(key).locked() and not entered[2].is_set()
         if stage in {"catalog", "publish_before", "publish_after", "recover"}:
             assert not entered[0].is_set() and not entered[1].is_set()
@@ -186,7 +186,7 @@ async def test_child_publication_settles_original_io_before_releasing_owner(
             assert not creating.done()
         pool_step.release.set()
         if pool_wait:
-            await _entered(native_step)
+            await wait_for_native_step(native_step)
         release()
         if ending == "cancel":
             with pytest.raises(asyncio.CancelledError, match="取消原child发布等待"):

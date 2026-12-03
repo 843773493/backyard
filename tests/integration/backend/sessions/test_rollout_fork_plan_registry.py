@@ -18,12 +18,12 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
 from tests.integration.backend.sessions import test_rollout_fork_protected
-from tests.integration.backend.sessions.itemized_projection_helpers import (
-    copy_rollout_snapshot,
-)
 from tests.integration.backend.sessions.test_rollout_fork_protected import (
     SOURCE_SESSION_ID,
     TARGET_SESSION_ID,
+)
+from tests.support.rollout.itemized_projection import (
+    copy_rollout_snapshot,
 )
 
 fork_workspace = test_rollout_fork_protected.fork_workspace

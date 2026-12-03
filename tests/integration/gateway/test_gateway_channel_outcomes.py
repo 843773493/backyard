@@ -20,7 +20,8 @@ from app.testing.model_stream import (
     chat_completion_frames,
     done_frame,
 )
-from tests.integration.gateway.test_gateway_channels import (
+from tests.support.api_helpers import patch_main_thread_selection
+from tests.support.channel_gateway import (
     ChannelGatewayCase,
     _channel_snapshot,
     _emit_fixture_message,
@@ -28,10 +29,7 @@ from tests.integration.gateway.test_gateway_channels import (
     _save_fixture_account,
     _send_interactions,
     _tool_interaction,
-    channel_gateway_case,
-    prepared_channel_provider_package,
 )
-from tests.support.api_helpers import patch_main_thread_selection
 from tests.support.workspaces import (
     install_test_workspace_config,
     prepare_default_test_workspace,
@@ -688,6 +686,3 @@ async def test_offline_workspace_and_unknown_send_are_never_replayed(
             + "\n",
             encoding="utf-8",
         )
-
-
-__all__ = ["channel_gateway_case", "prepared_channel_provider_package"]

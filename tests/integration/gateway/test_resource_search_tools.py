@@ -26,11 +26,9 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     _send,
     _tool_reply,
 )
-from tests.integration.gateway.test_federated_search import Network
-from tests.integration.gateway.test_federated_search import (
-    network as network,  # noqa: PLC0414 - 复用原双后端隔离 fixture。
-)
 from tests.support.api_helpers import create_session
+from tests.support.developer_tools import enable_developer_tools_plugins
+from tests.support.federated_search import FederatedSearchNetwork
 from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
@@ -38,25 +36,24 @@ from tests.support.processes.gateway import (
 )
 from tests.support.processes.workspace import workspace_backend_id_for_root
 from tests.support.session_navigation.http_operations import submit_navigation_operation
-from tests.support.terminal_plugin import enable_developer_tools_plugins
 
 
-async def test_python_search_without_browser_has_exact_scope_and_restart_continuation(network: Network) -> None:
-    gateway = await asyncio.to_thread(network.start)
+async def test_python_search_without_browser_has_exact_scope_and_restart_continuation(federated_search_network: FederatedSearchNetwork) -> None:
+    gateway = await asyncio.to_thread(federated_search_network.start)
     transport = GatewaySessionContextClient(
-        gateway_url=f"http://127.0.0.1:{network.gateway_port}", local_token_supplier=lambda: LOCAL_TOKEN_HEADERS["X-Local-Token"],
+        gateway_url=f"http://127.0.0.1:{federated_search_network.gateway_port}", local_token_supplier=lambda: LOCAL_TOKEN_HEADERS["X-Local-Token"],
     )
     observed = []
     trees = []
     rejected_request_ids = []
     try:
-        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{network.gateway_port}", headers=LOCAL_TOKEN_HEADERS, timeout=25) as ui:
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{federated_search_network.gateway_port}", headers=LOCAL_TOKEN_HEADERS, timeout=25) as ui:
             gateway_id = (await ui.get("/api/gateway/health")).json()["data"]["gateway_id"]
             listing = (await ui.get("/api/gateway/workspaces", params={"check_health": False})).json()["data"]
             workspace_a, workspace_b, workspace_c = (
-                workspace_backend_id_for_root(root) for root in (network.workspace, network.secondary, network.stopped)
+                workspace_backend_id_for_root(root) for root in (federated_search_network.workspace, federated_search_network.secondary, federated_search_network.stopped)
             )
-            assert gateway_id == network.gateway_id
+            assert gateway_id == federated_search_network.gateway_id
             ui.headers["X-BoxTeam-Target-Gateway-Id"] = gateway_id
             owners = {item["workspace_id"]: {"gateway_id": item["gateway_id"], "workspace_id": item["workspace_id"]} for item in listing["items"]}
             assert set(owners) == {workspace_a, workspace_b, workspace_c}
@@ -150,17 +147,17 @@ async def test_python_search_without_browser_has_exact_scope_and_restart_continu
         stopped, = [item for item in full[-1].summary.branches
                     if item.branch.owner is not None and item.branch.owner.workspace_id == owners[workspace_c]["workspace_id"]]
         assert stopped.state == "failed" and stopped.code == "target_unavailable" and stopped.retryable
-        assert not (network.stopped / ".boxteam/sessions").exists()
+        assert not (federated_search_network.stopped / ".boxteam/sessions").exists()
 
         # 普通入口与机器入口复用本机凭据，不创建游客或要求用户租约。
         browser_search = await transport._http_client.post(
-            f"http://127.0.0.1:{network.gateway_port}/api/gateway/search",
+            f"http://127.0.0.1:{federated_search_network.gateway_port}/api/gateway/search",
             json={"scope": {"mode": "all"}, "queries": [query]}, headers=LOCAL_TOKEN_HEADERS,
         )
         assert browser_search.status_code == 200, browser_search.text
         assert browser_search.headers["content-type"].startswith("text/event-stream")
         def access_counts() -> dict[str, int]:
-            database = network.gateway_home / "state/gateway/gateway.sqlite"
+            database = federated_search_network.gateway_home / "state/gateway/gateway.sqlite"
             with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
                 return {table: connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
                         for table in ("user_account", "user_access_lease", "guest_tracking")}
@@ -168,7 +165,7 @@ async def test_python_search_without_browser_has_exact_scope_and_restart_continu
         access_before = access_counts()
         children_before = {process.pid for process in psutil.Process(gateway.process.pid).children(recursive=True)}
         auth_checks = []
-        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{network.gateway_port}", trust_env=False) as unauthenticated:
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{federated_search_network.gateway_port}", trust_env=False) as unauthenticated:
             for endpoint in ("/api/gateway/search", "/api/gateway/search/agent"):
                 for credentials in ({}, {"X-Local-Token": "wrong"}):
                     request_id = f"req_search_rejected_{len(auth_checks)}"
@@ -186,13 +183,13 @@ async def test_python_search_without_browser_has_exact_scope_and_restart_continu
         assert access_counts() == access_before == {"user_account": 0, "user_access_lease": 0, "guest_tracking": 0}
         children_after = {process.pid for process in psutil.Process(gateway.process.pid).children(recursive=True)}
         assert children_after == children_before
-        assert not (network.stopped / ".boxteam/sessions").exists()
+        assert not (federated_search_network.stopped / ".boxteam/sessions").exists()
         observed.append({"auth_checks": auth_checks, "access_before": access_before, "access_after": access_counts(),
                          "gateway_children_before": sorted(children_before), "gateway_children_after": sorted(children_after)})
         assert not transport._http_client.cookies
         await asyncio.to_thread(close_gateway_process, gateway)
         gateway = None
-        gateway = await asyncio.to_thread(network.start)
+        gateway = await asyncio.to_thread(federated_search_network.start)
         resumed = await search({"scope": {"mode": "resume", "scope": frozen}, "queries": [query],
                                 "continuations": [{"branch": page_b.branch.branch.model_dump(mode="json"), "cursor": page_b.branch.cursor}]}, "req_headless_resume_b")
         resumed_page, = [event for event in resumed if event.type == "page"]
@@ -204,9 +201,9 @@ async def test_python_search_without_browser_has_exact_scope_and_restart_continu
         await transport.aclose()
         if gateway is not None:
             await asyncio.to_thread(close_gateway_process, gateway)
-        (network.artifacts / "headless-search.json").write_text(json.dumps(observed, ensure_ascii=False, indent=2) + "\n")
-        (network.artifacts / "headless-trees.json").write_text(json.dumps(trees, ensure_ascii=False, indent=2) + "\n")
-    logs = [(network.artifacts / f"backend-{index}.stderr.log").read_text(encoding="utf-8") for index in (0, 1)]
+        (federated_search_network.artifacts / "headless-search.json").write_text(json.dumps(observed, ensure_ascii=False, indent=2) + "\n")
+        (federated_search_network.artifacts / "headless-trees.json").write_text(json.dumps(trees, ensure_ascii=False, indent=2) + "\n")
+    logs = [(federated_search_network.artifacts / f"backend-{index}.stderr.log").read_text(encoding="utf-8") for index in (0, 1)]
     actual = {request: [index for index, log in enumerate(logs) if f'request_id="{request}"' in log]
               for request in ("req_headless_discover", "req_headless_a", "req_headless_ab", "req_headless_all", "req_headless_resume_b")}
     assert actual == {"req_headless_discover": [], "req_headless_a": [0], "req_headless_ab": [0, 1],
@@ -215,7 +212,7 @@ async def test_python_search_without_browser_has_exact_scope_and_restart_continu
                          for request_id in rejected_request_ids}
     assert rejected_dispatch == {request_id: [] for request_id in rejected_request_ids}
     actual.update(rejected_dispatch)
-    (network.artifacts / "actual-search-targets.json").write_text(json.dumps(actual, indent=2) + "\n")
+    (federated_search_network.artifacts / "actual-search-targets.json").write_text(json.dumps(actual, indent=2) + "\n")
 
 
 @pytest.fixture
@@ -227,27 +224,27 @@ def agent_ports(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
     yield
 
 
-@pytest.mark.parametrize("network", [{"model_stream": True}], indirect=True)
+@pytest.mark.parametrize("federated_search_network", [{"model_stream": True}], indirect=True)
 async def test_model_execution_invokes_discovery_and_resource_search_through_gateway(
-    network: Network,
+    federated_search_network: FederatedSearchNetwork,
 ) -> None:
-    assert network.model is not None
-    gateway = await asyncio.to_thread(network.start)
+    assert federated_search_network.model is not None
+    gateway = await asyncio.to_thread(federated_search_network.start)
     try:
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS,
                                      timeout=30, trust_env=False) as ui:
             listing = (await ui.get("/api/gateway/workspaces", params={"check_health": False})).json()["data"]
-            owners = [{"gateway_id": network.gateway_id, "workspace_id": workspace_backend_id_for_root(root)}
-                      for root in (network.workspace, network.secondary, network.stopped)]
+            owners = [{"gateway_id": federated_search_network.gateway_id, "workspace_id": workspace_backend_id_for_root(root)}
+                      for root in (federated_search_network.workspace, federated_search_network.secondary, federated_search_network.stopped)]
             assert {(item["gateway_id"], item["workspace_id"]) for item in listing["items"]} == {
                 (owner["gateway_id"], owner["workspace_id"]) for owner in owners}
-            ui.headers["X-BoxTeam-Target-Gateway-Id"] = network.gateway_id
-            case = RestartRuntimeSourceCase(ui, network.model, network.workspace, network.artifacts, network.backends)
+            ui.headers["X-BoxTeam-Target-Gateway-Id"] = federated_search_network.gateway_id
+            case = RestartRuntimeSourceCase(ui, federated_search_network.model, federated_search_network.workspace, federated_search_network.artifacts, federated_search_network.backends)
             targets, main_threads = [], []
             for owner in owners[:2]:
                 ui.headers["X-BoxTeam-Workspace-Id"] = owner["workspace_id"]
-                await enable_developer_tools_plugins(ui, gateway_id=network.gateway_id, workspace_id=owner["workspace_id"],
-                                                     plugin_ids=("terminal", "browser"))
+                await enable_developer_tools_plugins(ui, gateway_id=federated_search_network.gateway_id, workspace_id=owner["workspace_id"],
+                                                     package_version=federated_search_network.developer_tools_version, plugin_ids=("terminal", "browser"))
                 target = await create_session(ui, "Agent Search Target🧪")
                 main = await ui.get(f"/api/v1/sessions/{target}/main-thread")
                 main.raise_for_status()
@@ -310,7 +307,7 @@ async def test_model_execution_invokes_discovery_and_resource_search_through_gat
                 assert [item.node.session_id for item in catalog.items] == [target]
                 hit, = threads.items
                 assert (hit.workspace_id, hit.session_id, hit.thread_id, hit.kind) == (owner["workspace_id"], target, thread, "main")
-                assert hit.thread_uri.startswith(f"boxteam://{network.gateway_id}/") and thread in hit.thread_uri
+                assert hit.thread_uri.startswith(f"boxteam://{federated_search_network.gateway_id}/") and thread in hit.thread_uri
 
             origin = TypeAdapter(list[FederatedSearchEventDTO]).validate_python(raw_results["call_origin"])
             assert origin[0].scope is not None and origin[0].scope.scope.mode == "origin"
@@ -343,7 +340,7 @@ async def test_model_execution_invokes_discovery_and_resource_search_through_gat
             assert json.loads(discovery_wire["content"]) == raw_results["call_discover"]
             assert len(case.requests()) == 6 and case.call_count(targets[0], main_threads[0]) == 0
             assert case.call_count(targets[1], main_threads[1]) == 1
-            assert not ui.cookies and not (network.stopped / ".boxteam/sessions").exists()
+            assert not ui.cookies and not (federated_search_network.stopped / ".boxteam/sessions").exists()
             assert {process.pid for process in psutil.Process(gateway.process.pid).children(recursive=True)} == children_before
             case.write_actual("agent-resource-search", {"discovery": discovered.model_dump(mode="json"), "events": raw_results["call_resources"],
                 "origin": raw_results["call_origin"], "all_messages": raw_results["call_messages"], "targets": targets,
@@ -352,11 +349,11 @@ async def test_model_execution_invokes_discovery_and_resource_search_through_gat
     finally:
         await asyncio.to_thread(close_gateway_process, gateway)
     actual_requests = re.findall(r'request_id="([^"]+)".*"(?:GET /api/gateway/search/workspaces(?:\?[^ ]*)?|POST /api/gateway/search/agent) HTTP',
-                                 (network.artifacts / "gateway.stderr.log").read_text(encoding="utf-8"))
+                                 (federated_search_network.artifacts / "gateway.stderr.log").read_text(encoding="utf-8"))
     assert len(actual_requests) == len(set(actual_requests)) == 4
     assert actual_requests[1] == events[0].request_id
     assert actual_requests[2:] == [origin[0].request_id, messages[0].request_id]
-    logs = [(network.artifacts / f"backend-{index}.stderr.log").read_text(encoding="utf-8") for index in (0, 1)]
+    logs = [(federated_search_network.artifacts / f"backend-{index}.stderr.log").read_text(encoding="utf-8") for index in (0, 1)]
     dispatch = {request_id: [index for index, log in enumerate(logs) if any(
         f'request_id="{request_id}"' in line and "logger=uvicorn.access " in line and "POST /api/v1/search " in line
         for line in log.splitlines())] for request_id in actual_requests}

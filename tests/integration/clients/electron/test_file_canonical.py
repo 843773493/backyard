@@ -11,24 +11,24 @@ from pathlib import Path
 import pytest
 
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.clients.electron.test_packaged_workbench import (
-    _run_process,
-)
-from tests.integration.clients.electron.test_packaged_workbench import (
-    electron_service_ports as electron_service_ports,  # noqa: PLC0414
-)
-from tests.integration.clients.electron.test_packaged_workbench import (
-    packaged_electron as packaged_electron,  # noqa: PLC0414
-)
-from tests.integration.clients.web.quick_access.test_file_canonical import (
-    assert_canonical_result,
-)
-from tests.integration.clients.web.quick_access.test_file_canonical import (
-    canonical_workspaces as canonical_workspaces,  # noqa: PLC0414
-)
 from tests.support.paths import chromium_temporary_environment
 from tests.support.ports import TestFilePorts
 from tests.support.processes.gateway import close_gateway_process, start_gateway_process
+from tests.support.workbench.electron_package import (
+    electron_service_ports as electron_service_ports,  # noqa: PLC0414
+)
+from tests.support.workbench.electron_package import (
+    packaged_electron as packaged_electron,  # noqa: PLC0414
+)
+from tests.support.workbench.electron_package import (
+    run_electron_process,
+)
+from tests.support.workbench.file_identity import (
+    assert_canonical_result,
+)
+from tests.support.workbench.file_identity import (
+    canonical_workspaces as canonical_workspaces,  # noqa: PLC0414
+)
 
 
 @pytest.mark.asyncio
@@ -53,7 +53,7 @@ async def test_packaged_electron_canonical_dirty_backup_and_conflict(
                "xvfb-run", "-a", node, "tests/integration/clients/electron/file_canonical.mjs"]
     try:
         with chromium_temporary_environment(runtime / "native-tmp") as temporary:
-            exit_code = await asyncio.to_thread(_run_process, command, cwd=context.project_root,
+            exit_code = await asyncio.to_thread(run_electron_process, command, cwd=context.project_root,
                 log=artifacts / "driver.log", timeout=315, environment={**os.environ, **temporary,
                     "BOXTEAM_ELECTRON_EXECUTABLE": str(packaged_electron),
                     "BOXTEAM_ELECTRON_GATEWAY": f"http://127.0.0.1:{gateway.port}",

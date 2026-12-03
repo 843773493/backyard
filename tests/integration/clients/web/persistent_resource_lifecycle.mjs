@@ -39,6 +39,7 @@ const toolbarAction = name => panelToolbar.getByRole("button", { name, exact: tr
   .and(panelToolbar.locator(":not([aria-haspopup])"));
 let activeOwner;
 let activeThread;
+let pendingDeletion;
 
 function recordHttpError(response) {
   if (response.status() < 400) return;
@@ -54,6 +55,8 @@ function recordHttpError(response) {
     && record.path === `/api/v1/sessions/${item.session_id}`);
   // 只冻结响应发生时已经取得的删除回执，禁止以之后的删除追认较早的404。
   record.deletion_proof = deletion ? { ...deletion } : null;
+  record.deletion_intent = pendingDeletion && record.method === "GET"
+    && record.path === `/api/v1/sessions/${pendingDeletion.session_id}` ? { ...pendingDeletion } : null;
   result.http_errors.push(record);
   // 异步响应采集必须排空；正文读取失败也保留，不能仅凭状态码放行。
   const capture = (async () => {
@@ -128,16 +131,30 @@ async function terminalPanel() {
   await panel.waitFor({ state: "visible" });
   return panel;
 }
+async function chooseNativeMenuItem(page, label) {
+  const item = page.getByRole("menuitem", { name: label, exact: true });
+  // ActionBar 通过菜单实际导航记录当前动作，直接给 DOM 节点派发按键不会更新该索引。
+  await item.hover();
+  await expect(item).toBeFocused();
+  await page.keyboard.press("Enter");
+}
 async function command(surface, label, action, resourceId, {
-  expectedStatus = 200, expectedOwner, beforeConfirm, expectedRevision,
+  expectedStatus = 200, expectedOwner, beforeConfirm, expectedRevision, menuTrigger, menuChoice,
 } = {}) {
+  const page = surface.page();
+  if (menuTrigger) await menuTrigger.click();
   const [response, operation] = await Promise.allSettled([
-    surface.page().waitForResponse((reply) => reply.request().method() === "POST"
+    page.waitForResponse((reply) => reply.request().method() === "POST"
       && new URL(reply.url()).pathname === `/api/v1/resources/${resourceId}/${action}`),
     (async () => {
-      await surface.getByRole("button", { name: label, exact: true }).click();
+      if (menuTrigger) {
+        await chooseNativeMenuItem(page, label);
+      } else {
+        await surface.getByRole("button", { name: label, exact: true }).click();
+      }
+      if (menuChoice) await menuChoice.click();
       if (action === "delete") {
-        const dialog = surface.page().getByRole("dialog", { name: "删除浏览器", exact: true });
+        const dialog = page.getByRole("dialog", { name: "删除浏览器", exact: true });
         await dialog.waitFor({ state: "visible" });
         if (beforeConfirm) await beforeConfirm();
         await dialog.getByRole("button", { name: "删除", exact: true }).click();
@@ -159,6 +176,12 @@ async function command(surface, label, action, resourceId, {
     request_revision: requestOwner.expected_revision,
     ...(expectedOwner ? { request_owner: requestOwner.thread } : {}) });
   return payload.data;
+}
+function terminalRow(panel, resourceId) {
+  return panel.locator(`.terminal-panel-list-row[data-resource-id="${resourceId}"]`);
+}
+function terminalMenu(panel, resourceId) {
+  return terminalRow(panel, resourceId).getByRole("button", { name: /^终端操作 · / });
 }
 async function browserRow(popup, resourceId) {
   const rows = popup.locator('.resource-tree-item[data-resource-kind="browser"]');
@@ -296,6 +319,7 @@ async function checkAttachAppearance(frame, attachUrl, control) {
 async function deleteSession(sessionId) {
   const snapshot = await api("/api/v1/session-catalog/snapshot");
   const operationId = `op_${Bun.randomUUIDv7().replaceAll("-", "")}`;
+  pendingDeletion = { session_id: sessionId, operation_id: operationId };
   const accepted = await api("/api/v1/session-catalog/operations:enqueue", "POST", {
     intents: [{ client_operation_id: operationId, client_sequence: 1, kind: "delete_session",
       base_catalog_revision: snapshot.catalog_revision, target_node_id: sessionId }],
@@ -312,6 +336,7 @@ async function deleteSession(sessionId) {
       state: receipt.state, settlement: receipt.settlement });
     return settled;
   });
+  pendingDeletion = undefined;
 }
 async function auditHttpErrors() {
   context.off("response", recordHttpError);
@@ -343,7 +368,12 @@ async function auditHttpErrors() {
       && error.deletion_proof?.state === "committed" && error.deletion_proof.settlement === "settled"
       && typeof error.deletion_proof.operation_id === "string" && error.deletion_proof.operation_id.length > 0
       && error.path === `/api/v1/sessions/${error.deletion_proof.session_id}`;
-    error.audit = conflict ? "explicit_browser_revision_conflict" : deleted ? "committed_session_deleted" : "unclassified";
+    const deleting = error.status === 409 && body.detail?.code === "session_deletion_pending"
+      && error.request_workspace_id === workspaceId && error.request_gateway_id === gatewayId
+      && result.deleted_sessions.some(receipt => receipt.operation_id === error.deletion_intent?.operation_id
+        && receipt.session_id === error.deletion_intent.session_id);
+    error.audit = conflict ? "explicit_browser_revision_conflict" : deleted ? "committed_session_deleted"
+      : deleting ? "session_deletion_admission_closed" : "unclassified";
   }
   assert.deepEqual(result.http_errors.filter((error) => error.audit === "unclassified"), [],
     "存在未归因的HTTP错误，保留正文与精确请求身份，不按时序豁免");
@@ -374,18 +404,19 @@ try {
     result.source = source;
     result.job_id = jobId;
     const panel = await terminalPanel();
-    const createTerminal = page.waitForResponse((reply) => reply.request().method() === "POST"
-      && new URL(reply.url()).pathname === "/api/v1/resources/terminals");
-    await panel.getByLabel("终端保留范围").selectOption("thread");
-    await toolbarAction("新建终端").click();
-    const terminalReply = await createTerminal;
-    assert.equal(terminalReply.status(), 200, await terminalReply.text());
-    const terminal = (await terminalReply.json()).data;
+    const [terminalReply] = await Promise.all([
+      page.waitForResponse((reply) => reply.request().method() === "POST"
+        && new URL(reply.url()).pathname === "/api/v1/resources/terminals"),
+      toolbarAction("新建终端").click(),
+    ]);
+    const terminal = await ownedResourceReply(terminalReply);
     assert.deepEqual(terminal.source_thread, source);
     assert.equal(terminal.retention_scope, "thread");
     result.terminal_id = terminal.resource_id;
     await terminalInput("BEFORE");
-    assert.equal((await command(panelToolbar, "保留到工作区", "promote", terminal.resource_id)).retention_scope, "workspace");
+    assert.equal((await command(panel, "保留到工作区", "promote", terminal.resource_id, {
+      menuTrigger: terminalMenu(panel, terminal.resource_id),
+    })).retention_scope, "workspace");
     const toggle = activeThread.getByRole("button", { name: "切换会话资源", exact: true });
     if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
     await activeThread.getByRole("tab", { name: "运行与连接", exact: true }).click();
@@ -432,12 +463,17 @@ try {
     const other = await createSession("持久资源另一 Thread");
     await selectSession(other.session_id);
     const panel = await terminalPanel();
-    const terminal = await api(`/api/v1/resources/${result.terminal_id}`);
-    await panel.getByRole("button", { name: String(terminal.metadata.title).replace(/^终端\s*[:：]?\s*/, "") }).click();
-    const attached = await command(panelToolbar, "关联当前会话", "attach", result.terminal_id, { expectedOwner: other });
+    await terminalRow(panel, result.terminal_id).locator(".terminal-panel-list-item").click();
+    const attached = await command(panel, "关联 Thread", "attach", result.terminal_id, {
+      expectedOwner: other, menuTrigger: terminalMenu(panel, result.terminal_id),
+    });
     assert.deepEqual(attached.thread_associations, [other]);
     await terminalInput("AFTER");
-    assert.deepEqual((await command(panel, "解除关联", "detach", result.terminal_id)).thread_associations, []);
+    assert.deepEqual((await command(panel, "解除关联", "detach", result.terminal_id, {
+      menuTrigger: terminalMenu(panel, result.terminal_id),
+      menuChoice: page.locator(".quick-input-widget").getByRole("option", { name: new RegExp(other.thread_id) }),
+      expectedOwner: other,
+    })).thread_associations, []);
     const popup = await openBrowser(result.browser_id, other.session_id);
     let row = await browserRow(popup, result.browser_id);
     assert.deepEqual((await command(row, "关联当前会话", "attach", result.browser_id, { expectedOwner: other })).thread_associations, [other]);
@@ -460,7 +496,7 @@ try {
       },
     });
     await refreshPromise;
-    await popup.locator(".resource-notice.is-error").waitFor({ state: "visible" });
+    await expect(page.locator(".notifications-toasts").getByText(/外部资源 版本冲突/)).toBeVisible();
     assert.deepEqual((await api(`/api/v1/resources/${result.browser_id}`)).thread_associations, [other]);
     result.conflict_shown_and_owner_refetched = true;
     row = await browserRow(popup, result.browser_id);

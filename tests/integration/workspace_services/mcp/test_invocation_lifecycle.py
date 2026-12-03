@@ -40,16 +40,16 @@ from app.services.orchestration.message_stream.activities import (
     ActivityHandlerRegistry,
     ActivityRuntime,
 )
-from tests.integration.workspace_services.mcp.test_full_schema_invocation import (
-    SchemaServerCase,
-)
-from tests.integration.workspace_services.mcp.test_full_schema_invocation import (
-    schema_server_case as schema_server_case,  # noqa: PLC0414 - fixture 使用当前正式测试输出目录
-)
 from tests.support.mcp.http_endpoint import (
     http_schema_endpoint_factory as http_schema_endpoint_factory,  # noqa: PLC0414 - 复用唯一 HTTP MCP 资产
 )
 from tests.support.mcp.http_endpoint import sdk_http_session_factory
+from tests.support.mcp.schema_runtime import (
+    SchemaServerCase,
+)
+from tests.support.mcp.schema_runtime import (
+    schema_server_case as schema_server_case,  # noqa: PLC0414 - fixture 使用当前正式测试输出目录
+)
 
 
 def call(invoker, call_id: str, mode: str):

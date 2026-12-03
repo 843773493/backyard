@@ -179,7 +179,7 @@ def test_catalog_cache_round_trip_preserves_logical_search_without_locators(
     catalog_service._save_snapshot(catalog_snapshot)
     path = catalog_service._cache_path(OWNER)
     raw = path.read_text()
-    assert json.loads(raw)["schema_version"] == 4
+    assert json.loads(raw)["schema_version"] == 5
     assert "storage_relative_path" not in raw
     assert _offline_target().root_path not in raw
     loaded = catalog_service._load_snapshot(OWNER)
@@ -271,11 +271,15 @@ def test_mirror_search_uses_owner_creation_key_before_id_for_same_name(
     assert [item.node.node_id for item in matches] == ["session-z"]
 
 
-@pytest.mark.parametrize("schema_version", [3, 4])
+@pytest.mark.parametrize(
+    ("schema_version", "expected_error"),
+    [(4, "版本不兼容"), (5, "storage_relative_path")],
+)
 def test_catalog_cache_rejects_old_locator_without_rewriting_or_echoing_it(
     catalog_service: GatewaySessionCatalogSearchService,
     catalog_snapshot: _CatalogSnapshot,
     schema_version: int,
+    expected_error: str,
 ) -> None:
     catalog_service._save_snapshot(catalog_snapshot)
     path = catalog_service._cache_path(OWNER)
@@ -289,10 +293,7 @@ def test_catalog_cache_rejects_old_locator_without_rewriting_or_echoing_it(
         catalog_service._load_snapshot(OWNER)
     assert locator not in str(caught.value)
     assert str(path) not in str(caught.value)
-    if schema_version != 4:
-        assert "版本不兼容" in str(caught.value)
-    else:
-        assert "storage_relative_path" in str(caught.value)
+    assert expected_error in str(caught.value)
     assert path.read_bytes() == before
 
 

@@ -19,45 +19,31 @@ from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.workspace_services.browser.test_browser_owner_revision_drain import (
-    browser_client as browser_client,  # noqa: PLC0414
+from tests.support.browser_plugin_runtime import (
+    resource_client as resource_client,  # noqa: PLC0414
 )
-from tests.integration.workspace_services.browser.test_browser_owner_revision_drain import (
-    owner_mount as owner_mount,  # noqa: PLC0414
+from tests.support.browser_plugin_runtime import (
+    resource_owner_mount as resource_owner_mount,  # noqa: PLC0414
 )
-from tests.integration.workspace_services.test_resource_release import (
+from tests.support.browser_plugin_runtime import (
+    resource_workspace as resource_workspace,  # noqa: PLC0414
+)
+from tests.support.resource_owners.api import (
     resource_api as resource_api,  # noqa: PLC0414
 )
 from tests.support.resource_owners.lease_storage import observe_lease_commits
 from tests.support.workspace_tool_runtime import workspace_tool_runtime
-from tests.support.workspaces import (
-    clear_test_provider_api_keys,
-    render_test_workspace_config,
-)
-
-
-@pytest.fixture
-def resource_workspace(
-    browser_client: tuple[BrowserManagerClient, Path, TestRunContext],
-) -> tuple[BrowserManagerClient, Path, TestRunContext]:
-    _browser, root, _run = browser_client
-    # 此测试不调用模型，仅覆盖资源入口；隔离配置不能依赖个人 Provider 凭据。
-    config_path = root / ".boxteam/workspace.jsonc"
-    config = json.loads(render_test_workspace_config(config_path.read_text(encoding="utf-8")))
-    clear_test_provider_api_keys(config, endpoint="http://127.0.0.1:1/v1")
-    config_path.write_text(json.dumps(config, ensure_ascii=False) + "\n", encoding="utf-8")
-    return browser_client
 
 
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
 @pytest.mark.parametrize("log_failure", [False, True], ids=["log-ok", "log-failed"])
 async def test_resource_creation_disk_failure_keeps_old_owner_and_allows_explicit_retry(
     resource_workspace: tuple[BrowserManagerClient, Path, TestRunContext],
-    owner_mount: MountedWorkspace, monkeypatch: pytest.MonkeyPatch, resource_api, kind: str, caplog: pytest.LogCaptureFixture,
+    resource_owner_mount: MountedWorkspace, monkeypatch: pytest.MonkeyPatch, resource_api, kind: str, caplog: pytest.LogCaptureFixture,
     log_failure: bool,
 ) -> None:
     _browser, root, run = resource_workspace
-    async with workspace_tool_runtime(root, startup_mount=owner_mount) as (container, sid, _context):
+    async with workspace_tool_runtime(root, startup_mount=resource_owner_mount) as (container, sid, _context):
         owner = container.terminal_resource_owner if kind == "terminal" else container.browser_resource_owner
         async with resource_api(container, kind) as client:
             endpoint = f"/api/v1/resources/{kind}s"
@@ -121,10 +107,10 @@ async def test_resource_creation_disk_failure_keeps_old_owner_and_allows_explici
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
 async def test_grant_ledger_failure_preserves_original_occupation_and_does_not_dispatch(
     resource_workspace: tuple[BrowserManagerClient, Path, TestRunContext],
-    owner_mount: MountedWorkspace, monkeypatch: pytest.MonkeyPatch, resource_api, kind: str, caplog: pytest.LogCaptureFixture,
+    resource_owner_mount: MountedWorkspace, monkeypatch: pytest.MonkeyPatch, resource_api, kind: str, caplog: pytest.LogCaptureFixture,
 ) -> None:
     _browser, root, run = resource_workspace
-    async with workspace_tool_runtime(root, startup_mount=owner_mount) as (container, sid, _context):
+    async with workspace_tool_runtime(root, startup_mount=resource_owner_mount) as (container, sid, _context):
         owner = container.terminal_resource_owner if kind == "terminal" else container.browser_resource_owner
         async with resource_api(container, kind) as client:
             response = await client.post(f"/api/v1/resources/{kind}s", json={"session_id": sid})
@@ -190,11 +176,11 @@ async def test_grant_ledger_failure_preserves_original_occupation_and_does_not_d
 @pytest.mark.parametrize("log_failure", [False, True], ids=["log-ok", "log-failed"])
 async def test_resource_creation_receipt_failure_preserves_origin_and_stop_reconciliation(
     resource_workspace: tuple[BrowserManagerClient, Path, TestRunContext],
-    owner_mount: MountedWorkspace, monkeypatch: pytest.MonkeyPatch, resource_api,
+    resource_owner_mount: MountedWorkspace, monkeypatch: pytest.MonkeyPatch, resource_api,
     kind: str, caplog: pytest.LogCaptureFixture, log_failure: bool,
 ) -> None:
     _browser, root, run = resource_workspace
-    async with workspace_tool_runtime(root, startup_mount=owner_mount) as (container, sid, _context):
+    async with workspace_tool_runtime(root, startup_mount=resource_owner_mount) as (container, sid, _context):
         owner = container.terminal_resource_owner if kind == "terminal" else container.browser_resource_owner
         async with resource_api(container, kind) as client:
             create = cast(Callable[..., Awaitable[dict[str, object]]], getattr(owner._transport, f"create_{kind}"))

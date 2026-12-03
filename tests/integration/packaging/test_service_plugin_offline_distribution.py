@@ -16,30 +16,36 @@ import pytest
 from tests.harness.python.run_context import TestRunContext
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="需要 Linux Docker 隔离运行环境")
+DEFAULT_OFFLINE_IMAGE = "boxteam-test-offline-chromium:ubuntu24.04"
 
 
 @pytest.fixture
-def offline_distribution_inputs(request: pytest.FixtureRequest) -> tuple[TestRunContext, Path, Path, Path]:
+def offline_distribution_inputs(request: pytest.FixtureRequest) -> tuple[TestRunContext, Path, Path, Path, str]:
     asset_input = os.environ.get("BOXTEAM_TEST_RUNTIME_ASSET")
     launcher_input = os.environ.get("BOXTEAM_TEST_PREPARED_LAUNCHER")
     if not asset_input or not launcher_input:
         pytest.skip("需要已构建的 BOXTEAM_TEST_RUNTIME_ASSET 与已安装依赖的 BOXTEAM_TEST_PREPARED_LAUNCHER")
     if shutil.which("docker") is None:
         pytest.skip("需要可用 Docker；不回退到宿主机验收")
+    image = os.environ.get("BOXTEAM_TEST_OFFLINE_IMAGE", DEFAULT_OFFLINE_IMAGE)
+    ready = subprocess.run(["docker", "image", "inspect", image], capture_output=True, text=True, timeout=30, check=False)
+    assert ready.returncode == 0, (
+        f"断网验收镜像 {image} 不可用 ({ready.returncode}): {ready.stderr}"
+        f"\n默认镜像准备命令：docker build -t {DEFAULT_OFFLINE_IMAGE} - "
+        "< tests/integration/packaging/Dockerfile.offline-chromium"
+    )
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     runtime = context.runtime_root_for_node(request.node.nodeid)
-    bootstrap = runtime / "bootstrap"
+    bootstrap = runtime / "bootstrap" / "package"
     bootstrap.mkdir(parents=True)
     asset = Path(asset_input).resolve(strict=True)
-    with tarfile.open(asset) as archive:
-        archive.extractall(bootstrap, filter="data")
     launcher = Path(launcher_input).resolve(strict=True)
     assert (launcher / "bin/boxteam.mjs").is_file()
-    return context, asset, launcher, bootstrap / "package"
+    return context, asset, launcher, bootstrap, image
 
 
 def test_offline_launcher_completes_service_plugin_lifecycle(offline_distribution_inputs) -> None:
-    context, asset, launcher, bootstrap = offline_distribution_inputs
+    context, asset, launcher, bootstrap, image = offline_distribution_inputs
     project = Path.cwd().resolve()
     # 外层 pytest 持有共享集成闸门；内层只加载原发行测试自身的 fixture。
     # 容器仅挂测试输入和发行物，不挂开发源码、开发 Home 或依赖缓存。
@@ -86,14 +92,19 @@ assert interfaces == ['lo'], interfaces
 assert not any(tools.values()), tools
 sys.exit(pytest.main(sys.argv[1:]))
 """
-    image = os.environ.get("BOXTEAM_TEST_OFFLINE_IMAGE", "ubuntu:24.04")
     command.extend([image, "/bootstrap/python/bin/python3.12", "-c", prelude,
         "--confcutdir=/verification/tests/integration/packaging", "--rootdir=/verification",
         "--import-mode=importlib", "-p", "no:cacheprovider", "-q", "-x", inner_test])
     (context.artifacts_dir / "command.json").write_text(json.dumps(command, indent=2) + "\n", encoding="utf-8")
-    created = subprocess.run(command, capture_output=True, text=True, check=True, timeout=30)
+    created = subprocess.run(command, capture_output=True, text=True, check=False, timeout=30)
+    (context.artifacts_dir / "container-create.stdout.raw").write_text(created.stdout, encoding="utf-8")
+    (context.artifacts_dir / "container-create.stderr.raw").write_text(created.stderr, encoding="utf-8")
+    assert created.returncode == 0, f"Docker 容器创建失败 ({created.returncode}): {created.stderr}"
     container = created.stdout.strip()
     try:
+        # 先取得容器对镜像的引用，再解包大制品，避免空闲镜像被宿主回收。
+        with tarfile.open(asset) as archive:
+            archive.extractall(bootstrap.parent, filter="data")
         with (context.artifacts_dir / "container.stdout.raw").open("w") as stdout, (
             context.artifacts_dir / "container.stderr.raw"
         ).open("w") as stderr:

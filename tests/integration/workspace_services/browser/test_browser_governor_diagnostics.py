@@ -13,11 +13,11 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.terminal_plugin import (
-    TerminalPluginGateway,
-    browser_plugin_gateway_for_workspace,
+from tests.harness.python.developer_tools_gateway import (
+    DeveloperToolsGateway,
+    developer_tools_gateway_for_workspace,
 )
+from tests.harness.python.run_context import TestRunContext
 from tests.support.workspaces import prepare_default_test_workspace
 
 
@@ -26,7 +26,7 @@ async def browser_service(
     request: pytest.FixtureRequest, unused_tcp_port: int,
     monkeypatch: pytest.MonkeyPatch,
     prepared_developer_tools_package: Path,
-) -> AsyncIterator[tuple[TerminalPluginGateway, TestRunContext, Path, Path, str]]:
+) -> AsyncIterator[tuple[DeveloperToolsGateway, TestRunContext, Path, Path, str]]:
     with TestRunContext.from_test_file(Path(__file__)) as run:
         runtime = run.runtime_root_for_node(request.node.nodeid)
         runtime.mkdir(parents=True, exist_ok=True)
@@ -76,9 +76,9 @@ syncBuiltinESMExports();
         monkeypatch.setenv("NODE_OPTIONS", f"{node_options} --import={preload.as_uri()}".strip())
         home = run.boxteam_home_for_node(request.node.nodeid)
         monkeypatch.setenv("BOXTEAM_HOME", str(home))
-        async with browser_plugin_gateway_for_workspace(
+        async with developer_tools_gateway_for_workspace(
             root, run.artifacts_dir / "original", unused_tcp_port, home,
-            prepared_package_root=prepared_developer_tools_package,
+            plugin_id="browser", prepared_package_root=prepared_developer_tools_package,
         ) as gateway:
             yield gateway, run, root, marker, native_path
 
@@ -90,7 +90,7 @@ syncBuiltinESMExports();
     r"\\host\share\browser\memory",
 ], indirect=True, ids=["posix", "drive", "unc"])
 async def test_health_keeps_memory_locations_in_raw_diagnostics(
-    browser_service: tuple[TerminalPluginGateway, TestRunContext, Path, Path, str],
+    browser_service: tuple[DeveloperToolsGateway, TestRunContext, Path, Path, str],
 ) -> None:
     gateway, run, root, marker, native_path = browser_service
     def health_url() -> str:

@@ -39,10 +39,10 @@ from tests.integration.backend.sessions.itemized_dispatch_helpers import (
 )
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     _managed_gateway_skill_source,
-    _prepare_source_workspace,
 )
 from tests.support.api_helpers import create_session, with_message_run_operation_id
 from tests.support.http_server import running_http_server
+from tests.support.model_stream.workspace import prepare_source_workspace
 from tests.support.ports import integration_ports_for_file
 
 
@@ -57,7 +57,7 @@ async def fallback_backend(
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     port = httpx.URL(endpoint).port
     assert port is not None
-    workspace = _prepare_source_workspace(context, port)
+    workspace = prepare_source_workspace(context, port)
     config_path = workspace / ".boxteam/workspace.jsonc"
     config = commentjson.loads(config_path.read_text(encoding="utf-8"))
     proxy_requests: tuple[list[str], ...] = ([], [])

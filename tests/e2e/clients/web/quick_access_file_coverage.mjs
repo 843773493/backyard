@@ -110,7 +110,7 @@ try {
   await expect(quick).toContainText('选择快速访问搜索范围');
   await quick.locator('.monaco-list-row').filter({ hasText: ownerB.gateway_id })
     .filter({ hasText: ownerB.workspace_id }).getByRole('checkbox').click();
-  await quick.getByRole('button', { name: 'OK', exact: true }).click();
+  await quick.getByRole('button', { name: '确定', exact: true }).click();
   await quick.locator('input').first().fill('?');
   await quick.getByRole('option', { name: /^%,/ }).click();
   await quick.locator('input').first().fill('%coverageword');

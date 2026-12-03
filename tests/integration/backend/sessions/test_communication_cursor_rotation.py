@@ -16,15 +16,15 @@ from app.services.business.session_context_query.resources import (
     session_resource_identity,
     session_resource_uri,
 )
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.communication.cases import (
     CommunicationCase,
     _completed,
     _tool,
 )
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.communication.cases import (
     communication_case as communication_case,  # noqa: PLC0414 — 复用真实产品进程 fixture
 )
-from tests.support.api_helpers import create_session, with_message_run_operation_id
 
 
 async def _message(case: CommunicationCase, session: str, text: str) -> None:

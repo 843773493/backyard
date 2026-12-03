@@ -36,15 +36,15 @@ from app.services.infrastructure.attachment_blob_catalog.store import (
 )
 from app.services.infrastructure.mcp import McpCatalogOwner
 from app.services.infrastructure.workspace_files.store import WorkspaceFileStore
-from tests.integration.backend.sessions.test_attachment_directory_entry import upload
-from tests.integration.backend.sessions.test_mounted_workspace_lifespan import (
+from tests.support.api_helpers import new_message_operation_id
+from tests.support.attachment_uploads import upload
+from tests.support.resource_owners.workspace_lifespan import (
     MountedCase,
     _plan_model_call,
 )
-from tests.integration.backend.sessions.test_mounted_workspace_lifespan import (
+from tests.support.resource_owners.workspace_lifespan import (
     mounted_case as mounted_case,  # noqa: PLC0414
 )
-from tests.support.api_helpers import new_message_operation_id
 
 
 def _causes(error: BaseException):

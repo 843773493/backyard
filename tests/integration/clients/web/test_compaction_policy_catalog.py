@@ -32,12 +32,11 @@ from app.runtime.provider_model import compaction_endpoint
 from app.services.infrastructure.compaction_policy import EndpointIdentity
 from app.services.infrastructure.config_service import ConfigService
 from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.web_workbench import (
-    source_workbench_assets,
-)
+from tests.harness.python.web_workbench import source_workbench_assets
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - 未提供固定资产时复用正式构建
 )
+from tests.support.developer_tools import seed_developer_tools_package
 from tests.support.http_server import running_http_server
 from tests.support.paths import chromium_temporary_environment
 from tests.support.ports import integration_ports_for_file
@@ -47,7 +46,6 @@ from tests.support.processes.gateway import (
     close_gateway_process,
     start_gateway_process,
 )
-from tests.support.terminal_plugin import copy_prepared_developer_tools_package
 from tests.support.workspaces import (
     clear_test_provider_api_keys,
     install_test_workspace_config,
@@ -447,13 +445,13 @@ def test_compaction_policy_catalog_real_workbench_flow(
     runtime_root = context.runtime_root_for_node(request.node.nodeid)
     offline_home = runtime_root / "offline-boxteam-home"
     configured_home = runtime_root / "configured-boxteam-home"
-    copy_prepared_developer_tools_package(
+    seed_developer_tools_package(
         prepared_developer_tools_package,
-        offline_home,
+        offline_home, workspace_defaults=True,
     )
-    copy_prepared_developer_tools_package(
+    seed_developer_tools_package(
         prepared_developer_tools_package,
-        configured_home,
+        configured_home, workspace_defaults=True,
     )
 
     _write_workspace_config(

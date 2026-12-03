@@ -13,18 +13,18 @@ import httpx
 import pytest
 
 from app.core.workspace_identity import load_or_create_workspace_id
-from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.terminal_backend import (
-    start_terminal_plugin_service,
-    stop_terminal_plugin_service,
+from tests.harness.python.developer_tools_process import (
+    start_developer_tools_plugin,
+    stop_developer_tools_plugin,
 )
+from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.terminal_state import read_terminal_state
 from tests.support.ports import TestFilePorts
 from tests.support.workspaces import prepare_default_test_workspace
 
 
 @pytest.fixture
-def terminal_backend(integration_backend_port: int, integration_service_ports: TestFilePorts) -> Iterator[tuple[TestRunContext, httpx.Client, str]]:
+def terminal_backend(integration_backend_port: int, integration_service_ports: TestFilePorts, prepared_developer_tools_package: Path) -> Iterator[tuple[TestRunContext, httpx.Client, str]]:
     run = TestRunContext.from_test_file(Path(__file__)).prepare()
     prepare_default_test_workspace(
         workspace_root=run.workspace_root,
@@ -33,10 +33,11 @@ def terminal_backend(integration_backend_port: int, integration_service_ports: T
     workspace_id = load_or_create_workspace_id(run.workspace_root)
     port = integration_service_ports.port(44)
     with ExitStack() as lifetime:
-        service = start_terminal_plugin_service(
-            backend_port=port, workspace_root=str(run.workspace_root), artifacts_dir=run.artifacts_dir,
+        service = start_developer_tools_plugin(
+            plugin_id="terminal", backend_port=port, workspace_root=str(run.workspace_root), artifacts_dir=run.artifacts_dir,
+            prepared_package_root=prepared_developer_tools_package,
         )
-        lifetime.callback(stop_terminal_plugin_service, service)
+        lifetime.callback(stop_developer_tools_plugin, service)
         client = lifetime.enter_context(httpx.Client(
             base_url=service.http_url, timeout=10, headers=service.headers,
         ))

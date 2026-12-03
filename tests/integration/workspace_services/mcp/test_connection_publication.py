@@ -20,14 +20,14 @@ from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
 from app.services.infrastructure.mcp import McpCatalogError, McpCatalogOwner
-from tests.integration.workspace_services.mcp.test_full_schema_invocation import (
+from tests.support.mcp.http_endpoint import sdk_http_session_factory
+from tests.support.mcp.schema_runtime import (
     SchemaServerCase,
     contains_error,
 )
-from tests.integration.workspace_services.mcp.test_full_schema_invocation import (
+from tests.support.mcp.schema_runtime import (
     schema_server_case as schema_server_case,  # noqa: PLC0414 - 复用真实 SDK 与正式隔离工作区
 )
-from tests.support.mcp.http_endpoint import sdk_http_session_factory
 from tests.support.resource_owners.lease_storage import observe_lease_commits
 
 

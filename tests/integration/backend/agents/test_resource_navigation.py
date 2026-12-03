@@ -14,6 +14,7 @@ import httpx
 import pytest
 from langchain_core.messages import ToolMessage
 
+from app.core.distribution_identity import load_distribution_id
 from app.core.resource_uri import parse_resource_uri, resource_display_uri
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.services.infrastructure.tool_output_store import (
@@ -252,7 +253,7 @@ async def test_real_workspace_gateway_navigation_is_fixed_lightweight_and_contai
             assert readonly.headers["X-Request-ID"] == readonly.json()["request_id"]
             assert (workspace / "AGENTS.md").read_text() == "工作区规范\n"
 
-            for scope, scope_id in (("workspace", workspace_id), ("gateway", gateway_id), ("inline", "source-development-0_0_2")):
+            for scope, scope_id in (("workspace", workspace_id), ("gateway", gateway_id), ("inline", load_distribution_id())):
                 name = "demo" if scope != "inline" else "coding"
                 if scope == "inline":
                     name = next(item.name for item in (Path.cwd() / "resources/skills").iterdir() if (item / "SKILL.md").is_file())

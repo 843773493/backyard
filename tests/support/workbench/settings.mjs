@@ -1,4 +1,6 @@
+import assert from 'node:assert/strict';
 import { expect } from 'playwright/test';
+import { pasteEditorText } from './file-preview.mjs';
 
 /** 只读实际存储，用于核对产品保存结果，不替设置服务写入。 */
 export async function readSavedSettings(page, database = { name: 'boxteam-workbench-files', version: 1, store: 'files' }) {
@@ -24,21 +26,25 @@ export async function readSavedSettings(page, database = { name: 'boxteam-workbe
   }, database);
 }
 
-/** 整份 JSON 经真实粘贴与保存，避免把逐键自动补括号产生的无效文件当成成功。 */
-async function writeSettingsFile({ page, command }, settings, target) {
-  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
-  const payload = JSON.stringify(settings, null, 2) + '\n';
-  await page.evaluate(text => navigator.clipboard.writeText(text), payload);
-  await command(target.command);
+export async function openSettingsFile({ page, command }, commandId) {
+  await page.waitForFunction(() => typeof globalThis.workbench?.commands?.executeCommand === 'function', undefined, { timeout: 30_000 });
+  await command(commandId);
   const dialog = page.getByRole('dialog', { name: /settings\.json$/ });
   await expect(dialog).toBeVisible();
-  await dialog.locator('.view-lines').click();
-  await command('editor.action.selectAll');
-  // 原生粘贴命令等待剪贴板和粘贴处理完成；键盘事件返回不代表内容已应用。
-  await command('editor.action.clipboardPasteAction');
+  return dialog;
+}
+
+export function editSettingsFile(page, dialog, settings) {
+  return pasteEditorText(page, dialog.locator('.monaco-editor'), JSON.stringify(settings, null, 2));
+}
+
+async function writeSettingsFile(context, settings, target) {
+  const { page, command } = context;
+  const dialog = await openSettingsFile(context, target.command);
+  await editSettingsFile(page, dialog, settings);
   await command('workbench.action.files.save');
   await expect.poll(async () => JSON.parse((await readSavedSettings(page, target.database))[target.key])).toEqual(settings);
-  await command('workbench.action.closeActiveEditor');
+  await command('workbench.action.closeModalEditor');
   await expect(dialog).not.toBeVisible();
 }
 
@@ -51,3 +57,13 @@ export function writeUserSettings(context, settings) {
   return writeSettingsFile(context, settings, { command: 'workbench.action.openSettingsJson', key: '/User/settings.json',
     database: { name: 'vscode-web-db', version: 3, store: 'vscode-userdata-store' } });
 }
+
+// 断言原文中的私有节点；继承值由产品预检结果验证。
+export const localModelOptions = (document, providerId, modelId) => {
+  const provider = document.settings.workspace.llm.providers[providerId];
+  let reference = modelId === undefined ? provider.config_ref : provider.models[modelId].config_ref;
+  if (reference === `context:provider/${providerId}`) reference = provider.config_ref;
+  assert(reference.startsWith('#/profiles/'), '本场景必须检查本来源的显式 profile');
+  const name = decodeURIComponent(reference.slice('#/profiles/'.length)).replaceAll('~1', '/').replaceAll('~0', '~');
+  return document.profiles[name].settings.model_options ?? {};
+};

@@ -3,41 +3,39 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
 
-from app.container import WorkspaceContainerRegistry
-from app.core.mounted_workspaces import MountedWorkspace, MountedWorkspaceRegistry
-from app.core.path_utils import catalog_provider_scope
+from app.core.mounted_workspaces import MountedWorkspace
 from app.services.business.workspace_resources import recovery
 from app.services.infrastructure.browser_manager_client import BrowserManagerClient
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.workspace_services.test_resource_cold_sync_retry import (
-    browser_client as browser_client,  # noqa: PLC0414
+from tests.support.browser_plugin_runtime import (
+    resource_client as resource_client,  # noqa: PLC0414
 )
-from tests.integration.workspace_services.test_resource_cold_sync_retry import (
-    owner_mount as owner_mount,  # noqa: PLC0414
+from tests.support.browser_plugin_runtime import (
+    resource_owner_mount as resource_owner_mount,  # noqa: PLC0414
 )
-from tests.integration.workspace_services.test_resource_cold_sync_retry import (
+from tests.support.resource_owners.api import (
     resource_api as resource_api,  # noqa: PLC0414
 )
+from tests.support.resource_owners.cold_runtime import cold_resource_workspace
 from tests.support.workspace_tool_runtime import workspace_tool_runtime
 
 
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
 @pytest.mark.parametrize("ending", ["deadline", "cancel"])
 async def test_real_recovery_preserves_completed_failure_and_original_unknown_lease(
-    browser_client: tuple[BrowserManagerClient, Path, TestRunContext], owner_mount: MountedWorkspace,
+    resource_client: tuple[BrowserManagerClient, Path, TestRunContext], resource_owner_mount: MountedWorkspace,
     resource_api, monkeypatch: pytest.MonkeyPatch, kind: str, ending: str,
 ) -> None:
-    _client, root, run = browser_client
+    _client, root, run = resource_client
     async with (
-        workspace_tool_runtime(root, startup_mount=owner_mount) as (container, sid, _context),
+        workspace_tool_runtime(root, startup_mount=resource_owner_mount) as (container, sid, _context),
         resource_api(container, kind) as api,
     ):
         ids: list[str] = []
@@ -49,14 +47,7 @@ async def test_real_recovery_preserves_completed_failure_and_original_unknown_le
             assert created.json()["request_id"] == created.headers["X-Request-ID"]
             ids.append(created.json()["data"]["resource_id"])
     failed, blocked, healthy = ids
-    mounts = MountedWorkspaceRegistry([owner_mount])
-    with (
-        WorkspaceContainerRegistry(mounted_workspaces=mounts, project_root=Path.cwd()) as registry,
-        catalog_provider_scope(registry), ExitStack() as cleanup,
-    ):
-        container = registry.get(owner_mount.workspace_id)
-        cleanup.callback(container.workspace_activity_service.store.close)
-        cleanup.callback(container.session_catalog.close)
+    async with cold_resource_workspace(resource_owner_mount) as container:
         owner = container.terminal_resource_owner if kind == "terminal" else container.browser_resource_owner
         await owner.recover(ids)
         grant = owner._transport.issue_transport_grant
@@ -77,13 +68,7 @@ async def test_real_recovery_preserves_completed_failure_and_original_unknown_le
         lease, = owner._leases.leases_for_resource(failed)
         assert lease.status == "reconcile_required" and lease.operation_id == "unknown-before-recovery-errors"
 
-    with (
-        WorkspaceContainerRegistry(mounted_workspaces=mounts, project_root=Path.cwd()) as registry,
-        catalog_provider_scope(registry), ExitStack() as cleanup,
-    ):
-        container = registry.get(owner_mount.workspace_id)
-        cleanup.callback(container.workspace_activity_service.store.close)
-        cleanup.callback(container.session_catalog.close)
+    async with cold_resource_workspace(resource_owner_mount) as container:
         owner = container.terminal_resource_owner if kind == "terminal" else container.browser_resource_owner
         before = {rid: await owner._transport.get_resource(rid) for rid in ids}
         identity_key = "os_pid" if kind == "terminal" else "active_page_id"

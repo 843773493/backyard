@@ -16,8 +16,11 @@ from uuid import uuid4
 
 import httpx
 
-from configs.installer import install_user_configuration
 from configs.runtime import read_jsonc_object
+from tests.support.gateway_config import (
+    prepare_test_home,
+    write_source_launcher_manifest,
+)
 from tests.support.paths import chromium_temporary_environment
 from tests.support.ports import TestFilePorts
 from tests.support.processes.gateway import (
@@ -71,7 +74,7 @@ async def main() -> None:
         template_root=root / "tests/fixtures/workspaces/default_test_workspace",
         template_items=(".boxteam/workspace-identity.json",))
     home = artifacts / "boxteam-home"
-    install_user_configuration(config_root=home / "config", profile="default", project_root=root, workspace_root=workspace)
+    prepare_test_home(home, workspace_root=workspace)
     ports = TestFilePorts(Path(__file__).resolve(), output / "artifacts/port-leases")
     gateway_port, backend_port = ports.port("gateway"), ports.port("backend")
     base_url = f"http://127.0.0.1:{gateway_port}"
@@ -97,17 +100,11 @@ async def main() -> None:
         "llm": {"providers": providers, "model_plans": {"default": {"fallbacks": []}}},
         "runtime": {"gateway": {"connection": {"url": base_url}}},
     }}})
-    gateway_source = home / "config/gateway.jsonc"
-    gateway_config = read_jsonc_object(gateway_source)
-    gateway_config.setdefault("settings", {}).setdefault("gateway", {}).setdefault("plugins", {})["workspace_defaults"] = {"entries": []}
-    write_json(gateway_source, gateway_config)
     for index in range(5):
         (workspace / f"latency-editor-{index}.txt").write_text(f"CONFIG LATENCY EDITOR {index}\n" + "x\n" * 40, encoding="utf-8")
     sources = [shared, source, home / "config/workspace.jsonc", home / "config/workspace_local.jsonc",
         root / "configs/workspace_inline.jsonc"]
-    manifest = artifacts / "runtime-manifest.json"
-    write_json(manifest, {"schema_version": 1, "distribution": "source-development",
-        "version": json.loads((root / "package.json").read_text(encoding="utf-8"))["version"]})
+    manifest = write_source_launcher_manifest(artifacts / "runtime-manifest.json", python_executable=Path(sys.executable))
     probe = artifacts / "source-read-probe"
     probe.mkdir()
     (probe / "sitecustomize.py").write_text('''import json, os, sys, time

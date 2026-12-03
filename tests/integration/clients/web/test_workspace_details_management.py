@@ -21,14 +21,12 @@ from tests.harness.python.web_workbench import (
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
-from tests.integration.gateway.test_target_gateway_routing import TargetGatewayNetwork
 from tests.support.paths import chromium_temporary_environment
+from tests.support.target_gateway_network import TargetGatewayNetwork
 from tests.support.workspaces import (
     install_test_workspace_config,
     prepare_default_test_workspace,
 )
-
-pytest_plugins = ["tests.integration.gateway.test_target_gateway_routing"]
 
 
 @pytest.fixture(autouse=True)

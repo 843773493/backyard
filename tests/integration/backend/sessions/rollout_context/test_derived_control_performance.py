@@ -34,16 +34,16 @@ from tests.integration.clients.web.test_basic_chat_tool_loop import (
 from tests.integration.clients.web.test_basic_chat_tool_loop import (
     chat_backend_boxteam_home as chat_backend_boxteam_home,  # noqa: PLC0414
 )
+from tests.support.developer_tools import (
+    enable_developer_tools_plugins,
+    seed_developer_tools_package,
+)
 from tests.support.e2e_control.harness import control_request
 from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
     start_gateway_process,
-)
-from tests.support.terminal_plugin import (
-    copy_prepared_developer_tools_package,
-    enable_developer_tools_plugins,
 )
 
 
@@ -66,7 +66,7 @@ async def test_large_history_derived_control_through_gateway(
                     *sorted((Path.cwd() / "app/services/infrastructure/rollout_context/storage/migrations").rglob("*.sql"))]
     before_sources = {str(path.relative_to(Path.cwd())): hashlib.sha256(path.read_bytes()).hexdigest()
                       for path in source_paths}
-    copy_prepared_developer_tools_package(prepared_developer_tools_package, chat_backend_boxteam_home)
+    seed_developer_tools_package(prepared_developer_tools_package, chat_backend_boxteam_home)
     gateway = start_gateway_process(workspace_root=workspace, default_backend_url=backend_url,
         port=ports.port(20), boxteam_home=chat_backend_boxteam_home,
         artifacts_dir=context.artifacts_dir / "gateway")
@@ -93,7 +93,7 @@ async def test_large_history_derived_control_through_gateway(
             client.headers.update({"X-BoxTeam-Target-Gateway-Id": health["gateway_id"],
                                    "X-BoxTeam-Workspace-Id": read_workspace_id(workspace)})
             await enable_developer_tools_plugins(client, gateway_id=health["gateway_id"],
-                workspace_id=read_workspace_id(workspace), plugin_ids=("terminal", "browser"))
+                workspace_id=read_workspace_id(workspace), package_version=prepared_developer_tools_package.name, plugin_ids=("terminal", "browser"))
             session = await api("POST", "/api/v1/sessions", json={"title": "100k派生控制性能"})
             session_id, thread_id = session["session_id"], session["thread_id"]
             await api("PATCH", f"/api/v1/sessions/{session_id}",

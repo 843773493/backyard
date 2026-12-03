@@ -4,33 +4,37 @@ import json
 import os
 import shutil
 import subprocess
+import time
+from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO
+from urllib.request import Request, urlopen
 
 import commentjson
 import httpx
 import psutil
 
-from configs.installer import install_user_configuration
 from tests.harness.python.run_context import observe_test_path
+from tests.support.gateway_config import prepare_test_home
 from tests.support.processes.scope import register_test_process, unregister_test_process
 from tests.support.processes.workspace import (
+    TEST_LOCAL_CONTROL_TOKEN,
     ensure_local_port_available,
     resolve_workspace_python_executable,
     terminate_process,
     wait_for_http_ok,
 )
 
-LOCAL_TOKEN_HEADERS = {"X-Local-Token": "local-dev-token"}
+LOCAL_TOKEN_HEADERS = {"X-Local-Token": TEST_LOCAL_CONTROL_TOKEN}
 
 
 def _test_boxteam_home(workspace_root: Path) -> Path:
     return workspace_root.resolve().parent / "boxteam-home"
 
 
-def reset_gateway_persistent_state(*, workspace_root: Path) -> None:
+def reset_gateway_persistent_state(*, workspace_root: Path, boxteam_home: Path | None = None) -> None:
     """删除隔离工作区旁的 BOXTEAM_HOME，清空 Gateway 跨运行持久状态。
 
     工作区注册表（gateway.sqlite）、导航树、会话目录缓存和生成器定义都持久化在
@@ -45,7 +49,7 @@ def reset_gateway_persistent_state(*, workspace_root: Path) -> None:
     integration 用例不配置 ChatGPT OAuth provider，凭据目录按需重新迁移。
     """
 
-    boxteam_home = _test_boxteam_home(workspace_root)
+    boxteam_home = (boxteam_home or _test_boxteam_home(workspace_root)).resolve()
     observe_test_path(boxteam_home, "workspace")
     if boxteam_home.exists():
         shutil.rmtree(boxteam_home)
@@ -59,6 +63,57 @@ class GatewayProcess:
     port: int
     shutdown_children: list[psutil.Process] = field(default_factory=list)
 
+
+def read_gateway_json(
+    url: str,
+    token: str,
+    *,
+    cookie: str | None = None,
+) -> dict[str, object]:
+    headers = {"X-Local-Token": token}
+    if cookie is not None:
+        headers["Cookie"] = cookie
+    request = Request(url, headers=headers)
+    with urlopen(request, timeout=2) as response:
+        payload = json.loads(response.read().decode("utf-8"))
+        if not isinstance(payload, dict):
+            raise TypeError(f"Gateway 响应必须是对象: url={url}")
+        request_id = payload.get("request_id")
+        if response.headers.get("X-Request-ID") != request_id:
+            raise AssertionError(f"Gateway request_id 头体不一致: payload={payload}")
+        return payload
+
+
+
+def wait_for_gateway_json(
+    url: str,
+    token: str,
+    process: subprocess.Popen[str],
+    predicate: Callable[[dict[str, object]], bool],
+    *,
+    timeout_seconds: float = 120,
+    cookie: str | None = None,
+) -> dict[str, object]:
+    deadline = time.monotonic() + timeout_seconds
+    last_error: Exception | None = None
+    last_payload: dict[str, object] | None = None
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise RuntimeError(
+                f"Launcher 提前退出: pid={process.pid}, returncode={process.returncode}"
+            )
+        try:
+            payload = read_gateway_json(url, token, cookie=cookie)
+            last_payload = payload
+            if predicate(payload):
+                return payload
+        except (OSError, TypeError, ValueError, AssertionError) as error:
+            last_error = error
+        time.sleep(0.5)
+    raise TimeoutError(
+        f"Gateway 响应在 {timeout_seconds} 秒内未满足条件: "
+        f"url={url}, last_payload={last_payload}, last_error={last_error}"
+    )
 
 
 
@@ -85,16 +140,12 @@ def start_gateway_process(
     ensure_local_port_available(port, service_name="Gateway")
     project_root = Path.cwd().resolve()
     python_executable = resolve_workspace_python_executable(project_root)
-    boxteam_home = boxteam_home or _test_boxteam_home(workspace_root)
+    workspace_root = workspace_root.resolve()
+    boxteam_home = (boxteam_home or _test_boxteam_home(workspace_root)).resolve()
     observe_test_path(workspace_root, "workspace")
-    observe_test_path(boxteam_home, "workspace")
-    install_user_configuration(
-        config_root=boxteam_home / "config",
-        profile="default",
-        project_root=project_root,
-        force=refresh_config,
-    )
-    env = os.environ.copy()
+    prepare_test_home(boxteam_home, force=refresh_config)
+    overrides = extra_env or {}
+    env = os.environ | overrides
     env["WORKSPACE_ROOT"] = str(workspace_root)
     env["BOXTEAM_HOME"] = str(boxteam_home)
     # 测试 Gateway 的全局状态必须跟随隔离的 BOXTEAM_HOME，不能继承宿主环境的路径。
@@ -104,21 +155,19 @@ def start_gateway_process(
     env["BOXTEAM_GATEWAY_URL"] = f"http://127.0.0.1:{port}"
     env.pop("BOXTEAM_DEFAULT_BACKEND_URL", None)
     env["PYTHONUNBUFFERED"] = "1"
-    env["BOXTEAM_PYTHON_BIN"] = str(python_executable)
-    node_executable = shutil.which("node")
+    env["BOXTEAM_PYTHON_BIN"] = overrides.get("BOXTEAM_PYTHON_BIN", str(python_executable))
+    node_executable = overrides.get("BOXTEAM_NODE_BIN") or shutil.which("node", path=env.get("PATH"))
     if node_executable is None:
         raise RuntimeError("Gateway 测试需要 PATH 中存在 node")
     env["BOXTEAM_NODE_BIN"] = node_executable
     gateway_root = boxteam_home / "state" / "gateway"
     credential_path = gateway_root / "credentials" / "local-token"
     credential_path.parent.mkdir(parents=True, exist_ok=True)
-    credential_path.write_text("local-dev-token\n", encoding="utf-8")
+    credential_path.write_text(f"{TEST_LOCAL_CONTROL_TOKEN}\n", encoding="utf-8")
     credential_path.chmod(0o600)
     if ssh_tunnel_port_range is not None:
         env["BOXTEAM_GATEWAY_SSH_TUNNEL_PORT_MIN"] = str(ssh_tunnel_port_range[0])
         env["BOXTEAM_GATEWAY_SSH_TUNNEL_PORT_MAX"] = str(ssh_tunnel_port_range[1])
-    if extra_env:
-        env.update(extra_env)
     if default_backend_url is not None:
         if not default_backend_url.strip():
             raise ValueError("Gateway attached backend URL 不能为空")
@@ -181,12 +230,13 @@ def start_gateway_process(
     return handle
 
 
-def close_gateway_process(handle: GatewayProcess) -> None:
+def close_gateway_process(handle: GatewayProcess, *, force: bool = False) -> None:
     errors: list[BaseException] = []
     for cleanup in (
         # 管理停机总期限120秒，另留普通HTTP连接drain余量；非慢浏览器整组回收上界。
         lambda: terminate_process(
-            handle.process, timeout_seconds=150, stdin_eof=True, owned_children=handle.shutdown_children,
+            handle.process, force=force, timeout_seconds=10 if force else 150,
+            stdin_eof=True, owned_children=handle.shutdown_children,
         ),
         handle.stdout_file.close,
         handle.stderr_file.close,
@@ -208,19 +258,15 @@ def workspace_id_from_response(response: httpx.Response) -> str:
     return str(data["workspace_id"])
 
 
-def reset_gateway_user_configuration(*, workspace_root: Path) -> None:
+def reset_gateway_user_configuration(*, workspace_root: Path, boxteam_home: Path | None = None) -> None:
     """重建测试 BOXTEAM_HOME 的用户配置，移除测试写入的远程 Gateway 声明。
 
     测试声明的远程 Gateway 会留在用户配置里跨运行生效；只有显式重建用户配置
     才能让它不再被后续 Gateway 启动重新加载。
     """
 
-    install_user_configuration(
-        config_root=_test_boxteam_home(workspace_root) / "config",
-        profile="default",
-        project_root=Path.cwd(),
-        force=True,
-    )
+    home = (boxteam_home or _test_boxteam_home(workspace_root)).resolve()
+    prepare_test_home(home, force=True)
 
 
 def write_gateway_remote_gateway_config(
@@ -231,16 +277,10 @@ def write_gateway_remote_gateway_config(
     remote_gateway_port: int,
     private_key_path: Path,
     remote_pair_command: str,
+    boxteam_home: Path | None = None,
 ) -> None:
-    config_root = _test_boxteam_home(workspace_root) / "config"
-    install_user_configuration(
-        config_root=config_root,
-        profile="default",
-        project_root=Path.cwd(),
-    )
-    config_path = config_root / "gateway.jsonc"
-    if not config_path.is_file():
-        raise FileNotFoundError(f"Gateway 测试工作区配置不存在: {config_path}")
+    home = (boxteam_home or _test_boxteam_home(workspace_root)).resolve()
+    config_path = prepare_test_home(home)
     payload = commentjson.loads(config_path.read_text(encoding="utf-8"))
     payload.setdefault("settings", {}).setdefault("gateway", {})["workspaces"] = [
         {

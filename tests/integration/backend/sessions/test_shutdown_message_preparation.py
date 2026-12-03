@@ -19,16 +19,16 @@ from app.schemas.internal_v2.common import JobStatus
 from app.schemas.internal_v2.message import MessageDTO
 from app.services.business.job.service import JobService
 from app.testing.model_stream import transport as model_transport
-from tests.integration.backend.sessions.test_mounted_workspace_lifespan import (
+from tests.support.api_helpers import with_message_run_operation_id
+from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
+from tests.support.resource_owners.workspace_lifespan import (
     MountedCase,
     _plan_model_call,
     assert_closed,
 )
-from tests.integration.backend.sessions.test_mounted_workspace_lifespan import (
+from tests.support.resource_owners.workspace_lifespan import (
     mounted_case as mounted_case,  # noqa: PLC0414 - 工作区按当前测试文件隔离。
 )
-from tests.support.api_helpers import with_message_run_operation_id
-from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
 
 
 @pytest.mark.parametrize("stage", ["message", "acceptance", "job"])

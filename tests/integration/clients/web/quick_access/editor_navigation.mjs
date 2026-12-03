@@ -24,9 +24,9 @@ export async function verifyEditorNavigation({ page, command, owner, fileUri, re
 
     await command('workbench.action.quickOpen', 'edt ');
     await expect(diffs()).toHaveCount(2);
-    await expect(quick.getByRole('option', { name: new RegExp(owner.threadId) })).toHaveCount(1);
-    const firstDiff = quick.getByRole('option', { name: /diff-history\.txt.*Group 1/ });
-    const secondDiff = quick.getByRole('option', { name: /diff-history\.txt.*Group 2/ });
+    await expect(quick.getByRole('option').filter({ has: page.getByText(owner.title, { exact: true }) })).toHaveCount(1);
+    const firstDiff = quick.getByRole('option', { name: /diff-history\.txt.*编辑器组1/ });
+    const secondDiff = quick.getByRole('option', { name: /diff-history\.txt.*编辑器组2/ });
     await expect(firstDiff).toHaveCount(1); await expect(secondDiff).toHaveCount(1);
     await firstDiff.click();
     await activeGroup(0);
@@ -35,7 +35,7 @@ export async function verifyEditorNavigation({ page, command, owner, fileUri, re
     await command('workbench.action.quickOpen', 'edt mru ');
     await expect(diffs()).toHaveCount(2);
     await expect(diffs().first()).toHaveClass(/focused/);
-    await expect(diffs().first()).toHaveAttribute('aria-label', /Group 1/);
+    await expect(diffs().first()).toHaveAttribute('aria-label', /编辑器组1/);
     await secondDiff.click();
     await activeGroup(1);
     await expect(groups.nth(1).locator('.monaco-diff-editor').filter({ visible: true })).toHaveCount(1);
@@ -44,7 +44,7 @@ export async function verifyEditorNavigation({ page, command, owner, fileUri, re
     result.phase = 'native-editor-dirty-close';
     await writeWorkspaceSettings({ page, command }, { 'files.autoSave': 'off' });
     await command('_workbench.open', fileUri);
-    const editableTab = groups.nth(1).getByRole('tab', { name: /^diff-history\.txt(?:,|$)/ });
+    const editableTab = groups.nth(1).getByRole('tab', { name: /^diff-history\.txt(?:[，,]|$)/ });
     await expect(editableTab).toBeVisible();
     const editor = groups.nth(1).locator('.editor-instance .monaco-editor').filter({ visible: true });
     await expect(editor.locator('.view-lines')).toContainText('history v2 line 01');
@@ -54,16 +54,16 @@ export async function verifyEditorNavigation({ page, command, owner, fileUri, re
     await expect(editor.locator('.view-lines')).toContainText('DIRTY_EDITOR_PROBE');
     await command('workbench.action.quickOpen', 'edt active diff-history.txt');
     await expect(diffs()).toHaveCount(2);
-    const dirty = quick.getByRole('option', { name: /unsaved changes/ });
+    const dirty = quick.getByRole('option', { name: /未保存的更改/ });
     await expect(dirty).toHaveCount(1);
-    await dirty.getByRole('button', { name: 'Close Editor', exact: true }).click();
-    const discard = page.getByRole('button', { name: "Don't Save", exact: true });
+    await dirty.getByRole('button', { name: '关闭编辑器', exact: true }).click();
+    const discard = page.getByRole('button', { name: '不保存', exact: true });
     await expect(discard).toBeVisible(); await discard.click();
     await expect(editableTab).toHaveCount(0);
     // 关闭未保存文件必须经原确认；另一组 Diff 及磁盘原件仍由产品原 owner 保持。
     await command('workbench.action.quickOpen', 'edt active diff-history.txt');
     await expect(diffs()).toHaveCount(1);
-    await expect(quick.getByRole('option', { name: /unsaved changes/ })).toHaveCount(0);
+    await expect(dirty).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(quick).not.toBeVisible();
     await expect(groups.nth(0).locator('.monaco-diff-editor').filter({ visible: true })).toHaveCount(1);
@@ -74,9 +74,9 @@ export async function verifyEditorNavigation({ page, command, owner, fileUri, re
     await command('workbench.action.quickOpen', 'edt diff-history.txt');
     await expect(diffs()).toHaveCount(2);
     await expect(firstDiff).toHaveClass(/focused/);
-    await firstDiff.getByRole('button', { name: 'Close Editor', exact: true }).click();
+    await firstDiff.getByRole('button', { name: '关闭编辑器', exact: true }).click();
     await expect(diffs()).toHaveCount(1);
-    await expect(diffs().first()).toHaveAttribute('aria-label', /Group 2/);
+    await expect(diffs().first()).toHaveAttribute('aria-label', /编辑器组2/);
     await page.keyboard.press('Escape');
     await expect(groups.nth(0).locator(`section.boxteam-thread[data-thread-id="${owner.threadId}"] textarea`)).toBeEnabled({ timeout: 30_000 });
     await expect(groups.nth(1).locator('.monaco-diff-editor').filter({ visible: true })).toHaveCount(1);
@@ -101,18 +101,18 @@ export async function verifyViewNavigation({ page, command, owner, result }) {
   await expect(quick.getByRole('option', { name: /beta/ })).toHaveCount(1);
   await page.keyboard.press('Enter');
   const selection = page.locator('[id="status.editor.selection"]');
-  await expect(selection).toHaveText('Ln 1, Col 12');
+  await expect(selection).toHaveText('行 1，列 12');
   await command('workbench.action.quickOpen', '@:alpha');
   await expect(quick.getByRole('option', { name: /alpha/ })).toHaveCount(1);
   await page.keyboard.press('Escape');
-  await expect(selection).toHaveText('Ln 1, Col 12');
+  await expect(selection).toHaveText('行 1，列 12');
   await command('workbench.action.revertAndCloseActiveEditor');
   result.textSymbolsAfterThread = true;
   await command('workbench.action.quickOpen', 'view 会话');
   await view('会话').click();
   await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible();
   const panels = [
-    ['工作区终端', 'terminal'], ['工作区输出', 'output'], ['自动化', 'automation'],
+    ['工作区终端', 'terminal'], ['输出', 'output'], ['自动化', 'automation'],
     ['端口', 'ports'], ['MCP 连接', 'mcp'], ['浏览器', 'browser'],
   ];
   const visited = [];
@@ -120,12 +120,25 @@ export async function verifyViewNavigation({ page, command, owner, result }) {
     await command('workbench.action.quickOpen', `view ${label}`);
     // 单视图容器与同名视图都由原 Provider 提供，二者均聚焦相同产品视图。
     await view(label).click();
+    if (kind === 'output') {
+      await expect(page.locator('.part.panel .output-view .monaco-editor')).toBeVisible();
+      visited.push(kind);
+      continue;
+    }
+    if (kind === 'ports') {
+      const ports = page.locator('.part.panel .host-ports-view');
+      await expect(ports.locator('.host-ports-table')).toBeVisible();
+      await expect(ports.locator('.host-ports-status')).toBeHidden();
+      visited.push(kind);
+      continue;
+    }
     if (kind === 'mcp') {
       // MCP 已迁到原生列表，仍须核对当前工作区 owner 的实际读取。
       const list = page.locator('.part.panel .mcp-servers-list');
       // 原 updateBody 在空目录时隐藏列表，展示同一视图的明确空状态。
       await expect(list).toHaveClass(/\bhidden\b/);
-      await expect(page.locator('.part.panel .message-container .message').filter({ visible: true })).toHaveText('No MCP Servers found.');
+      await expect(page.locator('.part.panel .message-container .message').filter({ visible: true }))
+        .toContainText(/当前工作区尚未配置 MCP 连接|No MCP connections configured in this workspace/);
       expect(result.mcpReads.some(read => read.gatewayId === owner.gatewayId && read.workspaceId === owner.workspaceId)).toBe(true);
       visited.push(kind);
       continue;

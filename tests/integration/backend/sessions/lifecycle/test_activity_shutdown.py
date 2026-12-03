@@ -26,16 +26,16 @@ from app.services.infrastructure.attachment_blob_catalog.maintenance import (
 )
 from app.services.infrastructure.mcp.connection_service import McpConnectionService
 from app.services.infrastructure.workspace_state_store import WorkspaceActivityService
-from tests.integration.backend.sessions.test_attachment_maintenance import (
-    maintenance_case as maintenance_case,  # noqa: PLC0414
-)
-from tests.integration.backend.sessions.test_mounted_workspace_lifespan import (
+from tests.support.message_service import accept_queued_message
+from tests.support.resource_owners.workspace_lifespan import (
     MountedCase,
 )
-from tests.integration.backend.sessions.test_mounted_workspace_lifespan import (
+from tests.support.resource_owners.workspace_lifespan import (
+    maintenance_case as maintenance_case,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.resource_owners.workspace_lifespan import (
     mounted_case as mounted_case,  # noqa: PLC0414
 )
-from tests.support.message_service import accept_queued_message
 
 pytestmark = pytest.mark.usefixtures("maintenance_case")
 
@@ -249,14 +249,17 @@ async def test_failed_periodic_prune_is_reported_and_recovers_independently(
             await original_sleep(seconds)
 
     monkeypatch.setattr(workspace_lifecycle.asyncio, "sleep", sleep)
-    original_log_error = workspace_lifecycle.logger.error
+    original_report = workspace_lifecycle.report_failure
+    reported_errors: list[BaseException] = []
 
-    def observe_maintenance_error(*args, **kwargs) -> None:
-        original_log_error(*args, **kwargs)
-        if args and "Workspace周期维护失败" in args[0]:
+    def observe_maintenance_error(error: BaseException, *, detail: str, **kwargs) -> str:
+        result = original_report(error, detail=detail, **kwargs)
+        if "Workspace周期维护失败" in detail:
+            reported_errors.append(error)
             reported.set()
+        return result
 
-    monkeypatch.setattr(workspace_lifecycle.logger, "error", observe_maintenance_error)
+    monkeypatch.setattr(workspace_lifecycle, "report_failure", observe_maintenance_error)
     lifetime = main.lifespan(main.app)
     _main_lifespan_state = await lifetime.__aenter__()
     await _main_lifespan_state["after_http_startup"]()
@@ -327,11 +330,11 @@ async def test_failed_periodic_prune_is_reported_and_recovers_independently(
             wake_events[activity_task_name].set()
             await asyncio.wait_for(called.wait(), 3)
             await asyncio.wait_for(reported.wait(), 3)
+            assert reported_errors == [failure]
             assert any(
-                item.exc_info is not None
-                and item.exc_info[1] is failure
-                and f"workspace_id={selected.workspace_id}" in item.getMessage()
+                f"workspace_id={selected.workspace_id}" in item.getMessage()
                 and f"task={task_id}" in item.getMessage()
+                and f"OperationalError: {failure}" in item.getMessage()
                 for item in caplog.records
             )
         assert calls == 1 and not periodic.done()

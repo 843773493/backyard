@@ -9,6 +9,7 @@ import { workspaceContext } from '../../../../../../src/clients/workbench/src/wo
 import { gatewayWorkspaceKey } from '../../../../../../src/clients/web/src/api/workspaceIdentity.js';
 import { invalidateGatewayToken } from '../../../../../../src/clients/web/src/api/http.js';
 import { installSessionApiFetchMock, unwrapSessionApiFetch } from '../../../../../../src/clients/web/src/api/session/sessionApiFetchMock.js';
+import { copySourceDiagnostic } from './source_diagnostic.fixture.mjs';
 
 // 固定 HTTP 回执只证明客户端合同；公开 URI 的真实生成和语法由后端及页面另核。
 const owners = ['a', 'b', 'c', 'd'].map(letter => ({ gatewayId: `gateway_${letter.repeat(32)}`, workspaceId: '019a0000-0000-7000-8000-000000000001' }));
@@ -16,7 +17,7 @@ const agentsUri = `boxteam://workspace/${owners[0].workspaceId}/resources/agent-
 const skillUri = id => `boxteam://workspace/${owners[0].workspaceId}/resources/skills/http_${id}/SKILL.md`;
 
 export async function skillSourcesContract(mode) {
-  const previous = workspaceContext.getSnapshot(), changes = new Emitter(), accepts = new Emitter(), buttons = new Emitter();
+  const previous = workspaceContext.getSnapshot(), changes = new Emitter(), accepts = new Emitter(), buttons = new Emitter(), itemButtons = new Emitter();
   const cancellation = new CancellationTokenSource(), requests = [], opened = [], references = [], errors = [], shows = [], snapshots = [], documents = [];
   const selected = mode === 'parallel' ? owners : owners.slice(0, 2);
   const targets = selected.map((owner, i) => ({ gateway_id: owner.gatewayId, workspace_id: owner.workspaceId, name: `工作区 ${i}`, status: 'ready' }));
@@ -41,16 +42,16 @@ export async function skillSourcesContract(mode) {
     if (path === '/api/v1/resources/navigation' && mode === 'gateway-skill-relay-open') {
       return ok({ node: { uri: body.uri, resource_shape: 'file' }, content: 'Relay plugin body', content_encoding: 'utf-8', media_type: 'text', truncated: false });
     }
-    if (path === '/api/v1/resources') return ok({ workspace_id: owners[0].workspaceId, items: [] });
-    if (path === '/api/v1/mcp/servers') return Response.json({ code: 0, request_id: 'skill-source-contract', data: [],
-      protocol_version: 1, target: { kind: 'workspace', gateway_id: gateway, workspace_id: owners[0].workspaceId },
-      catalog_revision: `sha256:${'0'.repeat(64)}`, catalog_generation: 1 }, { headers: { 'X-Request-ID': 'skill-source-contract' } });
     if (!['/api/v1/resources/agent-spec', '/api/v1/resources/skill-sources', '/api/v1/resources/local-skills', '/api/v1/resources/gateway-skills',
-      '/api/gateway/config/sources', '/api/v1/config/sources'].includes(path)) throw new Error(`非预期 Skill 请求: ${method} ${path}`);
+      '/api/gateway/config/sources', '/api/v1/config/sources', '/api/v1/resources', '/api/v1/mcp/servers'].includes(path)) throw new Error(`非预期 Skill 请求: ${method} ${path}`);
     const configuration = path.endsWith('/config/sources');
     const gatewaySkill = path.endsWith('/gateway-skills');
     const first = gateway === owners[0].gatewayId, skill = path.endsWith('skill-sources'), local = path.includes('local-skills'), currentRound = round;
     const result = () => {
+      if (path === '/api/v1/resources') return ok({ workspace_id: owners[0].workspaceId, items: [] });
+      if (path === '/api/v1/mcp/servers') return Response.json({ code: 0, request_id: 'skill-source-contract', data: [],
+        protocol_version: 1, target: { kind: 'workspace', gateway_id: gateway, workspace_id: owners[0].workspaceId },
+        catalog_revision: `sha256:${'0'.repeat(64)}`, catalog_generation: 1 }, { headers: { 'X-Request-ID': 'skill-source-contract' } });
       if (configuration) return ok({ sources: [] });
       if (first && ((mode === 'fail-skill' || mode === 'progressive-failure') && skill || mode === 'fail-agent' && !skill && !local && !gatewaySkill || mode === 'fail-local' && local)) return Response.json({ detail: '具名来源边界失败', request_id: 'source-failure-id' },
         { status: 503, headers: { 'X-Request-ID': 'source-failure-id' } });
@@ -111,7 +112,7 @@ export async function skillSourcesContract(mode) {
   picker = { value: 'resource ', get items() { return currentItems; }, set items(items) { currentItems = items; this.selectedItems = []; this.activeItems = []; },
     activeItems: [], selectedItems: [], buttons: [], keyMods: { alt: mode === 'side', ctrlCmd: mode === 'pinned' },
     onDidChangeValue: changes.event, onDidAccept: accepts.event, onDidTriggerButton: buttons.event,
-    onDidTriggerItemButton: Event.None, onDidTriggerSeparatorButton: Event.None, hide() { lifetime.dispose(); } };
+    onDidTriggerItemButton: itemButtons.event, onDidTriggerSeparatorButton: Event.None, hide() { lifetime.dispose(); } };
   provider = new ResourceQuickAccess(quick, opener, groups, configuration, { error: cause => errors.push(String(cause)) }, {}, {});
   lifetime = provider.provide(picker, cancellation.token, { searchOwners: selected });
   const rows = () => picker.items.map(item => ({ id: item.id, label: item.label, description: item.description, detail: item.detail, highlights: item.highlights, selectable: !!item.accept }));
@@ -120,7 +121,7 @@ export async function skillSourcesContract(mode) {
     throw new Error('Skill 来源合同未收敛');
   };
   const filter = async value => { picker.value = `resource ${value}`; changes.fire(picker.value); await until(() => !picker.busy); snapshots.push(rows()); };
-  let barrierRequests, rowsBeforeCancel, selectedId, activeId;
+  let barrierRequests, rowsBeforeCancel, selectedId, activeId, busyWhilePartial;
   try {
     if (mode === 'parallel') {
       await until(() => parallel.length === 3); barrierRequests = requests.filter(item => item.path !== '/api/gateway/workspaces').length;
@@ -128,6 +129,7 @@ export async function skillSourcesContract(mode) {
     }
     if (mode.startsWith('progressive')) {
       await until(() => releaseRead && picker.items.some(item => item.label === 'AGENTS.md' && item.id.startsWith(gatewayWorkspaceKey(owners[1]))));
+      busyWhilePartial = picker.busy;
       snapshots.push(rows());
       const count = requests.length;
       picker.value = 'resource ag'; changes.fire(picker.value);
@@ -184,10 +186,13 @@ export async function skillSourcesContract(mode) {
       }
       await until(() => opened.length || errors.length);
     }
+    const diagnostic = mode.startsWith('fail-') || mode === 'progressive-failure'
+      ? await copySourceDiagnostic(picker, itemButtons) : undefined;
     return { rows: rows(), requests, maximum, barrierRequests, aborted, opened, references, errors, shows, snapshots, released, documents,
-      rowsBeforeCancel, selectedId, activeId, selected: picker.selectedItems.map(item => item.id), activeIds: picker.activeItems.map(item => item.id), busy: picker.busy };
+      rowsBeforeCancel, selectedId, activeId, selected: picker.selectedItems.map(item => item.id), activeIds: picker.activeItems.map(item => item.id),
+      busy: picker.busy, busyWhilePartial, diagnostic };
   } finally {
-    lifetime.dispose(); cancellation.dispose(true); provider.dispose(); opener.dispose(); changes.dispose(); accepts.dispose(); buttons.dispose();
+    lifetime.dispose(); cancellation.dispose(true); provider.dispose(); opener.dispose(); changes.dispose(); accepts.dispose(); buttons.dispose(); itemButtons.dispose();
     unwrapSessionApiFetch(); workspaceContext.publish(previous);
   }
 }

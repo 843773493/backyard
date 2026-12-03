@@ -13,7 +13,12 @@ import commentjson
 import httpx
 import pytest
 
-from tests.integration.gateway.test_gateway_channels import (
+from tests.support.api_helpers import (
+    patch_main_thread_selection,
+    with_message_run_operation_id,
+)
+from tests.support.api_waiters import wait_for_job_done
+from tests.support.channel_gateway import (
     _PACKAGE_ID,
     _PACKAGE_VERSION,
     _PLUGIN_ID,
@@ -24,11 +29,7 @@ from tests.integration.gateway.test_gateway_channels import (
     _save_fixture_account,
     _set_channel_plugin_enabled,
     _wait_for_channel_plugin,
-    channel_gateway_case,  # noqa: F401 — pytest 跨文件复用 fixture
-    prepared_channel_provider_package,  # noqa: F401 — 上述 fixture 的 session 依赖
 )
-from tests.support.api_helpers import patch_main_thread_selection, with_message_run_operation_id
-from tests.support.api_waiters import wait_for_job_done
 
 
 def _private_input_files(home: Path) -> tuple[str, ...]:
@@ -137,7 +138,7 @@ async def _thread_history(
 
 @pytest.mark.asyncio
 async def test_channel_plugin_uninstall_preserves_owned_state_until_explicit_cleanup(
-    channel_gateway_case: ChannelGatewayCase,  # noqa: F811 — pytest 按名称注入导入的 fixture
+    channel_gateway_case: ChannelGatewayCase,
 ) -> None:
     case = channel_gateway_case
     private_inputs_before = _private_input_files(case.boxteam_home)

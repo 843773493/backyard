@@ -249,9 +249,6 @@ from tests.integration.backend.sessions.fork_execution_source import (
 from tests.integration.backend.sessions.rollout_context.test_derived_summary_request import (
     summary_model as summary_model,  # noqa: PLC0414 - 复用确定性 Provider cassette
 )
-from tests.integration.backend.sessions.rollout_test_workspace import (
-    prepare_rollout_workspace,
-)
 from tests.integration.backend.sessions.test_navigation_worker_lifespan import (
     _build_owned_container,
     _isolate_non_navigation_services,
@@ -268,6 +265,9 @@ from tests.support.rollout.compaction_application import (
 )
 from tests.support.rollout.fixture_output import commit_fixture_output
 from tests.support.rollout.view_mutations import mutate_view_members
+from tests.support.rollout.workspace import (
+    prepare_rollout_workspace,
+)
 from tests.support.session_navigation.catalog_intents import (
     create_catalog_intent,
     submit_catalog_intent,

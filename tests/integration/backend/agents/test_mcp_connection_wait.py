@@ -6,7 +6,6 @@ import asyncio
 import json
 import sqlite3
 from contextlib import closing
-from urllib.parse import parse_qs, urlparse
 from uuid import UUID
 
 import httpx
@@ -21,66 +20,30 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
 from app.testing.model_stream import build_cassette, chat_completion_frames
-from tests.integration.backend.agents.test_debug_prompt_flow import _tool_call
-from tests.integration.backend.agents.test_mcp_connection_control import (
-    oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414 - 复用真实 OAuth
-)
-from tests.integration.backend.agents.test_mcp_connection_control import (
-    product_case as product_case,  # noqa: PLC0414 - Gateway／Backend 产品装具
-)
-from tests.integration.backend.agents.test_mcp_connection_control import (
-    product_workspace as product_workspace,  # noqa: PLC0414 - 本文件正式隔离工作区
-)
 from tests.support.api_helpers import create_session, with_message_run_operation_id
 from tests.support.api_waiters import wait_for_job_done
 from tests.support.fork_deadline import ForkDeadlineRegistry
+from tests.support.mcp.authorization import authorize, task_resource
+from tests.support.mcp.authorization import (
+    wait_mount as wait_mount,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.mcp.authorization import (
+    wait_plan as wait_plan,  # noqa: PLC0414 - pytest fixture
+)
 from tests.support.mcp.http_endpoint import (
     http_schema_endpoint_factory as http_schema_endpoint_factory,  # noqa: PLC0414 - 复用真实 MCP
 )
+from tests.support.mcp.oauth_server import (
+    oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414 - 复用真实 OAuth
+)
+from tests.support.mcp.product_control import (
+    product_case as product_case,  # noqa: PLC0414 - Gateway／Backend 产品装具
+)
+from tests.support.mcp.product_control import (
+    product_workspace as product_workspace,  # noqa: PLC0414 - 本文件正式隔离工作区
+)
 from tests.support.model_stream.config import ModelStreamReplay
 from tests.support.processes.workspace import start_backend_process, terminate_process
-
-
-@pytest.fixture
-def wait_mount(product_workspace):
-    return product_workspace.mount
-
-
-@pytest.fixture
-def wait_plan():
-    def plan(replay, session, thread, continuation, operation_id=None, *, interleaved_user=False):
-        request = {"operation": "connect", "server_id": "secure", "continuation": continuation} if operation_id is None else {
-            "operation": "status", "operation_id": operation_id, "continuation": continuation,
-        }
-        operations = [
-            ("invoke_extension_tool", {"tool_name": "connections.manage", "arguments": {"request": request}}),
-            None,
-            ("search_tools", {"tool_ids": ["mcp__secure__probe"]}),
-            ("invoke_extension_tool", {"tool_name": "mcp__secure__probe", "arguments": {"proof": "authorized-continuation"}}),
-            None,
-        ]
-        if interleaved_user:
-            operations.insert(2, None)
-        interactions = []
-        for index, operation in enumerate(operations):
-            text = "已登记等待，结束本次执行。" if index == 1 else "已从授权后独立执行继续。"
-            if interleaved_user and index == 2:
-                text = "已处理交错的用户输入。"
-            delta = {"content": text}
-            if operation is not None:
-                delta = {"tool_calls": [_tool_call(call_index=index, name=operation[0], arguments=operation[1])]}
-            interaction = build_cassette(
-                asset_id=f"connection-wait-{index}", model="control-replay-model",
-                url="https://opencode.ai/zen/v1/chat/completions",
-                frames=chat_completion_frames(
-                    response_id=f"chatcmpl-connection-wait-{index}", model="control-replay-model",
-                    deltas=({"role": "assistant", **delta},), finish_reason="tool_calls" if operation else "stop",
-                ),
-            ).raw["interactions"]
-            assert isinstance(interaction, list) and isinstance(interaction[0], dict)
-            interactions.append(interaction[0])
-        return replay.control.plan_model_calls(session, thread, interactions)
-    return plan
 
 
 @pytest.fixture
@@ -129,43 +92,6 @@ def idle_child(product_workspace):
     yield create
     if registry is not None:
         registry.close()
-
-
-async def task_resource(client, session, task_id, status):
-    async with asyncio.timeout(30):
-        while True:
-            response = await client.get(f"/api/v1/sessions/{session}/resources")
-            assert response.status_code == 200, response.text
-            resources = response.json()["data"]["items"]
-            item = next((item for item in resources if item["resource_id"] == task_id), None)
-            if item is not None and item["status"] == status:
-                if status != "completed":
-                    return item
-                detail = await client.get(f"/api/v1/sessions/{session}/resources/background_task/{task_id}")
-                assert detail.status_code == 200, detail.text
-                return detail.json()["data"]
-            assert item is None or item["status"] not in {"failed", "cancelled", "deleted"}, item
-            await asyncio.sleep(0.05)
-
-
-async def authorize(client, secure, operation_id):
-    async with asyncio.timeout(12):
-        while True:
-            status = await client.get(f"/api/v1/mcp/connection-operations/{operation_id}", params={"wait_timeout_ms": 100})
-            assert status.status_code == 200, status.text
-            if status.json()["data"]["status"] == "waiting_user":
-                break
-    response = await client.get(f"/api/v1/mcp/connection-operations/{operation_id}/authorization")
-    assert response.status_code == 200, response.text
-    async with httpx.AsyncClient() as browser:
-        redirect = await browser.get(response.json()["data"]["authorization_url"])
-    assert redirect.status_code == 303
-    callback = {name: values[0] for name, values in parse_qs(urlparse(redirect.headers["location"]).query).items()}
-    response = await client.post(f"/api/v1/mcp/connection-operations/{operation_id}/callback", json=callback)
-    assert response.status_code == 200, response.text
-    duplicate = await client.post(f"/api/v1/mcp/connection-operations/{operation_id}/callback", json=callback)
-    assert duplicate.status_code in {400, 409}
-    return callback
 
 
 @pytest.mark.parametrize(("boundary", "fault", "child"), [
@@ -232,9 +158,10 @@ async def test_authorization_continues_without_new_user_turn(
             replacement = await asyncio.to_thread(
                 start_backend_process, workspace_root=str(case.mount.workspace_root), port=backends[0].port,
                 log_name="mcp-wait-restarted", asgi_app="tests.support.e2e_control.backend_app:app",
+                boxteam_home=case.context.boxteam_home_for_node(f"mcp-product-gateway:{case.mount.workspace_id}"),
+                refresh_user_configuration=False,
                 startup_mount=wait_mount, env_overrides={
                     **replay.environment,
-                    "BOXTEAM_HOME": str(case.context.boxteam_home_for_node(f"mcp-product-gateway:{case.mount.workspace_id}")),
                     "BOXTEAM_GATEWAY_URL": str(client.base_url).rstrip("/"),
                 },
             )

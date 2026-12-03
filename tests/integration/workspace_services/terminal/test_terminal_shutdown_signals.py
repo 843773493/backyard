@@ -6,96 +6,35 @@ import asyncio
 import json
 import shutil
 import signal
-import subprocess
 import sys
 import time
-from collections.abc import Iterator
 from pathlib import Path
 from uuid import uuid4
 
 import httpx
 import pytest
 
-from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.terminal_backend import (
-    TerminalPluginService,
-    start_terminal_plugin_service,
-    stop_terminal_plugin_service,
+from tests.harness.python.developer_tools_process import (
+    start_developer_tools_plugin,
+    stop_developer_tools_plugin,
 )
 from tests.harness.python.terminal_state import read_terminal_state
-from tests.support.ports import TestFilePorts
-from tests.support.workspaces import prepare_default_test_workspace
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="本组核对Linux原生PTY及POSIX信号；不代替Windows SIGBREAK验收")
-TerminalService = tuple[TestRunContext, TerminalPluginService, str, str, Path, Path]
-
-
-@pytest.fixture
-def terminal_service(
-    integration_backend_port: int, integration_service_ports: TestFilePorts, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest,
-) -> Iterator[TerminalService]:
-    with TestRunContext.from_test_file(Path(request.node.path)) as run:
-        root = prepare_default_test_workspace(
-            workspace_root=run.workspace_root / uuid4().hex,
-            template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
-        )
-        control = run.artifacts_dir / "control"
-        control.mkdir(parents=True)
-        node = shutil.which("node")
-        assert node is not None
-        with monkeypatch.context() as env:
-            env.setenv("NODE_OPTIONS", f"--import={(Path.cwd() / 'tests/integration/workspace_services/terminal/terminal_start_barrier.mjs').as_uri()}")
-            env.setenv("BOXTEAM_TEST_PROJECT_ROOT", str(Path.cwd()))
-            env.setenv("BOXTEAM_TEST_TERMINAL_CONTROL", str(control))
-            process = start_terminal_plugin_service(
-                backend_port=integration_service_ports.port(46), workspace_root=str(root), artifacts_dir=run.artifacts_dir,
-            )
-        try:
-            yield run, process, process.http_url, process.workspace_id, control, root
-        finally:
-            (control / "release").touch()
-            try:
-                stop_terminal_plugin_service(process)
-            finally:
-                # Manager正常退出沿既有合同保留PTY；只回收本fixture记录的精确进程实例。
-                script = """
-import {readFile} from 'node:fs/promises';
-import {terminateProcessTree} from '@boxteam/plugin-sdk/process-lifecycle';
-let raw;
-try { raw = await readFile(process.argv[1], 'utf8'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-for (const line of (raw ?? '').trim().split('\\n').filter(Boolean)) {
-  const identity = JSON.parse(line);
-  const result = await terminateProcessTree(identity);
-  console.log(JSON.stringify({ identity, result }));
-}
-"""
-                result = subprocess.run([node, "--input-type=module", "-e", script, str(control / "starts.jsonl")],
-                                        capture_output=True, text=True, timeout=15, check=False)
-                (run.artifacts_dir / "cleanup.stdout.raw").write_text(result.stdout)
-                (run.artifacts_dir / "cleanup.stderr.raw").write_text(result.stderr)
-                assert result.returncode == 0, result.stderr
-
-
-async def wait_file(path: Path) -> str:
-    async with asyncio.timeout(8):
-        while not path.is_file():
-            await asyncio.sleep(0.02)
-        return path.read_text()
-
-
-async def wait_diagnostic(run: TestRunContext, process: subprocess.Popen[str], marker: str) -> str:
-    async with asyncio.timeout(8):
-        while True:
-            diagnostics = "\n".join(file.read_text() for file in run.artifacts_dir.glob("terminal-plugin-*.stderr.log"))
-            if marker in diagnostics:
-                return diagnostics
-            assert process.poll() is None, diagnostics
-            await asyncio.sleep(0.02)
+from tests.support.terminal_runtime.shutdown_barrier import (
+    TerminalService,
+    wait_diagnostic,
+    wait_file,
+)
+from tests.support.terminal_runtime.shutdown_barrier import (
+    terminal_service as terminal_service,  # noqa: PLC0414 - pytest fixture
+)
 
 
 @pytest.mark.parametrize("signal_name", ["SIGTERM", "SIGINT", "SIGHUP"])
 async def test_signal_wait_timeout_keeps_original_creation_and_retryable_manager(
     terminal_service: TerminalService, signal_name: str,
+    prepared_developer_tools_package: Path,
 ) -> None:
     run, plugin, url, workspace_id, control, root = terminal_service
     process = plugin.process
@@ -159,16 +98,18 @@ async def test_signal_wait_timeout_keeps_original_creation_and_retryable_manager
             stops = [json.loads(line) for line in (control / "shutdowns.jsonl").read_text().splitlines()]
             assert len(stops) == 2 and all(stop["terminatePty"] is False for stop in stops)
             assert {stop["pid"] for stop in stops} == {identity["pid"], peer.json()["data"]["os_pid"]}
-            cold = start_terminal_plugin_service(
-                backend_port=int(url.rsplit(":", 1)[1]), workspace_root=str(root), artifacts_dir=run.artifacts_dir,
+            cold = start_developer_tools_plugin(
+                plugin_id="terminal", backend_port=plugin.port, workspace_root=str(root), artifacts_dir=run.artifacts_dir,
+                prepared_package_root=prepared_developer_tools_package,
             )
             try:
+                client.headers.update(cold.headers)
                 restored = await client.get(f"/api/terminals/{terminal_id}")
                 assert restored.status_code == 200, restored.text
                 assert restored.json()["data"]["os_pid"] == identity["pid"]
                 assert restored.json()["data"]["pty_worker_pid"] is None
             finally:
-                stop_terminal_plugin_service(cold)
+                stop_developer_tools_plugin(cold)
             run.write_result("passed", {"signal": signal_name, "wait_seconds": elapsed, "identity": identity,
                                        "scope": "真实PTY/HTTP/POSIX信号及冷Manager；就绪交付屏障，不含Gateway/Web、Windows或完整进程退出期限"})
         finally:

@@ -33,14 +33,12 @@ from app.schemas.gateway.service_plugin import (
     PluginConfigurationSchemasDTO,
     PluginRuntimeStatusDTO,
 )
-from tests.integration.gateway.test_service_plugin_streams import PLUGIN
-from tests.integration.gateway.test_target_gateway_routing import (
-    TargetGatewayNetwork,
-    _observations,
-)
 from tests.support.plugin_package import native_plugin_target
-
-pytest_plugins = ["tests.integration.gateway.test_target_gateway_routing"]
+from tests.support.service_plugin_stream_probe import STREAM_PLUGIN_SOURCE
+from tests.support.target_gateway_network import (
+    TargetGatewayNetwork,
+    read_http_observations,
+)
 
 
 def _plugin_archive(version: str, *, target: dict[str, object] | None = None) -> bytes:
@@ -85,7 +83,7 @@ def _plugin_archive(version: str, *, target: dict[str, object] | None = None) ->
     content = io.BytesIO()
     with zipfile.ZipFile(content, "w") as archive:
         archive.writestr("plugin.jsonc", json.dumps(manifest))
-        archive.writestr("server.py", PLUGIN.replace(
+        archive.writestr("server.py", STREAM_PLUGIN_SOURCE.replace(
             "app.include_router(plugin_command_router({}, shutdown=shutdown))",
             """from app.core.trace_middleware import TraceMiddleware
 app.add_middleware(TraceMiddleware)
@@ -307,7 +305,7 @@ def test_plugin_management_and_call_relay_to_original_gateway(
         publish_policy(None)
         exchange(client_a, "/api/gateway/service-plugins/inventory", target,
                  "relay-inventory-denied", expected_status=403)
-        denied, = _observations(network.observation_paths["gateway-b"], "relay-inventory-denied")
+        denied, = read_http_observations(network.observation_paths["gateway-b"], "relay-inventory-denied")
         assert denied["status"] == 403
 
         publish_policy(["service_plugin_installation_manage", "configuration_read",

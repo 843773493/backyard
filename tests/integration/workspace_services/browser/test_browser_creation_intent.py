@@ -25,26 +25,26 @@ from app.core.workspace_identity import load_or_create_workspace_id
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
-from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.terminal_plugin import (
+from tests.harness.python.developer_tools_gateway import (
+    DeveloperToolsGateway,
     PluginServiceHttpClient,
-    TerminalPluginGateway,
-    browser_plugin_gateway_for_workspace,
+    developer_tools_gateway_for_workspace,
 )
-from tests.integration.workspace_services.test_resource_owner_crash_recovery import (
+from tests.harness.python.run_context import TestRunContext
+from tests.support.ports import TestFilePorts
+from tests.support.processes.resource_recovery import (
     _assert_force_terminated,
     _publish_barrier,
     _spawn,
 )
-from tests.support.ports import TestFilePorts
 from tests.support.workspace_tool_runtime import workspace_tool_runtime
 from tests.support.workspaces import prepare_default_test_workspace
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="真实Linux Chromium与SIGKILL，不代替Windows")
-BrowserService = tuple[TerminalPluginGateway, Path, Path, TestRunContext, list[psutil.Process]]
+BrowserService = tuple[DeveloperToolsGateway, Path, Path, TestRunContext, list[psutil.Process]]
 
 
-def _plugin_process(gateway: TerminalPluginGateway) -> subprocess.Popen[str]:
+def _plugin_process(gateway: DeveloperToolsGateway) -> subprocess.Popen[str]:
     slot = gateway.runtime.slots[(gateway.binding.package_id, gateway.binding.plugin_id, gateway.workspace_id)]
     if slot.process is None:
         raise RuntimeError("Browser 插件实例没有受管进程")
@@ -119,9 +119,10 @@ if (path.basename(process.argv[1] || '') === 'backend.js') {
         with monkeypatch.context() as env:
             env.setenv("NODE_OPTIONS", f"--import={preload.as_uri()}")
             env.setenv("BOXTEAM_TEST_BROWSER_CREATION_CONTROL", str(control))
-            async with browser_plugin_gateway_for_workspace(
+            async with developer_tools_gateway_for_workspace(
                 root, run.artifacts_dir / "gateway", integration_service_ports.port(48),
                 run.boxteam_home_for_node(request.node.nodeid),
+                plugin_id="browser",
                 prepared_package_root=prepared_developer_tools_package,
             ) as gateway:
                 native: list[psutil.Process] = []

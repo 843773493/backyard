@@ -11,69 +11,29 @@ from app.domain.itemized.serialization import normalize_wire_request
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
-from app.testing.model_stream import build_cassette, chat_completion_frames
 from configs.runtime import read_jsonc_object
-from tests.integration.backend.agents.test_debug_prompt_flow import _tool_call
-from tests.integration.backend.agents.test_mcp_connection_control import (
-    oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414 - 产品装具的未授权兄弟连接
-)
-from tests.integration.backend.agents.test_mcp_connection_control import (
-    product_case as product_case,  # noqa: PLC0414 - 复用 Gateway／Backend／回放入口
-)
-from tests.integration.backend.agents.test_mcp_connection_control import (
-    product_workspace as product_workspace,  # noqa: PLC0414 - 本文件正式隔离工作区
-)
 from tests.support.api_helpers import create_session, with_message_run_operation_id
 from tests.support.api_waiters import wait_for_job_done
+from tests.support.mcp.approvals import (
+    approval_plan as approval_plan,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.mcp.approvals import (
+    read_approvals as read_approvals,  # noqa: PLC0414 - pytest fixture
+)
 from tests.support.mcp.http_endpoint import (
     http_schema_endpoint_factory as http_schema_endpoint_factory,  # noqa: PLC0414 - 唯一真实 MCP 资产
 )
+from tests.support.mcp.oauth_server import (
+    oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414 - 产品装具的未授权兄弟连接
+)
+from tests.support.mcp.product_control import (
+    product_case as product_case,  # noqa: PLC0414 - 复用 Gateway／Backend／回放入口
+)
+from tests.support.mcp.product_control import (
+    product_workspace as product_workspace,  # noqa: PLC0414 - 本文件正式隔离工作区
+)
+from tests.support.model_stream.debug_tool_calls import _tool_call
 from tests.support.resource_owners.lease_storage import read_lease_snapshot
-
-
-@pytest.fixture
-def approval_plan():
-    def plan(replay, session, thread, *, direct_calls=None, complete=True, call_offset=0):
-        calls = direct_calls if direct_calls is not None else [_tool_call(
-            call_index=index, name="invoke_extension_tool",
-            arguments={"tool_name": "mcp__schema__probe", "arguments": {"proof": f"approval-{index}"}},
-        ) for index in (call_offset + 1, call_offset + 2)]
-        deltas: list[dict[str, object]] = [] if direct_calls is not None else [{"tool_calls": [_tool_call(
-            call_index=call_offset, name="search_tools", arguments={"tool_ids": ["mcp__schema__probe"]},
-        )]}]
-        deltas.append({"tool_calls": calls})
-        if complete:
-            deltas.append({"content": "工具审批已按原调用逐一结算。"})
-        interactions = []
-        for index, delta in enumerate(deltas):
-            entries = build_cassette(
-                asset_id=f"mcp-approval-{index}", model="control-replay-model",
-                url="https://opencode.ai/zen/v1/chat/completions",
-                frames=chat_completion_frames(
-                    response_id=f"chatcmpl-mcp-approval-{index}", model="control-replay-model",
-                    deltas=({"role": "assistant", **delta},), finish_reason="tool_calls" if "tool_calls" in delta else "stop",
-                ),
-            ).raw["interactions"]
-            assert isinstance(entries, list) and isinstance(entries[0], dict)
-            interactions.append(entries[0])
-        return replay.control.plan_model_calls(session, thread, interactions), calls
-    return plan
-
-
-@pytest.fixture
-def read_approvals():
-    async def read(client, job):
-        for _ in range(400):
-            response = await client.get(f"/api/v1/jobs/{job}/approvals")
-            assert response.status_code == 200, response.text
-            requests = response.json()["data"]
-            if requests:
-                return requests
-            state = (await client.get(f"/api/v1/jobs/{job}")).json()["data"]
-            assert state["status"] not in {"failed", "completed", "cancelled"}, state
-            await asyncio.sleep(0.1)
-        raise TimeoutError("真实 Agent 尚未进入工具审批")
-    return read
 
 
 @pytest.mark.parametrize("selected", ["read_file", "unknown_tool"])

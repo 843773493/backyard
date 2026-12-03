@@ -5,6 +5,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import ts from '../../../../src/clients/workbench/node_modules/typescript/lib/typescript.js';
 import { HttpRequestError } from '../../../../src/clients/web/src/api/http.js';
+import { errorMessage } from '../../../../src/clients/web/src/utils/errorMessage.js';
 import { TestRunContext } from '../../../harness/js/run-context.mjs';
 
 // 提取的真实声明仍使用产品翻译入口，显式注入同一测试启动语言。
@@ -33,7 +34,7 @@ const sourceOwnerCode = ['sourceBaseline', 'sourceStatus', 'sourceFanoutStatus',
 const saveCode = declaration(sourcePath, source, 'saveSourceEdit');
 const sourceOwnerFactory = localizedFunction('gateway',
   `${sourceOwnerCode}\nreturn { ConfigurationSourceOwner, sourceBaseline, sourceStatus };`);
-const saveSourceEdit = localizedFunction(`${saveCode}\nreturn saveSourceEdit;`)();
+const saveSourceEdit = localizedFunction('errorMessage', `${saveCode}\nreturn saveSourceEdit;`)(errorMessage);
 const sourceDocumentPath = new Function(`${declaration(sourceOwnerPath, sourceOwnerSource, 'sourceDocumentPath')}\nreturn sourceDocumentPath;`)();
 const privateParameterStatus = localizedFunction('parse', 'sourceDocumentPath',
   `${declaration(sourcePath, source, 'privateParameterStatus')}\nreturn privateParameterStatus;`)(JSON.parse, sourceDocumentPath);
@@ -41,7 +42,8 @@ afterAll(() => writeFile(join(run.artifactsDir, 'source-fingerprints.json'), `${
 
 function fixture({ read, saveError = new HttpRequestError(403, 'Forbidden', 'permission denied after commit', '/config/sources', 'request-save') }) {
   const key = 'gateway_mutable_override';
-  const document = { gateway_id: 'gateway-a', source_key: key, writable: true, jsonc: '{}\n', file_digest: 'file-1',
+  const sourceJsonc = gatewaySettings => JSON.stringify({ config_version: 6, settings: { gateway: gatewaySettings } });
+  const document = { gateway_id: 'gateway-a', source_key: key, writable: true, jsonc: sourceJsonc({}), file_digest: 'file-1',
     layer_revision: 1, layer_digest: 'layer-1', active_revision: 1, active_digest: 'active-1', json_schema: {},
     effective: {}, source_effective: {}, layers: [], origins: [], status: {} };
   const calls = [];
@@ -52,8 +54,8 @@ function fixture({ read, saveError = new HttpRequestError(403, 'Forbidden', 'per
   } };
   const { ConfigurationSourceOwner, sourceBaseline, sourceStatus } = sourceOwnerFactory(gateway);
   const owner = new ConfigurationSourceOwner({ gateway_id: document.gateway_id, gateway_connection_id: 'connection-a' });
-  const intent = owner.intent(key, '{"plugins":{}}\n', sourceBaseline(document));
-  return { calls, intent, owner, sourceKey: key, document, sourceStatus, saveSourceEdit };
+  const intent = owner.intent(key, sourceJsonc({ plugins: {} }), sourceBaseline(document));
+  return { calls, intent, owner, sourceStatus, saveSourceEdit, saveError };
 }
 
 test('保存返回 403 后只查询原 key，并显示原来源 owner 的 edit 状态', async () => {
@@ -83,23 +85,30 @@ test('原 key 查询没有 edit 时保留原错误且不重放', async () => {
   expect(f.calls.map(call => call.method)).toEqual(['PUT', 'GET']);
   const readUrl = new URL(f.calls[1].path, 'http://fixture');
   expect(readUrl.searchParams.get('idempotency_key')).toBe(f.intent.idempotency_key);
-  expect(result.error).toContain('403 Forbidden');
-  expect(result.error).toContain(f.intent.idempotency_key);
-  expect(result.error).toContain('不会重放');
+  expect(result.error.cause).toBe(f.saveError);
+  expect(result.error.cause.status).toBe(403);
+  expect(result.error.message).toContain('permission denied after commit');
+  expect(result.error.message).toContain(f.intent.idempotency_key);
+  expect(result.error.message).toContain('不会重放');
 });
 
 test('原 key 查询失败时同时保留查询错误、原错误和原 key', async () => {
-  const f = fixture({ read: () => { throw new Error('原提交查询也断开'); }, saveError: new Error('保存连接断开') });
+  const readError = new Error('原提交查询也断开');
+  const f = fixture({ read: () => { throw readError; }, saveError: new Error('保存连接断开') });
 
   const result = await f.saveSourceEdit(f.owner, f.intent);
 
   expect(f.calls.map(call => call.method)).toEqual(['PUT', 'GET']);
   const readUrl = new URL(f.calls[1].path, 'http://fixture');
   expect(readUrl.searchParams.get('idempotency_key')).toBe(f.intent.idempotency_key);
-  expect(result.error).toContain('保存连接断开');
-  expect(result.error).toContain('原提交查询也断开');
-  expect(result.error).toContain(f.intent.idempotency_key);
-  expect(result.error).toContain('不会重放');
+  expect(result.error).toBeInstanceOf(AggregateError);
+  expect(result.error.errors).toHaveLength(2);
+  expect(result.error.errors[0]).toBe(f.saveError);
+  expect(result.error.errors[1]).toBe(readError);
+  expect(result.error.message).toContain('保存连接断开');
+  expect(result.error.message).toContain('原提交查询也断开');
+  expect(result.error.message).toContain(f.intent.idempotency_key);
+  expect(result.error.message).toContain('不会重放');
 });
 
 test('秘密状态区分当前层、来源合并与active，不回显引用或普通值正文', () => {

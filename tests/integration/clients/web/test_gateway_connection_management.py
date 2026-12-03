@@ -26,16 +26,12 @@ from tests.harness.python.web_workbench import (
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
-    _prepare_workspace,
-)
-from tests.integration.gateway.test_target_gateway_routing import TargetGatewayNetwork
 from tests.support.communication.federation import open_communication_triad
+from tests.support.communication.workspace import prepare_communication_workspace
 from tests.support.http_server import running_http_server
 from tests.support.paths import chromium_temporary_environment
 from tests.support.ports import integration_ports_for_file
-
-pytest_plugins = ["tests.integration.gateway.test_target_gateway_routing"]
+from tests.support.target_gateway_network import TargetGatewayNetwork
 
 
 @pytest.fixture(autouse=True)
@@ -151,7 +147,7 @@ async def test_ports_create_open_and_stop_real_ssh_forward(
     server = ThreadingHTTPServer(("127.0.0.1", ports.port(61)), partial(SimpleHTTPRequestHandler, directory=str(landing)))
     with running_http_server(server):
         async with open_communication_triad(
-            context, _prepare_workspace, same_backend_routes=True, ports=ports,
+            context, prepare_communication_workspace, same_backend_routes=True, ports=ports,
             gateway_environment={"BOXTEAM_WEB_ASSETS": str(assets)},
         ) as nodes:
             source, target = nodes["a"], nodes["b"]

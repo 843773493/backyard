@@ -14,7 +14,6 @@ from contextlib import asynccontextmanager, closing
 from pathlib import Path
 from textwrap import dedent
 
-import psutil
 import pytest
 
 from app.abstractions.terminal.resources import TerminalRequestError
@@ -27,32 +26,27 @@ from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
 from app.services.infrastructure.terminal_manager_client import TerminalManagerClient
-from configs.runtime import read_jsonc_object
+from tests.harness.python.developer_tools_gateway import (
+    developer_tools_gateway_for_workspace,
+)
 from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.terminal_plugin import terminal_plugin_gateway_for_workspace
-from tests.integration.backend.sessions.test_attachment_directory_entry import upload
-from tests.integration.test_terminal_owner_tool_invocation import (
-    terminal_runtime as terminal_runtime,  # noqa: PLC0414
-)
-from tests.integration.test_terminal_owner_tool_invocation import (
-    terminal_workspace_root_path as terminal_workspace_root_path,  # noqa: PLC0414
-)
+from tests.support.attachment_uploads import upload
 from tests.support.ports import integration_ports_for_file
 from tests.support.resource_owners.lease_storage import observe_lease_commits
+from tests.support.terminal_runtime.attachment_shell import process_running
+from tests.support.terminal_runtime.attachment_shell import (
+    shell_model_configuration as shell_model_configuration,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.terminal_runtime.gateway_owner import (
+    terminal_runtime as terminal_runtime,  # noqa: PLC0414
+)
+from tests.support.terminal_runtime.gateway_owner import (
+    terminal_workspace_root_path as terminal_workspace_root_path,  # noqa: PLC0414
+)
 from tests.support.workspace_tool_runtime import (
     WorkspaceToolRuntime,
     workspace_tool_runtime,
 )
-from tests.support.workspaces import clear_test_provider_api_keys
-
-
-@pytest.fixture(autouse=True)
-def shell_model_configuration(terminal_workspace_root_path: str) -> None:
-    """Shell 验收不调用模型，配置不得依赖个人凭据或外部 Provider。"""
-    config_path = Path(terminal_workspace_root_path) / ".boxteam/workspace.jsonc"
-    config = read_jsonc_object(config_path)
-    clear_test_provider_api_keys(config, endpoint="http://127.0.0.1:1/v1")
-    config_path.write_text(json.dumps(config, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 @pytest.fixture(params=[None, "gateway_6c8b2f9317a5a2c6c4569958b1e23d84"], ids=["local", "gateway"])
@@ -62,13 +56,6 @@ def shell_gateway(request: pytest.FixtureRequest) -> Iterator[str | None]:
         yield request.param
     finally:
         reset_current_gateway_id(token)
-
-
-def process_running(pid: int) -> bool:
-    try:
-        return psutil.Process(pid).status() not in {psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD}
-    except psutil.NoSuchProcess:
-        return False
 
 
 @pytest.mark.parametrize("terminal_runtime", ["missing"], indirect=True)
@@ -431,8 +418,9 @@ async def test_pending_cold_revision_keeps_original_pty_and_allows_other_pty_and
     directories: list[Path] = []
     attachments: list[str] = []
     pids: list[int] = []
-    async with terminal_plugin_gateway_for_workspace(
+    async with developer_tools_gateway_for_workspace(
         workspace_root=root, artifacts_dir=run.artifacts_dir, gateway_port=port, boxteam_home=home,
+        plugin_id="terminal",
         prepared_package_root=prepared_developer_tools_package,
     ) as plugin:
         monkeypatch.setenv("BOXTEAM_GATEWAY_URL", plugin.gateway_url)

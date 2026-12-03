@@ -26,12 +26,12 @@ from app.core.trace_middleware import TraceMiddleware
 from app.domain.background_work import BackgroundTaskDescriptor
 from app.schemas.internal_v2.common import JobStatus
 from app.services.orchestration.message_stream.runtime import MessageStreamRuntime
-from tests.integration.backend.sessions.test_runner_cancellation import _session
 from tests.integration.backend.sessions.test_thread_runtime_runner import (
     RuntimeCase,
     _child,
 )
 from tests.support.api_helpers import with_message_run_operation_id
+from tests.support.rollout.execution import _session
 
 pytest_plugins = ["tests.integration.backend.sessions.test_thread_runtime_runner"]
 

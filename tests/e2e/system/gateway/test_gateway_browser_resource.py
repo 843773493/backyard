@@ -19,11 +19,31 @@ import pytest
 import websockets
 
 from app.core.workspace_identity import read_workspace_id
-from tests.e2e.system.gateway.gateway_docker import (
+from tests.harness.python.run_context import TestRunContext
+from tests.support.browser_test_data import browser_test_data_url
+from tests.support.developer_tools import (
+    enable_developer_tools_plugins,
+    seed_developer_tools_package,
+)
+from tests.support.gateway_config import (
+    prepare_test_home,
+    write_source_launcher_manifest,
+)
+from tests.support.ports import e2e_ports_for_file
+from tests.support.processes.gateway import (
+    LOCAL_TOKEN_HEADERS,
+    GatewayProcess,
+    close_gateway_process,
+    reset_gateway_persistent_state,
+    reset_gateway_user_configuration,
+    start_gateway_process,
+    write_gateway_remote_gateway_config,
+)
+from tests.support.processes.gateway_docker import (
     docker_daemon_error,
     ensure_gateway_ssh_container,
 )
-from tests.e2e.system.gateway.gateway_target import (
+from tests.support.processes.gateway_ssh import (
     GatewaySshTarget,
     GatewayTargetE2EPaths,
     _powershell_command,
@@ -37,26 +57,10 @@ from tests.e2e.system.gateway.gateway_target import (
     start_remote_gateway_via_ssh,
     stop_remote_gateway,
 )
-from tests.harness.python.run_context import TestRunContext
-from tests.support.browser_test_data import browser_test_data_url
-from tests.support.ports import e2e_ports_for_file
-from tests.support.processes.gateway import (
-    LOCAL_TOKEN_HEADERS,
-    GatewayProcess,
-    close_gateway_process,
-    reset_gateway_persistent_state,
-    reset_gateway_user_configuration,
-    start_gateway_process,
-    write_gateway_remote_gateway_config,
-)
 from tests.support.processes.scope import register_test_process, unregister_test_process
 from tests.support.processes.workspace import (
     ensure_local_port_available,
     resolve_workspace_python_executable,
-)
-from tests.support.terminal_plugin import (
-    copy_prepared_developer_tools_package,
-    enable_developer_tools_plugins,
 )
 
 
@@ -89,26 +93,6 @@ async def _receive_terminal_output(websocket, expected_text: str) -> None:
     raise TimeoutError(f"终端 WebSocket 未输出: {expected_text}")
 
 
-async def _wait_for_terminal_plugin(
-    client: httpx.AsyncClient, *, gateway_id: str, workspace_id: str,
-) -> dict[str, object]:
-    deadline = asyncio.get_running_loop().time() + 60
-    last: object = None
-    while asyncio.get_running_loop().time() < deadline:
-        response = await client.post("/api/gateway/service-plugins/status", json={"gateway_id": gateway_id})
-        if response.status_code == 200:
-            last = _gateway_response_data(response)
-            if isinstance(last, dict):
-                plugin = next((item for item in last.get("plugins", [])
-                    if item.get("binding", {}).get("package_id") == "boxteam.developer-tools"
-                    and item.get("binding", {}).get("plugin_id") == "terminal"
-                    and item.get("binding", {}).get("workspace_id") == workspace_id), None)
-                if isinstance(plugin, dict) and plugin.get("state") == "ready":
-                    return plugin
-        await asyncio.sleep(0.25)
-    raise TimeoutError(f"遠端 Terminal 插件未就緒: gateway_id={gateway_id}, workspace_id={workspace_id}, last={last}")
-
-
 async def _wait_for_browser_plugin(
     client: httpx.AsyncClient, *, gateway_id: str, workspace_id: str,
     process: subprocess.Popen[str] | None = None,
@@ -132,42 +116,6 @@ async def _wait_for_browser_plugin(
     raise TimeoutError(f"Browser 插件未就绪: gateway_id={gateway_id}, workspace_id={workspace_id}, last={last}")
 
 
-async def _enable_remote_developer_tools_plugins(
-    client: httpx.AsyncClient, *, gateway_id: str, workspace_id: str,
-    plugin_ids: tuple[str, ...],
-) -> None:
-    headers = {
-        "X-BoxTeam-Workspace-Id": workspace_id,
-        "X-BoxTeam-Target-Gateway-Id": gateway_id,
-    }
-    source_path = f"/api/v1/workspaces/{workspace_id}/config/sources/workspace_root_mutable_override"
-    document = _gateway_response_data(await client.get(source_path, headers=headers))
-    source = commentjson.loads(str(document["jsonc"]))
-    runtime = source.setdefault("plugins", {}).setdefault("runtime", {})
-    entries = runtime.setdefault("entries", [])
-    assert isinstance(entries, list), source
-    selected = set(plugin_ids)
-    runtime["entries"] = [item for item in entries
-        if not (item.get("package_id") == "boxteam.developer-tools" and item.get("plugin_id") in selected)]
-    runtime["entries"].extend({
-        "package_id": "boxteam.developer-tools", "package_version": "0.1.1",
-        "plugin_id": plugin_id, "enabled": True,
-    } for plugin_id in plugin_ids)
-    saved = _gateway_response_data(await client.put(source_path, headers=headers, json={
-        "gateway_id": gateway_id,
-        "workspace_id": workspace_id,
-        "source_key": "workspace_root_mutable_override",
-        "jsonc": json.dumps(source, ensure_ascii=False, indent=2),
-        "base_file_digest": document["file_digest"],
-        "base_layer_revision": document["layer_revision"],
-        "base_layer_digest": document["layer_digest"],
-        "expected_active_revision": document["active_revision"],
-        "expected_active_digest": document["active_digest"],
-        "idempotency_key": "docker-developer-tools-plugin-enable",
-    }))
-    assert saved["edit"]["state"] == "active", saved
-
-
 def _set_remote_workspace_gateway_url(
     target: GatewaySshTarget, *, remote_workspace_path: str, remote_gateway_port: int,
 ) -> None:
@@ -178,7 +126,7 @@ workspace, gateway_url = sys.argv[1:]
 path = Path(workspace) / '.boxteam' / 'workspace.jsonc'
 path.parent.mkdir(parents=True, exist_ok=True)
 config = commentjson.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
-config.setdefault('runtime', {}).setdefault('gateway', {}).setdefault('connection', {})['url'] = gateway_url
+config['settings']['workspace'].setdefault('runtime', {}).setdefault('gateway', {}).setdefault('connection', {})['url'] = gateway_url
 path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + '\\n', encoding='utf-8')
 """
     arguments = (
@@ -215,7 +163,7 @@ async def _wait_for_remote_workspace_gateway_url(
 
 def _install_remote_developer_tools_plugin(
     target: GatewaySshTarget, *, gateway_id: str, gateway_port: int, boxteam_home: str,
-) -> None:
+) -> str:
     script = """import hashlib, json, os, shutil, subprocess, sys
 from pathlib import Path
 import httpx
@@ -239,6 +187,7 @@ with httpx.Client(base_url=f'http://127.0.0.1:{port}', headers={'X-Local-Token':
         path=package_path, expected_digest=hashlib.sha256(Path(package_path).read_bytes()).hexdigest())
 if result.artifact.package_id != 'boxteam.developer-tools':
     raise RuntimeError(f'开发工具插件远端安装失败: {result}')
+print(json.dumps(result.artifact.package_version))
 """
     artifacts = TestRunContext.from_test_file(Path(__file__)).artifacts_dir.relative_to(Path.cwd())
     package_path = _remote_join(target, target.repository_path, *artifacts.parts, "developer-tools.zip")
@@ -258,38 +207,7 @@ if result.artifact.package_id != 'boxteam.developer-tools':
             f"cd {shlex.quote(target.repository_path)} && "
             + shlex.join(arguments)
         )
-    run_ssh_command(target, command, timeout=45)
-
-
-def _write_launcher_runtime_manifest(
-    *, project_root: Path, runtime_root: Path, python_executable: Path
-) -> Path:
-    package = json.loads((project_root / "package.json").read_text(encoding="utf-8"))
-    runtime_root.mkdir(parents=True, exist_ok=True)
-    manifest_path = runtime_root / "runtime-manifest.json"
-    manifest = {
-        "schema_version": 1,
-        "distribution": "source-development",
-        "version": package["version"],
-        "python_executable": str(python_executable),
-        "application_root": str(project_root),
-        "config_resources": {
-            "gateway_inline": str(project_root / "configs" / "gateway_inline.jsonc"),
-            "gateway_schema": str(project_root / "configs" / "gateway_schema.jsonc"),
-            "workspace_inline": str(project_root / "configs" / "workspace_inline.jsonc"),
-            "workspace_schema": str(project_root / "configs" / "workspace_schema.jsonc"),
-        },
-        "bundled_plugins": [],
-        "skill_resources": str(project_root / "resources" / "skills"),
-        "web_assets": None,
-        "chromium_executable": os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"),
-        "node": {"source": "launcher", "executable": None},
-    }
-    manifest_path.write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    return manifest_path
+    return json.loads(run_ssh_command(target, command, timeout=90).stdout.splitlines()[-1])
 
 
 def _gateway_response_data(response: httpx.Response) -> dict[str, object]:
@@ -385,7 +303,8 @@ async def test_gateway_restart_reuses_browser_plugin_and_live_page(
     ensure_local_port_available(gateway_port, service_name="Gateway E2E Launcher")
     workspace_config_path = Path(e2e_workspace_config_path)
     workspace_config = commentjson.loads(workspace_config_path.read_text(encoding="utf-8"))
-    workspace_config.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})[
+    workspace = workspace_config["settings"]["workspace"]
+    workspace.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})[
         "url"
     ] = f"http://127.0.0.1:{gateway_port}"
     workspace_config_path.write_text(json.dumps(workspace_config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -400,7 +319,8 @@ async def test_gateway_restart_reuses_browser_plugin_and_live_page(
         raise FileNotFoundError(f"Launcher 入口不存在: {launcher_entry}")
 
     boxteam_home = output_root / "boxteam-home"
-    copy_prepared_developer_tools_package(prepared_developer_tools_package, boxteam_home)
+    prepare_test_home(boxteam_home)
+    seed_developer_tools_package(prepared_developer_tools_package, boxteam_home)
     credential_path = (
         boxteam_home / "state" / "gateway" / "credentials" / "local-token"
     )
@@ -409,9 +329,8 @@ async def test_gateway_restart_reuses_browser_plugin_and_live_page(
     credential_path.chmod(0o600)
 
     context = TestRunContext.from_test_file(Path(request.node.path))
-    runtime_manifest = _write_launcher_runtime_manifest(
-        project_root=project_root,
-        runtime_root=context.runtime_root_for_node(request.node.nodeid),
+    runtime_manifest = write_source_launcher_manifest(
+        context.runtime_root_for_node(request.node.nodeid) / "runtime-manifest.json",
         python_executable=python_executable,
     )
     artifacts = context.artifacts_dir
@@ -497,7 +416,7 @@ async def test_gateway_restart_reuses_browser_plugin_and_live_page(
             assert active_workspace == {"gateway_id": initial_health["gateway_id"], "workspace_id": workspace_id}
             plugins = await enable_developer_tools_plugins(
                 client, gateway_id=initial_health["gateway_id"], workspace_id=workspace_id,
-                plugin_ids=("browser",),
+                package_version=prepared_developer_tools_package.name, plugin_ids=("browser",),
             )
             first_browser_plugin = plugins["browser"]
             first_browser_instance = first_browser_plugin["instance"]
@@ -538,8 +457,9 @@ async def test_gateway_restart_reuses_browser_plugin_and_live_page(
             gateway_config = commentjson.loads(
                 gateway_config_path.read_text(encoding="utf-8")
             )
+            source = _gateway_response_data(await client.get("/api/gateway/config/sources/gateway_mutable_override"))
             gateway_health_config = gateway_config["settings"]["gateway"].setdefault("runtime", {}).setdefault("gateway", {}).setdefault("process", {}).setdefault("health", {})
-            old_poll_interval = gateway_health_config["poll_interval_seconds"]
+            old_poll_interval = source["effective"]["runtime"]["gateway"]["process"]["health"]["poll_interval_seconds"]
             if not isinstance(old_poll_interval, (int, float)):
                 raise TypeError(
                     "Gateway process health poll_interval_seconds 必须是数字: "
@@ -858,7 +778,7 @@ async def test_gateway_routes_remote_browser_and_terminal_services(
                 gateway_url=f"http://127.0.0.1:{remote_gateway_port}",
                 previous_revision=previous_revision,
             )
-            _install_remote_developer_tools_plugin(
+            package_version = _install_remote_developer_tools_plugin(
                 docker_target, gateway_id=remote_gateway_id, gateway_port=remote_gateway_port,
                 boxteam_home=remote_boxteam_home,
             )
@@ -866,18 +786,13 @@ async def test_gateway_routes_remote_browser_and_terminal_services(
                 "X-BoxTeam-Workspace-Id": workspace_id,
                 "X-BoxTeam-Target-Gateway-Id": remote_gateway_id,
             }
-            await _enable_remote_developer_tools_plugins(
+            plugins = await enable_developer_tools_plugins(
                 client, gateway_id=remote_gateway_id, workspace_id=workspace_id,
-                plugin_ids=("terminal", "browser"),
+                package_version=package_version, plugin_ids=("terminal", "browser"),
             )
-            terminal_plugin = await _wait_for_terminal_plugin(
-                client, gateway_id=remote_gateway_id, workspace_id=workspace_id,
-            )
-            terminal_instance = terminal_plugin["instance"]
+            terminal_instance = plugins["terminal"]["instance"]
             assert isinstance(terminal_instance, dict)
-            browser_plugin = await _wait_for_browser_plugin(
-                client, gateway_id=remote_gateway_id, workspace_id=workspace_id,
-            )
+            browser_plugin = plugins["browser"]
             browser_instance = browser_plugin["instance"]
             assert isinstance(browser_instance, dict)
 
@@ -956,7 +871,7 @@ async def test_gateway_routes_remote_browser_and_terminal_services(
             assert browser_service == {
                 "gateway_id": remote_gateway_id,
                 "package_id": "boxteam.developer-tools",
-                "package_version": "0.1.1",
+                "package_version": package_version,
                 "plugin_id": "browser",
                 "instance_id": browser_instance["instance_id"],
                 "service_id": "socket",
@@ -967,7 +882,7 @@ async def test_gateway_routes_remote_browser_and_terminal_services(
                 f"{browser_service['instance_id']}/services/socket/browser"
             )
             browser_ws_query = urlencode({
-                "package_version": "0.1.1", "workspace_id": workspace_id,
+                "package_version": package_version, "workspace_id": workspace_id,
                 "target_gateway_id": remote_gateway_id, "token": "local-dev-token",
             })
             browser_ws_url = f"ws://127.0.0.1:{gateway.port}{browser_ws_path}?{browser_ws_query}"
@@ -994,7 +909,7 @@ async def test_gateway_routes_remote_browser_and_terminal_services(
             assert terminal_service == {
                 "gateway_id": remote_gateway_id,
                 "package_id": "boxteam.developer-tools",
-                "package_version": "0.1.1",
+                "package_version": package_version,
                 "plugin_id": "terminal",
                 "instance_id": terminal_instance["instance_id"],
                 "service_id": "socket",
@@ -1003,7 +918,7 @@ async def test_gateway_routes_remote_browser_and_terminal_services(
             terminal_ws_url = (
                 f"ws://127.0.0.1:{gateway.port}/api/gateway/service-plugins/"
                 f"boxteam.developer-tools/terminal/instances/{terminal_service['instance_id']}"
-                f"/services/socket/terminal?package_version=0.1.1&workspace_id={workspace_id}"
+                f"/services/socket/terminal?package_version={package_version}&workspace_id={workspace_id}"
                 f"&target_gateway_id={remote_gateway_id}&token=local-dev-token"
             )
             async with websockets.connect(terminal_ws_url, additional_headers=remote_headers) as websocket:

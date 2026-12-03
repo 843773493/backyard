@@ -15,10 +15,10 @@ from tests.support.resource_owners.browser import (
     BrowserOwnerFixture,
     build_browser_owner_fixture,
 )
-from tests.support.resource_owners.sessions import SESSION_A, THREAD_A
-from tests.unit.services.business.test_resource_operation_close_deadline import (
+from tests.support.resource_owners.operation_fixtures import (
     advance_clock as advance_clock,  # noqa: PLC0414
 )
+from tests.support.resource_owners.sessions import SESSION_A, THREAD_A
 
 
 @pytest.fixture

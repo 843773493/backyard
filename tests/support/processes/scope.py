@@ -5,6 +5,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from threading import Lock
 
+import psutil
+
 
 class TestProcessScope:
     def __init__(self) -> None:
@@ -24,7 +26,7 @@ class TestProcessScope:
         registration_error = RuntimeError("测试进程生命周期 scope 已关闭")
         try:
             cleanup()
-        except BaseException as cleanup_error:
+        except BaseException as cleanup_error:  # noqa: BLE001 — 保留启动与清理两个原始失败。
             raise BaseExceptionGroup(
                 "测试进程移交失败且回收失败", [registration_error, cleanup_error],
             ) from None
@@ -85,3 +87,10 @@ def unregister_test_process(handle: object) -> None:
     scope = _ACTIVE_TEST_PROCESS_SCOPE.get()
     if scope is not None:
         scope.unregister(handle)
+
+
+def process_is_alive(process: psutil.Process) -> bool:
+    try:
+        return process.is_running() and process.status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return False

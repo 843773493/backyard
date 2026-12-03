@@ -27,12 +27,12 @@ from tests.integration.backend.sessions.navigation.test_public_errors import (
 from tests.integration.backend.sessions.navigation.test_public_errors import (
     startup_container as startup_container,  # noqa: PLC0414
 )
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     NativeStep,
-    _entered,
-    _turns,
+    wait_for_native_step,
+    yield_event_loop_turns,
 )
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     native_step as native_step,  # noqa: PLC0414
 )
 
@@ -113,7 +113,7 @@ async def test_debug_catalog_wait_keeps_delete_owned_until_original_read_settles
                          "target_node_id": session.session_id, "base_catalog_revision": resolver.revision}],
         })
         assert accepted.status_code == 202, accepted.text
-        await _entered(step)
+        await wait_for_native_step(step)
         assert len(step.calls) == 1 and step.calls[0] != loop_thread
         pending = await _receipt(client, operation_id)
         record = resolver.catalog_store.get_subtree_delete_record(operation_id)
@@ -125,7 +125,7 @@ async def test_debug_catalog_wait_keeps_delete_owned_until_original_read_settles
             assert control.get_fence() == ("active", 1)
         if stop_worker:
             stopping = asyncio.create_task(operations.stop())
-        await _turns()
+        await yield_event_loop_turns()
         assert not worker.done() and (stopping is None or not stopping.done())
         assert resolver._delete_service._key_lock(operation_id).locked()
         async with resolver._delete_service._session_gate.exclusive(peer.session_id):

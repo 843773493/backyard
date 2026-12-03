@@ -5,8 +5,10 @@
 ```text
 model_stream/
 ├── config.py          回放配置、记录和生命周期
+├── workspace.py       Session、Agent 和搜索联调用的模型回放工作区
 ├── frozen_provider.py 冻结 Provider 请求与检查点读取观测
 ├── compaction_model.py 真实候选测试和静态历史生成器共用的固定摘要模型流与生命周期
+├── developer_tools.py  调试和 MCP 结果验收共用的 Gateway 与模型回放装具
 └── crash_worker.py    独立模型流故障执行入口
 ```
 

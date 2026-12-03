@@ -16,9 +16,7 @@ import pytest
 
 from app.core.workspace_identity import read_workspace_id
 from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.web_workbench import (
-    source_workbench_assets,
-)
+from tests.harness.python.web_workbench import source_workbench_assets
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
@@ -88,8 +86,7 @@ async def test_models_are_discovered_and_tested_in_original_settings(
     home = context.boxteam_home_for_node(request.node.nodeid)
     backend = await asyncio.to_thread(start_backend_process, workspace_root=str(workspace), port=backend_port,
         log_name="model-probe-backend", boxteam_home=home, artifacts_dir=context.artifacts_dir / "backend",
-        env_overrides={"BOXTEAM_TEST_MODEL_API_KEY": "fixture-model-key", "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{gateway_port}",
-                       "BOXTEAM_RUNTIME_CONTROL_TOKEN": LOCAL_TOKEN_HEADERS["X-Local-Token"]})
+        env_overrides={"BOXTEAM_TEST_MODEL_API_KEY": "fixture-model-key", "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{gateway_port}"})
     try:
         gateway = await asyncio.to_thread(start_gateway_process, workspace_root=workspace,
             default_backend_url=f"http://127.0.0.1:{backend.port}", port=gateway_port, boxteam_home=home,

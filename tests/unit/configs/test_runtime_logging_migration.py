@@ -256,7 +256,8 @@ def test_partial_legacy_settings_use_shared_contract_defaults(migration_home: Pa
     {"logger": None}, {"logger": {"level": "verbose"}}, {"logger": {"level": 1}},
     {"logger": {"pretty": "false"}}, {"logger": {"pretty": 0}},
     {"logger": {"unknown": True}}, {"logging": {"runtime": {"level": "info"}}},
-    {"config_version": 4}, {"config_version": 6}, {"config_version": 0}, {"config_version": True}, {"config_version": None},
+    {"config_version": 4}, {"config_version": WORKSPACE_CONFIG_VERSION + 1},
+    {"config_version": 0}, {"config_version": True}, {"config_version": None},
 ])
 def test_invalid_workspace_logging_is_rejected_even_with_explicit_choices(
     migration_home: Path, payload: dict[str, object],

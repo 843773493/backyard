@@ -15,22 +15,20 @@ import psutil
 import pytest
 
 from app.abstractions.workspace_resources import ResourceKind, ResourceRequestError
-from app.container import WorkspaceContainerRegistry
-from app.core.mounted_workspaces import MountedWorkspaceRegistry
-from app.core.path_utils import catalog_provider_scope
 from app.services.business.workspace_resources.owner import ResourceConflict
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
-from tests.integration.workspace_services.test_resource_owner_crash_recovery import (
+from tests.support.processes.resource_recovery import (
     _assert_force_terminated,
     _publish_barrier,
     _spawn,
     _startup_mount,
 )
-from tests.integration.workspace_services.test_resource_owner_crash_recovery import (
+from tests.support.processes.resource_recovery import (
     resource_processes as resource_processes,  # noqa: PLC0414 - 原真实双服务装具按本文件隔离端口/工作区。
 )
+from tests.support.resource_owners.cold_runtime import cold_resource_workspace
 from tests.support.workspace_tool_runtime import workspace_tool_runtime
 
 
@@ -78,16 +76,7 @@ async def _recover_worker(workspace: Path, barrier: Path, output: Path, kind: Re
     identity = json.loads(barrier.read_text())
     rid, original_lease = identity["rid"], identity["lease"]
     mount = _startup_mount(workspace)
-    with (
-        WorkspaceContainerRegistry(
-            mounted_workspaces=MountedWorkspaceRegistry([mount]), project_root=Path.cwd(),
-        ) as registry,
-        catalog_provider_scope(registry),
-        ExitStack() as cleanup,
-    ):
-        container = registry.get(mount.workspace_id)
-        cleanup.callback(container.session_catalog.close)
-        cleanup.callback(container.workspace_activity_service.store.close)
+    async with cold_resource_workspace(mount) as container:
         owner = container.terminal_resource_owner if kind == "terminal" else container.browser_resource_owner
         calls: list[str] = []
         create = getattr(owner._transport, f"create_{kind}")
@@ -203,7 +192,7 @@ async def _recover_worker(workspace: Path, barrier: Path, output: Path, kind: Re
 
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
 @pytest.mark.parametrize("happened", [False, True], ids=["before-dispatch", "receipt-lost"])
-def test_creation_hard_restart_preserves_exact_lease_until_original_owner_proof(
+async def test_creation_hard_restart_preserves_exact_lease_until_original_owner_proof(
     request: pytest.FixtureRequest, resource_processes: tuple[Path, Path], kind: ResourceKind, happened: bool,
 ) -> None:
     workspace, runtime = resource_processes
@@ -216,19 +205,21 @@ def test_creation_hard_restart_preserves_exact_lease_until_original_owner_proof(
         deadline = time.monotonic() + 30
         while not barrier.exists() and time.monotonic() < deadline:
             assert worker.poll() is None, (runtime / "creation-worker.stderr.log").read_text()
-            time.sleep(0.05)
+            await asyncio.sleep(0.05)
         assert barrier.exists(), "创建未到达原transport派发/回执边界"
         identity = json.loads(barrier.read_text())
         assert identity["pid"] == worker.pid and identity["happened"] is happened
         paths = [workspace / ".boxteam" / name for name in (f"{kind}-resources.json", "resources.sqlite")]
         original_bytes = [path.read_bytes() for path in paths]
         worker.kill()
-        _assert_force_terminated(worker)
+        await asyncio.to_thread(_assert_force_terminated, worker)
         assert [path.read_bytes() for path in paths] == original_bytes
         recovered = _spawn(stack,
             [sys.executable, test_file, "recover", str(workspace), str(barrier), kind, str(output)],
             cwd=Path.cwd(), logs=runtime / "recovery-worker")
-        assert recovered.wait(timeout=40) == 0, (runtime / "recovery-worker.stderr.log").read_text()
+        assert await asyncio.to_thread(recovered.wait, timeout=40) == 0, (
+            runtime / "recovery-worker.stderr.log"
+        ).read_text()
         receipt = json.loads(output.read_text())
         assert receipt["pid"] != identity["pid"]
         assert receipt["side_effects"] == (["stop", "delete"] if happened else ["cancel_creation"])

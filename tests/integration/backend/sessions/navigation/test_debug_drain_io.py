@@ -39,12 +39,12 @@ from tests.integration.backend.sessions.navigation.test_public_errors import (
     startup_container as startup_container,  # noqa: PLC0414
 )
 from tests.support.node_debug_dependencies import node_debug_binding_snapshot
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     NativeStep,
-    _entered,
-    _turns,
+    wait_for_native_step,
+    yield_event_loop_turns,
 )
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     native_step as native_step,  # noqa: PLC0414
 )
 
@@ -179,7 +179,7 @@ async def test_debug_delete_wait_preserves_owner_until_original_io_settles(
                          "target_node_id": owner[0], "base_catalog_revision": resolver.revision}],
         })
         assert accepted.status_code == 202, accepted.text
-        await _entered(native_step)
+        await wait_for_native_step(native_step)
         assert len(native_step.calls) == 1 and native_step.calls[0] != threading.get_ident()
         pending = await _receipt(client, operation_id)
         record = resolver.catalog_store.get_subtree_delete_record(operation_id)
@@ -196,7 +196,7 @@ async def test_debug_delete_wait_preserves_owner_until_original_io_settles(
         assert current.run_id == claim.run_id
         if outcome == "cancel":
             stopping = asyncio.create_task(operations.stop())
-            await _turns()
+            await yield_event_loop_turns()
             assert not stopping.done() and not worker.done()
         async with resolver._delete_service._session_gate.exclusive(peer.session_id):
             assert resolver.catalog_store.get_node(peer.session_id).state == "active"

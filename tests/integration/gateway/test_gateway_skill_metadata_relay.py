@@ -15,17 +15,12 @@ import pytest
 from app.core.resource_uri import parse_resource_uri
 from app.gateway.federation.ports import principal_ref_for_gateway
 from app.gateway.proxy_upstream import TARGET_GATEWAY_ID_HEADER
-from tests.integration.gateway.test_target_gateway_routing import (
-    TargetGatewayNetwork,
-    _observations,
-)
-from tests.integration.gateway.test_target_gateway_routing import (
-    target_gateway_network as target_gateway_network,  # noqa: PLC0414 - pytest 显式重导出网络 fixture。
-)
 from tests.support.plugin_package import install_plugin
 from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
-
-pytest_plugins = ["tests.integration.gateway.test_target_gateway_routing"]
+from tests.support.target_gateway_network import (
+    TargetGatewayNetwork,
+    read_http_observations,
+)
 
 
 @pytest.fixture
@@ -281,15 +276,15 @@ def test_gateway_skill_metadata_native_and_relay_use_exact_owner(
 
     # 入口及 Gateway B 均只处理 metadata/read，不得触发模型请求或来源刷新。
     for request_id in ("skill-metadata-native", "skill-metadata-relay"):
-        backend = _observations(network.observation_paths["backend-b"], request_id)
+        backend = read_http_observations(network.observation_paths["backend-b"], request_id)
         assert backend and all(item["path"].endswith(metadata_path) for item in backend)
         assert all(item["response_request_id"] == request_id for item in backend)
-        gateway_observations = _observations(network.observation_paths["gateway-b"], request_id)
+        gateway_observations = read_http_observations(network.observation_paths["gateway-b"], request_id)
         assert any(item["path"].endswith("/metadata") for item in gateway_observations)
         assert all("refresh" not in item["path"] and "publication" not in item["path"]
                    for item in gateway_observations)
-        assert _observations(network.observation_paths["backend-a"], request_id) == []
-    refresh_observation, = _observations(network.observation_paths["gateway-b"], "skill-metadata-setup-refresh")
+        assert read_http_observations(network.observation_paths["backend-a"], request_id) == []
+    refresh_observation, = read_http_observations(network.observation_paths["gateway-b"], "skill-metadata-setup-refresh")
     assert refresh_observation["path"] == "/api/gateway/skill-sources/refresh"
 
     # 撤销 A 对 B 的 read 后，Relay 失败并保留原授权错误；B 原生访问仍可读。

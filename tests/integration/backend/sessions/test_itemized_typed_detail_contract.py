@@ -39,14 +39,6 @@ from tests.harness.python.run_context import TestRunContext
 from tests.integration.backend.sessions.fork_execution_source import (
     fork_execution_message as fork_execution_message,  # noqa: PLC0414
 )
-from tests.integration.backend.sessions.itemized_projection_helpers import (
-    _project,
-    projection_draft,
-    projection_plan,
-    projection_saver,
-    projection_workspace_root,
-    register_projection_draft,
-)
 from tests.integration.backend.sessions.test_rollout_fork_modes import (
     _fork_request,
     _production_fork_context,
@@ -56,6 +48,14 @@ from tests.integration.backend.sessions.test_rollout_fork_modes import (
 )
 from tests.integration.backend.sessions.test_rollout_fork_modes import (
     production_fork_container as production_fork_container,  # noqa: PLC0414
+)
+from tests.support.rollout.itemized_projection import (
+    _project,
+    projection_draft,
+    projection_plan,
+    projection_saver,
+    projection_workspace_root,
+    register_projection_draft,
 )
 
 __all__ = [

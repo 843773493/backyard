@@ -4,6 +4,8 @@ import { applyEdits, modify } from "jsonc-parser";
 import { chromium } from "playwright";
 import { expect } from "playwright/test";
 import { TestRunContext } from "../../../harness/js/run-context.mjs";
+import { filePreviewEditor, readFilePreviewText, replaceFilePreviewText } from "../../../support/workbench/file-preview.mjs";
+import { editSettingsFile, openSettingsFile } from "../../../support/workbench/settings.mjs";
 import { observeNativeOutput, verifyNativeOutput } from "./native_output.mjs";
 
 function required(name) {
@@ -23,33 +25,25 @@ let page;
 let executionError;
 const pendingRequests = new Map();
 
-async function openWorkspaceSettings() {
-  await expect(page.locator("#workbench .monaco-workbench")).toBeVisible();
-  await page.evaluate(async () => {
-    await globalThis.workbench.commands.executeCommand("workbench.action.openWorkspaceSettingsFile");
-  });
-  const dialog = page.getByRole("dialog", { name: /settings\.json$/ });
-  await expect(dialog).toBeVisible();
-  const editor = dialog.locator(".monaco-editor");
-  await expect(editor.locator(".view-lines")).toBeVisible();
-  return editor;
-}
+const command = id => page.evaluate(async id => {
+  await globalThis.workbench.commands.executeCommand(id);
+}, id);
 
 async function verifyWorkspaceSettingsReload() {
+  const openWorkspaceSettings = () => openSettingsFile({ page, command }, "workbench.action.openWorkspaceSettingsFile");
   // 使用原版设置编辑器及保存链路；直接刷新，不预先 flush 或改写 IndexedDB。
   for (const fontSize of [16, 19, 17]) {
     const round = { fontSize, phase: "editing" };
     result.settings_reload_rounds.push(round);
-    const editor = await openWorkspaceSettings();
-    await editor.locator(".view-lines").click();
-    await page.keyboard.press("ControlOrMeta+A");
-    await page.keyboard.insertText(JSON.stringify({ "editor.fontSize": fontSize }, null, 2) + "\n");
-    await expect(editor.locator(".view-lines")).toContainText(`"editor.fontSize": ${fontSize}`);
-    await page.evaluate(async () => { await globalThis.workbench.commands.executeCommand("workbench.action.files.save"); });
+    const dialog = await openWorkspaceSettings();
+    const settings = { "editor.fontSize": fontSize };
+    await editSettingsFile(page, dialog, settings);
+    const expectedText = JSON.stringify(settings, null, 2);
+    await command("workbench.action.files.save");
     round.phase = "reloading";
     await page.reload({ waitUntil: "domcontentloaded" });
     const reopened = await openWorkspaceSettings();
-    await expect(reopened.locator(".view-lines")).toContainText(`"editor.fontSize": ${fontSize}`);
+    await expect.poll(async () => (await readFilePreviewText(reopened.locator(".monaco-editor"))).trimEnd()).toBe(expectedText);
     const line = reopened.locator(".view-line").first();
     await expect.poll(async () => {
       round.restoredFontSize = await line.evaluate(element => element.ownerDocument.defaultView
@@ -169,25 +163,26 @@ try {
       url: response.url(), status: response.status(), timing: response.request().timing(),
     });
   });
+  const bootstrapPath = `/api/v1/sessions/${fixture.nativeDirectory.sessionId}/bootstrap`;
   const [response] = await Promise.all([
     page.waitForResponse((response) => response.request().method() === "GET"
-      && new URL(response.url()).pathname === "/api/v1/workspace", { timeout: 30_000 }),
+      && new URL(response.url()).pathname === bootstrapPath, { timeout: 30_000 }),
     (async () => {
       await page.goto(new URL("/", required("BOXTEAM_BROWSER_BASE_URL")).href, { waitUntil: "domcontentloaded", timeout: 30_000 });
       await expect(page.locator("#workbench .monaco-workbench")).toBeVisible({ timeout: 30_000 });
-      // 工作区元数据由真实底部终端面板按需读取；原生输出直接注册日志，不重复读取业务元数据。
       await page.locator(`button[data-session-id="${fixture.nativeDirectory.sessionId}"]`).dblclick();
-      await page.evaluate(() => globalThis.workbench.commands.executeCommand("boxteam.terminal.focus"));
     })(),
   ]);
   const payload = await response.json();
   check(response.status() === 200, `产品初始化元数据失败 ${response.status()}: ${JSON.stringify(payload)}`);
   check(response.headers()["x-request-id"] === payload.request_id, "产品初始化元数据 request_id 不一致");
-  check(payload.data.workspace_id === fixture.workspaceId, "页面初始化取得了其他工作区的元数据");
+  const session = payload.data.session;
+  check(session.workspace_id === fixture.workspaceId && session.session_id === fixture.nativeDirectory.sessionId
+    && payload.data.thread_id === fixture.nativeDirectory.threadId, "页面初始化取得了其他会话或工作区的元数据");
   const metadataHeaders = await response.request().allHeaders();
   check(metadataHeaders["x-boxteam-workspace-id"] === fixture.workspaceId
     && metadataHeaders["x-boxteam-target-gateway-id"] === fixture.gatewayId, "页面初始化请求归属错误");
-  check(!Object.hasOwn(payload.data, "root_path") && !Object.hasOwn(payload.data.git, "root"), "产品元数据仍包含重复路径");
+  check(!Object.hasOwn(session, "root_path"), "会话元数据仍包含工作区原生根路径");
   result.metadata = payload;
   await verifyNativeOutput(page, fixture, result, outputLogs);
   await page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.closePanel"));
@@ -196,44 +191,43 @@ try {
   result.workspace_navigation_visible = true;
   const native = fixture.nativeDirectory;
   check(native, "缺少未注册目录验收输入");
-  const openNativeFile = async () => {
-    await page.locator(`button[data-session-id="${native.sessionId}"]`).dblclick();
-    const thread = page.locator(`section.boxteam-thread[data-workspace-id="${fixture.workspaceId}"][data-session-id="${native.sessionId}"][data-thread-id="${native.threadId}"]`);
-    await expect(thread).toBeVisible();
-    const toggle = thread.getByRole("button", { name: "切换会话资源", exact: true });
-    if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
-    await thread.getByRole("tab", { name: "文件", exact: true }).click();
-    const tree = thread.getByRole("tree", { name: "工作区文件树", exact: true });
-    const shortcut = tree.locator("button.files-tree-quick-main").filter({ hasText: "未注册目录" });
-    await shortcut.waitFor({ state: "visible", timeout: 30_000 });
-    check(await shortcut.getAttribute("title") === native.rootUri, "快捷目录未保存URI");
-    if (await shortcut.getAttribute("aria-expanded") !== "true") await shortcut.click();
-    await tree.getByText(native.fileName, { exact: true }).click();
-    const editor = thread.locator("textarea.workspace-preview-text-editor");
-    await editor.waitFor({ state: "visible", timeout: 30_000 });
-    return editor;
-  };
-  let editor = await openNativeFile();
-  check(await editor.inputValue() === native.content, "未注册目录正文读取错误");
-  await editor.click();
-  await editor.fill(native.edited);
+  const thread = page.locator(`section.boxteam-thread[data-workspace-id="${fixture.workspaceId}"][data-session-id="${native.sessionId}"][data-thread-id="${native.threadId}"]`);
+  await expect(thread).toBeVisible();
+  const toggle = thread.getByRole("button", { name: "切换会话资源", exact: true });
+  if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
+  await thread.getByRole("tab", { name: "文件", exact: true }).click();
+  const tree = thread.getByRole("tree", { name: "工作区文件树", exact: true });
+  const shortcut = tree.locator("button.files-tree-quick-main").filter({ hasText: "未注册目录" });
+  await shortcut.waitFor({ state: "visible", timeout: 30_000 });
+  check(await shortcut.getAttribute("title") === native.rootUri, "快捷目录未保存URI");
+  if (await shortcut.getAttribute("aria-expanded") !== "true") await shortcut.click();
+  const file = tree.locator("button.files-tree-item").filter({
+    has: page.locator(".file-label").getByText(native.fileName, { exact: true }),
+  });
+  const fileUri = await file.getAttribute("title");
+  check(fileUri?.startsWith(native.rootUri + "/"), "文件行所属的快捷目录不正确");
+  await file.click();
+  const editor = await filePreviewEditor(page, thread, fileUri);
+  await expect.poll(() => readFilePreviewText(editor)).toBe(native.content);
+  await replaceFilePreviewText(page, thread, editor, native.edited);
   const saved = page.waitForResponse((response) => response.request().method() === "PUT"
     && new URL(response.url()).pathname === "/api/v1/workspace/files/content");
-  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await thread.getByRole("button", { name: "保存", exact: true }).click();
   const savedResponse = await saved;
   check(savedResponse.status() === 200, `原生目录编辑失败: ${await savedResponse.text()}`);
   const savedBody = await savedResponse.json();
   check(savedBody.data.path.startsWith(native.rootUri + "/"), "编辑响应丢失原生目录URI");
-  await expect(editor).toHaveValue(native.edited);
+  await expect.poll(() => readFilePreviewText(editor)).toBe(native.edited);
   await page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
   await page.reload({ waitUntil: "domcontentloaded" });
-  editor = await openNativeFile();
-  check(await editor.inputValue() === native.edited, "刷新后未从目标目录重开已编辑文件");
+  const reopened = await filePreviewEditor(page, thread, fileUri);
+  await expect.poll(() => readFilePreviewText(reopened)).toBe(native.edited);
   result.native_directory_reopened = true;
   await verifyWorkspaceSettingsReload();
-  await page.getByRole("button", { name: "Close Modal Editor (Escape)", exact: true }).click();
-  editor = await openNativeFile();
-  check(await editor.inputValue() === native.edited, "原版设置多次刷新后目标目录文件发生变化");
+  await command("workbench.action.closeModalEditor");
+  await expect(page.getByRole("dialog", { name: /settings\.json$/ })).not.toBeVisible();
+  const afterSettings = await filePreviewEditor(page, thread, fileUri);
+  await expect.poll(() => readFilePreviewText(afterSettings)).toBe(native.edited);
   await verifyThemeBackgroundWarning();
   await verifyShutdownLogPersistence();
   check(result.page_errors.length === 0, `页面异常: ${result.page_errors.join("; ")}`);

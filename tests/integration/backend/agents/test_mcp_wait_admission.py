@@ -23,31 +23,31 @@ from app.domain.itemized.serialization import normalize_wire_request
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
-from tests.integration.backend.agents.test_mcp_connection_wait import (
+from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.api_waiters import wait_for_job_done
+from tests.support.mcp.authorization import (
     authorize,
     task_resource,
 )
-from tests.integration.backend.agents.test_mcp_connection_wait import (
-    oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414
-)
-from tests.integration.backend.agents.test_mcp_connection_wait import (
-    product_case as product_case,  # noqa: PLC0414
-)
-from tests.integration.backend.agents.test_mcp_connection_wait import (
-    recovery_case as recovery_case,  # noqa: PLC0414
-)
-from tests.integration.backend.agents.test_mcp_connection_wait import (
+from tests.support.mcp.authorization import (
     wait_mount as wait_mount,  # noqa: PLC0414
 )
-from tests.integration.backend.agents.test_mcp_connection_wait import (
+from tests.support.mcp.authorization import (
     wait_plan as wait_plan,  # noqa: PLC0414
 )
-from tests.integration.backend.sessions.test_mcp_config_recovery import RecoveryCase
-from tests.integration.workspace_services.mcp.oauth_server import OAuthEndpoint
-from tests.support.api_helpers import create_session, with_message_run_operation_id
-from tests.support.api_waiters import wait_for_job_done
+from tests.support.mcp.config_recovery import RecoveryCase
 from tests.support.mcp.http_endpoint import (
     http_schema_endpoint_factory as http_schema_endpoint_factory,  # noqa: PLC0414
+)
+from tests.support.mcp.oauth_server import OAuthEndpoint
+from tests.support.mcp.oauth_server import (
+    oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414
+)
+from tests.support.mcp.product_control import (
+    product_case as product_case,  # noqa: PLC0414
+)
+from tests.support.mcp.product_control import (
+    product_workspace as product_workspace,  # noqa: PLC0414
 )
 from tests.support.model_stream.config import ModelStreamReplay
 

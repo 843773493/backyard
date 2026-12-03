@@ -52,7 +52,7 @@ def test_addressing_error_domains_are_disjoint_and_reject_each_others_codes() ->
 def test_federation_resolution_codes_match_the_normative_owner_table() -> None:
     spec = (
         Path.cwd()
-        / "openspec/changes/add-unified-virtual-resource-addressing/specs/virtual-resource-addressing/spec.md"
+        / "openspec/specs/virtual-resource-addressing/spec.md"
     ).read_text()
     table = spec.split("- **联邦解析期拒绝码（第三套，独立闭集）**：", 1)[1].split(
         "\n\n", 1
@@ -79,6 +79,11 @@ def test_production_error_constructors_use_registered_owner_codes() -> None:
     dynamic_sites = {
         ("app/gateway/federation/channel.py", "FederationError", "code"),
         ("app/gateway/federation/rpc.py", "FederationError", "code"),
+        (
+            "app/services/business/workspace_resources/records.py",
+            "ResourceUriGrammarError",
+            "error.reason_code",
+        ),
         (
             "app/services/infrastructure/resource_platform/sources/gateway_skill_sources.py",
             "ResourceUriResolveError",

@@ -5,7 +5,7 @@ import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { planChatCalls } from '../../../support/e2e_control/browser_client.mjs';
 import { webSelectors } from '../../../clients/selectors/web-selectors.mjs';
-import { selectPluginScope } from './service_plugin_controls.mjs';
+import { selectPluginScope } from '../../../support/workbench/service_plugin_controls.mjs';
 
 const fixture = JSON.parse(process.env.BOXTEAM_BROWSER_FIXTURE);
 const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACTS;

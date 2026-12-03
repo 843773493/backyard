@@ -6,7 +6,6 @@ from pathlib import Path
 
 import httpx
 import pytest
-from pydantic import ValidationError
 
 from app.core.path_utils import get_gateway_root
 from app.gateway.control.resource_catalog import GatewayResourceCatalogService
@@ -130,7 +129,7 @@ async def test_catalog_log_failure_keeps_healthy_resource_and_original_error(
         assert "catalog-marker" not in rejected.model_dump_json()
         assert str(diagnostic_sink.destination) not in rejected.model_dump_json()
         record, = diagnostic_sink.records
-        assert record.exc_info is not None and record.exc_info[1] is original
+        assert "ReadError: 目录读取失败: /private/catalog-marker/state.sqlite" in record.getMessage()
         assert record.__dict__["workspace_id"] == f"{target.gateway_id}/{target.workspace_id}"
         assert record.__dict__["request_id"] == "req_catalog_double_failure"
         secondary, = diagnostic_sink.errors
@@ -195,21 +194,20 @@ async def test_catalog_failure_preserves_scope_and_diagnostics_without_raw_paylo
         if failure == "http-status":
             assert "503" in error.message
         diagnostic, = [record for record in caplog.records if record.name == "app.gateway.control.resource_catalog"]
-        assert diagnostic.exc_info is not None
-        original = diagnostic.exc_info[1]
-        assert original is not None
-        if isinstance(original, ValidationError):
-            assert original.errors()[0]["input"] == native_path
+        message = diagnostic.getMessage()
+        assert f"{expected_type}:" in message
+        if failure == "validation":
+            assert "['items']" in message and "list_type" in message
+            assert native_path not in message
         else:
-            assert native_path in str(original)
+            assert native_path in message
         assert diagnostic.__dict__["workspace_id"] == f"{target.gateway_id}/{target.workspace_id}"
         assert diagnostic.__dict__["request_id"] == "req_catalog_failure"
         assert diagnostic.__dict__["stage"] == "gateway-resource-catalog"
         if failure == "transport":
-            assert original is transport_error
-        if isinstance(original, httpx.HTTPStatusError):
-            assert original.response.status_code == 503
-            assert original.response.extensions["reason_phrase"] == native_path.encode()
+            assert str(transport_error) in message
+        if failure == "http-status":
+            assert "503" in message
         assert {call.url.host for call in calls} == {"workspace.test", "healthy.test"}
         assert len(calls) == 2
 
@@ -291,10 +289,8 @@ async def test_catalog_rejects_foreign_owner_before_publishing_any_target_items(
         assert error.message == "工作区资源目录读取失败: ValueError"
         assert "catalog-owner-marker" not in rejected.model_dump_json()
         diagnostic, = [record for record in caplog.records if record.name == "app.gateway.control.resource_catalog"]
-        assert diagnostic.exc_info is not None
-        assert isinstance(diagnostic.exc_info[1], ValueError)
-        assert foreign_owner in str(diagnostic.exc_info[1])
-        assert WORKSPACE_ID in str(diagnostic.exc_info[1])
+        assert f"expected={WORKSPACE_ID}, actual={foreign_owner}" in diagnostic.getMessage()
+        assert diagnostic.__dict__["request_id"] == "req_catalog_owner"
         assert len(calls) == 1 and asdict(target) == original_target
 
         failed = False

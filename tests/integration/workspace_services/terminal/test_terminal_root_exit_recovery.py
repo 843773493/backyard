@@ -13,16 +13,16 @@ import httpx
 import psutil
 import pytest
 
-from tests.harness.python.terminal_backend import (
-    start_terminal_plugin_service,
-    stop_terminal_plugin_service,
+from tests.harness.python.developer_tools_process import (
+    start_developer_tools_plugin,
+    stop_developer_tools_plugin,
 )
 from tests.harness.python.terminal_state import read_terminal_state
-from tests.integration.workspace_services.terminal.test_terminal_exit_diagnostics import (
+from tests.support.terminal_runtime.exit_diagnostics import (
     TerminalService,
     executing,
 )
-from tests.integration.workspace_services.terminal.test_terminal_exit_diagnostics import (
+from tests.support.terminal_runtime.exit_diagnostics import (
     terminal_service as terminal_service,  # noqa: PLC0414 - 复用真实PTY及精确进程身份收尾。
 )
 
@@ -33,6 +33,7 @@ pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="真实Linux SID
 @pytest.mark.parametrize("action", ["kill", "delete"])
 async def test_missing_pty_root_still_verifies_original_session_descendants(
     terminal_service: TerminalService, cold: bool, action: str,
+    prepared_developer_tools_package: Path,
 ) -> None:
     run, plugin, url, workspace_id, root, control, tracked = terminal_service
     terminal_id = f"term_{uuid4().hex}"
@@ -85,9 +86,10 @@ os._exit(0)
         before = read_terminal_state(state_file)
         active_plugin = plugin
         if cold:
-            stop_terminal_plugin_service(plugin)
-            active_backend = start_terminal_plugin_service(
-                backend_port=int(plugin.root_url.rsplit(":", 1)[1]), workspace_root=str(root), artifacts_dir=run.artifacts_dir,
+            stop_developer_tools_plugin(plugin)
+            active_backend = start_developer_tools_plugin(
+                plugin_id="terminal", backend_port=plugin.port, workspace_root=str(root), artifacts_dir=run.artifacts_dir,
+                prepared_package_root=prepared_developer_tools_package,
             )
             active_plugin = active_backend
             client.headers.update(active_plugin.headers)
@@ -122,4 +124,4 @@ os._exit(0)
                                        "scope": "Linux真实PTY根缺失及原SID后代停止；不代Windows、Python lease或无PID创建接管"})
         finally:
             if cold:
-                stop_terminal_plugin_service(active_plugin)
+                stop_developer_tools_plugin(active_plugin)

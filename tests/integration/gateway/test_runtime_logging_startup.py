@@ -23,23 +23,19 @@ from tests.support.processes.workspace import resolve_workspace_python_executabl
 
 
 @pytest.fixture
-def supported_configuration(
+def gateway_v5_configuration(
     request: pytest.FixtureRequest,
-) -> tuple[TestRunContext, Path, dict[Path, bytes]]:
+) -> tuple[TestRunContext, Path, bytes]:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     home = context.boxteam_home_for_node(request.node.nodeid)
     config = home / "config"
     config.mkdir(parents=True, exist_ok=True)
-    originals = {
-        config / "workspace.jsonc": b'// original workspace settings\n{"config_version":1,"logger":{"level":"info"}}\n',
-        config / "gateway.jsonc": (
-            b'{"config_version":4,"ui":{"theme":{"default_theme_id":"warm","custom_themes":[]}},'
-            b'"logging":{"runtime":{"level":"info"}}}\n'
-        ),
-    }
-    for path, original in originals.items():
-        path.write_bytes(original)
-    return context, home, originals
+    original = (
+        b'// Gateway v5 flat configuration\n{"config_version":5,"logging":{"runtime":{"level":"debug"}},'
+        b'"plugins":{"workspace_defaults":{"entries":[]}}}\n'
+    )
+    (config / "gateway.jsonc").write_bytes(original)
+    return context, home, original
 
 
 def _initialize_configuration(context: TestRunContext, home: Path, workspace: Path, label: str) -> dict:
@@ -65,20 +61,26 @@ def _initialize_configuration(context: TestRunContext, home: Path, workspace: Pa
     return json.loads((context.artifacts_dir / f"{label}.stdout.log").read_text(encoding="utf-8"))
 
 
-def test_supported_configuration_upgrade_starts_and_restarts_original_workspace(
-    supported_configuration: tuple[TestRunContext, Path, dict[Path, bytes]],
+def test_gateway_v5_configuration_upgrade_starts_and_restarts_original_workspace(
+    gateway_v5_configuration: tuple[TestRunContext, Path, bytes],
     integration_workspace_root_path: str,
 ) -> None:
-    context, home, originals = supported_configuration
+    context, home, original = gateway_v5_configuration
     workspace = Path(integration_workspace_root_path)
     result = _initialize_configuration(context, home, workspace, "upgrade")
     migration = result["upgrades"]["configuration"]
     assert migration["state"] == "completed"
     backups = {path: path.read_bytes() for path in Path(migration["backup_root"]).rglob("*") if path.is_file()}
-    assert all(original in backups.values() for original in originals.values())
+    assert original in backups.values()
     gateway_config = json.loads((home / "config/gateway.jsonc").read_text(encoding="utf-8"))
-    assert gateway_config["config_version"] == 6 and "ui" not in gateway_config["settings"]["gateway"]
-    assert json.loads((home / "config/workspace.jsonc").read_text(encoding="utf-8")) == {"config_version": 3}
+    assert gateway_config == {
+        "config_version": 6,
+        "extends": "builtin:gateway",
+        "settings": {"gateway": {
+            "logging": {"runtime": {"level": "debug"}},
+            "plugins": {"workspace_defaults": {"entries": []}},
+        }},
+    }
     port = integration_ports_for_file(context.test_file).port(0)
     owners = []
     for generation in range(2):

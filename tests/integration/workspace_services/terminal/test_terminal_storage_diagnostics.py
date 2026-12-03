@@ -16,12 +16,12 @@ import psutil
 import pytest
 
 from app.core.workspace_identity import load_or_create_workspace_id
-from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.terminal_backend import (
-    TerminalPluginService,
-    start_terminal_plugin_service,
-    stop_terminal_plugin_service,
+from tests.harness.python.developer_tools_process import (
+    DeveloperToolsPluginProcess,
+    start_developer_tools_plugin,
+    stop_developer_tools_plugin,
 )
+from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.terminal_state import read_terminal_state
 from tests.support.ports import TestFilePorts
 from tests.support.workspaces import prepare_default_test_workspace
@@ -30,7 +30,8 @@ from tests.support.workspaces import prepare_default_test_workspace
 @pytest.fixture
 def terminal_service(
     request: pytest.FixtureRequest, integration_backend_port: int, integration_service_ports: TestFilePorts, monkeypatch: pytest.MonkeyPatch,
-) -> Iterator[tuple[TerminalPluginService, Path, Path, TestRunContext]]:
+    prepared_developer_tools_package: Path,
+) -> Iterator[tuple[DeveloperToolsPluginProcess, Path, Path, TestRunContext]]:
     with TestRunContext.from_test_file(Path(request.path)) as run:
         runtime = run.runtime_root_for_node(request.node.nodeid)
         runtime.mkdir(parents=True, exist_ok=True)
@@ -66,14 +67,14 @@ if (path.basename(process.argv[1] || "") === "backend.js") {
         monkeypatch.setenv("NODE_OPTIONS", f"{os.environ.get('NODE_OPTIONS', '')} --import={preload.as_uri()}".strip())
         monkeypatch.setenv("BOXTEAM_TEST_TERMINAL_STORAGE_CONTROL", str(control))
         port = integration_service_ports.port(62)
-        process = start_terminal_plugin_service(backend_port=port, workspace_root=str(root), artifacts_dir=run.artifacts_dir)
-        run.add_cleanup("Terminal 插件进程", lambda: stop_terminal_plugin_service(process))
+        process = start_developer_tools_plugin(plugin_id="terminal", backend_port=port, workspace_root=str(root), artifacts_dir=run.artifacts_dir, prepared_package_root=prepared_developer_tools_package)
+        run.add_cleanup("Terminal 插件进程", lambda: stop_developer_tools_plugin(process))
         yield process, root, control, run
 
 
 @pytest.mark.parametrize("fail_sink", [False, True], ids=["healthy-log", "failed-log"])
 async def test_resize_storage_failure_preserves_native_identity_and_same_size_retry(
-    terminal_service: tuple[TerminalPluginService, Path, Path, TestRunContext], fail_sink: bool,
+    terminal_service: tuple[DeveloperToolsPluginProcess, Path, Path, TestRunContext], fail_sink: bool,
 ) -> None:
     plugin, root, control, run = terminal_service
     terminal_id = f"term_{uuid4().hex}"

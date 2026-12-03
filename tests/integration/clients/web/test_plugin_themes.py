@@ -16,9 +16,7 @@ from PIL import Image, ImageChops, ImageStat
 
 from configs.installer import install_bundled_plugins
 from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.web_workbench import (
-    source_workbench_assets,
-)
+from tests.harness.python.web_workbench import source_workbench_assets
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
@@ -217,8 +215,7 @@ def theme_preview_backend(request: pytest.FixtureRequest, integration_workspace_
         backend = start_backend_process(workspace_root=str(workspace), port=backend_port,
             log_name="theme-preview-backend", asgi_app="tests.support.e2e_control.backend_app:app",
             boxteam_home=context.boxteam_home_for_node(request.node.nodeid), env_overrides={**replay.environment,
-            "BOXTEAM_TEST_MODEL_API_KEY": "theme-isolated-model-key", "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{gateway_port}",
-            "BOXTEAM_RUNTIME_CONTROL_TOKEN": LOCAL_TOKEN_HEADERS["X-Local-Token"]})
+            "BOXTEAM_TEST_MODEL_API_KEY": "theme-isolated-model-key", "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{gateway_port}"})
         try:
             yield workspace, f"http://127.0.0.1:{backend.port}", replay
         finally:

@@ -37,9 +37,6 @@ from app.services.infrastructure.rollout_context.activation.store import (
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
-from tests.integration.backend.sessions.itemized_projection_helpers import (
-    copy_rollout_snapshot,
-)
 from tests.support.mcp.frozen_catalog import (
     catalog_workspace as catalog_workspace,  # noqa: PLC0414 - 显式注入 pytest fixture
 )
@@ -49,6 +46,9 @@ from tests.support.mcp.frozen_catalog import (
 from tests.support.mcp.session_doubles import MutableSchemaSessionFactory
 from tests.support.rollout.context_registry import (
     registry_db as registry_db,  # noqa: PLC0414 - 显式注入 pytest fixture
+)
+from tests.support.rollout.itemized_projection import (
+    copy_rollout_snapshot,
 )
 
 

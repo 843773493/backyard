@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { join, resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { build } from '../../../../../../src/clients/workbench/node_modules/esbuild/lib/main.js';
+import { build } from '../../../../../support/workbench/build.mjs';
 import { buildSourcePlugin, pinnedUpstreamCommit, sourceTransform } from '../../../../../../src/clients/workbench/scripts/sourceTransform.mjs';
 import { TestRunContext } from '../../../../../harness/js/run-context.mjs';
 
@@ -20,7 +20,7 @@ beforeAll(async () => { browser = await chromium.launch({ executablePath: proces
   headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] }); run.addCleanup('Chromium', () => browser.close()); });
 afterAll(() => run.close());
 async function exercise(mode) {
-  const page = await browser.newPage(), errors = [];
+  const page = await browser.newPage({ permissions: ['clipboard-read', 'clipboard-write'] }), errors = [];
   page.on('pageerror', cause => errors.push(String(cause)));
   try {
     await page.goto(server.url.href);
@@ -38,17 +38,17 @@ for (const mode of ['progressive', 'progressive-failure', 'progressive-close', '
   expect(result.errors).toEqual([]);
   expect(result.busy).toBe(false);
   expect(result.snapshots[0].filter(item => item.label === 'AGENTS.md')).toHaveLength(2);
-  expect(result.snapshots[0].some(item => item.id === 'source-pending')).toBe(true);
+  expect(result.busyWhilePartial).toBe(true);
   expect(result.snapshots[0].some(item => item.description?.startsWith('配置 Skill · 工作区 0'))).toBe(false);
   if (mode === 'progressive-close') expect(result.rows).toEqual(result.rowsBeforeCancel);
   else if (mode === 'progressive-identity') expect(result.rows.map(item => item.id)).toEqual(['source-access-invalidated']);
   else {
-    expect(result.rows.some(item => item.id === 'source-pending')).toBe(false);
     expect(result.rows.filter(item => item.selectable).every(item => item.label === 'AGENTS.md')).toBe(true);
     expect(result.selected).toEqual([result.selectedId]); expect(result.activeIds).toEqual([result.activeId]);
-    if (mode === 'progressive-failure') expect(result.rows.find(item => !item.selectable)).toMatchObject({
-      label: expect.stringContaining('具名来源边界失败'), detail: 'request_id: source-failure-id',
-    });
+    if (mode === 'progressive-failure') {
+      expect(result.rows.find(item => !item.selectable)?.label).toContain('具名来源边界失败');
+      expect(result.diagnostic).toContain('request_id: source-failure-id');
+    }
   }
 });
 
@@ -102,7 +102,8 @@ test('本地与配置同名来源按完整 owner 和原URI分别保留，筛选�
 test('本地分支失败仍保留AGENTS与HTTP来源和原request_id', async () => {
   const result = await exercise('fail-local');
   expect(result.rows.filter(item => item.selectable)).toHaveLength(6);
-  expect(result.rows.filter(item => !item.selectable)).toMatchObject([{ label: expect.stringContaining('本地 Skill'), detail: 'request_id: source-failure-id' }]);
+  expect(result.rows.filter(item => !item.selectable)).toMatchObject([{ label: expect.stringContaining('本地 Skill') }]);
+  expect(result.diagnostic).toContain('request_id: source-failure-id');
 });
 for (const mode of ['local-mismatch', 'local-unsupported', 'local-unreadable']) test(`${mode}不伪造本地来源读取能力`, async () => {
   const result = await exercise(mode);
@@ -127,7 +128,7 @@ test('本地接受沿原Opener和SourceDocuments投影传递精确owner', async 
 for (const mode of ['fail-skill', 'fail-agent']) test(`${mode}只报告独立分支失败并保留其他来源`, async () => {
   const result = await exercise(mode), failure = result.rows.filter(item => !item.selectable);
   expect(failure).toHaveLength(1); expect(failure[0].label).toContain('具名来源边界失败');
-  expect(failure[0].detail).toBe('request_id: source-failure-id');
+  expect(result.diagnostic).toContain('request_id: source-failure-id');
   expect(result.rows.filter(item => item.selectable)).toHaveLength(mode === 'fail-skill' ? 4 : 5);
   expect(result.opened).toEqual([]);
 });
@@ -175,7 +176,7 @@ for (const mode of ['gateway-skill', 'gateway-skill-reuse', 'gateway-skill-reope
 for (const mode of ['fail-gateway-skill', 'gateway-skill-mismatch', 'gateway-skill-unavailable', 'gateway-skill-publication-unavailable']) test(`${mode}保留独立失败与原归属`, async () => {
   const result = await exercise(mode), failure = result.rows.filter(item => !item.selectable);
   expect(failure).toHaveLength(1);
-  if (mode === 'fail-gateway-skill') expect(failure[0].detail).toBe('request_id: source-failure-id');
+  if (mode === 'fail-gateway-skill') expect(result.diagnostic).toContain('request_id: source-failure-id');
   if (mode === 'gateway-skill-mismatch') expect(failure[0].label).toContain('归属不匹配');
   if (mode === 'gateway-skill-publication-unavailable') expect(failure[0].label).toContain('source-unavailable');
   if (mode === 'gateway-skill-unavailable') {

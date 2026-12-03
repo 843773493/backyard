@@ -5,7 +5,9 @@
 ```text
 communication/
 ├── probe.py          send/read/wait 的显式结果与调用记录
+├── cases.py          跨测试模块复用的单端及联邦 pytest 场景装具
 ├── federation.py     Gateway、Workspace 和 localhost SSH 的组合装具
+├── workspace.py      通信及联邦用例共用的工作区与模型回放配置
 └── fault_backend.py  由隔离进程加载的通信崩溃屏障与诊断观测
 ```
 
@@ -24,7 +26,7 @@ communication/
 # 规范
 
 - 每个联邦节点的工作区、端口和进程都由调用方上下文显式拥有并释放。
-- 独立 Backend 与下游 Gateway 并行启动；上游 Gateway 等下游就绪后再配对。启动失败必须先等所有并行任务移交句柄，再统一释放，不取消尚持有启动线程的兄弟任务。
+- 目标 Gateway 先监听，入口 Gateway 随后配对，最后并行启动各 Backend。Backend 初始化 MCP 时需要访问所属 Gateway。启动失败必须先等所有并行任务移交句柄，再统一释放，不取消尚持有启动线程的兄弟任务。
 - 启动前用公共 `TestFilePorts` 独立申请并持有 Backend、Gateway、辅助服务与 sshd 的实际端口；隧道池显式连续申请。所有服务退出后由公共 owner 归还端口，避免自动出站源端口抢占；不另建租约，不终止未知监听进程或修改宿主端口配置。
 - fault backend 必须保留原始异常和真实 owner 的调用顺序，不补造业务回执。
 - 新通信测试辅助按 probe、组合装配或进程注入职责放置，并同步更新 `tests/support/AGENTS.md`。

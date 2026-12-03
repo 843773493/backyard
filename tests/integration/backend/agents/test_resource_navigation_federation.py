@@ -20,19 +20,19 @@ from app.gateway.federation.errors import (
 )
 from app.gateway.proxy_upstream import TARGET_GATEWAY_ID_HEADER
 from tests.integration.backend.agents.test_resource_navigation import _tracking_counts
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
-    _completed,
-    _prepare_workspace,
-    _tool,
-)
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
-    communication_triad as communication_triad,  # noqa: PLC0414 - 正式 fixture 按当前测试文件隔离
-)
 from tests.support.api_helpers import (
     create_session,
     read_job_trace,
     with_message_run_operation_id,
 )
+from tests.support.communication.cases import (
+    _completed,
+    _tool,
+)
+from tests.support.communication.cases import (
+    communication_triad as communication_triad,  # noqa: PLC0414 - 正式 fixture 按当前测试文件隔离
+)
+from tests.support.communication.workspace import prepare_communication_workspace
 from tests.support.e2e_control.harness import control_request
 
 
@@ -484,7 +484,7 @@ async def test_model_remote_text_mutations_preserve_owner_versions_and_source_ch
 
 
 def _prepare_media_workspace(context, model_port, gateway_port):
-    workspace = _prepare_workspace(context, model_port, gateway_port)
+    workspace = prepare_communication_workspace(context, model_port, gateway_port)
     config_path = workspace / ".boxteam/workspace.jsonc"
     config = commentjson.loads(config_path.read_text())
     for provider in config["settings"]["workspace"]["llm"]["providers"].values():

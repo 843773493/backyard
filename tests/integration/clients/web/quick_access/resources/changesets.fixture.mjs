@@ -13,6 +13,7 @@ import { workspaceContext } from '../../../../../../src/clients/workbench/src/wo
 import { gatewayWorkspaceKey } from '../../../../../../src/clients/web/src/api/workspaceIdentity.js';
 import { invalidateGatewayToken } from '../../../../../../src/clients/web/src/api/http.js';
 import { installSessionApiFetchMock, unwrapSessionApiFetch } from '../../../../../../src/clients/web/src/api/session/sessionApiFetchMock.js';
+import { copySourceDiagnostic } from './source_diagnostic.fixture.mjs';
 
 // 运行真实 Provider 和 HTTP 客户端；EditorService 只记录目标，完整面板／Diff另经正式页面验收。
 export async function changesetContract(mode, kind = 'changeset') {
@@ -150,7 +151,8 @@ export async function changesetContract(mode, kind = 'changeset') {
         await until(() => opened.length || errors.length);
       }
     }
-    return { requests, opened, errors, copied, drafts, recipientSelections, groupsAdded, aborted, owner: origin.owner,
+    const diagnostic = mode === 'denied' ? await copySourceDiagnostic(picker, itemButtons) : undefined;
+    return { requests, opened, errors, copied, drafts, recipientSelections, groupsAdded, aborted, owner: origin.owner, diagnostic,
       attachment, rows: picker.items.map(item => ({ id: item.id, label: item.label, detail: item.detail, selectable: !!item.accept,
         copyable: !!item.buttons?.some(button => button.tooltip === '复制资源 URI') })) };
   } finally {

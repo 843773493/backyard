@@ -15,9 +15,7 @@ import httpx
 import pytest
 
 from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.web_workbench import (
-    source_workbench_assets,
-)
+from tests.harness.python.web_workbench import source_workbench_assets
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
@@ -28,7 +26,6 @@ from tests.support.processes.gateway import (
     close_gateway_process,
     start_gateway_process,
 )
-from tests.support.terminal_plugin import copy_prepared_developer_tools_package
 from tests.support.workspaces import clear_test_provider_api_keys
 
 
@@ -37,7 +34,6 @@ async def test_settings_source_editor_preserves_owner_and_draft(
     request: pytest.FixtureRequest,
     integration_workspace_root_path: str,
     integration_workspace_config_path: str,
-    prepared_developer_tools_package: Path,
 ) -> None:
     prepared = os.getenv("BOXTEAM_SOURCE_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared)
@@ -65,7 +61,6 @@ async def test_settings_source_editor_preserves_owner_and_draft(
     gateway_home = context.boxteam_home_for_node(request.node.nodeid)
     # 该场景验收安装器生成的默认父链，不沿用共享 fixture 的独立完整根节点。
     (gateway_home / "config/gateway.jsonc").unlink()
-    copy_prepared_developer_tools_package(prepared_developer_tools_package, gateway_home)
     gateway = start_gateway_process(workspace_root=workspace_root, default_backend_url=None,
         port=ports.port(20), boxteam_home=gateway_home,
         artifacts_dir=context.artifacts_dir / "gateway", extra_env={"BOXTEAM_WEB_ASSETS": str(assets)})

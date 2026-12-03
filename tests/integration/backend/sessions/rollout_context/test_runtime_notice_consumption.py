@@ -49,7 +49,7 @@ from app.services.infrastructure.rollout_context.storage.schema import (
     ROLLOUT_SCHEMA_VERSION,
 )
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.backend.sessions.itemized_projection_helpers import (
+from tests.support.rollout.itemized_projection import (
     copy_rollout_snapshot,
 )
 from tests.support.rollout.view_mutations import mutate_view_members

@@ -71,7 +71,7 @@ export async function agentSpecContract(mode) {
     }
     throw new Error(`非预期来源请求: ${method} ${path}`);
   });
-  const quick = { quickAccess: { show: (value, options) => shows.push({ value, options }) },
+  const quick = { onShow: Event.None, quickAccess: { show: (value, options) => shows.push({ value, options }) },
     async pick(items) {
       choices.push(items.map(item => item.label));
       if (mode === 'scope-gateway-returned') {

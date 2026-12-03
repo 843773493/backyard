@@ -14,9 +14,10 @@ import commentjson
 import httpx
 import pytest
 
-from configs.installer import install_user_configuration
 from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.web_workbench import source_workbench_assets
+from tests.harness.python.web_workbench import (
+    source_workbench_assets,
+)
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
@@ -79,11 +80,6 @@ async def test_configuration_nodes_survive_restart_without_changing_shared_origi
     business.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = gateway_url
     source.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     home = context.boxteam_home_for_node(request.node.nodeid)
-    install_user_configuration(config_root=home / "config", profile="default", project_root=context.project_root)
-    gateway_source = home / "config/gateway.jsonc"
-    gateway_config = commentjson.loads(gateway_source.read_text(encoding="utf-8"))
-    gateway_config.setdefault("settings", {}).setdefault("gateway", {}).setdefault("plugins", {})["workspace_defaults"] = {"entries": []}
-    gateway_source.write_text(json.dumps(gateway_config), encoding="utf-8")
     executable = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert executable, "配置节点验收需要 Chromium"
     (context.artifacts_dir / "assets.json").write_text(json.dumps({

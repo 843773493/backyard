@@ -19,11 +19,11 @@ from app.services.business.workspace_resources import operations as resource_ope
 from app.services.infrastructure.external_resource_leases import ResourceLease
 from tests.support.resource_owners.browser import BrowserOwnerFixture
 from tests.support.resource_owners.lease_storage import observe_lease_commits
-from tests.support.resource_owners.sessions import SESSION_A, THREAD_A
-from tests.support.resource_owners.terminal import TerminalOwnerFixture
-from tests.unit.services.business.test_resource_operation_close_deadline import (
+from tests.support.resource_owners.operation_fixtures import (
     bundle as bundle,  # noqa: PLC0414
 )
+from tests.support.resource_owners.sessions import SESSION_A, THREAD_A
+from tests.support.resource_owners.terminal import TerminalOwnerFixture
 
 LeasedOperation = tuple[TerminalOperations | BrowserOperations, str, ResourceLease]
 

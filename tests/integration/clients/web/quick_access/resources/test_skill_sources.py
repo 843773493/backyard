@@ -15,27 +15,27 @@ import httpx
 import pytest
 
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.backend.agents.test_gateway_http_skill_flow import (
+from tests.support.model_stream.config import ModelStreamReplay
+from tests.support.paths import chromium_temporary_environment
+from tests.support.plugin_package import install_plugin_async
+from tests.support.skill_sources.http_source import (
     HttpSkillServer,
+    _reload,
 )
-from tests.integration.backend.agents.test_gateway_http_skill_flow import (
+from tests.support.skill_sources.http_source import (
     http_skill_server as http_skill_server,  # noqa: PLC0414
 )
-from tests.integration.backend.agents.test_plugin_skill_source_flow import (
+from tests.support.skill_sources.plugin_source import (
     NAME as PLUGIN_SKILL_NAME,
 )
-from tests.integration.backend.agents.test_plugin_skill_source_flow import (
+from tests.support.skill_sources.plugin_source import (
     _archive,
     _bind,
     _published,
 )
-from tests.integration.backend.agents.test_workspace_http_skill_flow import _reload
-from tests.integration.clients.web.test_workspace_metadata_bootstrap import (
+from tests.support.workbench.metadata import (
     metadata_case as metadata_case,  # noqa: PLC0414
 )
-from tests.support.model_stream.config import ModelStreamReplay
-from tests.support.paths import chromium_temporary_environment
-from tests.support.plugin_package import install_plugin_async
 from tests.support.workspaces import (
     install_test_workspace_config,
     prepare_default_test_workspace,

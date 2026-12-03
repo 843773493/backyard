@@ -537,10 +537,10 @@ async def test_invalid_provider_page_preserves_diagnostic_and_branch_failure(
     search_http: SearchHTTP, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, sink_failed: bool,
 ) -> None:
     search_http.mode = "invalid-page"
-    errors = []
+    diagnostics = []
 
-    def reject_log(_message, _detail, *, exc_info, extra):
-        errors.append(exc_info)
+    def reject_log(message, *args, **_kwargs):
+        diagnostics.append(message % args)
         raise OSError("diagnostic unavailable")
 
     if sink_failed:
@@ -550,8 +550,10 @@ async def test_invalid_provider_page_preserves_diagnostic_and_branch_failure(
     assert all(branch.code == "invalid_response" and branch.state == "failed" and branch.cursor is None
                for branch in result[-1].summary.branches)
     if sink_failed:
-        assert len(errors) == 2 and all(error.__notes__ for error in errors)
         assert all("diagnostic_sink_error=OSError" in branch.message for branch in result[-1].summary.branches)
     else:
-        assert any(record.exc_info and "broken-version" in str(record.exc_info[1]) for record in caplog.records)
+        diagnostics = [record.getMessage() for record in caplog.records if record.name == "app.gateway.search.transport"]
+    assert len(diagnostics) == 2
+    assert all("ValidationError: ['data', 'contract_version']" in entry and "int_parsing" in entry
+               and "broken-version" not in entry for entry in diagnostics)
     assert all(search_http.registry.route_reference_counts((owner["gateway_id"], owner["workspace_id"])) == (0, 0) for owner in OWNERS)

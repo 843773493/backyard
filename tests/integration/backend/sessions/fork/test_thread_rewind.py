@@ -18,14 +18,14 @@ from tests.integration.backend.sessions.attachments.test_thread_isolation import
     history,
     state,
 )
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.communication.cases import (
     CommunicationCase,
     _completed,
 )
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.communication.cases import (
     communication_case as communication_case,  # noqa: PLC0414 - 复用真实进程与 model_stream，工作区归当前测试
 )
-from tests.support.api_helpers import create_session, with_message_run_operation_id
 from tests.support.sealed_request_audit import audit_sealed_requests
 
 

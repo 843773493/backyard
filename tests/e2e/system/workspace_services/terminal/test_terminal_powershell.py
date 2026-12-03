@@ -5,7 +5,6 @@ import json
 import time
 from collections.abc import Callable
 from pathlib import Path
-from urllib.parse import urlencode
 
 import httpx
 import pytest
@@ -13,10 +12,10 @@ import websockets
 
 from app.agents.tools.terminal import create_exec_command_tool
 from app.core.identifier import create_uuid_hex
-from tests.e2e.system.workspace_services.terminal.terminal_process_helpers import (
+from tests.harness.python.developer_tools_gateway import DeveloperToolsGateway
+from tests.support.terminal_runtime.process_observation import (
     prepare_empty_terminal_e2e_workspace,
 )
-from tests.harness.python.terminal_plugin import TerminalPluginGateway
 from tests.support.workspace_tool_runtime import workspace_tool_runtime
 
 
@@ -25,20 +24,13 @@ def e2e_workspace_root_path() -> str:
     return prepare_empty_terminal_e2e_workspace(Path(__file__))
 
 
-def _terminal_api_url(gateway: TerminalPluginGateway, suffix: str) -> str:
-    return (
-        f"{gateway.http_service_url}{suffix}?"
-        + urlencode({"package_version": "0.1.1", "workspace_id": gateway.workspace_id})
-    )
-
-
 async def _create_terminal(
     client: httpx.AsyncClient,
-    gateway: TerminalPluginGateway,
+    gateway: DeveloperToolsGateway,
     title: str,
 ) -> str:
     response = await client.post(
-        _terminal_api_url(gateway, "/api/terminals"),
+        gateway.http_service_url("/api/terminals"),
         json={
             "workspace_id": gateway.workspace_id,
             "terminal_id": f"term_{create_uuid_hex()}",
@@ -57,10 +49,10 @@ async def _create_terminal(
 
 async def _snapshot(
     client: httpx.AsyncClient,
-    gateway: TerminalPluginGateway,
+    gateway: DeveloperToolsGateway,
     terminal_id: str,
 ) -> dict[str, object]:
-    response = await client.get(_terminal_api_url(gateway, f"/api/terminals/{terminal_id}"))
+    response = await client.get(gateway.http_service_url(f"/api/terminals/{terminal_id}"))
     response.raise_for_status()
     snapshot = response.json()["data"]
     assert isinstance(snapshot, dict)
@@ -69,7 +61,7 @@ async def _snapshot(
 
 async def _wait_snapshot(
     client: httpx.AsyncClient,
-    gateway: TerminalPluginGateway,
+    gateway: DeveloperToolsGateway,
     terminal_id: str,
     predicate: Callable[[dict[str, object]], bool],
     *,
@@ -89,12 +81,12 @@ async def _wait_snapshot(
 
 async def _write(
     client: httpx.AsyncClient,
-    gateway: TerminalPluginGateway,
+    gateway: DeveloperToolsGateway,
     terminal_id: str,
     data: str,
 ) -> dict[str, object]:
     response = await client.post(
-        _terminal_api_url(gateway, f"/api/terminals/{terminal_id}/write"),
+        gateway.http_service_url(f"/api/terminals/{terminal_id}/write"),
         json={"data": data, "source": "user"},
     )
     response.raise_for_status()
@@ -115,7 +107,7 @@ async def _receive_type(websocket, expected_type: str) -> dict[str, object]:
 
 @pytest.mark.asyncio
 async def test_powershell_executes_unicode_crlf_and_exit_code(
-    terminal_plugin_gateway: TerminalPluginGateway,
+    terminal_plugin_gateway: DeveloperToolsGateway,
 ) -> None:
     gateway = terminal_plugin_gateway
     if not Path("C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe").exists():
@@ -151,13 +143,13 @@ async def test_powershell_executes_unicode_crlf_and_exit_code(
         assert "\r" in raw_buffer, repr(raw_buffer)
         assert snapshot.get("exit_code") == 7, snapshot
 
-        delete_response = await client.delete(_terminal_api_url(gateway, f"/api/terminals/{terminal_id}"))
+        delete_response = await client.delete(gateway.http_service_url(f"/api/terminals/{terminal_id}"))
         delete_response.raise_for_status()
 
 
 @pytest.mark.asyncio
 async def test_powershell_websocket_input_kill_and_delete(
-    terminal_plugin_gateway: TerminalPluginGateway,
+    terminal_plugin_gateway: DeveloperToolsGateway,
 ) -> None:
     gateway = terminal_plugin_gateway
     if not Path("C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe").exists():
@@ -169,7 +161,7 @@ async def test_powershell_websocket_input_kill_and_delete(
     ) as client:
         terminal_id = await _create_terminal(client, gateway, "powershell_interactive")
         grant_response = await client.post(
-            _terminal_api_url(gateway, f"/api/terminals/{terminal_id}/transport-grant"),
+            gateway.http_service_url(f"/api/terminals/{terminal_id}/transport-grant"),
             json={"owner_revision": 1, "association": None},
         )
         grant_response.raise_for_status()
@@ -231,7 +223,7 @@ async def test_powershell_websocket_input_kill_and_delete(
             assert snapshot.get("status") == "running", snapshot
 
         kill_response = await client.post(
-            _terminal_api_url(gateway, f"/api/terminals/{terminal_id}/kill"),
+            gateway.http_service_url(f"/api/terminals/{terminal_id}/kill"),
             json={"reason": "model_requested"},
         )
         kill_response.raise_for_status()
@@ -239,16 +231,16 @@ async def test_powershell_websocket_input_kill_and_delete(
         assert killed["status"] == "terminated"
         assert killed["release_reason"] == "model_requested"
 
-        delete_response = await client.delete(_terminal_api_url(gateway, f"/api/terminals/{terminal_id}"))
+        delete_response = await client.delete(gateway.http_service_url(f"/api/terminals/{terminal_id}"))
         delete_response.raise_for_status()
-        missing_response = await client.get(_terminal_api_url(gateway, f"/api/terminals/{terminal_id}"))
+        missing_response = await client.get(gateway.http_service_url(f"/api/terminals/{terminal_id}"))
         missing_response.raise_for_status()
         assert missing_response.json()["data"]["status"] == "deleted"
 
 
 @pytest.mark.asyncio
 async def test_agent_exec_command_uses_windows_cmd_and_powershell_wrappers(
-    terminal_plugin_gateway: TerminalPluginGateway,
+    terminal_plugin_gateway: DeveloperToolsGateway,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     gateway = terminal_plugin_gateway

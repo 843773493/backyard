@@ -13,12 +13,12 @@ import pytest
 import app.core.thread_creation as creation
 from app.core.session_lifecycle_gate import OperationHolderGate
 from app.core.thread_creation import ThreadCreationService
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     NativeStep,
-    _entered,
-    _turns,
+    wait_for_native_step,
+    yield_event_loop_turns,
 )
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     native_step as native_step,  # noqa: PLC0414
 )
 from tests.unit.core.test_thread_creation import OwnerSession, do_create, make_metadata
@@ -98,7 +98,7 @@ async def test_child_directory_io_settles_before_original_holder_is_released(
         async def queue_worker(candidate, *args, **kwargs):
             if candidate == target and (stage in {"staging", "rename"} or selected(operation, kwargs)) and not queued.is_set():
                 tasks.append(loop.run_in_executor(None, pool_step.block))
-                await _entered(pool_step)
+                await wait_for_native_step(pool_step)
                 queued.set()
             return await original_worker(candidate, *args, **kwargs)
 
@@ -128,7 +128,7 @@ async def test_child_directory_io_settles_before_original_holder_is_released(
             await asyncio.wait_for(queued.wait(), 2)
             assert not native_step.calls
         else:
-            await _entered(native_step)
+            await wait_for_native_step(native_step)
         frozen = owner.control.get_thread_creation_record(key)
         assert frozen.state == ("published" if stage == "published" else "preparing")
         tasks.extend([asyncio.create_task(same_key()), asyncio.create_task(same_holder())])
@@ -136,7 +136,7 @@ async def test_child_directory_io_settles_before_original_holder_is_released(
             creating.cancel("取消原child目录等待")
         elif ending == "deadline":
             budget.reschedule(loop.time())
-        await _turns()
+        await yield_event_loop_turns()
         assert not creating.done() and not key_entered.is_set() and not holder_entered.is_set()
         async with service._gate.exclusive(), service._session_gate.exclusive(owner.session_id):
             assert owner.control.get_thread_creation_record(key) == frozen

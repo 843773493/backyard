@@ -16,7 +16,6 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
-from app.agents.providers.wire_finalize import ChatWireProfile
 from app.core.identifier import create_prefixed_id
 from app.core.path_utils import get_session_path_resolver
 from app.core.resource_uri import (
@@ -44,23 +43,24 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
 )
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.backend.sessions.attachments.test_frozen_history import (
-    assert_frozen_requests,
-)
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
-    _completed,
-    _prepare_workspace,
-)
 from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.communication.cases import (
+    _completed,
+)
 from tests.support.communication.federation import (
     CommunicationNode,
     open_communication_triad,
 )
+from tests.support.communication.workspace import prepare_communication_workspace
 from tests.support.e2e_control.harness import E2ETestControlHarness
 from tests.support.fork_deadline import ForkDeadlineRegistry, ForkOperationDeadline
 from tests.support.goal_control import goal_control_payload
 from tests.support.model_stream.config import ModelStreamReplay, model_stream_replay
 from tests.support.processes.gateway import close_gateway_process
+from tests.support.sealed_request_audit import (
+    assert_frozen_requests,
+    expected_replay_profile,
+)
 from tests.support.session_navigation.http_operations import submit_navigation_operation
 
 
@@ -76,7 +76,7 @@ async def transfer_triad(request: pytest.FixtureRequest) -> AsyncIterator[
     same_backend_routes = bool(options.get("same_backend_routes"))
     browser_plugin_nodes = options.get("browser_plugin_nodes", ())
     def prepare_workspace(node_context: TestRunContext, model_port: int, gateway_port: int) -> Path:
-        workspace = _prepare_workspace(node_context, model_port, gateway_port)
+        workspace = prepare_communication_workspace(node_context, model_port, gateway_port)
         if options.get("distinct_fork_agents"):
             config_path = workspace / ".boxteam/workspace.jsonc"
             config = commentjson.loads(config_path.read_text(encoding="utf-8"))
@@ -1139,7 +1139,12 @@ async def test_real_source_child_fork_cold_history_attachment_and_successor(
         rejections[case] = rejected.json()
     after_rejections = await target.client.get("/api/v1/session-catalog/export")
     assert after_rejections.status_code == 200, after_rejections.text
-    assert after_rejections.json()["data"] == before_rejections.json()["data"]
+    before_catalog = before_rejections.json()["data"]
+    after_catalog = after_rejections.json()["data"]
+    # 每次读取都会更新权威确认时间。目录身份、revision、条目及其它同步字段仍应完全相同。
+    for catalog in (before_catalog, after_catalog):
+        catalog["sync"].pop("authoritative_confirmed_at")
+    assert after_catalog == before_catalog
     for rejected_key in rejected_keys:
         rejected_operation = "fork-" + hashlib.sha256(rejected_key.encode()).hexdigest()
         assert _capture_record(source, rejected_operation) is None
@@ -1285,6 +1290,12 @@ async def test_real_source_child_fork_cold_history_attachment_and_successor(
     assert main_only not in successor_wire
     assert target_file_id in successor_wire
     assert attachment_source["resource_uri"] not in successor_wire
+    profile_by_session = {
+        session_id: expected_replay_profile(
+            node.workspace, gateway_id=node.gateway_id, workspace_id=node.workspace_id,
+        ).identity()
+        for session_id, node in ((source_session_id, source), (target_session_id, target))
+    }
 
     # 真实执行取得目录关联后硬重启，由产品对账释放；来源保持离线，不手填待处理或恢复事实。
     resolver = get_session_path_resolver(target.workspace / ".boxteam/sessions")
@@ -1292,6 +1303,10 @@ async def test_real_source_child_fork_cold_history_attachment_and_successor(
     with closing(sqlite3.connect(index.as_uri() + "?mode=ro", uri=True)) as connection:
         assemblies = dict(connection.execute("SELECT model_call_id,assembly_id FROM model_calls"))
     captures = {call: json.loads((model.artifacts / f"{call}.json").read_text()) for call in assemblies}
+    # 已继承的调用沿用实际发送端；本轮续聊才应绑定目标工作区。
+    provider_versions = {
+        call: profile_by_session[capture["identity"]["session_id"]] for call, capture in captures.items()
+    }
     target_attachment_id = target_file.tail_segments[0]
     assert claims[0]["target_attachment_id"] == target_attachment_id
     with closing(AttachmentBlobStore(target.workspace)) as store:
@@ -1311,9 +1326,7 @@ async def test_real_source_child_fork_cold_history_attachment_and_successor(
         assert directory is not None and directory.availability == "released" and directory.release_pending == 0
         saver = RolloutCheckpointSaver(target.workspace / ".boxteam/sessions", attachment_store=store)
         assert_frozen_requests(saver, target_session_id, target_thread_id,
-            assemblies=assemblies, frozen=frozen_requests, captures=captures,
-            profile=ChatWireProfile(provider_id="primary", custom_llm_provider="openai", model="e2e-stub-model",
-                                    reasoning_content_replay=True))
+            assemblies=assemblies, frozen=frozen_requests, captures=captures, provider_versions=provider_versions)
     assert not working_copy.exists(), "重建冻结请求不能物化当前附件目录"
     rebuilt = await target.client.get("/api/v1/workspace/files/download", params={"path": target_file_id})
     assert rebuilt.status_code == 200 and rebuilt.content == attachment_body, rebuilt.text
@@ -1356,9 +1369,7 @@ async def test_real_source_child_fork_cold_history_attachment_and_successor(
         assert source.backend.process.poll() is not None and target.backend.process.poll() is not None
         with RolloutCheckpointSaver(hub.workspace / ".boxteam/sessions") as saver:
             assert_frozen_requests(saver, next_session, next_thread,
-                assemblies=assemblies, frozen=frozen_requests, captures=captures,
-                profile=ChatWireProfile(provider_id="primary", custom_llm_provider="openai", model="e2e-stub-model",
-                                        reasoning_content_replay=True))
+                assemblies=assemblies, frozen=frozen_requests, captures=captures, provider_versions=provider_versions)
         before_next = _provider_call_count(model)
         await _send(hub, next_session, "第二代目标继续使用本机附件。", thread_id=next_thread, model=model, reply=reply_text)
         assert _provider_call_count(model) == before_next + 1

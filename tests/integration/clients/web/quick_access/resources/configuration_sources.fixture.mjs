@@ -13,6 +13,7 @@ import { workspaceContext } from '../../../../../../src/clients/workbench/src/wo
 import { gatewayWorkspaceKey } from '../../../../../../src/clients/web/src/api/workspaceIdentity.js';
 import { invalidateGatewayToken } from '../../../../../../src/clients/web/src/api/http.js';
 import { installSessionApiFetchMock, unwrapSessionApiFetch } from '../../../../../../src/clients/web/src/api/session/sessionApiFetchMock.js';
+import { copySourceDiagnostic } from './source_diagnostic.fixture.mjs';
 
 // 实际 Provider 与 HTTP 客户端；命令宿主边界只捕获冻结参数，真实编辑与保存另由页面验证。
 export async function configurationSourcesContract(mode) {
@@ -104,7 +105,8 @@ export async function configurationSourcesContract(mode) {
         await until(() => commands.length || errors.length);
       }
     }
-    return { requests, commands, errors, clipboard, aborted, maximum, owners, rowsBeforeCancel,
+    const diagnostic = mode === 'failure' ? await copySourceDiagnostic(picker, buttons) : undefined;
+    return { requests, commands, errors, clipboard, aborted, maximum, owners, rowsBeforeCancel, diagnostic,
       rows: picker.items.map(item => ({ id: item.id, label: item.label, detail: item.detail, selectable: !!item.accept,
         buttons: item.buttons?.map(button => button.tooltip) ?? [] })) };
   } finally {

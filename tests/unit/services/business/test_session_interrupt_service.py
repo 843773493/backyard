@@ -779,7 +779,7 @@ async def test_internal_accepted_interrupt_cold_recovery_preserves_unconfirmed_s
 async def test_fork_inherited_internal_interrupt_is_historical_not_target_control(
     internal_interrupt_case, session_bundle_factory, fork_deadlines,
 ):
-    from tests.integration.backend.sessions.itemized_projection_helpers import (
+    from tests.support.rollout.itemized_projection import (
         copy_rollout_snapshot,
     )
 

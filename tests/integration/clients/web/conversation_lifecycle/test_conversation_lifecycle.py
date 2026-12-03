@@ -26,14 +26,14 @@ from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - 正式工作台构建装具
 )
-from tests.integration.gateway.test_mcp_plugin_lifecycle import (
-    _publish as publish_mcp_plugin,
-)
 from tests.support.communication.federation import (
     CommunicationNode,
     open_communication_triad,
 )
 from tests.support.e2e_control.harness import E2ETestControlHarness
+from tests.support.mcp.plugin_lifecycle import (
+    _publish as publish_mcp_plugin,
+)
 from tests.support.model_stream.config import prepare_e2e_model_stream_config
 from tests.support.plugin_package import install_plugin_async
 from tests.support.ports import TestFilePorts, integration_ports_for_file
@@ -50,7 +50,6 @@ from tests.support.workspaces import (
 )
 
 SECTION8_NODE_PORT_OFFSETS = (0, 10, 40)
-MCP_PLUGIN_VERSION = "0.1.1"
 
 
 def _section8_mcp_plugin_package(path: Path, server_id: str, prepared_package: Path) -> str:
@@ -209,6 +208,7 @@ async def section8_product_nodes(
     section8_ports: TestFilePorts,
     prepared_developer_tools_package: Path,
     prepared_mcp_stdio_package: Path,
+    prepared_mcp_stdio_version: str,
 ) -> AsyncIterator[dict[str, CommunicationNode]]:
     """唯一产品 owner 的三工作区；真实 SSH/channel，模型沿显式回放 transport。"""
     project = Path.cwd().resolve()
@@ -281,7 +281,7 @@ async def section8_product_nodes(
                     prepared_mcp_stdio_package,
                 )
                 packages[package_id] = server
-                runtime_entries.append({"package_id": package_id, "package_version": MCP_PLUGIN_VERSION,
+                runtime_entries.append({"package_id": package_id, "package_version": prepared_mcp_stdio_version,
                                         "plugin_id": "stdio", "enabled": True})
                 plugin_values[package_id] = {"stdio": {
                     "command": sys.executable,
@@ -295,7 +295,7 @@ async def section8_product_nodes(
                     expected_digest=hashlib.sha256(package.read_bytes()).hexdigest())
                 mcp_servers[server] = {"enabled": True, "transport": "plugin", "service": {
                     "gateway_id": node.gateway_id, "workspace_id": node.workspace_id,
-                    "package_id": package_id, "package_version": MCP_PLUGIN_VERSION,
+                    "package_id": package_id, "package_version": prepared_mcp_stdio_version,
                     "plugin_id": "stdio", "service_id": "mcp",
                 }}
             await publish_mcp_plugin(node, {"plugins": {

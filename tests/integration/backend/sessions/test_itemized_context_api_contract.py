@@ -44,13 +44,13 @@ from tests.integration.backend.sessions.itemized_dispatch_helpers import (
     seed_dispatch_history,
     seed_dispatch_overlay,
 )
-from tests.integration.backend.sessions.itemized_projection_helpers import (
-    register_projection_draft,
-)
 from tests.support.processes.scope import unregister_test_process
 from tests.support.processes.workspace import (
     close_backend_process,
     start_backend_process,
+)
+from tests.support.rollout.itemized_projection import (
+    register_projection_draft,
 )
 
 __all__ = ["inspection_resource_registry", "native_http_server"]

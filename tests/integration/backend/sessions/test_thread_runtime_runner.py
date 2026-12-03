@@ -137,20 +137,20 @@ from app.services.orchestration.execution_step.model_call import StepModelCallAd
 from app.services.orchestration.message_stream.runtime import MessageStreamRuntime
 from app.services.orchestration.session_title_service import SessionTitleService
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.backend.sessions.rollout_test_workspace import (
-    prepare_rollout_workspace,
-)
 from tests.integration.backend.sessions.test_navigation_worker_lifespan import (
     _build_owned_container,
 )
-from tests.integration.backend.sessions.test_runner_cancellation import (
+from tests.support.api_helpers import with_message_run_operation_id
+from tests.support.rollout.execution import (
     RunnerCase,
     _admit,
     _facts,
     _session,
     _start_job,
 )
-from tests.support.api_helpers import with_message_run_operation_id
+from tests.support.rollout.workspace import (
+    prepare_rollout_workspace,
+)
 from tests.support.session_navigation.catalog_intents import create_catalog_intent
 from tests.support.workspaces import render_test_workspace_config
 

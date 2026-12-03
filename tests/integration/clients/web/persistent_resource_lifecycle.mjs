@@ -250,6 +250,7 @@ async function checkAttachAppearance(frame, attachUrl, control) {
   assert.ok(samples.every(sample => sample.background && sample.foreground));
   assert.notEqual(samples[0].background, samples[1].background);
   const previousDocument = await root.evaluate(() => performance.timeOrigin);
+  const attached = frame.locator(control);
   const reloadUrl = url => url.href === attachUrl.href;
   let releaseReload;
   const pendingReload = new Promise(resolve => { releaseReload = resolve; });
@@ -263,14 +264,18 @@ async function checkAttachAppearance(frame, attachUrl, control) {
     });
     await navigation;
     await chooseColorTheme("Light Modern");
+    const reloadStarted = performance.now();
     releaseReload();
     await expect.poll(() => root.evaluate(() => performance.timeOrigin)).not.toBe(previousDocument);
+    // 等到新文档完成模块加载和重新附着，再核对该代收到的主题。
+    await attached.waitFor({ state: "attached" });
+    result.attachReloadMs ??= {};
+    result.attachReloadMs[new URL(attachUrl).pathname] = performance.now() - reloadStarted;
   } finally {
     releaseReload();
     await page.unroute(reloadUrl, delayReload);
   }
   await expect.poll(appearance).toEqual(samples[0]);
-  await expect(frame.locator(control)).toBeAttached();
   const standalone = await context.newPage({ colorScheme: "light" });
   const standaloneUrl = new URL(attachUrl);
   standaloneUrl.searchParams.delete("embedded");

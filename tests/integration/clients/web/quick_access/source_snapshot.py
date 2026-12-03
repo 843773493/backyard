@@ -37,12 +37,13 @@ def snapshot_workbench_sources(project_root: Path, runtime: Path) -> tuple[Path,
         untracked_hashes[name] = hashlib.sha256(destination.read_bytes()).hexdigest()
     supervisor = project_root / "app/runtime" / ("windows_job.py" if os.name == "nt" else "posix_job.py")
     protected = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "90", "--"]
-    # 两个前端包各有独立 Bun 锁，根 workspace 安装负责链接 UI。
-    for checkout in (snapshot, snapshot / "src/clients/web", snapshot / "src/clients/workbench"):
-        subprocess.run(
-            [*protected, "bun", "install", "--frozen-lockfile", "--ignore-scripts"],
-            cwd=checkout, check=True, timeout=105,
-        )
+    # App SDK 和 UI 必须由快照的 Bun workspace 解析，前端第三方依赖沿用已安装的各自锁定树。
+    subprocess.run(
+        [*protected, "bun", "install", "--frozen-lockfile", "--ignore-scripts"],
+        cwd=snapshot, check=True, timeout=105,
+    )
+    for relative in ("src/clients/web/node_modules", "src/clients/workbench/node_modules"):
+        (snapshot / relative).symlink_to((project_root / relative).resolve(strict=True), target_is_directory=True)
     subprocess.run([*protected, "bun", "run", "sdk:node:build"], cwd=snapshot, check=True, timeout=105)
     # 转换锚点依赖上游在此快照中的真实路径，不能将上游源码链接回另一工作树。
     upstream = project_root / "src/clients/workbench/upstream"
@@ -59,5 +60,5 @@ def snapshot_workbench_sources(project_root: Path, runtime: Path) -> tuple[Path,
         "diff_sha256": hashlib.sha256(difference).hexdigest(),
         "untracked_sha256": untracked_hashes,
         "upstream_head": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=upstream, text=True).strip(),
-        "boundary": "完整 git archive 和当前 diff，Bun 为前端快照安装冻结依赖，上游保持固定 HEAD",
+        "boundary": "完整 git archive 和当前 diff，Bun 为快照链接本地包，前端第三方依赖使用原安装树",
     }

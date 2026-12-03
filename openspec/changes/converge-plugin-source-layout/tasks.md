@@ -15,7 +15,8 @@
 ## 3. 接入公共 UI 和既有主题发布
 
 - [x] 3.1 从现有图标文本按钮收敛出 `@boxteam/ui` 的独立入口和样式。迁移一个 Workbench 使用处和一个产品 attach 使用处，保留现有命令、提示、菜单、焦点和容器溢出策略。复用已生效主题及独立入口默认配色，删掉被取代的局部样式。
-- [ ] 3.2 接入 Workbench dev 与生产构建，核对 Vite 在前后端不同 checkout 时解析前端源码、普通按钮改动经已有热更新或刷新生效。用独立文档导入同一 UI 包，核对主题更新和窄宽呈现，无主仓库导入。正常 IDE 操作通过真实后端活动继续进行。
+- [x] 3.2 接入 Workbench dev 与生产构建，核对 Vite 在前后端不同 checkout 时解析前端源码、普通按钮改动经已有热更新或刷新生效。用独立文档导入同一 UI 包，核对主题更新和窄宽呈现，无主仓库导入。正常 IDE 操作通过真实后端活动继续进行。
+  - 隔离前端源码的 Vite 页经真实 Gateway 创建会话，五轮修改和恢复按钮样式均自动刷新并使实际 Thread 按钮使用相应样式；原会话编辑器随刷新恢复。独立文档从实际 `@boxteam/ui` tarball 安装，验证亮暗主题、窄宽、焦点和键盘。见 `54-hmr-stage-timings.log` 的 `development-hmr.json`、`33-standalone-ui-packed.log` 和生产构建 `37-workbench-final-receipt-build.log`。
 
 ## 4. 迁移测试与端到端验收
 
@@ -24,3 +25,7 @@
   - 独立装配、包内测试和 TypeScript 入口见 `24-isolated-assembly.log`。Linux 隔离 Home 的真实 Launcher 断网安装、重定位、文件传输、Browser 建立和 Backend 重启恢复通过，见 `20-linux-launcher-offline.log`、`13-linux-component-sha256.log`。发行物早于静态 WebSocket 拒绝和许可证装配位置的后续调整。Windows 本轮验证打包接线，原生发行验收入口继续保留。
 - [ ] 4.3 复用现有 Web 集成场景，经过真实浏览器、Gateway 和目标 Workspace 验证会话或资源操作。覆盖终端／浏览器附着页面的内嵌与独立入口、会话保持、主题切换、宽窄与键盘可操作。素材或按钮变更验证实际显示，再检查后端数据链路；完成受影响前端类型检查和生产构建。
 - [ ] 4.4 记录首次构建、暖复用和仅按钮样式修改三个阶段的样本、输入规模、耗时及适用请求 ID。真实交互按既有预算计时到可操作或完整响应，保留 p95、最大值和未验证范围。核查旧路径仅存于归档与历史，检查重复源码、双路径接入及无关迁移，保留原始证据。
+  - Linux 独立容器以约 1.18 MB 开发工具源码形成约 91.34 MB 运行目录，首次装配 22.709 s，5 次暖复用 p95／最大 2.814 s，业务源码修改后重新装配 2.664 s，原生依赖摘要相同。见 `24-isolated-assembly.log`。
+  - Workbench 首次生产构建 64.15 s，78 个扩展，制品约 318.30 MB；5 次同源制品核验 p95／最大 1.85 s。见 `37-workbench-final-receipt-build.log` 与 `39-workbench-receipt-final.log`。
+  - 中文真实工作台 32 个会话、128 个文件。20 次暖导航组合 p95／最大 206／214 ms，三条 API p95 最高 112 ms；普通文件和会话各打开 6 次，最慢分别为 510／753 ms，均通过原预算。请求 ID 和全部样本见 `50-interactive-latency-locale.log` 对应的 `latency.json`，本轮未复验英文和原生 Electron。
+  - 仅修改 1,249 字节按钮 CSS 后到会话中实际按钮生效，五次 5.56–6.13 s，p95／最大 6.13 s，包含 Vite 整页重载及会话视图恢复。该开发时段单独记录。真实初始化的 Gateway 健康、工作区列表和目标 Workspace 请求 ID 都在 `development-hmr.json`。

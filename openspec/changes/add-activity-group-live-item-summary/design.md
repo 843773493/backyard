@@ -14,7 +14,7 @@
 | `MessageStreamToolCallsMixin` | 源端 callback 冻结工具开始及真实完成时间；发布、提交可能更晚 | 复用同一 scoped attempt 证据，不以镜像时间替代真实边界 |
 | `TurnResponseSourceDTO.elapsed_ms` | 历史逻辑相邻 Item 的时间差 | 保持原语义，不能改名、复制或换算成当前 Item 运行时长 |
 | `ToolDTO`／`ParsedCustomToolSpec`／原工具目录 mapping | 有模型说明、来源和稳定身份，无专门的本地化运行摘要 | 在原声明及目录上增加可选 UI 元数据，不新增发现接口或执行 Graph |
-| `PluginContributions`／`PluginServiceContribution`、`resources/plugins/developer-tools/plugin.jsonc` | 现有七类扩展点不含 tools；terminal 只贡献 HTTP／WS 服务，`exec_command` 等在 Backend 的 `app/agents/tools/terminal.py` 创建 | 文案归原服务贡献的可选 UI 映射，原适配器按真实服务来源绑定，不假设插件已有工具扩展点 |
+| `PluginContributions`／`PluginServiceContribution`、`plugins/developer-tools/plugin.jsonc` | 现有七类扩展点不含 tools；terminal 只贡献 HTTP／WS 服务，`exec_command` 等在 Backend 的 `app/agents/tools/terminal.py` 创建 | 文案归原服务贡献的可选 UI 映射，原适配器按真实服务来源绑定，不假设插件已有工具扩展点 |
 | `shared/core/i18n` | 当前界面语言为 `zh-cn` 或 `en` | 由客户端选择当前语言，缺翻译时使用内置通用状态文案 |
 
 DeepSeek Harness 对照位置：`packages/client/ui-chat/src/client/conversation-nodes/process-activity.ts` 和 `chat/RunningStatus.tsx`。参考其类别文案和计时器清理方式；其“最近开始的 running 工具”和从参数抽取详情的算法不适用于本次。用户已明确选择：**等待较早工具结束，再展示后续未结束工具**。
@@ -194,7 +194,7 @@ Item 切换、重新挂载或重连后，有可直接使用的当前样本或原
 
 | 纵向环节 | 优先复用的现有目录／入口 | 必须避免 |
 | --- | --- | --- |
-| 工具 UI 声明和目录 | `resources/plugins/developer-tools/plugin.jsonc`、`app/schemas/gateway/service_plugin.py`、SDK 的 `PluginServiceContribution`；`app/gateway/server/service_plugins.py` 的原 refresh 交接及 `app/workspace_lifecycle.py`、原配置交接消费者；`app/agents/policy/custom_tool_spec.py`、原内置声明、`app/services/mapping/tool_catalog.py`、`app/services/business/agent_tool_settings/`、`app/services/infrastructure/mcp/tool_definitions.py` 和原服务适配器 | 新 tools 扩展点、额外 UI 查询／缓存、插件／Backend 两份文案、第二目录、前端工具名称分类表 |
+| 工具 UI 声明和目录 | `plugins/developer-tools/plugin.jsonc`、`app/schemas/gateway/service_plugin.py`、SDK 的 `PluginServiceContribution`；`app/gateway/server/service_plugins.py` 的原 refresh 交接及 `app/workspace_lifecycle.py`、原配置交接消费者；`app/agents/policy/custom_tool_spec.py`、原内置声明、`app/services/mapping/tool_catalog.py`、`app/services/business/agent_tool_settings/`、`app/services/infrastructure/mcp/tool_definitions.py` 和原服务适配器 | 新 tools 扩展点、额外 UI 查询／缓存、插件／Backend 两份文案、第二目录、前端工具名称分类表 |
 | 真正执行边界 | `app/services/orchestration/message_stream/`、原 invocation／attempt 与 block lifecycle | 提交延迟当耗时、按订阅启动后台 tick |
 | 安全合同和恢复 | `app/schemas/internal_v2/{tool,message_stream,turn}.py`、原 proto／代码生成、历史／snapshot reader、`mcp/frozen_catalog.py` 的原恢复边界 | UI 混入模型冻结契约、恢复取 live 同名工具、手改生成文件、增加全量历史读取或迁移开发数据 |
 | 前端派生 | `state/messageStream/`、`state/timeline/`、已有目录镜像 | 组件解原始事件、展示选择持久化、重复执行状态树 |

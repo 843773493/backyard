@@ -104,8 +104,10 @@ async def test_source_update_reaches_real_workbench_without_manual_reload(
         }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         driver = ["node", "tests/integration/clients/web/quick_access/development_hmr.mjs"]
         supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
+        # 五次按钮样式采样各含一次恢复，随后仍需等待原 NLS 重建与重载。
+        driver_timeout = 300
         protected = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304",
-                     "--timeout-seconds", "180", "--", *driver]
+                     "--timeout-seconds", str(driver_timeout), "--", *driver]
         with chromium_temporary_environment(runtime / "chromium-tmp") as temporary:
             browser = await asyncio.to_thread(subprocess.run, protected, cwd=context.project_root,
                 env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": base,
@@ -116,7 +118,7 @@ async def test_source_update_reaches_real_workbench_without_manual_reload(
                      "BOXTEAM_HMR_SHARED_I18N_URL": shared_i18n_url,
                      "BOXTEAM_BROWSER_RESULT_PATH": str(context.artifacts_dir / "development-hmr.json"),
                      "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
-                capture_output=True, text=True, timeout=195, check=False)
+                capture_output=True, text=True, timeout=driver_timeout + 15, check=False)
         (context.artifacts_dir / "browser.stdout.raw").write_text(browser.stdout, encoding="utf-8")
         (context.artifacts_dir / "browser.stderr.raw").write_text(browser.stderr, encoding="utf-8")
         (context.artifacts_dir / "processes.json").write_text(json.dumps({

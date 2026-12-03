@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from tests.harness.python.run_context import TestRunContext
+from tests.harness.python.web_workbench import source_workbench_assets
 from tests.support.paths import chromium_temporary_environment
 from tests.support.ports import e2e_ports_for_file
 from tests.support.processes.gateway import close_gateway_process, start_gateway_process
@@ -24,7 +25,7 @@ from tests.support.workspaces import prepare_test_workspace
 @pytest.fixture
 def latency_assets(request: pytest.FixtureRequest) -> Path:
     prepared = os.getenv('BOXTEAM_LOCALIZATION_WEB_ASSETS')
-    assets = Path(prepared).resolve(strict=True) if prepared else request.getfixturevalue('web_workbench_assets')
+    assets = source_workbench_assets(request, prepared)
     assert (assets / 'out/main.js').is_file() and (assets / 'version.json').is_file(), assets
     return assets
 

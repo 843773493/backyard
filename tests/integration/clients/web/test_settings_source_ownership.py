@@ -16,6 +16,7 @@ import pytest
 
 from app.gateway.federation.ports import principal_ref_for_gateway
 from tests.harness.python.run_context import TestRunContext
+from tests.harness.python.web_workbench import validate_source_workbench_assets
 from tests.integration.gateway.test_target_gateway_routing import TargetGatewayNetwork
 from tests.support.paths import chromium_temporary_environment
 
@@ -30,6 +31,7 @@ def ownership_scene(
     """启动前只准备本场景输入；两工作区由原网络装具复制同一显式父引用。"""
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     assets = Path(os.environ["BOXTEAM_SETTINGS_OWNER_WEB_ASSETS"]).resolve(strict=True)
+    validate_source_workbench_assets(context.project_root, assets)
     assert (assets / "version.json").is_file()
     monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
     monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "true")

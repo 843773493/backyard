@@ -61,6 +61,7 @@ if mode == "failure":
     sys.exit(7)
 (assets / "out").mkdir(parents=True)
 (assets / "version.json").write_text('{"commit":"fixture-upstream"}')
+(assets / "build-receipt.json").write_text('{"source_sha256":"fixture-source","assets_sha256":"fixture-assets"}')
 if mode != "incomplete":
     (assets / "out/main.js").write_bytes(b"fixture build")
 ''', encoding="utf-8")

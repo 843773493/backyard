@@ -111,7 +111,7 @@ try {
     await expect(page.getByRole('button', { name: 'Refresh resource tree', exact: true })).toBeVisible({ timeout: 30_000 });
     result.languageReloadMs = performance.now() - reloadStarted;
   } else await page.keyboard.press('Escape');
-  await expect(page.locator('html')).toHaveAttribute('lang', locale === 'en' ? 'en' : 'zh-CN');
+  await expect(page.locator('html')).toHaveAttribute('lang', locale === 'en' ? 'en' : 'zh-Hans');
   token = await page.evaluate(async () => (await (await fetch('/api/gateway/auth/local-credential')).json()).data.token);
   const health = (await api('/api/gateway/health')).body;
   route = (await api('/api/gateway/workspaces')).body.active_workspace;

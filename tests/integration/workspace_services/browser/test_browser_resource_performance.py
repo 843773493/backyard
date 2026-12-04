@@ -18,6 +18,7 @@ import websockets
 
 from tests.harness.python.developer_tools_gateway import (
     DeveloperToolsGateway,
+    PluginServiceHttpClient,
     developer_tools_gateway_for_workspace,
 )
 from tests.harness.python.run_context import TestRunContext
@@ -343,6 +344,7 @@ async def _measure_latest_frame_delivery(gateway: DeveloperToolsGateway, browser
         await websocket.send(json.dumps({"type": "detach"}))
     return {
         "next_frame_after_ack_ms": received_after_ack_ms,
+        "frames_superseded": delivery["frames_superseded"],
         # 两帧捕获时间之差，证明待发帧已更新；不是捕获到接收之间的帧龄。
         "capture_interval_seconds": (
             float(next_metadata["timestamp"]) - float(first_metadata["timestamp"])
@@ -519,10 +521,6 @@ def _run_browser_resource_governance(
         assert stream["boosted_fps"] >= MIN_INTERACTIVE_STREAM_FPS
         assert stream["boosted_fps"] >= stream["relaxed_fps"] * 1.5
 
-        latest_frame = asyncio.run(_measure_latest_frame_delivery(gateway, first_id))
-        assert latest_frame["next_frame_after_ack_ms"] <= MAX_LATEST_FRAME_AFTER_ACK_MS
-        assert latest_frame["capture_interval_seconds"] >= MIN_LATEST_FRAME_CAPTURE_INTERVAL_SECONDS
-
         static_browser = _data(client.post(
             api_path(""),
             json=_create_options(workspace_id, "about:blank"),
@@ -555,9 +553,6 @@ def _run_browser_resource_governance(
             "static_stream": {
                 key: round(value, 2) for key, value in static_stream.items()
             },
-            "latest_frame_delivery": {
-                key: round(value, 2) for key, value in latest_frame.items()
-            },
             "budgets": {
                 "max_shared_runtime_process_memory_kib": MAX_SHARED_RUNTIME_PROCESS_MEMORY_KIB,
                 "max_frozen_cpu_percent": MAX_FROZEN_CPU_PERCENT,
@@ -568,8 +563,6 @@ def _run_browser_resource_governance(
                 "min_interactive_stream_fps": MIN_INTERACTIVE_STREAM_FPS,
                 "max_interactive_stream_bitrate_bps": MAX_INTERACTIVE_STREAM_BITRATE_BPS,
                 "max_attach_first_frame_ms": MAX_ATTACH_FIRST_FRAME_MS,
-                "max_latest_frame_after_ack_ms": MAX_LATEST_FRAME_AFTER_ACK_MS,
-                "min_latest_frame_capture_interval_seconds": MIN_LATEST_FRAME_CAPTURE_INTERVAL_SECONDS,
             },
         }
         result_path.write_text(
@@ -578,6 +571,22 @@ def _run_browser_resource_governance(
         )
 
     assert result_path.is_file(), measurements
+
+
+@pytest.mark.asyncio
+async def test_browser_slow_consumer_receives_latest_frame_after_ack(
+    browser_plugin_gateway: DeveloperToolsGateway,
+    dynamic_page_server: str,
+    request: pytest.FixtureRequest,
+) -> None:
+    gateway = browser_plugin_gateway
+    async with PluginServiceHttpClient(gateway) as client:
+        created = _data(await client.post("/api/browsers", json=_create_options(gateway.workspace_id, dynamic_page_server)))
+    measured = await _measure_latest_frame_delivery(gateway, str(created["browser_id"]))
+    artifacts = TestRunContext.from_test_file(Path(request.node.fspath)).artifacts_dir
+    (artifacts / "browser-latest-frame.json").write_text(json.dumps(measured, indent=2) + "\n", encoding="utf-8")
+    assert measured["next_frame_after_ack_ms"] <= MAX_LATEST_FRAME_AFTER_ACK_MS
+    assert measured["capture_interval_seconds"] >= MIN_LATEST_FRAME_CAPTURE_INTERVAL_SECONDS
 
 
 @pytest.mark.asyncio

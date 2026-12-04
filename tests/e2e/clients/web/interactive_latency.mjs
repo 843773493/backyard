@@ -35,16 +35,16 @@ async function api(path, data) {
         ...(route ? { 'X-BoxTeam-Target-Gateway-Id': route.gateway_id, 'X-BoxTeam-Workspace-Id': route.workspace_id } : {}) },
       body: data === undefined ? undefined : JSON.stringify(data) });
     const text = await response.text(), body = JSON.parse(text);
-    if (!response.ok || !body.request_id || body.request_id !== response.headers.get('x-request-id')) {
-      throw new Error(JSON.stringify({ path, status: response.status, body }));
-    }
-    return { body: body.data, elapsedMs: performance.now() - started,
-      bytes: new TextEncoder().encode(text).length, requestId: body.request_id, path };
+    return { body, status: response.status, ok: response.ok, requestHeader: response.headers.get('x-request-id'),
+      elapsedMs: performance.now() - started, bytes: new TextEncoder().encode(text).length, path };
   }, { path, data, token, route });
-  result.samples.push({ ...receipt, body: undefined, phase: result.phase });
+  const { body, ok, requestHeader, ...sample } = receipt;
+  const passed = ok && body.request_id && body.request_id === requestHeader;
+  result.samples.push({ ...sample, requestId: body.request_id, phase: result.phase });
   perf.record('end', 'http.browser_api', { stage_id: crypto.randomUUID(), elapsed_ns: Math.round(receipt.elapsedMs * 1e6),
-    status: 'passed', request_id: receipt.requestId, response_bytes: receipt.bytes, inclusive: true }, { phase: result.phase });
-  return receipt;
+    status: passed ? 'passed' : 'failed', request_id: body.request_id, response_bytes: receipt.bytes, inclusive: true }, { phase: result.phase });
+  if (!passed) throw new Error(JSON.stringify({ path, status: receipt.status, body }));
+  return { ...sample, body: body.data, requestId: body.request_id };
 }
 
 const command = (id, ...args) => page.evaluate(
@@ -160,6 +160,28 @@ try {
   }
   expect(result.navigation.p95).toBeLessThanOrEqual(1000);
   expect(result.navigation.max).toBeLessThanOrEqual(2000);
+
+  const observedPaths = [
+    '/api/v1/workspace/files?path=' + encodeURIComponent(roots.workspace_uri) + '&limit=50',
+    '/api/v1/workspace/files/transfers',
+  ];
+  result.fileObservationApi = {};
+  for (const path of observedPaths) {
+    result.phase = 'first-file-observation-read';
+    const first = await api(path);
+    result.phase = 'warm-file-observation-read';
+    const warm = [];
+    for (let index = 0; index < 20; index++) {
+      const sample = await api(path);
+      expect(sample.body.items).toEqual(first.body.items);
+      warm.push(sample.elapsedMs);
+    }
+    const measured = result.fileObservationApi[path] = { items: first.body.items.length,
+      first: first.elapsedMs, warm: summary(warm) };
+    expect(measured.warm.p95).toBeLessThanOrEqual(500);
+    expect(measured.warm.max).toBeLessThanOrEqual(1500);
+  }
+  expect(result.fileObservationApi[observedPaths[0]].items).toBe(50);
 
   // 记录既定样本后按最慢一次判定，首开慢样本也保留，不重跑挑最好结果。
   result.phase = 'file-editor-open';

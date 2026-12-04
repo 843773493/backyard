@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import asynccontextmanager
+from time import perf_counter_ns
 from urllib.parse import parse_qs, urlparse
 
 import commentjson
 import httpx
 from websockets.asyncio.client import connect
 
+from tests.harness.performance.report import distribution
 from tests.support.mcp.http_endpoint import (
     http_schema_endpoint_factory as http_schema_endpoint_factory,  # noqa: PLC0414 - 唯一 schema MCP HTTP 资产
 )
@@ -48,13 +50,15 @@ async def test_gateway_mcp_receipts_keep_exact_owner_and_independent_generations
 
         async def request(method, path, **kwargs):
             request_id = f"mcp-target-proof-{len(receipts)}"
+            started = perf_counter_ns()
             response = await client.request(method, "/api/v1/mcp/" + path, headers={"X-Request-ID": request_id}, **kwargs)
+            # 授权 URL 只供用户读取，不写入普通状态证据。
             assert response.status_code == 200, response.text
             body = response.json()
+            receipts.append({"method": method, "path": path, "status": response.status_code, "request_id": request_id,
+                             "elapsed_ms": (perf_counter_ns() - started) / 1e6, "target": body["target"]})
             assert body["target"] == expected and body["protocol_version"] == 1
             assert body["request_id"] == response.headers["X-Request-ID"] == request_id
-            # 授权 URL 只供用户读取，不写入普通状态证据。
-            receipts.append({"method": method, "path": path, "target": body["target"], "request_id": request_id})
             return response, body
 
         async def observe(operation_id, status):
@@ -178,6 +182,20 @@ async def test_gateway_mcp_receipts_keep_exact_owner_and_independent_generations
         duplicate_callback = await client.post("/api/v1/mcp/connection-operations/secure-connect/callback", json=callback)
         assert duplicate_callback.status_code in {400, 409}
         assert callback["code"] not in duplicate_callback.text and callback["state"] not in duplicate_callback.text
+
+        timings = {}
+        for route, expected_items in (("servers", final["data"]), ("connection-operations", [operations[-1], connected])):
+            first_read = next(item for item in receipts if item["method"] == "GET" and item["path"] == route)
+            sample_start = len(receipts)
+            for _ in range(20):
+                _, current = await request("GET", route)
+                assert current["data"] == expected_items
+            warm = receipts[sample_start:]
+            timings[route] = {"items": len(expected_items), "first_sample": first_read,
+                              "warm": distribution([item["elapsed_ms"] for item in warm]), "samples": warm}
+        (case.context.artifacts_dir / "management-api-latency.json").write_text(json.dumps(timings, indent=2) + "\n")
+        assert all(measurement["warm"]["p95_ms"] <= 500 and measurement["warm"]["max_ms"] <= 1500
+                   for measurement in timings.values()), timings
 
         async with subscribe() as left, subscribe() as right:
             for socket in (left, right):

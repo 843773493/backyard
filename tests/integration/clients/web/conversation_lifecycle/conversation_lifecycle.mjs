@@ -1983,12 +1983,10 @@ async function runGoalOwner(surface) {
 }
 
 async function runBasicChat(surface) {
-  const { page } = surface;
   const rootOwner = await createSessionThroughGateway(surface);
   result.threadId = rootOwner.threadId;
   result.sessionId = rootOwner.sessionId;
-  await drainPageResponseBodies(page);
-  await page.reload({ waitUntil: "domcontentloaded" });
+  await openCatalogWorkspace(rootOwner);
   await selectSession(rootOwner);
   await waitForStreamCount(rootOwner, "trace", 1);
   await waitForStreamCount(rootOwner, "message", 1);
@@ -1999,9 +1997,7 @@ async function runBasicChat(surface) {
     waitForJobStatus(rootOwner, firstSend.jobId),
   ]);
 
-  await drainPageResponseBodies(page);
-  await page.reload({ waitUntil: "domcontentloaded" });
-  await selectSession(rootOwner);
+  await openOwner(rootOwner);
   await waitForStreamCount(rootOwner, "trace", 2);
   await waitForStreamCount(rootOwner, "message", 2);
   result.restoredHistory = await waitForCompletedTurn(

@@ -21,6 +21,7 @@ from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
 from app.services.infrastructure.node_debug.runtime_state import (
+    DebugDelivery,
     NodeDebugPluginRuntimeProtocol,
     NodeDebugRuntime,
 )
@@ -34,6 +35,7 @@ from tests.support.node_debug_dependencies import (
     node_debug_file_paths,
     permissive_node_debug_session_admission,
 )
+from tests.support.workspaces import install_test_workspace_config
 
 _OWNER = ("ses_00000000400070008000000000000001", "thr_00000000400070008000000000000001")
 _OTHER = ("ses_00000000400070008000000000000002", "thr_00000000400070008000000000000002")
@@ -41,11 +43,14 @@ _OTHER = ("ses_00000000400070008000000000000002", "thr_0000000040007000800000000
 
 @pytest.fixture
 def service(tmp_path: Path) -> NodeDebugService:
-    configuration = tmp_path / "workspace.jsonc"
-    configuration.write_text("{}", encoding="utf-8")
+    install_test_workspace_config(
+        workspace_root=tmp_path,
+        config_path=Path("configs/tests/workspace/default.jsonc"),
+        schema_path=Path("configs/workspace_schema.jsonc"),
+    )
     service = NodeDebugService(
         workspace_root=tmp_path, file_paths=node_debug_file_paths(tmp_path),
-        config_service=ConfigService(config_dir=Path.cwd() / "configs", config_path=configuration),
+        config_service=ConfigService(workspace_root=tmp_path),
         session_admission=permissive_node_debug_session_admission(),  # type: ignore[arg-type]
         external_resource_leases=ExternalResourceLeaseLedger(),
     )
@@ -91,7 +96,7 @@ async def test_close_reuses_confirmed_exit_without_persistent_claim(
     )
     runtime.plugin_runtime = cast(NodeDebugPluginRuntimeProtocol, plugin)
     service._runtimes[_OWNER] = runtime
-    events: asyncio.Queue[dict[str, object]] = asyncio.Queue()
+    events = DebugDelivery()
     runtime.dap_subscribers.add(events)
 
     assert await service._lifecycle.stop_runtime(runtime) == "stopped"
@@ -102,9 +107,9 @@ async def test_close_reuses_confirmed_exit_without_persistent_claim(
     plugin.stop.assert_awaited_once()
     plugin.close.assert_awaited_once()
     if exit_code is not None:
-        assert events.get_nowait() == {"event": "exited", "body": {"exitCode": exit_code}}
-    assert events.get_nowait() == {"event": "terminated", "body": {}}
-    assert events.empty(), "重复关闭不能再次发布终态"
+        assert (await events.read())[1] == {"event": "exited", "body": {"exitCode": exit_code}}
+    assert (await events.read())[1] == {"event": "terminated", "body": {}}
+    assert events.pending_count == 0, "重复关闭不能再次发布终态"
 
 
 async def test_close_without_exit_observation_still_rejects_unknown_target(
@@ -112,7 +117,7 @@ async def test_close_without_exit_observation_still_rejects_unknown_target(
 ) -> None:
     runtime = runtimes[0]
     service._runtimes[_OWNER] = runtime
-    events: asyncio.Queue[dict[str, object]] = asyncio.Queue()
+    events = DebugDelivery()
     runtime.dap_subscribers.add(events)
 
     with pytest.raises(RuntimeError, match="未能核实进程终态"):
@@ -120,7 +125,7 @@ async def test_close_without_exit_observation_still_rejects_unknown_target(
 
     assert not runtime.target_exited
     assert runtime.status == "reconcile_required"
-    assert events.empty(), "停止结果未知不能伪造终态"
+    assert events.pending_count == 0, "停止结果未知不能伪造终态"
 
 
 async def test_close_captures_start_before_runtime_exists_and_drains_other_owner(

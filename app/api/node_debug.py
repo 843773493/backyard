@@ -42,6 +42,7 @@ from app.schemas.internal_v2.node_debug import (
     NodeDebugStateDTO,
 )
 from app.schemas.internal_v2.sse import event_responses
+from app.services.infrastructure.node_debug.runtime_state import DebugDelivery
 from app.services.infrastructure.node_debug.service import NodeDebugService
 from app.services.infrastructure.node_debug.session.dap_protocol import (
     NodeDebugDAPSession,
@@ -113,29 +114,47 @@ async def node_debug_dap(
         return
     await websocket.accept()
     dap = NodeDebugDAPSession(service, runtime)
-    queue: asyncio.Queue[dict[str, object]] = asyncio.Queue()
+    queue = DebugDelivery()
     runtime.dap_subscribers.add(queue)
+    sending = asyncio.Lock()
+
+    async def send(message: dict[str, object]) -> None:
+        async with asyncio.timeout(10):
+            async with sending:
+                await websocket.send_json(message)
 
     async def receive_requests() -> None:
         while True:
             message = json.loads(await websocket.receive_text())
             response = await dap.dispatch(message)
-            await websocket.send_json(response)
+            await send(response)
             if isinstance(message, dict) and message.get("command") == "launch":
-                await websocket.send_json(dap.event("initialized", {}))
+                await send(dap.event("initialized", {}))
 
     async def send_events() -> None:
         while True:
-            event = await queue.get()
+            dropped, event = await queue.read()
+            if dropped:
+                await send(dap.event("output", {"category": "console", "output": f"[调试输出缺口：省略 {dropped} 条]\n"}))
+            if event is None:
+                if queue.closed.is_set():
+                    return
+                continue
             name = event.get("event")
             body = event.get("body")
             if isinstance(name, str) and isinstance(body, dict):
-                await websocket.send_json(dap.event(name, body))
+                await send(dap.event(name, body))
 
     try:
-        await run_channel(receive_requests(), send_events())
+        await run_channel(receive_requests(), send_events(), queue.closed.wait())
+        if queue.closed.is_set():
+            async with asyncio.timeout(2):
+                await websocket.close(code=1013, reason="dap_observer_overloaded")
     except WebSocketDisconnect:
         return
+    except TimeoutError:
+        async with asyncio.timeout(2):
+            await websocket.close(code=1013, reason="dap_observer_stalled")
     except (json.JSONDecodeError, TypeError, ValueError, RuntimeError) as error:
         if websocket.client_state.name == "CONNECTED":
             await websocket.send_json({"seq": dap._next_seq(), "type": "event", "event": "output",
@@ -143,6 +162,7 @@ async def node_debug_dap(
             await websocket.close(code=1008, reason="invalid DAP request")
     finally:
         runtime.dap_subscribers.discard(queue)
+        queue.close(discard=True)
 
 
 @router.get(

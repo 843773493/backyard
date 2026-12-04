@@ -19,6 +19,7 @@ from app.services.infrastructure.node_debug.runtime_state import (
 
 logger = logging.getLogger(__name__)
 MAX_OUTPUT_LINES = 100
+MAX_OUTPUT_LINE_BYTES = 4 * 1024
 
 
 class NodeDebugRuntimeObserver:
@@ -43,6 +44,9 @@ class NodeDebugRuntimeObserver:
             event = frame.get("event")
             payload = frame.get("payload")
             if not isinstance(payload, dict):
+                continue
+            if event == "output.gap":
+                self._record_output(runtime, "console", f"[调试输出缺口：省略 {payload.get('count')} 条]")
                 continue
             if event in {"stdout", "stderr"} and isinstance(event, str):
                 text = payload.get("text")
@@ -72,6 +76,9 @@ class NodeDebugRuntimeObserver:
     def _record_output(self, runtime: NodeDebugRuntime, stream: str, raw_text: str) -> None:
         for line in raw_text.rstrip().splitlines() or [raw_text.rstrip()]:
             text = line
+            encoded = text.encode("utf-8")
+            if len(encoded) > MAX_OUTPUT_LINE_BYTES:
+                text = encoded[:MAX_OUTPUT_LINE_BYTES].decode("utf-8", errors="ignore") + "… [输出截断]"
             if stream == "stdout":
                 logpoint_error = parse_logpoint_error(text)
                 if logpoint_error is not None:

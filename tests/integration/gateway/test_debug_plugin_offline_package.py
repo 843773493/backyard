@@ -6,11 +6,14 @@ import json
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 import commentjson
 import httpx
 import psutil
 import pytest
+from websockets.exceptions import ConnectionClosed
+from websockets.sync.client import ClientConnection, connect
 
 from tests.harness.python.run_context import TestRunContext
 from tests.support.developer_tools import seed_developer_tools_package
@@ -28,6 +31,21 @@ from tests.support.workspaces import (
 def _data(response: httpx.Response) -> Any:
     response.raise_for_status()
     return response.json()["data"]
+
+
+def _dap_until(connection: ClientConnection, *, response_to: int | None = None, event: str = "",
+               events: set[str] | None = None) -> dict:
+    deadline = time.monotonic() + 15
+    while (remaining := deadline - time.monotonic()) > 0:
+        frame = json.loads(connection.recv(timeout=remaining))
+        if events is not None and frame.get("type") == "event":
+            events.add(frame["event"])
+        if response_to is not None and frame.get("request_seq") == response_to:
+            assert frame["success"], frame
+            return frame
+        if event and frame.get("event") == event:
+            return frame
+    pytest.fail(f"DAP 未交付 response_to={response_to} event={event}")
 
 
 def test_debug_plugin_runs_from_prepared_offline_package(
@@ -131,6 +149,14 @@ def test_debug_plugin_runs_from_prepared_offline_package(
                 "state.counter += 2;\n"
                 "state.counter += 3;\n"
                 "console.log('offline-debug-result', state.counter);\n"
+                "console.log('offline-debug-large ' + 'x'.repeat(1_100_000));\n"
+                "let sent = 0;\n"
+                "const flood = ('offline-dap-flood ' + '中'.repeat(1200) + '\\n').repeat(8);\n"
+                "const timer = setInterval(() => {\n"
+                "  if (process.stdout.writableNeedDrain) return;\n"
+                "  if (++sent <= 450) process.stdout.write(flood);\n"
+                "  if (sent === 450) { clearInterval(timer); process.stdout.write('offline-dap-flood-complete\\n'); }\n"
+                "}, 10);\n"
                 "setInterval(() => {}, 1000);\n",
                 encoding="utf-8",
             )
@@ -167,20 +193,72 @@ def test_debug_plugin_runs_from_prepared_offline_package(
                 "action": "step_over",
             }))
             assert stepped["call_stack"][0]["line"] == 3
-            _data(client.post("/api/v1/debug/node/action", headers=headers, json={**owner, "action": "continue"}))
-
-            deadline = time.monotonic() + 10
-            while True:
+            dap_url = f"ws://127.0.0.1:{gateway.port}/api/v1/debug/node/runs/{run['run_id']}/dap?" + urlencode({
+                **owner, "workspace_id": workspace_id, "gateway_id": gateway_id,
+            })
+            socket_headers = {**LOCAL_TOKEN_HEADERS, **headers}
+            with (connect(dap_url, additional_headers=socket_headers, compression=None,
+                          open_timeout=10, close_timeout=3) as normal,
+                  connect(dap_url, additional_headers=socket_headers, compression=None,
+                          max_queue=1, open_timeout=10, close_timeout=3) as slow):
+                normal.send(json.dumps({"type": "request", "seq": 1, "command": "continue", "arguments": {"threadId": 1}}))
+                deadline = time.monotonic() + 20
+                normal_lines = 0
+                continued = complete = saw_result = saw_truncation = False
+                while (remaining := deadline - time.monotonic()) > 0:
+                    frame = json.loads(normal.recv(timeout=remaining))
+                    if frame.get("request_seq") == 1:
+                        assert frame["success"] and frame["body"]["allThreadsContinued"], frame
+                        continued = True
+                    if frame.get("event") == "output":
+                        line = frame["body"]["output"].strip()
+                    else:
+                        line = ""
+                    saw_result |= line == "offline-debug-result 16"
+                    if line.startswith("offline-debug-large "):
+                        assert len(line.encode()) <= 4200 and "输出截断" in line
+                        saw_truncation = True
+                    normal_lines += line.startswith("offline-dap-flood ")
+                    complete |= line == "offline-dap-flood-complete"
+                    if continued and complete:
+                        break
+                assert continued and complete and saw_result and saw_truncation and normal_lines >= 500, (
+                    continued, complete, saw_result, saw_truncation, normal_lines)
                 observed = _data(client.get("/api/v1/debug/node", headers=headers, params=owner))
-                if "offline-debug-result 16" in observed["output"]:
-                    break
-                assert time.monotonic() < deadline, observed
-                time.sleep(0.1)
-            stopped = _data(client.post("/api/v1/debug/node/action", headers=headers, json={**owner, "action": "stop"}))
+                assert observed["status"] == "running" and len(observed["output"]) <= 100
+                normal.send(json.dumps({"type": "request", "seq": 2, "command": "terminate", "arguments": {}}))
+                normal_events: set[str] = set()
+                _dap_until(normal, response_to=2, events=normal_events)
+                if "terminated" not in normal_events:
+                    _dap_until(normal, event="terminated")
+                slow_gap = False
+                slow_terminal = None
+                slow_lines = 0
+                deadline = time.monotonic() + 30
+                while (remaining := deadline - time.monotonic()) > 0:
+                    try:
+                        frame = json.loads(slow.recv(timeout=remaining))
+                    except ConnectionClosed as error:
+                        slow_terminal = error.rcvd.code if error.rcvd else "closed"
+                        break
+                    except TimeoutError:
+                        pytest.fail(f"慢 DAP 排空超时: slow={slow_lines}, normal={normal_lines}, gap={slow_gap}")
+                    line = frame.get("body", {}).get("output", "").strip()
+                    slow_gap |= line.startswith("[调试输出缺口")
+                    slow_lines += line.startswith("offline-dap-flood ")
+                    if frame.get("event") == "terminated":
+                        slow_terminal = "terminated"
+                        break
+                assert slow_terminal is not None
+                assert slow_gap or slow_terminal != "terminated", (slow_lines, normal_lines)
+                assert slow_lines < normal_lines, (slow_lines, normal_lines)
+            stopped = _data(client.get("/api/v1/debug/node", headers=headers, params=owner))
             assert stopped["status"] == "exited" and not psutil.pid_exists(run["pid"]), stopped
             evidence.append({"gateway_id": gateway_id, "workspace_id": workspace_id,
                 "instance_id": plugin["instance"]["instance_id"], "debug_run_id": run["run_id"],
-                "debug_pid": run["pid"], "output": observed["output"]})
+                "debug_pid": run["pid"], "output_tail_lines": len(observed["output"]),
+                "normal_dap_lines": normal_lines, "slow_dap_lines": slow_lines,
+                "slow_dap_gap": slow_gap, "slow_dap_terminal": slow_terminal})
     finally:
         (context.artifacts_dir / "offline-debug-lifecycle.json").write_text(
             json.dumps(evidence, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",

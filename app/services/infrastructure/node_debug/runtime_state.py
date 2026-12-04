@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from collections import deque
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -18,6 +20,77 @@ from app.schemas.internal_v2.node_debug import (
     NodeDebugStatus,
     NodeDebugVariableDTO,
 )
+
+
+class DebugDelivery:
+    def __init__(self, *, max_items: int = 64, max_bytes: int = 2 * 1024 * 1024) -> None:
+        self.max_items = max_items
+        self.max_bytes = max_bytes
+        self._pending: deque[tuple[dict[str, object], int]] = deque()
+        self._bytes = 0
+        self._dropped = 0
+        self._available = asyncio.Event()
+        self._space = asyncio.Event()
+        self.closed = asyncio.Event()
+
+    @property
+    def pending_count(self) -> int:
+        return len(self._pending)
+
+    @property
+    def pending_bytes(self) -> int:
+        return self._bytes
+
+    def offer(self, message: dict[str, object], size: int, *, output: bool = False) -> bool:
+        if self.closed.is_set():
+            return False
+        # 输出让出至少一个控制帧的容量。控制已积压则明确结束当前消费者。
+        items = self.max_items // 2 if output else self.max_items
+        budget = self.max_bytes // 2 if output else self.max_bytes
+        if len(self._pending) >= items or self._bytes + size > budget:
+            if output:
+                self._dropped += 1
+                self._available.set()
+                return True
+            self.close(discard=True)
+            return False
+        self._pending.append((message, size))
+        self._bytes += size
+        self._available.set()
+        return True
+
+    async def send_control(self, message: dict[str, object], size: int) -> bool:
+        """Inspector 控制突发可等待本地消费者腾出容量，慢 DAP 仍独立结清。"""
+        if size > self.max_bytes:
+            return False
+        async with asyncio.timeout(5):
+            while not self.closed.is_set() and (
+                len(self._pending) >= self.max_items or self._bytes + size > self.max_bytes
+            ):
+                self._space.clear()
+                await self._space.wait()
+        return self.offer(message, size)
+
+    async def read(self) -> tuple[int, dict[str, object] | None]:
+        await self._available.wait()
+        dropped, self._dropped = self._dropped, 0
+        message = None
+        if self._pending:
+            message, size = self._pending.popleft()
+            self._bytes -= size
+            self._space.set()
+        if not self._pending and not self.closed.is_set():
+            self._available.clear()
+        return dropped, message
+
+    def close(self, *, discard: bool = False) -> None:
+        self.closed.set()
+        if discard:
+            self._pending.clear()
+            self._bytes = self._dropped = 0
+        self._available.set()
+        self._space.set()
+
 
 #: 仍在推进、尚未进入可核实终态的运行时状态。启动/停止/冲突断言共用同一定义。
 ACTIVE_NODE_DEBUG_RUNTIME_STATUSES: frozenset[NodeDebugStatus] = frozenset(
@@ -87,7 +160,7 @@ class NodeDebugRuntime:
     requires_restart: bool = False
     source_changed_paths: set[str] = field(default_factory=set)
     closing: bool = False
-    dap_subscribers: set[asyncio.Queue[dict[str, object]]] = field(default_factory=set)
+    dap_subscribers: set[DebugDelivery] = field(default_factory=set)
     pause_generation: int = 0
     configuration_done: bool = False
     on_changed: Callable[[], None] | None = None
@@ -96,9 +169,12 @@ class NodeDebugRuntime:
 def publish_dap_event(runtime: NodeDebugRuntime, event: str, body: dict[str, object]) -> None:
     if runtime.on_changed is not None:
         runtime.on_changed()
+    if not runtime.dap_subscribers:
+        return
     message = {"event": event, "body": body}
+    size = len(json.dumps(message, ensure_ascii=False).encode("utf-8"))
     for subscriber in tuple(runtime.dap_subscribers):
-        subscriber.put_nowait(message)
+        subscriber.offer(message, size, output=event == "output")
 
 
 def confirm_target_exit(runtime: NodeDebugRuntime, exit_code: int | None) -> None:

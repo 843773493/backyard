@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections.abc import AsyncIterator
 from urllib.parse import urlencode
 
@@ -15,6 +16,9 @@ from app.core.identifier import create_prefixed_id
 from app.gateway.auth import get_gateway_local_token
 from app.schemas.internal_v2.node_debug import NodeDebugBindingSnapshotDTO
 from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
+from app.services.infrastructure.node_debug.runtime_state import DebugDelivery
+
+logger = logging.getLogger(__name__)
 
 
 class NodeDebugPluginRuntime:
@@ -32,8 +36,8 @@ class NodeDebugPluginRuntime:
         self.run_id = run_id
         self._request_id = request_id
         self._responses: dict[str, asyncio.Future[dict[str, object]]] = {}
-        self._messages: asyncio.Queue[dict[str, object] | None] = asyncio.Queue()
-        self._events: asyncio.Queue[dict[str, object] | None] = asyncio.Queue()
+        self._messages: DebugDelivery | None = None
+        self._events = DebugDelivery()
         self._request_lock = asyncio.Lock()
         self._reader = asyncio.create_task(self._read())
         self.exit_code: int | None = None
@@ -121,36 +125,47 @@ class NodeDebugPluginRuntime:
                     continue
                 if frame.get("type") != "event":
                     raise TypeError("Debug 插件返回未知控制帧类型")
-                await self._events.put(frame)
-                if frame.get("event") == "inspector.message":
+                size = len(raw.encode("utf-8")) if isinstance(raw, str) else len(raw)
+                event = frame.get("event")
+                if event == "inspector.message" and self._messages is not None:
                     payload = frame.get("payload")
                     if not isinstance(payload, dict):
                         raise TypeError("Debug 插件 Inspector 事件必须是对象")
-                    await self._messages.put(payload)
-                elif frame.get("event") == "process.exited":
+                    delivery = self._messages
+                    if payload.get("method") == "Runtime.consoleAPICalled":
+                        delivery.offer(payload, size, output=True)
+                    elif not await delivery.send_control(payload, size) and self._messages is delivery:
+                        raise ConnectionError("Debug 插件 Inspector 控制交付预算耗尽")
+                elif event == "process.exited":
                     payload = frame.get("payload")
                     if isinstance(payload, dict):
                         code = payload.get("exit_code")
                         self.exit_code = code if type(code) is int else None
-                elif frame.get("event") in {"stdout", "stderr"}:
-                    await self._messages.put({"method": "BoxTeam.output", "params": frame})
+                    self._events.offer(frame, size)
+                elif event in {"stdout", "stderr", "output.gap"}:
+                    self._events.offer(frame, size, output=True)
         except ConnectionClosed:
             pass
         except (TypeError, ValueError, RuntimeError, OSError, WebSocketException) as error:
+            logger.exception("Debug 插件控制链失败: run_id=%s", self.run_id)
             for future in tuple(self._responses.values()):
                 if not future.done():
                     future.set_exception(error)
+            await self._socket.close(code=1011, reason="debug_control_delivery_failed")
         finally:
             for future in tuple(self._responses.values()):
                 if not future.done():
                     future.set_exception(ConnectionError("Debug 插件控制通道已断开，操作结果可能未知"))
-            await self._messages.put(None)
-            await self._events.put(None)
+            if self._messages is not None:
+                self._messages.close()
+            self._events.close()
 
     async def request(self, operation: str, payload: dict[str, object]) -> dict[str, object]:
         operation_id = create_prefixed_id("op")
         request_id = get_current_request_id() or self._request_id
         async with self._request_lock:
+            if self._reader.done():
+                raise ConnectionError("Debug 插件控制通道已结束，操作结果未确认")
             future = asyncio.get_running_loop().create_future()
             self._responses[operation_id] = future
             try:
@@ -166,6 +181,8 @@ class NodeDebugPluginRuntime:
                 response = await asyncio.wait_for(future, timeout=30)
             finally:
                 self._responses.pop(operation_id, None)
+                if future.done() and not future.cancelled():
+                    future.exception()
         if response.get("request_id") != request_id or response.get("run_id") != self.run_id:
             raise RuntimeError("Debug 插件响应关联身份不匹配")
         if response.get("ok") is not True:
@@ -219,12 +236,35 @@ class NodeDebugPluginRuntime:
         })
 
     async def messages(self) -> AsyncIterator[dict[str, object]]:
-        while (message := await self._messages.get()) is not None:
-            yield message
+        delivery = DebugDelivery()
+        if self._reader.done():
+            return
+        self._messages = delivery
+        try:
+            while True:
+                dropped, message = await delivery.read()
+                if dropped:
+                    self._events.offer({"event": "output.gap", "payload": {"count": dropped}}, 128, output=True)
+                if message is not None:
+                    yield message
+                elif delivery.closed.is_set():
+                    return
+        finally:
+            self._messages = None
+            delivery.close(discard=True)
 
     async def events(self) -> AsyncIterator[dict[str, object]]:
-        while (event := await self._events.get()) is not None:
-            yield event
+        try:
+            while True:
+                dropped, event = await self._events.read()
+                if dropped:
+                    yield {"event": "output.gap", "payload": {"count": dropped}}
+                if event is not None:
+                    yield event
+                elif self._events.closed.is_set():
+                    return
+        finally:
+            self._events.close(discard=True)
 
     async def close(self) -> None:
         self._reader.cancel()

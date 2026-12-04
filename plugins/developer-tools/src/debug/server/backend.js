@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { createInterface } from "node:readline";
+import { StringDecoder } from "node:string_decoder";
 import { setTimeout as delay } from "node:timers/promises";
 import { WebSocket, WebSocketServer } from "ws";
 
@@ -27,17 +27,40 @@ const INSPECTOR_METHODS = new Set([
   "Runtime.getProperties",
   "Runtime.runIfWaitingForDebugger",
 ]);
+const INSPECTOR_EVENTS = new Set([
+  "Debugger.paused",
+  "Debugger.resumed",
+  "Runtime.consoleAPICalled",
+]);
 const RUN_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const MAX_FRAME_BYTES = 1_000_000;
+const MAX_PENDING_BYTES = 2 * MAX_FRAME_BYTES;
+// Debugger.enable 会一次发布 Node 启动时解析的脚本，控制帧仍受独立字节限制。
+const MAX_PENDING_FRAMES = 256;
+const MAX_OUTPUT_LINE_CHARS = 8 * 1024;
+const pendingFrames = new WeakMap();
 
 function fail(message, statusCode = 400) {
   throw Object.assign(new Error(message), { statusCode });
 }
 
-function sendJson(socket, payload) {
+function sendJson(socket, payload, output = false) {
   if (socket === null || socket.readyState !== WebSocket.OPEN) return false;
-  socket.send(JSON.stringify(payload));
+  const text = JSON.stringify(payload);
+  const size = Buffer.byteLength(text);
+  const frames = pendingFrames.get(socket) ?? 0;
+  const byteLimit = output ? MAX_PENDING_BYTES / 2 : MAX_PENDING_BYTES;
+  const countLimit = output ? MAX_PENDING_FRAMES / 2 : MAX_PENDING_FRAMES;
+  if (size > MAX_FRAME_BYTES || frames >= countLimit || socket.bufferedAmount + size > byteLimit) {
+    if (!output) {
+      logger.error("Debug 插件控制通道发送额度耗尽", { size, frames, buffered: socket.bufferedAmount });
+      socket.terminate();
+    }
+    return false;
+  }
+  pendingFrames.set(socket, frames + 1);
+  socket.send(text, () => pendingFrames.set(socket, (pendingFrames.get(socket) ?? 1) - 1));
   return true;
 }
 
@@ -89,14 +112,41 @@ function sendError(socket, request, error) {
   });
 }
 
-function emit(run, event, payload) {
-  sendJson(run.socket, {
+function emit(run, event, payload, output = event === "stdout" || event === "stderr") {
+  const frame = {
     version: 1,
     type: "event",
     request_id: run.requestId,
     run_id: run.runId,
     event,
     payload,
+  };
+  if (run.outputDropped && sendJson(run.socket, { ...frame, event: "output.gap",
+    payload: { count: run.outputDropped } }, true)) run.outputDropped = 0;
+  if (!sendJson(run.socket, frame, output) && output) run.outputDropped++;
+}
+
+function observeOutputLines(stream, onLine) {
+  const decoder = new StringDecoder("utf8");
+  let line = "";
+  let previousCR = false;
+  const consume = text => {
+    for (const part of text.split(/([\r\n])/)) {
+      if (!part) continue;
+      if (part === "\r" || part === "\n") {
+        if (part !== "\n" || !previousCR) onLine(line.toWellFormed());
+        line = "";
+        previousCR = part === "\r";
+      } else {
+        line += part.slice(0, MAX_OUTPUT_LINE_CHARS - line.length);
+        previousCR = false;
+      }
+    }
+  };
+  stream.on("data", chunk => consume(decoder.write(chunk)));
+  stream.on("end", () => {
+    consume(decoder.end());
+    if (line) onLine(line.toWellFormed());
   });
 }
 
@@ -113,10 +163,9 @@ function normalizePathname(request) {
 }
 
 async function readInspectorReady(child, run) {
-  const stderr = createInterface({ input: child.stderr, crlfDelay: Infinity });
   const ready = new Promise((resolve, reject) => {
     let settled = false;
-    stderr.on("line", (line) => {
+    observeOutputLines(child.stderr, line => {
       emit(run, "stderr", { text: line });
       if (settled) return;
       const match = line.match(/^Debugger listening on (ws:\/\/\S+)$/);
@@ -150,7 +199,7 @@ async function readInspectorReady(child, run) {
       delay(10_000, undefined, { signal: timeout.signal })
         .then(() => { throw new Error("等待 Node Inspector 就绪超时（10 秒）"); }),
     ]);
-    return { inspectorUrl, stderr };
+    return inspectorUrl;
   } finally {
     timeout.abort();
   }
@@ -252,8 +301,17 @@ async function main() {
   });
   wss.on("connection", (socket) => {
     let queue = Promise.resolve();
+    let pending = 0;
+    let pendingBytes = 0;
     socket.on("message", (raw) => {
+      if (pending >= MAX_PENDING_FRAMES || pendingBytes + raw.length > MAX_PENDING_BYTES) {
+        socket.terminate();
+        return;
+      }
+      pending++;
+      pendingBytes += raw.length;
       queue = queue.then(async () => {
+        if (socket.readyState !== WebSocket.OPEN) return;
         const request = parseRequest(raw);
         try {
           let result;
@@ -278,12 +336,12 @@ async function main() {
               inspectorSocket: null,
               inspectorState: null,
               exitCode: null,
+              outputDropped: 0,
             };
             run.pid = run.child.pid ?? null;
             runs.set(request.run_id, run);
-            // 与 stderr 共用标准流式解码、行拼接；管道分块不能截断中文或 ANSI 序列。
-            createInterface({ input: run.child.stdout, crlfDelay: Infinity })
-              .on("line", (text) => emit(run, "stdout", { text: `${text}\n` }));
+            // stdout 和 stderr 共用有界行缓冲；超长行继续排空，只保留可展示前缀。
+            observeOutputLines(run.child.stdout, text => emit(run, "stdout", { text: `${text}\n` }));
             run.child.once("exit", async (code, signal) => {
               run.exitCode = code;
               run.status = "stopping";
@@ -300,7 +358,7 @@ async function main() {
               run.inspectorSocket = null;
             });
             try {
-              const [{ inspectorUrl }, processStat] = await Promise.all([
+              const [inspectorUrl, processStat] = await Promise.all([
                 readInspectorReady(run.child, run),
                 readProcessStat(run.pid),
               ]);
@@ -319,13 +377,18 @@ async function main() {
                   emit(run, "inspector.message", { invalid_json: true, detail: String(cause) });
                   return;
                 }
-                if (inspectorMessage.method === "Debugger.paused") {
+                const { method, params } = inspectorMessage;
+                if (method === "Debugger.paused") {
                   run.inspectorState = { method: inspectorMessage.method, params: inspectorMessage.params };
-                } else if (inspectorMessage.method === "Debugger.resumed") {
+                } else if (method === "Debugger.resumed") {
                   run.inspectorState = null;
                 }
-                emit(run, "inspector.message", inspectorMessage);
-                if (inspectorMessage.method === "NodeRuntime.waitingForDisconnect") {
+                if (method === "Debugger.scriptParsed") {
+                  emit(run, "inspector.message", { method, params: { scriptId: params.scriptId, url: params.url } });
+                } else if (Number.isInteger(inspectorMessage.id) || INSPECTOR_EVENTS.has(method)) {
+                  emit(run, "inspector.message", inspectorMessage, method === "Runtime.consoleAPICalled");
+                }
+                if (method === "NodeRuntime.waitingForDisconnect") {
                   run.inspectorSocket?.close();
                 }
               });
@@ -373,6 +436,9 @@ async function main() {
       }).catch((error) => {
         logger.error("Debug 控制消息处理失败", error);
         socket.close(1008, "invalid_debug_runtime_request");
+      }).finally(() => {
+        pending--;
+        pendingBytes -= raw.length;
       });
     });
     socket.on("close", () => {

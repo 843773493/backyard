@@ -31,6 +31,10 @@
       "types": "./src/observation.ts",
       "default": "./dist/observation.js"
     },
+    "./realtime": {
+      "types": "./src/realtime.ts",
+      "default": "./dist/realtime.js"
+    },
     "./process-lifecycle": {
       "types": "./src/process-lifecycle.ts",
       "default": "./dist/process-lifecycle.js"

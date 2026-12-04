@@ -7,6 +7,7 @@ import path from "node:path";
 import { cpSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
 import test, { after } from "node:test";
 
 import {
@@ -748,13 +749,12 @@ test("状态订阅只在已提交的资源/命令状态变化时通知，输出�
   await manager.cancelCreation(id, 1);
   const terminal = manager.get(id);
   const frames = [];
-  let close;
-  const response = {
+  const response = Object.assign(new EventEmitter(), {
+    writableLength: 0,
     writeHead(status, headers) { assert.equal(status, 200); assert.equal(headers["content-type"], "application/x-ndjson"); },
     write(frame) { frames.push(frame); return true; },
-    once(event, callback) { assert.equal(event, "close"); close = callback; },
-    end() { close(); },
-  };
+    end() { this.emit("close"); },
+  });
   const stop = manager.observe(response);
   try {
     assert.equal(frames.length, 1);
@@ -774,5 +774,12 @@ test("状态订阅只在已提交的资源/命令状态变化时通知，输出�
     assert.equal(manager.stateObservers.size, 0);
     manager.observe(response)();
     assert.equal(frames.length, 3);
+    const slow = Object.assign(new EventEmitter(), response, {
+      writableLength: 128 * 1024,
+      write() { assert.fail("慢端缓冲超限时不能再追加帧"); },
+      destroy() { this.destroyed = true; this.emit("close"); },
+    });
+    manager.observe(slow);
+    assert.equal(manager.stateObservers.size, 0);
   } finally { stop(); }
 });

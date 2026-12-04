@@ -6,6 +6,7 @@ import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { validateWorkspaceId, verifyWorkspaceIdentity } from "./workspaceIdentity.js";
 import { readProcessStat } from "@boxteam/plugin-sdk/process-lifecycle";
+import { openRealtimeObservation } from "@boxteam/plugin-sdk/realtime";
 import {
   TerminalSession,
   validateTerminalRecord,
@@ -188,23 +189,13 @@ export class TerminalManager {
   }
 
   observe(response) {
-    response.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-cache", "X-Accel-Buffering": "no" });
-    const stop = () => {
-      clearInterval(heartbeat);
-      this.stateObservers.delete(notify);
-      response.end();
-    };
-    const notify = (resourceIds = null) => {
-      // 慢订阅者断开后读当前快照，不积压资源事件或输出正文。
-      if (!response.write(JSON.stringify({ type: "event", event: "terminals_changed", id: null, data: { resource_ids: resourceIds } }) + "\n")) stop();
-    };
+    const event = "terminals_changed";
+    const notify = (resourceIds = null) =>
+      stream.send(event, { resource_ids: resourceIds }, { event, data: { resource_ids: null } });
+    const stream = openRealtimeObservation(response, () => this.stateObservers.delete(notify));
     this.stateObservers.add(notify);
-    const heartbeat = setInterval(() => {
-      if (!response.write('{"type":"heartbeat"}\n')) stop();
-    }, 15_000);
-    response.once("close", () => { clearInterval(heartbeat); this.stateObservers.delete(notify); });
     notify();
-    return stop;
+    return stream.close;
   }
 
   get(id) {

@@ -50,8 +50,10 @@ from app.services.business.message_service import MessageService
 from app.services.business.session_generation import SessionGenerationService
 from app.services.business.session_goal_service import SessionGoalService
 from app.services.business.session_service import SessionService
-from app.services.infrastructure.events.event_channel_service import EventChannel
-from app.services.infrastructure.persistent_tasks.events import PersistentTaskChanged
+from app.services.infrastructure.persistent_tasks.events import (
+    PersistentTaskChanged,
+    TaskObservation,
+)
 from app.services.infrastructure.persistent_tasks.store import PersistentTaskStore
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
@@ -81,7 +83,7 @@ logger = logging.getLogger(__name__)
 
 class PersistentTaskRuntime:
     def __init__(self, *, store: PersistentTaskStore, orchestrator: SessionMessageOrchestratorProtocol,
-                 dispatcher: RuntimeSourceDispatcher, sessions: SessionService, events: EventChannel[PersistentTaskChanged],
+                 dispatcher: RuntimeSourceDispatcher, sessions: SessionService, events: TaskObservation,
                  clock: Callable[[], datetime], workspace_root: Path, saver: RolloutCheckpointSaver,
                  job_events: JobEventBusProtocol, goals: SessionGoalService, jobs: JobServiceProtocol,
                  generation: SessionGenerationService, messages: MessageService, trace: TraceEventStore, concurrency: int = 4) -> None:
@@ -104,6 +106,7 @@ class PersistentTaskRuntime:
         self._dispatcher = dispatcher
         self._sessions = sessions
         self.events = events
+        self.store.observations = events
         self.clock = clock
         self._workspace_root = workspace_root
         self._saver = saver
@@ -156,10 +159,6 @@ class PersistentTaskRuntime:
             return self._saver.execution_completions(session_id, thread_id, after_commit_id=None).through_commit_id
 
     async def on_event(self, event: Event) -> None:
-        if event.type in {EventType.GOAL_UPDATED, EventType.GOAL_CLEARED}:
-            # 两个管理视图共用同一 owner；通知只使完整快照失效，不复制 Goal 状态。
-            self.events.publish(PersistentTaskChanged(history_invalidated=False))
-            return
         if event.type == EventType.JOB_STARTED:
             # 发布事务不能重新进入 Goal 异步锁，也不能把归属捕获延迟到编辑之后。
             owner = self.goals.started_owner(event.payload.session_id, event.payload.thread_id)
@@ -231,7 +230,7 @@ class PersistentTaskRuntime:
         if work.recovering:
             assert work.goal is not None
             self._recovering.discard(work.goal.goal_id)
-            self.events.publish(PersistentTaskChanged(history_invalidated=False))
+            self.events.publish(PersistentTaskChanged(history_invalidated=False), {work.session_id})
 
     @asynccontextmanager
     async def action_admission(self) -> AsyncIterator[bool]:
@@ -299,8 +298,7 @@ class PersistentTaskRuntime:
         return goal is not None and self.jobs.advancement_paused(goal.session_id, goal.thread_id)
 
     def notify(self, task_id: str, run_id: str | None = None) -> None:
-        task = self.store.get_automation(task_id)
-        self.events.publish(PersistentTaskChanged(task_id, task.revision, run_id))
+        self.store.publish_task(task_id, run_id)
         self._wake.set()
 
     async def start(self) -> None:
@@ -451,8 +449,9 @@ class PersistentTaskRuntime:
                 await self._process_run(run)
             if task_id in self._waiting_checks:
                 return
-        self._recovering.discard(task_id)
-        self.notify(task_id)
+        if task_id in self._recovering:
+            self._recovering.remove(task_id)
+            self.notify(task_id)
 
     async def _collect_execution_completions(self, task_id: str) -> None:
         async with self.locks.lock_for(task_id):

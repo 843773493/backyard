@@ -260,18 +260,39 @@ async def test_workspace_activity_stream_skips_events_already_replayed(workspace
 
 
 @pytest.mark.asyncio
-async def test_workspace_activity_rejects_slow_subscriber(workspace_activity_service):
+async def test_workspace_activity_slow_reader_recovers_without_blocking_commits(workspace_activity_service):
     service = workspace_activity_service
-    backlog: asyncio.Queue = asyncio.Queue(maxsize=1)
-    backlog.put_nowait("occupied")
-    service._subscribers.add(backlog)
+    stream = service.stream(after=0)
     try:
-        with pytest.raises(RuntimeError, match="消费速度不足"):
+        await service.append(event_id="event-0", session_id="session-1", status="completed", summary="完成")
+        assert (await anext(stream)).event_seq == 1
+        for index in range(1, 50):
             await service.append(
-                event_id="event-1",
-                session_id="session-1",
-                status="completed",
-                summary="任务完成",
+                event_id=f"event-{index}", session_id="session-1", status="completed", summary="完成",
             )
+        assert [record.event_seq for record in service.list()] == list(range(1, 51))
+        assert [(await anext(stream)).event_seq for _ in range(49)] == list(range(2, 51))
     finally:
-        service._subscribers.discard(backlog)
+        await stream.aclose()
+
+
+@pytest.mark.asyncio
+async def test_workspace_activity_lost_notification_catches_up_without_later_write(workspace_activity_service, monkeypatch):
+    service = workspace_activity_service
+    monkeypatch.setattr(workspace_activity, "ACTIVITY_HEARTBEAT_SECONDS", 0.02)
+    stream = service.stream(after=0)
+    try:
+        assert await anext(stream) is None
+
+        def fail_publish(_record):
+            raise RuntimeError("activity handoff injected failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(service._changes, "publish", fail_publish)
+            expected = await service.append(
+                event_id="event-injected", session_id="session-1", status="completed", summary="已提交",
+            )
+        assert await asyncio.wait_for(anext(stream), timeout=1) == expected
+        assert service.list() == (expected,)
+    finally:
+        await stream.aclose()

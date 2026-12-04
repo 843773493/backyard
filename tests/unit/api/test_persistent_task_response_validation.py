@@ -32,7 +32,7 @@ from app.schemas.internal_v2.persistent_task import (
     RuntimeSourceActionDTO,
 )
 from app.services.infrastructure.events.event_channel_service import EventChannelService
-from app.services.infrastructure.persistent_tasks.events import task_channel
+from app.services.infrastructure.persistent_tasks.events import TaskObservation
 from app.services.infrastructure.persistent_tasks.store import PersistentTaskStore
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 from tests.unit.core.catalog_workspace_helper import build_catalog_workspace
@@ -506,7 +506,7 @@ def test_run_pages_are_bounded_and_stable_while_new_runs_arrive(stored_run):
 def test_scoped_task_goal_missing_session_is_explicit_and_stream_stops(boundary_client):
     client, service = boundary_client
     service.error = KeyError("会话不存在")
-    service.runtime = SimpleNamespace(events=task_channel(EventChannelService(), "workspace-validation"))
+    service.runtime = SimpleNamespace(events=TaskObservation(EventChannelService(), "workspace-validation"))
     response = client.get(BASE, params={"session_id": "missing-session"})
     assert response.status_code == 404
     assert response.json() == {"detail": "会话不存在", "request_id": REQUEST_ID}

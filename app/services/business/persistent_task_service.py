@@ -95,11 +95,7 @@ class PersistentTaskService:
         return task.model_copy(update={"recovering": recovering, "phase": phase})
 
     def list(self, session_id: str | None = None) -> list[PersistentTaskDTO]:
-        tasks = self._store.list()
-        if session_id is not None:
-            generated = self._store.generated_for_session(session_id)
-            tasks = [task for task in tasks if task.task_id in generated or self._references_session(task, session_id)]
-        return [self._with_runtime(task) for task in tasks]
+        return [self._with_runtime(task) for task in self._store.list(session_id)]
 
     def snapshot(self, session_id: str | None = None) -> PersistentTaskListDTO:
         items = self.list(session_id)
@@ -112,38 +108,13 @@ class PersistentTaskService:
 
     def changed(self, task_id: str, run_id: str | None, session_id: str | None) -> PersistentTaskChangedDTO:
         try:
-            task = self.get(task_id)
+            task = self._store.get(task_id) if session_id is None else self._store.get_for_session(task_id, session_id)
         except KeyError:
-            # 通知排队期间任务可能已被所属会话退休，明确发布移除。
+            task = None
+        if task is None:
             return PersistentTaskChangedDTO(task_id=task_id)
-        if (session_id is not None and not self._references_session(task, session_id)
-                and task_id not in self._store.generated_for_session(session_id, task_id=task_id)):
-            return PersistentTaskChangedDTO(task_id=task_id)
-        return PersistentTaskChangedDTO(task_id=task_id, task=task,
+        return PersistentTaskChangedDTO(task_id=task_id, task=self._with_runtime(task),
                                         run=self._store.run_summary(task_id, run_id) if run_id else None)
-
-    @staticmethod
-    def _references_session(task: PersistentTaskDTO, session_id: str) -> bool:
-        if task.goal is not None:
-            return task.goal.session_id == session_id
-        configuration = task.configuration
-        if configuration is None:
-            raise RuntimeError("自动化关联查询缺少任务定义")
-        action = configuration.action
-        uris = [configuration.trigger.source_uri]
-        if configuration.condition.model is not None:
-            uris.append(configuration.condition.model.thread_uri)
-        if isinstance(action, SessionGenerationActionDTO):
-            generation = action.generation
-            target = generation.session_strategy.target
-            if target is not None and target.workspace_id == task.workspace_id and target.session_id == session_id:
-                return True
-            source = generation.context_source
-            if source.workspace_id == task.workspace_id and source.session_id == session_id:
-                return True
-        else:
-            uris.append(action.target_uri)
-        return any(uri is not None and parse_session_thread_uri(uri)[1] == session_id for uri in uris)
 
     async def create(self, request: PersistentTaskCreateRequest) -> PersistentTaskDTO:
         self.runtime.assert_healthy()
@@ -154,7 +125,7 @@ class PersistentTaskService:
         ):
             task = self._store.create(request, self.runtime.clock(), source_cursor=cursor)
         self.runtime.reconcile_execution_source(task.task_id)
-        self.runtime.notify(task.task_id)
+        self.runtime.advancement_changed()
         return self.get(task.task_id)
 
     def fork_definitions(self, task_ids: list[str], source_uri: str) -> dict[str, object]:
@@ -219,7 +190,7 @@ class PersistentTaskService:
                 self._store.update(task_id, expected_revision=request.expected_revision, configuration=configuration,
                                    now=self.runtime.clock(), source_cursor=cursor)
             self.runtime.reconcile_execution_source(task_id)
-            self.runtime.notify(task_id)
+            self.runtime.advancement_changed()
             return self.get(task_id)
 
     async def control(self, task_id: str, request: PersistentTaskControlRequest) -> PersistentTaskDTO:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
@@ -40,8 +41,12 @@ from app.schemas.internal_v2.task_usage import TaskUsageStateDTO
 from app.services.business.persistent_tasks.usage import budget_reached
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 
+from .associations import add_generation_sessions, set_configuration_sessions
+from .events import PersistentTaskChanged, TaskObservation
 from .goals import TaskGoals
 from .progress import TaskProgress, task_application
+
+logger = logging.getLogger(__name__)
 
 _INSERT_RUN = (
     "INSERT INTO persistent_task_runs (run_id,task_id,task_revision,definition_revision,trigger_key,trigger_hash,"
@@ -64,6 +69,7 @@ class PersistentTaskStore(TaskGoals, TaskProgress):
         self._store = store
         self.workspace_id = workspace_id
         self._paths = paths
+        self.observations: TaskObservation | None = None
 
     @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:
@@ -133,28 +139,70 @@ class PersistentTaskStore(TaskGoals, TaskProgress):
         with closing(self._store.connection()) as connection:
             return self._view(connection, task_id)
 
-    def list(self) -> list[PersistentTaskDTO]:
-        # preparing/deleting 的可见性只取 catalog，不让任务存储另存发布状态。
+    def list(self, session_id: str | None = None) -> list[PersistentTaskDTO]:
         with closing(self._store.connection()) as connection:
-            rows = connection.execute("SELECT task_id,application_type,owner_session_id FROM persistent_tasks "
-                                      "WHERE workspace_id=? AND retired_at IS NULL ORDER BY created_at,task_id", (self.workspace_id,)).fetchall()
-            active = {node.node_id for node in self._goal_paths().list_nodes(kind="session") if node.state == "active"} if any(row["application_type"] == "goal" for row in rows) else set()
+            connection.execute("BEGIN")
+            if session_id is not None:
+                rows = connection.execute(
+                    "SELECT t.task_id,t.application_type,t.owner_session_id FROM ("
+                    "SELECT task_id FROM persistent_task_sessions WHERE session_id=? "
+                    "UNION SELECT task_id FROM persistent_tasks WHERE workspace_id=? AND owner_session_id=? "
+                    "AND application_type='goal' AND retired_at IS NULL) ids "
+                    "JOIN persistent_tasks t USING (task_id) WHERE t.workspace_id=? AND t.retired_at IS NULL "
+                    "ORDER BY t.created_at,t.task_id",
+                    (session_id, self.workspace_id, session_id, self.workspace_id),
+                )
+                # 会话身份由 catalog 确认，读取其自身的发布状态即可。
+                node = self._goal_paths().catalog_store.get_node(session_id)
+                if node.kind == "session" and node.state == "active":
+                    return [self._view(connection, row["task_id"]) for row in rows]
+                raise KeyError(f"持久任务所属会话不可用: {session_id}")
+            rows = connection.execute(
+                "SELECT task_id,application_type,owner_session_id FROM persistent_tasks "
+                "WHERE workspace_id=? AND retired_at IS NULL ORDER BY created_at,task_id", (self.workspace_id,),
+            ).fetchall()
+            goal_owners = [row["owner_session_id"] for row in rows if row["application_type"] == "goal"]
+            active = set()
+            if goal_owners:
+                catalog = self._goal_paths().catalog_store.read_catalog_nodes(goal_owners, minimum_catalog_revision=0)
+                active = {node.node_id for node in catalog.nodes if node.kind == "session" and node.state == "active"}
             return [self._view(connection, row["task_id"]) for row in rows
                     if row["application_type"] == "automation" or row["owner_session_id"] in active]
 
-    def generated_for_session(self, session_id: str, *, task_id: str | None = None) -> set[str]:
-        """关联原生成输出，不另存会话到任务的可变索引。"""
-        scope = "task_id=? AND " if task_id is not None else ""
-        limit = " LIMIT 1" if task_id is not None else ""
-        parameters = (task_id,) if task_id is not None else ()
+    def get_for_session(self, task_id: str, session_id: str) -> PersistentTaskDTO | None:
         with closing(self._store.connection()) as connection:
-            return {row[0] for row in connection.execute(
-                f"SELECT DISTINCT task_id FROM persistent_task_runs WHERE {scope}("
-                "(json_extract(generation_json,'$.kind')='action' AND json_extract(generation_json,'$.session_id')=?) "
-                "OR EXISTS (SELECT 1 FROM json_each(generation_json,'$.value.outputs') output "
-                "WHERE json_extract(output.value,'$.session_id')=? AND json_extract(output.value,'$.workspace_id')=?))" + limit,
-                parameters + (session_id, session_id, self.workspace_id),
-            )}
+            connection.execute("BEGIN")
+            exists = connection.execute(
+                "SELECT 1 FROM persistent_task_sessions WHERE session_id=? AND task_id=?",
+                (session_id, task_id),
+            ).fetchone()
+            return self._view(connection, task_id) if exists is not None else None
+
+    def _associated_sessions(self, connection: sqlite3.Connection, task_id: str) -> set[str]:
+        if self.observations is None or not (observed := self.observations.observed_sessions):
+            return set()
+        return {row[0] for row in connection.execute(
+            "SELECT scope.value FROM json_each(?) scope WHERE EXISTS ("
+            "SELECT 1 FROM persistent_task_sessions WHERE session_id=scope.value AND task_id=?)",
+            (json.dumps(sorted(observed)), task_id),
+        )}
+
+    def publish_task(self, task_id: str, run_id: str | None = None) -> None:
+        if self.observations is None:
+            return
+        try:
+            with closing(self._store.connection()) as connection:
+                sessions = self._associated_sessions(connection, task_id)
+        except sqlite3.Error:
+            # 业务事务已提交，归属暂时不可知时使现有范围各自重新读取。
+            self.observations.invalidate()
+            logger.exception("持久任务提交后的观察归属查询失败: task_id=%s", task_id)
+            return
+        self.observations.publish(PersistentTaskChanged(task_id, run_id), sessions)
+
+    def _goal_committed(self, session_id: str) -> None:
+        if self.observations is not None:
+            self.observations.publish(PersistentTaskChanged(history_invalidated=False), {session_id})
 
     def has_creation_key(self, key: str) -> bool:
         with closing(self._store.connection()) as connection:
@@ -199,9 +247,12 @@ class PersistentTaskStore(TaskGoals, TaskProgress):
             ))
             connection.execute("INSERT INTO persistent_task_definitions VALUES (?,1,?)",
                                (task_id, request.configuration.model_dump_json()))
+            set_configuration_sessions(connection, task_id, request.configuration, self.workspace_id)
             self._set_schedule(connection, task_id, request.configuration, 1, now)
             self._set_execution_source(connection, task_id, request.configuration, 1, source_cursor)
-            return self._task(connection, task_id)
+            task = self._task(connection, task_id)
+        self.publish_task(task_id)
+        return task
 
     @staticmethod
     def _require_revision(task: PersistentTaskDTO, expected_revision: int) -> None:
@@ -215,9 +266,11 @@ class PersistentTaskStore(TaskGoals, TaskProgress):
         with self._transaction() as connection:
             task = self._task(connection, task_id)
             self._require_revision(task, expected_revision)
+            previous_sessions = self._associated_sessions(connection, task_id)
             revision = task.definition_revision + 1
             connection.execute("INSERT INTO persistent_task_definitions VALUES (?,?,?)",
                                (task_id, revision, configuration.model_dump_json()))
+            set_configuration_sessions(connection, task_id, configuration, self.workspace_id)
             exhausted = task.lifecycle == "active" and budget_reached(task.tokens_used, configuration.token_budget)
             connection.execute("UPDATE persistent_tasks SET revision=revision+1,definition_revision=?,lifecycle=?,reason=?,updated_at=? WHERE task_id=?",
                                (revision, "needs_attention" if exhausted else task.lifecycle,
@@ -230,7 +283,12 @@ class PersistentTaskStore(TaskGoals, TaskProgress):
                 self._set_execution_source(connection, task_id, configuration, revision, source_cursor)
             else:
                 connection.execute("UPDATE persistent_task_execution_sources SET definition_revision=? WHERE task_id=?", (revision, task_id))
-            return self._task(connection, task_id)
+            current = self._task(connection, task_id)
+            if self.observations is not None:
+                previous_sessions.update(self._associated_sessions(connection, task_id))
+        if self.observations is not None:
+            self.observations.publish(PersistentTaskChanged(task_id), previous_sessions)
+        return current
 
     @staticmethod
     def _set_execution_source(connection: sqlite3.Connection, task_id: str, configuration: PersistentTaskConfigurationDTO,
@@ -433,10 +491,16 @@ class PersistentTaskStore(TaskGoals, TaskProgress):
             ).rowcount
             if changed != 1:
                 raise RuntimeError("会话动作运行阶段发生并发冲突")
+            association_added = state.session_id is not None and add_generation_sessions(
+                connection, run.task_id, (state.session_id,),
+            )
             if lifecycle is not None:
                 connection.execute("UPDATE persistent_tasks SET lifecycle=?,revision=revision+1,reason=?,updated_at=? "
                                    "WHERE task_id=? AND revision=? AND lifecycle='active'",
                                    (lifecycle, error, now.isoformat(), run.task_id, run.task_revision))
+        if association_added and self.observations is not None:
+            assert state.session_id is not None
+            self.observations.publish(PersistentTaskChanged(run.task_id, run.run_id), {state.session_id})
 
     def trigger(self, task_id: str, request: PersistentTaskCheckRequest | PersistentTaskNotificationRequest, now: datetime, *,
                 request_id: str | None) -> PersistentTaskRunDTO:

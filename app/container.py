@@ -143,7 +143,7 @@ from app.services.infrastructure.node_debug.session.session_admission import (
 from app.services.infrastructure.node_debug.session.session_store import (
     NodeDebugSessionStore,
 )
-from app.services.infrastructure.persistent_tasks.events import task_channel
+from app.services.infrastructure.persistent_tasks.events import TaskObservation
 from app.services.infrastructure.persistent_tasks.store import PersistentTaskStore
 from app.services.infrastructure.resource_platform.bootstrap import (
     ResourcePlatform,
@@ -1072,7 +1072,7 @@ def _build_app_container(
     persistent_task_runtime = PersistentTaskRuntime(
         store=persistent_task_store,
         orchestrator=session_orchestrator, dispatcher=runtime_source_dispatcher, sessions=session_service,
-        events=task_channel(job_event_bus.event_channel_service, workspace_id), clock=clock_ports.wall,
+        events=TaskObservation(job_event_bus.event_channel_service, workspace_id), clock=clock_ports.wall,
         workspace_root=resolved_workspace_root, saver=checkpointer, job_events=job_event_bus,
         goals=goal_service, jobs=job_service, generation=session_generation_service, messages=message_service, trace=trace_event_store,
     )

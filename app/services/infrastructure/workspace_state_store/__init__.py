@@ -40,6 +40,9 @@ from app.services.infrastructure.workspace_config_source.workspace_config_source
 )
 
 from .apply import WorkspaceStateStoreApplyMixin
+from .migrations.v28_sqlite_to_v29_sqlite import (
+    migrate as migrate_task_session_associations,
+)
 from .pending import WorkspaceStateStorePendingMixin
 from .restart import WorkspaceStateStoreRestartMixin
 from .snapshot import WorkspaceStateStoreSnapshotMixin
@@ -164,6 +167,8 @@ _WORKSPACE_MIGRATIONS: Annotated[
     load_sql(__package__, "migrations/025.sql"),
     load_sql(__package__, "migrations/026.sql"),
     load_sql(__package__, "migrations/027.sql"),
+    load_sql(__package__, "migrations/v27_sqlite_to_v28_sqlite.sql"),
+    migrate_task_session_associations,
 )
 
 

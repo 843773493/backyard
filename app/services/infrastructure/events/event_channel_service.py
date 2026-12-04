@@ -61,8 +61,10 @@ CHANNEL_KINDS: Final[frozenset[str]] = frozenset(
         "user.questions",
         "workspace.resources",
         "workspace.files",
+        "workspace.activity",
         "job.control",
         "tool.test",
+        "mcp.management",
     }
 )
 

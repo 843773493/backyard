@@ -450,22 +450,48 @@ async def test_real_backend_restart_reconciles_accepted_action_before_revision_s
 
 
 @pytest.mark.asyncio
-async def test_real_http_sse_delivers_snapshot_then_precise_task_updates(restart_source_case: RestartRuntimeSourceCase) -> None:
+async def test_real_http_task_updates_reach_workspace_and_both_changed_session_scopes(
+    restart_source_case: RestartRuntimeSourceCase,
+) -> None:
     case = restart_source_case
-    _session_id, _thread_id, target = await _target(case)
+    session_id, _, target = await _target(case)
+    other_id, _, other_target = await _target(case)
     task = await _create(case, _configuration(target))
-    async with case.client.stream("GET", ROOT + "/events") as response:
-        assert response.status_code == 200
-        assert response.headers["content-type"].startswith("application/x-ndjson")
-        lines = response.aiter_lines()
-        initial = await anext(lines)
-        assert json.loads(initial)["event"] == "snapshot"
-        assert task["task_id"] in initial and '"lifecycle":"active"' in initial
-        assert await anext(lines) == ""
+
+    async def data(lines, event: str) -> dict:
+        async with asyncio.timeout(10):
+            async for line in lines:
+                if line and (frame := json.loads(line)).get("type") == "event":
+                    assert frame["event"] == event, frame
+                    return frame["data"]
+        raise AssertionError(f"任务观察在 {event} 前结束")
+
+    path = ROOT + "/events"
+    async with (
+        case.client.stream("GET", path) as workspace,
+        case.client.stream("GET", path, params={"session_id": session_id}) as previous,
+        case.client.stream("GET", path, params={"session_id": other_id}) as following,
+    ):
+        for response in (workspace, previous, following):
+            assert response.status_code == 200
+            assert response.headers["content-type"].startswith("application/x-ndjson")
+        workspace_lines, previous_lines, following_lines = (response.aiter_lines() for response in (workspace, previous, following))
+        assert (await data(workspace_lines, "snapshot"))["items"] == [task]
+        assert (await data(previous_lines, "snapshot"))["items"] == [task]
+        assert (await data(following_lines, "snapshot"))["items"] == []
         paused = await _control(case, task, "pause")
-        assert await anext(lines) == "event: changed"
-        latest = await anext(lines)
-        assert paused["task_id"] in latest and '"lifecycle":"paused"' in latest
+        for lines in (workspace_lines, previous_lines):
+            assert (await data(lines, "changed"))["task"] == paused
+        changed = deepcopy(paused["configuration"])
+        changed["action"]["target_uri"] = other_target
+        response = await case.client.put(f"{ROOT}/{task['task_id']}", json={
+            "expected_revision": paused["revision"], "configuration": changed,
+        })
+        updated = response.raise_for_status().json()["data"]
+        assert (await data(workspace_lines, "changed"))["task"] == updated
+        removed = await data(previous_lines, "changed")
+        assert removed["task_id"] == task["task_id"] and removed.get("task") is None
+        assert (await data(following_lines, "changed"))["task"] == updated
 
 
 @pytest.mark.asyncio

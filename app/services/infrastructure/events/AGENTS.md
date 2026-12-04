@@ -10,6 +10,10 @@
 
 `job.control/threads` 由 Job 控制 owner 在队列提交、执行生命周期及暂停门转换后通知，不以订阅定时查询状态。
 
+`task.lifecycle/*` 由任务 owner 按工作区或者当前会话范围发布，Goal 的变化由原 SQLite 提交完成后通知。`workspace.activity/*` 由工作区活动 owner 提交后发布，观察缺口沿原活动游标补读。
+
+`mcp.management/*` 分开交接目录发布和单连接操作。`tool.test/*` 只服务显式启动的有限工具测试观察，按原 run ID 通知。
+
 `job.events` 仅承载实时订阅，不保留历史。Job owner 在最后一个订阅解除或溢出后显式回收通道；无人订阅时发布只执行持久化监听器。其它 channel 的历史与生命周期由各自 owner 决定，不自动回收。
 
 # 可修改内容

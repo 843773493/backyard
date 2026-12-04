@@ -38,6 +38,9 @@ class TaskGoals:
     def _transaction(self) -> AbstractContextManager[sqlite3.Connection]:
         raise NotImplementedError
 
+    def _goal_committed(self, session_id: str) -> None:
+        raise NotImplementedError
+
     def _goal_paths(self) -> SessionCatalogPathResolver:
         if self._paths is None:
             raise RuntimeError("Goal 任务必须装配权威 Session catalog")
@@ -224,6 +227,8 @@ class TaskGoals:
                     request_hash, result, goal.updated_at.isoformat(),
                 )
 
+        self._goal_committed(goal.session_id)
+
     def goal_clear_versioned(
         self, session_id: str, expected_control_revision: int,
         operation: tuple[str, str, dict[str, object]] | None = None,
@@ -281,7 +286,8 @@ class TaskGoals:
                                "sync_version": state["sync_version"]})
                 self._record_goal_operation(connection, self.workspace_id, session_id, operation_id,
                                             request_hash, result, datetime.now(UTC).isoformat())
-            return True, actual + 1, state["sync_version"]
+        self._goal_committed(session_id)
+        return True, actual + 1, state["sync_version"]
 
     def goal_clear(self, session_id: str, *, expected_control_revision: int | None = None) -> bool:
         if expected_control_revision is not None:
@@ -311,6 +317,8 @@ class TaskGoals:
                 self._write_goal(connection, goal)
             connection.execute("INSERT INTO persistent_task_imports VALUES (?,?,?,?)",
                                (self.workspace_id, f"goal.json:{goal.session_id}", source_hash, goal.goal_id))
+        if current is None:
+            self._goal_committed(goal.session_id)
 
     @classmethod
     def check_goal_import(

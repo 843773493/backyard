@@ -186,7 +186,7 @@ async def test_fork_goal_install_publish_replay_and_abort_use_the_same_owner(
 
 
 @pytest.mark.asyncio
-async def test_unified_management_and_real_http_sse_read_the_current_goal_owner(
+async def test_unified_management_and_real_http_events_read_the_current_goal_owner(
     restart_source_case: RestartRuntimeSourceCase,
 ) -> None:
     case = restart_source_case
@@ -204,9 +204,9 @@ async def test_unified_management_and_real_http_sse_read_the_current_goal_owner(
     async def snapshot(lines) -> dict:
         async with asyncio.timeout(15):
             async for line in lines:
-                if line.startswith("data: "):
-                    return {row["task_id"]: row for row in json.loads(line[6:])["items"]}
-        raise AssertionError("任务 SSE 提前结束")
+                if line and (frame := json.loads(line)).get("event") == "snapshot":
+                    return {row["task_id"]: row for row in frame["data"]["items"]}
+        raise AssertionError("任务观察提前结束")
 
     async with case.client.stream("GET", ROOT + "/events") as stream:
         assert stream.status_code == 200 and stream.headers["X-Request-ID"]
@@ -253,10 +253,10 @@ async def test_unified_management_and_real_http_sse_read_the_current_goal_owner(
 
 
 @pytest.mark.asyncio
-async def test_goal_publish_failure_leaves_sse_open_and_second_observer_reads_committed_version(
+async def test_goal_publish_failure_recovers_committed_version_on_the_original_stream(
     source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """真实 Goal owner 提交后通知失败时，独立观察者可用版本读取确认收敛。"""
+    """注入真实提交后的两处通知故障，独立观察者沿原任务流恢复。"""
     from app import main
 
     case = source_case
@@ -277,58 +277,63 @@ async def test_goal_publish_failure_leaves_sse_open_and_second_observer_reads_co
         async with httpx.AsyncClient(
             base_url=f"http://127.0.0.1:{port}", headers=headers, timeout=30,
         ) as observer:
-            async def next_business_event(lines) -> str:
-                async for line in lines:
-                    if line.startswith("data:"):
-                        return line
-                raise AssertionError("Goal SSE 提前关闭")
+            async def snapshot(lines) -> dict:
+                async with asyncio.timeout(8):
+                    async for line in lines:
+                        if line and (frame := json.loads(line)).get("event") == "snapshot":
+                            return frame["data"]
+                raise AssertionError("Goal 观察提前关闭")
 
-            stream = observer.stream("GET", f"/api/v1/sessions/{session_id}/traces/stream")
+            stream = observer.stream("GET", ROOT + "/events", params={"session_id": session_id})
             async with stream as events:
                 assert events.status_code == 200
                 lines = events.aiter_lines()
+                assert (await snapshot(lines))["session_goal"]["goal"] is None
                 response = await case.client.put(f"/api/v1/sessions/{session_id}/goal", json={
                     "operation_id": "goal-publish-initial", "expected_control_revision": 0,
                     "objective": "发布故障前的暂停目标", "status": "paused",
                 })
                 assert response.status_code == 200, response.text
                 original = response.json()["data"]
-                assert "data:" in await asyncio.wait_for(next_business_event(lines), timeout=2)
+                observed = (await snapshot(lines))["session_goal"]
+                assert observed == {key: original[key] for key in observed}
                 bus = case.container.goal_service._job_event_bus
+                publish = bus.publish
 
                 async def fail_goal_publish(**event):
                     if event.get("event_type") == "goal_updated":
                         raise RuntimeError("goal-notification-publish-fault")
+                    return await publish(**event)
 
                 monkeypatch.setattr(bus, "publish", fail_goal_publish)
+                scope = case.container.persistent_task_service.runtime.events._scopes[session_id]
+
+                def fail_observation_publish(_event):
+                    raise RuntimeError("goal-observation-handoff-fault")
+
+                monkeypatch.setattr(scope.channel, "publish", fail_observation_publish)
                 failed = await case.client.put(f"/api/v1/sessions/{session_id}/goal", json={
                     "operation_id": "goal-publish-failed-edit",
                     "expected_control_revision": original["control_revision"],
                     "objective": "已经提交但没有业务通知", "status": "paused",
                 })
                 assert failed.status_code == 500, failed.text
-                assert failed.json()["message"].endswith("error=RuntimeError")
+                assert "error=RuntimeError, reason=goal-notification-publish-fault" in failed.json()["message"]
                 assert failed.headers["X-Request-ID"] == failed.json()["request_id"]
                 committed = case.container.goal_service._store.goal_read(session_id)
                 assert committed is not None and committed.objective == "已经提交但没有业务通知"
-                with pytest.raises(TimeoutError):
-                    await asyncio.wait_for(next_business_event(lines), timeout=0.25)
-                confirmed = await observer.get(
-                    f"/api/v1/sessions/{session_id}/goal",
-                    params={"minimum_sync_version": original["sync_version"] + 1},
-                )
-                assert confirmed.status_code == 200, confirmed.text
-                snapshot = confirmed.json()["data"]
-                assert snapshot["sync_version"] == original["sync_version"] + 1
-                assert snapshot["goal"]["objective"] == "已经提交但没有业务通知"
-                assert snapshot["goal"]["thread_id"] == thread_id
+                assert scope.failures == 1
+                recovered = (await snapshot(lines))["session_goal"]
+                assert recovered["sync_version"] == original["sync_version"] + 1
+                assert recovered["goal"]["objective"] == "已经提交但没有业务通知"
+                assert recovered["goal"]["thread_id"] == thread_id
     finally:
         server.should_exit = True
         await asyncio.wait_for(server_task, timeout=10)
     case.write_actual("goal-notification-gap", {
         "original": original, "failed_response_status": failed.status_code,
-        "confirmed_snapshot": snapshot,
-        "observer_sse_remained_open": True, "business_event_observed": False,
+        "confirmed_snapshot": recovered,
+        "observer_stream_remained_open": True, "failed_handoffs": scope.failures,
     })
 
 

@@ -2,19 +2,29 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from app.api.persistent_tasks import open_persistent_task_events
 from app.schemas.internal_v2.goal import (
     GoalStatus,
     SessionGoalStateDTO,
 )
+from app.schemas.internal_v2.persistent_task import TaskRuntimeStatusDTO
 from app.schemas.internal_v2.task_usage import TaskJobAccountingDTO
+from app.services.business.persistent_task_service import PersistentTaskService
+from app.services.infrastructure.events.event_channel_service import (
+    EventChannel,
+    EventChannelService,
+)
+from app.services.infrastructure.persistent_tasks.events import TaskObservation
 from app.services.infrastructure.persistent_tasks.goal_import import (
     import_legacy_goals,
     preview_legacy_goals,
@@ -296,3 +306,53 @@ async def test_goal_snapshot_preserves_empty_and_retired_slot_versions(goal_case
     cleared = restored.goal_snapshot(goal.session_id)
     assert cleared.goal is None and cleared.thread_id == goal.thread_id
     assert cleared.control_revision == 3 and cleared.sync_version == 8
+
+
+async def test_goal_observer_recovers_failed_commit_notification_in_scope(goal_case, monkeypatch):
+    workspace, _, store, goal = goal_case
+    other_session = await workspace.create_session("另一个会话")
+    observer = TaskObservation(EventChannelService(), workspace.workspace_id)
+    store.observations = observer
+    reads: list[str | None] = []
+
+    class Runtime:
+        events = observer
+
+        def __init__(self):
+            self.store = store
+
+        def status(self):
+            return TaskRuntimeStatusDTO(state="running", recovering_tasks=0)
+
+        def recovering(self, _task_id):
+            return False
+
+    service = PersistentTaskService(runtime=Runtime(), sessions=SimpleNamespace(workspace_id=workspace.workspace_id))
+    snapshot = service.snapshot
+
+    def record_read(session):
+        reads.append(session)
+        return snapshot(session)
+
+    monkeypatch.setattr(service, "snapshot", record_read)
+    first = open_persistent_task_events(service, goal.session_id)
+    sibling = open_persistent_task_events(service, other_session)
+    try:
+        assert json.loads(await anext(first))["data"]["session_goal"]["goal"] is None
+        assert json.loads(await anext(sibling))["data"]["session_goal"]["goal"] is None
+        with monkeypatch.context() as fault:
+            def fail_publish(_channel, _event):
+                raise RuntimeError("goal handoff injected failure")
+
+            fault.setattr(EventChannel, "publish", fail_publish)
+            store.goal_write(goal)
+        recovered = json.loads(await asyncio.wait_for(anext(first), timeout=3))["data"]
+        assert recovered["session_goal"]["goal"]["objective"] == goal.objective
+        assert recovered["history_invalidated"] is True
+        assert reads == [goal.session_id, other_session, goal.session_id]
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(anext(sibling), timeout=0.05)
+        assert reads == [goal.session_id, other_session, goal.session_id]
+    finally:
+        await first.aclose()
+        await sibling.aclose()

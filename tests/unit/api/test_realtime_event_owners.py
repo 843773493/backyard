@@ -17,7 +17,7 @@ from app.schemas.internal_v2.session_navigation.operations import NavigationSnap
 from app.services.infrastructure.events.event_channel_service import EventChannelService
 from app.services.infrastructure.persistent_tasks.events import (
     PersistentTaskChanged,
-    task_channel,
+    TaskObservation,
 )
 
 SESSION_ID = "ses_019bef80066f7038ae8e88ccb2e5e2ea"
@@ -26,7 +26,7 @@ THREAD_ID = "thr_018f0000000070008000000000000001"
 
 @pytest.fixture
 def task_snapshot_service():
-    channel = task_channel(EventChannelService(), "task-snapshot-test")
+    channel = TaskObservation(EventChannelService(), "task-snapshot-test")
     snapshot = PersistentTaskListDTO(items=[], runtime=TaskRuntimeStatusDTO(state="running", recovering_tasks=0))
     return SimpleNamespace(runtime=SimpleNamespace(events=channel), snapshot=lambda _session: snapshot)
 
@@ -35,11 +35,11 @@ def task_snapshot_service():
 async def test_goal_notifications_keep_history_but_event_gaps_invalidate_it(task_snapshot_service, overflow):
     stream = open_persistent_task_events(task_snapshot_service)
     try:
-        initial = json.loads((await anext(stream)))["data"]
+        initial = json.loads(await anext(stream))["data"]
         assert initial["history_invalidated"] is True
         for _ in range(65 if overflow else 1):
             task_snapshot_service.runtime.events.publish(PersistentTaskChanged(history_invalidated=False))
-        invalidations = [json.loads((await anext(stream)))["data"]["history_invalidated"]
+        invalidations = [json.loads(await anext(stream))["data"]["history_invalidated"]
                          for _ in range(64 if overflow else 1)]
         assert invalidations == ([False] * 63 + [True] if overflow else [False])
     finally:

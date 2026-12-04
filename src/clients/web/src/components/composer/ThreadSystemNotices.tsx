@@ -4,6 +4,7 @@ import { failureSummary } from "../../../../shared/core/failurePresentation";
 import type { ThreadSystemNotice } from "../../state/threadStatus";
 import type { TranscriptNodeKey } from "../../state/timeline/transcriptNodes";
 import { copyItemAction, useChatItemMenu } from "../chat/itemContextMenu";
+import TooltipButton, { TooltipText } from "../overlays/TooltipButton";
 
 /** 当前编辑器把历史失败交给同一会话状态栏呈现。 */
 export const ThreadSystemNoticeContext = createContext<((notice: ThreadSystemNotice) => void) | null>(null);
@@ -13,13 +14,16 @@ const failureTitles = {
   execution: "chat.status.turnFailed",
   "execution-control": "thread.status.executionControlFailed",
   navigation: "thread.status.navigationFailed",
+  compaction: "thread.status.compactionFailed",
 } as const;
 
 function NoticeMessage({ notice }: { notice: ThreadSystemNotice }) {
   const menu = useChatItemMenu(() => [copyItemAction(notice.diagnostic ?? notice.message)], notice.kind === "navigation");
-  return <p title={notice.message || undefined} {...menu}>
-    {notice.message ? failureSummary(notice.message) : t("chat.status.noDetails")}
-  </p>;
+  if (!notice.message) return <p>{t("chat.status.noDetails")}</p>;
+  if (notice.kind === "compaction") return <p>{notice.message}</p>;
+  const summary = failureSummary(notice.message);
+  return <p {...menu}>{summary === notice.message ? summary
+    : <TooltipText tooltip={notice.message}>{summary}</TooltipText>}</p>;
 }
 
 export function ThreadSystemNotices({ notices, onDismiss, onClear, onLocate, onPickModel, onInspectContext, onRefreshExecution }: {
@@ -35,9 +39,10 @@ export function ThreadSystemNotices({ notices, onDismiss, onClear, onLocate, onP
   const dismissLabel = t("child.dismiss");
   return <>
     <div className="thread-status-list-actions">
-      <button type="button" className="composer-status-icon" aria-label={clearLabel} title={clearLabel} onClick={onClear}>
+      {notices.length > 1 ? <span className="thread-status-summary">{t("thread.status.systemCount", notices.length)}</span> : null}
+      <TooltipButton type="button" className="composer-status-icon" aria-label={clearLabel} tooltip={clearLabel} onClick={onClear}>
         <span className="codicon codicon-clear-all" aria-hidden="true" />
-      </button>
+      </TooltipButton>
     </div>
     <ul className="thread-system-notices">
     {notices.map(notice => {
@@ -52,8 +57,8 @@ export function ThreadSystemNotices({ notices, onDismiss, onClear, onLocate, onP
         <div className="thread-system-notice-heading">
           <strong>{notice.kind === "feedback" ? notice.message
             : t(hasBudget ? "thread.status.contextBlocked" : failureTitles[notice.kind])}</strong>
-          <button type="button" className="composer-status-icon" aria-label={dismissLabel} title={dismissLabel}
-            onClick={() => onDismiss(notice.id)}><span className="codicon codicon-close" aria-hidden="true" /></button>
+          <TooltipButton type="button" className="composer-status-icon" aria-label={dismissLabel} tooltip={dismissLabel}
+            onClick={() => onDismiss(notice.id)}><span className="codicon codicon-close" aria-hidden="true" /></TooltipButton>
         </div>
         {notice.kind === "feedback" ? null : hasBudget ? <>
           <dl>

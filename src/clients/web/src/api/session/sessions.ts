@@ -1,6 +1,7 @@
 import { consumeRealtimeSubscription } from "../stream/realtime";
 import {  defineRealtimeEvent, RealtimeProtocolError } from "../../../../../shared/realtime.js";
-import { validateWorkspaceResourceChangesDTO } from "../../../../../shared/sseRuntimeValidators.js";
+import { validateThreadCompactionStatusDTO, validateWorkspaceResourceChangesDTO } from "../../../../../shared/sseRuntimeValidators.js";
+import type { ThreadCompactionStatusDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
 import type {
   APIResponse,
   ChildThreadList,
@@ -416,4 +417,19 @@ export async function observeThreadHistory(port: number, workspaceId: string | n
         if (!validateWorkspaceResourceChangesDTO(value)) throw new RealtimeProtocolError('历史通知格式无效');
       }, changed),
     } });
+}
+
+export async function observeThreadCompaction(port: number, workspaceId: string, sessionId: string, threadId: string,
+  signal: AbortSignal, onStatus: (value: ThreadCompactionStatusDTO) => void): Promise<void> {
+  await consumeRealtimeSubscription(port, () => ({
+    path: `/api/v1/sessions/${encodeURIComponent(sessionId)}/threads/${encodeURIComponent(threadId)}/compaction/events`,
+    headers: workspaceHeader(workspaceId),
+  }), { signal, events: {
+    compaction_status: defineRealtimeEvent(data => {
+      if (!validateThreadCompactionStatusDTO(data)) throw new RealtimeProtocolError("上下文压缩状态格式无效");
+      const status = data as ThreadCompactionStatusDTO;
+      if (status.session_id !== sessionId || status.thread_id !== threadId) throw new RealtimeProtocolError("上下文压缩状态归属不一致");
+      return status;
+    }, onStatus),
+  } });
 }

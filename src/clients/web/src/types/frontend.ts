@@ -32,7 +32,7 @@ export type ConversationContentView =
 
 export type CreatableSessionConnectionKind = "terminal" | "browser";
 
-export type QuickForkDestination = "sibling_session" | "child_session";
+export type QuickForkDestination = "child_thread" | "child_session";
 
 export type FrontendEventSource =
   | "frontend"

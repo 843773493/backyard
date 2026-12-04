@@ -39,7 +39,7 @@ def _source_interaction(workspace: Path) -> dict[str, object]:
         frames=chat_completion_frames(
             response_id="session-fork-actions",
             model=model,
-            deltas=[{"role": "assistant", "content": "用于分支验收的来源消息。"}],
+            deltas=[{"role": "assistant", "content": "用于分支验收的来源消息。\n\n```python\nprint('branch')\n```"}],
             finish_reason="stop",
         ),
     )
@@ -173,7 +173,7 @@ async def test_session_and_thread_fork_actions_keep_the_exact_source(
     assert result["fullRolloutCopy"] is True
     assert result["persistentTaskCopy"] is True
     assert result["childThreadF1UsesExactSource"] is True
-    assert len(result["forkWrites"]) == 3
+    assert len(result["forkWrites"]) == 5
     assert result["quickChildSessionId"] != result["betaSessionId"]
     assert result["forkWrites"][0]["body"] == result["forkWrites"][1]["body"]
     assert result["forkWrites"][0]["body"]["mode"] == "full_rollout_copy"

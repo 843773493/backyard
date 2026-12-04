@@ -97,13 +97,13 @@ from app.schemas.internal_v2.workspace import WorkspaceFileScope
 from app.schemas.internal_v2.workspace_file_transfers import (
     COPY_PARTY_PASSWORD_HEADER,
     COPY_PARTY_URL_HEADER,
-    UPLOAD_LONG_REQUEST_SECONDS,
     UPLOAD_PUBLICATION_AUTH_PATH,
 )
 from app.services.business.session_context_query.resources import (
     parse_session_context_ref,
 )
 from app.services.business.session_navigation.catalog_query import CatalogCursorError
+from app.services.infrastructure.file_transfers.up2k import UPLOAD_LONG_REQUEST_SECONDS
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
     ResourceUriResolveError,
 )
@@ -131,8 +131,8 @@ DOWNLOAD_PATH = "workspace/files/download"
 @dataclass(frozen=True, slots=True)
 class NativeDownloadBinding:
     target: tuple[str, str]
-    path: str
-    scope: WorkspaceFileScope
+    endpoint: str
+    query: tuple[tuple[str, str], ...]
 
 
 def native_download_bindings() -> TTLCache[str, NativeDownloadBinding]:
@@ -426,14 +426,28 @@ async def _proxy_workspace_request(
     segments = _workspace_path_segments(path)
     private_input_request = request.method == "POST" and segments == ["mcp", "private-headers"]
     configuration_request = (bool(segments) and segments[0] == "config") or private_input_request
-    file_download = segments == ["workspace", "files", "download"]
+    file_download = segments == ["workspace", "files", "download"] or (
+        len(segments) == 4 and segments[0] == "sessions" and segments[2:] == ["attachments", "download"]
+    )
     file_transfer = segments[:3] == ["workspace", "files", "transfers"]
     if file_download and auth is not None:
         require_federation_capability(request, auth, "read")
+    attachment_source = file_transfer and segments[3:] == ["attachments", "from-file"]
+    attachment_result = file_transfer and "x-boxteam-attachment-result-key" in request.headers
+
+    def require_transfer_access() -> None:
+        if auth is None:
+            return
+        require_federation_capability(request, auth, "read" if request.method == "GET" else "file_write")
+        if attachment_source:
+            require_federation_capability(request, auth, "read")
+        if attachment_result:
+            require_federation_capability(request, auth, "file_write")
+
     if file_transfer and auth is not None:
         if requested_gateway_id is None or requested_workspace_id is None:
             raise HTTPException(400, "文件传输需要明确的 Gateway 和工作区")
-        require_federation_capability(request, auth, "read" if request.method == "GET" else "file_write")
+        require_transfer_access()
     if configuration_request:
         if auth is None:
             raise RuntimeError("配置代理请求缺少已认证 Gateway 主体")
@@ -651,8 +665,8 @@ async def _proxy_workspace_request(
                 require_federation_capability(request, auth, "configuration_read")
                 if request.method not in {"GET", "HEAD", "OPTIONS"}:
                     require_federation_capability(request, auth, "configuration_write")
-            if file_transfer and auth is not None:
-                require_federation_capability(request, auth, "read" if request.method == "GET" else "file_write")
+            if file_transfer:
+                require_transfer_access()
             try:
                 request.state.proxy_request = True
                 response = await send_upstream_request(client, forwarded, response_headers_timeout_seconds=upstream_timeout)
@@ -881,6 +895,7 @@ async def proxy_context_search(
             dependencies=[Depends(verify_gateway_token), Depends(verify_local_control_request)])
 def authorize_file_transfer_publication(
     request: Request, workspace_id: CanonicalWorkspaceId, gateway_id: str, peer_gateway_id: str,
+    require_source_read: bool = False,
 ) -> Response:
     registry = _registry(request)
     if registry.gateway_id != gateway_id:
@@ -894,9 +909,10 @@ def authorize_file_transfer_publication(
     credentials = FederationCredentialStore(storage_path=get_gateway_root() / "credentials/federation.json")
     if not any(value.peer_gateway_id == peer_gateway_id for value in credentials.list_valid()):
         raise HTTPException(403, "文件上传主体的联邦凭据已撤销或过期")
-    require_federation_capability(
-        request, GatewayAuthContext(kind="federation", peer_gateway_id=peer_gateway_id), "file_write",
-    )
+    actor = GatewayAuthContext(kind="federation", peer_gateway_id=peer_gateway_id)
+    require_federation_capability(request, actor, "file_write")
+    if require_source_read:
+        require_federation_capability(request, actor, "read")
     return Response(status_code=204)
 
 
@@ -906,7 +922,19 @@ async def bind_native_download(
     _: Annotated[str, Depends(verify_gateway_token)],
     path: Annotated[str, Query(min_length=1)],
     scope: WorkspaceFileScope = "workspace",
+    session_id: CanonicalSessionId | None = None,
+    thread_id: CanonicalThreadId | None = None,
 ) -> Response:
+    if session_id is None and thread_id is not None:
+        raise HTTPException(400, "附件下载必须明确会话归属")
+    if session_id is None:
+        endpoint = DOWNLOAD_PATH
+        query = [("path", path), ("scope", scope)]
+    else:
+        endpoint = f"sessions/{session_id}/attachments/download"
+        query = [("file_id", path)]
+        if thread_id is not None:
+            query.append(("thread_id", thread_id))
     registry = _registry(request)
     try:
         target = registry.resolve_request_target(
@@ -918,14 +946,14 @@ async def bind_native_download(
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
     preflight = await _proxy_workspace_request(
-        DOWNLOAD_PATH, request, auth=GatewayAuthContext(kind="local"), include_credentials=True,
-        target_workspace_id=target.key, query_override=[("path", path), ("scope", scope), ("check_only", "true")],
+        endpoint, request, auth=GatewayAuthContext(kind="local"), include_credentials=True,
+        target_workspace_id=target.key, query_override=[*query, ("check_only", "true")],
     )
     if preflight.status_code != 204:
         return preflight
     await preflight.body_iterator.aclose()
     binding_id = secrets.token_urlsafe(24)
-    request.app.state.native_download_bindings[binding_id] = NativeDownloadBinding(target.key, path, scope)
+    request.app.state.native_download_bindings[binding_id] = NativeDownloadBinding(target.key, endpoint, tuple(query))
     return JSONResponse(
         APIResponse(data={"url": f"/api/gateway/files/download/{binding_id}"},
                     request_id=get_request_id(request)).model_dump(mode="json"),
@@ -945,8 +973,8 @@ async def native_download(
     if binding is None:
         raise HTTPException(404, "下载交接已过期或不存在")
     return await _proxy_workspace_request(
-        DOWNLOAD_PATH, request, auth=auth, include_credentials=True,
-        target_workspace_id=binding.target, query_override=[("path", binding.path), ("scope", binding.scope)],
+        binding.endpoint, request, auth=auth, include_credentials=True,
+        target_workspace_id=binding.target, query_override=list(binding.query),
     )
 
 

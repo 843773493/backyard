@@ -2,11 +2,13 @@ import React from "react";
 import { t } from "../../../../../shared/core/i18n/index.js";
 import {
   addSessionFileTreeShortcut,
+  createWorkspaceFileDownloadRequest,
   getSessionAttachmentBlob,
   getSessionAttachmentTextPreview,
 } from "../../../api";
 import type { AttachmentRef } from "../../../types/backend";
 import { errorMessage } from "../../../utils/errorMessage";
+import { getFileTransferHost } from "../../../utils/fileTransferHost";
 
 const MAX_TEXT_PREVIEW_CODE_UNITS = 200_000;
 
@@ -24,17 +26,20 @@ export default function WorkspaceAttachmentPreview({
   attachment,
   apiPort,
   sessionId,
+  threadId,
   workspaceId,
   onDirectoryShortcutUpdated,
 }: {
   attachment: AttachmentRef;
   apiPort: number;
   sessionId: string;
+  threadId?: string;
   workspaceId?: string | null;
   onDirectoryShortcutUpdated?: () => void;
 }): React.ReactNode {
   const [shortcutBusy, setShortcutBusy] = React.useState(false);
   const [shortcutError, setShortcutError] = React.useState<string | null>(null);
+  const [downloadError, setDownloadError] = React.useState<string | null>(null);
   const [source, setSource] = React.useState<string | null>(null);
   const [text, setText] = React.useState<string | null>(null);
   const [truncated, setTruncated] = React.useState(false);
@@ -52,6 +57,7 @@ export default function WorkspaceAttachmentPreview({
     setTruncated(false);
     setLoading(true);
     setError(null);
+    setDownloadError(null);
 
     void (async () => {
       if (isTextContent(contentType)) {
@@ -93,6 +99,17 @@ export default function WorkspaceAttachmentPreview({
     };
   }, [apiPort, attachment.file_id, contentType, sessionId, workspaceId]);
 
+  async function downloadOriginal() {
+    setDownloadError(null);
+    try {
+      await getFileTransferHost().downloadWorkspaceFile(createWorkspaceFileDownloadRequest(
+        apiPort, attachment.file_id, name, workspaceId, { sessionId, threadId },
+      ));
+    } catch (reason) {
+      setDownloadError(errorMessage(reason));
+    }
+  }
+
   const addDirectoryShortcut = async () => {
     if (!attachment.directory_uri) return;
     setShortcutBusy(true);
@@ -123,19 +140,14 @@ export default function WorkspaceAttachmentPreview({
             {shortcutBusy ? t("workspace.attachment.addingDirectory") : t("workspace.attachment.addDirectoryShortcut")}
           </button>
         ) : null}
-        {source ? (
-          <a
-            href={source}
-            download={name}
-            className="workspace-attachment-download"
-          >
-            {t("workspace.attachment.downloadOriginal")}
-          </a>
-        ) : null}
+        <button type="button" className="workspace-attachment-download" onClick={() => void downloadOriginal()}>
+          {t("workspace.attachment.downloadOriginal")}
+        </button>
       </header>
 
       <div className="panel-feedback">
         {shortcutError ? <p role="alert">{t("workspace.attachment.addDirectoryFailed", shortcutError)}</p> : null}
+        {downloadError ? <p role="alert">{t("fileTree.menu.downloadFailed")} · {downloadError}</p> : null}
         {error ? <p role="alert">{t("workspace.attachment.readOriginalFailed", error)}</p> : null}
       </div>
       {!loading && !error && text !== null ? (
@@ -162,7 +174,6 @@ export default function WorkspaceAttachmentPreview({
         <div className="workspace-attachment-generic-preview">
           <span className="codicon codicon-file" aria-hidden="true" />
           <span>{t("workspace.attachment.unsupportedMime")}</span>
-          <a href={source} download={name}>{t("workspace.attachment.downloadOriginal")}</a>
         </div>
       ) : null}
     </section>

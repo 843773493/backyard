@@ -14,7 +14,6 @@ import { errorMessage } from "../../utils/errorMessage";
 export interface SessionForkDialogState {
   sourceWorkspaceId: string;
   sourceSessionId: string;
-  sourceTitle: string | null;
   sourceThreadId: string | undefined;
   sourceAnchorItemId: string | null;
   mode: SessionForkMode;
@@ -23,7 +22,7 @@ export interface SessionForkDialogState {
   idempotencyKey: string;
   sourcePoint: SessionForkSourcePoint | null;
   frozenRequest: SessionForkRequest | null;
-  published?: boolean;
+  publishedTitle?: string;
   loading: boolean;
   submitting: boolean;
   error: string | null;
@@ -43,8 +42,7 @@ export interface SessionForkDialogInput {
   apiPort: number;
   forkSessionContext: (workspaceId: string, sourceSessionId: string, request: SessionForkRequest) => Promise<SessionForkResult>;
   readSessionSelectionIntent: () => number;
-  onForkCreated?: (workspaceId: string, result: SessionForkResult, selectionIntent: number, title: string | undefined,
-    notice?: string) => Promise<void>;
+  onForkCreated?: (workspaceId: string, result: SessionForkResult, selectionIntent: number, notice?: string) => Promise<void>;
   invalidateSessionCatalog: (workspaceId: string) => void;
 }
 
@@ -71,16 +69,16 @@ export function useSessionForkDialog({
     command.current?.complete();
   }, []);
 
-  const publishFork = async (workspaceId: string, result: SessionForkResult, intent: number, title?: string, notice?: string) => {
+  const publishFork = async (workspaceId: string, result: SessionForkResult, intent: number, notice?: string) => {
     invalidateSessionCatalog(workspaceId);
-    await onForkCreated?.(workspaceId, result, intent, title, notice);
+    await onForkCreated?.(workspaceId, result, intent, notice);
   };
 
   const forkSession = async (
     workspaceId: string,
     sourceSessionId: string,
     sourceSelection: SessionForkSourceSelection = {},
-    invocation?: { title: string; assertAccess: () => void },
+    invocation?: { assertAccess: () => void },
   ) => {
     if (forkDialog?.submitting) throw new Error(t('navigation.fork.submittingWait'));
     invocation?.assertAccess();
@@ -99,14 +97,15 @@ export function useSessionForkDialog({
         idempotency_key: crypto.randomUUID(),
         source_uri: point.source_uri, source_view_id: point.source_view_id, source_view_revision: point.source_view_revision,
         anchor_item_id: point.anchor_item_id, mode: point.resource_mode, anchor_mode: point.resource_anchor_mode,
-        target_container_uri: quickDestination === "child_session" ? point.child_container_uri : point.main_container_uri,
-        creation_kind: "new_session_main",
-        title: point.title, relationship: "detached",
+        target_container_uri: point.child_container_uri,
+        creation_kind: quickDestination === "child_thread" ? "new_child_thread" : "new_session_main",
+        branch_context: {},
+        relationship: "detached",
         resources: point.resources.filter(resource => !resource.required_for_context)
           .map(resource => ({ resource_uri: resource.resource_uri, action: "omit" })),
       });
       const intent = shouldOpen ? readSessionSelectionIntent() : -1;
-      await publishFork(workspaceId, await operation, intent, point.title,
+      await publishFork(workspaceId, await operation, intent,
         point.resource_anchor_mode === "before" ? t('chat.itemMenu.forkAdjusted') : undefined);
       return;
     }
@@ -115,7 +114,6 @@ export function useSessionForkDialog({
     const requestVersion = ++dialogRequestVersion.current;
     setForkDialog({
       sourceWorkspaceId: workspaceId, sourceSessionId,
-      sourceTitle: invocation?.title ?? null,
       sourceThreadId: sourceSelection.threadId, sourceAnchorItemId: sourceSelection.itemId ?? null,
       mode: "view_prefix_fork", anchorMode: "inclusive", targetContainerUri: "",
       idempotencyKey: crypto.randomUUID(), sourcePoint: null, frozenRequest: null,
@@ -203,18 +201,17 @@ export function useSessionForkDialog({
         || forkDialog.sourcePoint.resource_anchor_mode !== forkDialog.anchorMode))) return;
     const submittedDialog = forkDialog;
     let frozenRequest = submittedDialog.frozenRequest;
-    let published = submittedDialog.published;
+    let publishedTitle = submittedDialog.publishedTitle;
     try {
       command.current?.assertAccess?.();
-      frozenRequest ??= request;
+      frozenRequest ??= submittedDialog.targetAgentError ? { ...request, idempotency_key: crypto.randomUUID() } : request;
       setForkDialog({ ...submittedDialog, frozenRequest, submitting: true, error: null, targetAgentError: undefined });
       const operation = forkSessionContext(submittedDialog.sourceWorkspaceId, submittedDialog.sourceSessionId, frozenRequest);
       const selectionIntent = readSessionSelectionIntent();
       const forkResult = await operation;
-      if (!published) {
-        published = true;
-        await publishFork(submittedDialog.sourceWorkspaceId, forkResult, selectionIntent,
-          frozenRequest.title || submittedDialog.sourcePoint?.title);
+      if (publishedTitle === undefined) {
+        publishedTitle = forkResult.title;
+        await publishFork(submittedDialog.sourceWorkspaceId, forkResult, selectionIntent);
       }
       const unavailable = forkResult.resources.filter(resource =>
         resource.owner_reference && resource.action !== "omit" && resource.availability === "unavailable");
@@ -225,7 +222,7 @@ export function useSessionForkDialog({
         pendingTasks.length ? t('navigation.fork.taskCopyFailed', pendingTasks.join(t('navigation.errorSeparator'))) : null,
       ].filter(Boolean).join(t('navigation.errorSeparator'));
       if (warning) {
-        setForkDialog({ ...submittedDialog, frozenRequest, published, submitting: false, error: warning });
+        setForkDialog({ ...submittedDialog, frozenRequest, publishedTitle, submitting: false, error: warning });
         return;
       }
       setForkDialog(null);
@@ -236,7 +233,7 @@ export function useSessionForkDialog({
         && typeof error.detail === "object" && error.detail !== null && "code" in error.detail
         && error.detail.code === "fork_target_agent_unavailable";
       setForkDialog({ ...submittedDialog, frozenRequest: selectionRejected ? null : frozenRequest,
-        published,
+        publishedTitle,
         submitting: false, error: selectionRejected ? null : errorMessage(error),
         targetAgentError: selectionRejected ? errorMessage(error) : undefined });
     }

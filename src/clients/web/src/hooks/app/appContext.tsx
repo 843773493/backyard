@@ -29,6 +29,7 @@ import type {
 } from "../../types/frontend";
 import type { SessionViewStatePayload } from "../session/useSessionViewState";
 import type { ComposerStateSnapshot } from "../../state/composerState";
+import type { ModelPickerRequest } from "../../state/modelPicker";
 import type { SessionCreationOptions } from "../../api/session/sessions";
 import type {
   SessionCatalogOutboxRuntime,
@@ -223,6 +224,8 @@ type ComposerContextActions = Pick<
 export interface ComposerContextType extends ComposerContextActions {
   state: ComposerStateSnapshot;
   getLatestAssistantContent: () => string | null;
+  onPickModel?: (request: ModelPickerRequest) => Promise<void>;
+  onManageConfiguration?: (kind: "agents" | "modelPlans", id: string, modelId?: string, revealAgentTools?: boolean) => void;
 }
 
 export const ComposerContext: React.Context<ComposerContextType | null> = hotReloadContextStore?.composerContext

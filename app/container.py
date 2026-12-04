@@ -711,6 +711,7 @@ def _build_app_container(
         config_service=config_service,
         workspace_root=resolved_workspace_root,
         attachments=attachment_blob_store,
+        attachment_uploads=attachment_blob_store,
         native_directories=native_directories(),
     )
     attachment_blob_store.bind_file_operations(workspace_service.file_operations)

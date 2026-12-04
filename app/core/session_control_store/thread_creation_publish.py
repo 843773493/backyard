@@ -133,6 +133,16 @@ class ThreadCreationPublishMixin:
             raise KeyError(f"thread creation record 不存在: key={idempotency_key!r}")
         return self._thread_creation_record_from_row(row)
 
+    def get_published_child_fork_intent(self, thread_id: str) -> str | None:
+        """按唯一 child ID 读取已发布的普通分支创建意图。"""
+        self._ensure_open()
+        row = self._connection.execute(
+            "SELECT request_intent_json FROM thread_creation_records "
+            "WHERE child_thread_id=? AND state='published' AND purpose='fork'",
+            (thread_id,),
+        ).fetchone()
+        return None if row is None else str(row[0])
+
     def publish_thread_creation_record(
         self,
         idempotency_key: str,

@@ -355,6 +355,7 @@ async function runGatewayRequest<T>(
   path: string,
   init: (RequestInit & { timeoutMs?: number }) | undefined,
   consume: (response: Response, signal: AbortSignal | undefined) => T | Promise<T>,
+  transport: (url: string, init: RequestInit) => Promise<Response> = fetch,
 ): Promise<T> {
   const {
     timeoutMs,
@@ -374,7 +375,7 @@ async function runGatewayRequest<T>(
       const localToken = await awaitWithAbort(tokenPromise, abortState.signal);
       requestHeaders.set("X-Local-Token", localToken);
       response = await awaitWithAbort(
-        fetch(`${getApiBaseUrl(port)}${path}`, {
+        transport(`${getApiBaseUrl(port)}${path}`, {
           ...fetchInit,
           headers: requestHeaders,
           credentials: "include",

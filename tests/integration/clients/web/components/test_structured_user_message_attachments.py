@@ -56,7 +56,7 @@ async def test_structured_user_attachment_message_boundaries_in_real_browser(req
     assert result["thumbnailRequest"]["maxEdge"] == "512"
     assert result["retryRecovered"] is True
     assert result["noRawPayloadVisible"] is True
-    assert result["imageOpenedInResourcePanel"] is True
+    assert result["imageOpenedInViewer"] is True
     assert result["pdfOpenedInResourcePanel"] is True
     assert result["textOpenedInResourcePanel"] is True
     assert result["failedOriginalVisible"] is True

@@ -95,6 +95,7 @@ async def test_public_prefix_hard_restart_reuses_capture_after_source_advances(
         "source_view_revision": point["source_view_revision"], "anchor_item_id": item_id, "anchor_mode": anchor_mode,
         "creation_kind": "new_child_thread" if child else "new_session_main",
         "target_container_uri": point["child_container_uri"] if child else point["main_container_uri"],
+        "branch_context": {"instructions": "只梳理来源进度。"} if child else {},
     }
     tasks_path = "/api/v1/persistent-tasks"
     source_task = None
@@ -191,6 +192,7 @@ async def test_public_prefix_hard_restart_reuses_capture_after_source_advances(
 
     result = response.json()["data"]
     assert result["session"]["session_id"] == target_session and result["thread_id"] == target_thread
+    assert result["title"] == point["title"] == "公开前缀硬重启-1"
     assert (result["source_view_id"], result["source_view_revision"], result["anchor_item_id"]) == (
         frozen.source_view_id, frozen.source_view_revision, frozen.anchor_item_id,
     )
@@ -236,6 +238,10 @@ async def test_public_prefix_hard_restart_reuses_capture_after_source_advances(
     await retry_deadline.wait(case.restart(hard=False), "第二次后端重启")
     repeated = await retry_deadline.wait(case.client.post(fork_path, json=request, headers=fork_headers), "二次冷重试")
     assert repeated.status_code == 200 and repeated.json()["data"] == result, repeated.text
+    next_point = await retry_deadline.wait(case.client.get(f"/api/v1/sessions/{session}/fork-source-point", params={
+        "thread_id": thread, "item_id": item_id, "anchor_mode": anchor_mode,
+    }), "冷重试未重复占号")
+    assert next_point.status_code == 200 and next_point.json()["data"]["title"] == "公开前缀硬重启-2", next_point.text
     retry_deadline.complete()
     assert _record(case, session, creation_key, child) == recovered
     child_call, = await case.plan(target_session, [{"content": "restart-prefix-target-answer"}], thread_id=target_thread)
@@ -248,6 +254,8 @@ async def test_public_prefix_hard_restart_reuses_capture_after_source_advances(
     assert "restart-prefix-frozen-question" in wire
     assert ("restart-prefix-frozen-answer" in wire) == (anchor_mode == "inclusive")
     assert "restart-prefix-later" not in wire
+    assert wire.count("继承的对话、工具结果和以前的分支说明仅供参考") == 1
+    assert ("只梳理来源进度。" in wire) is child
     assert case.call_count(target_session, target_thread) == 1
     case.write_actual(f"prefix-{key}-after-restart", {
         "record": recovered, "capture": asdict(restored), "result": result,

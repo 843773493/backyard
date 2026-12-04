@@ -22,7 +22,9 @@ export default function SessionContextForkDialog({
 }): React.ReactNode {
   const labelId = useId();
   const [creationKind, setCreationKind] = useState<SessionForkCreationKind>("new_child_thread");
-  const [title, setTitle] = useState("");
+  const [title, setTitle] = useState<string>();
+  const [resetForkNumber, setResetForkNumber] = useState(false);
+  const [branchInstructions, setBranchInstructions] = useState("");
   const [resourceChoices, setResourceChoices] = useState<Record<string, "copy_snapshot" | "omit">>({});
   const [liveChoices, setLiveChoices] = useState<Set<string>>(() => new Set());
   const [includeGoal, setIncludeGoal] = useState(false);
@@ -61,6 +63,9 @@ export default function SessionContextForkDialog({
   }, [targetKey, state?.idempotencyKey, state?.frozenRequest, state?.targetAgentError]);
   useEffect(() => {
     setCreationKind("new_child_thread");
+    setTitle(undefined);
+    setResetForkNumber(false);
+    setBranchInstructions("");
     setDestination(undefined);
     setLocationFeedback(undefined);
     setResourceChoices({});
@@ -71,9 +76,6 @@ export default function SessionContextForkDialog({
     setTargetAgent(undefined);
     setTargetCatalog(undefined);
   }, [state?.idempotencyKey]);
-  useEffect(() => {
-    setTitle(state?.sourcePoint?.title ?? "");
-  }, [state?.idempotencyKey, state?.sourcePoint?.source_uri]);
   useEffect(() => {
     if (!state?.sourcePoint || state.loading) return;
     const resources = state.sourcePoint.resources;
@@ -109,6 +111,7 @@ export default function SessionContextForkDialog({
       ? sourcePoint?.anchor_kind : "other"
   }`);
   const locked = state.submitting || state.frozenRequest !== null;
+  const defaultTitle = resetForkNumber && sourcePoint ? `${sourcePoint.source_title}-1` : sourcePoint?.title;
   const selection = sourceTasks.tasks?.filter(task => taskChoices.has(task.taskId)) ?? [];
   const selectedTaskCount = selection.length + Number(creationKind === "new_session_main" && includeGoal);
   const resourcesReady = !state.loading && !state.error && sourcePoint?.resource_mode === mode
@@ -127,8 +130,10 @@ export default function SessionContextForkDialog({
       anchor_mode: mode === "view_prefix_fork" ? anchorMode : "inclusive",
       target_container_uri: targetContainerUri.trim(),
       creation_kind: creationKind,
+      branch_context: { instructions: branchInstructions.trim() || undefined },
+      ...(resetForkNumber ? { reset_fork_number: true } : {}),
       ...(creationKind === "new_session_main" && explicitAgent ? { target_agent_id: explicitAgent } : {}),
-      title: title.trim() || null,
+      title: title?.trim() || null,
       relationship: "detached",
       resources: [
         ...sourcePoint.resources.flatMap((resource) => resourceChoices[resource.resource_uri]
@@ -153,15 +158,16 @@ export default function SessionContextForkDialog({
         </div>
         <div className="session-context-fork-body">
 
-        {sourcePoint && !state.published ? <>
+        {sourcePoint && !state.publishedTitle ? <>
           <div className="fork-source-summary">
             <span className="codicon codicon-git-branch" aria-hidden="true" />
             <div><span className="fork-secondary">{t('navigation.fork.sourceThreadLabel')}</span>
-              <strong title={state.sourceTitle ?? sourcePoint.title}>{state.sourceTitle ?? sourcePoint.title}</strong></div>
+              <strong title={sourcePoint.source_title}>{sourcePoint.source_title}</strong></div>
             {sourceWorkspace ? <span className="fork-secondary" title={sourceWorkspace.name}>{sourceWorkspace.name}</span> : null}
           </div>
           <label className="session-name-field"><span>{t('navigation.fork.targetName')}</span>
-            <input value={title} disabled={locked} onChange={(event) => setTitle(event.target.value)} autoFocus />
+            <input value={title ?? defaultTitle ?? ""} placeholder={defaultTitle} disabled={locked}
+              onChange={event => setTitle(event.target.value === defaultTitle ? undefined : event.target.value)} autoFocus />
           </label>
           <div className="fork-field-grid">
           <label className="session-name-field"><span>{t('navigation.fork.creationLocation')}</span>
@@ -214,6 +220,20 @@ export default function SessionContextForkDialog({
           </p>
           {state.loading ? <p className="fork-secondary" role="status">{t('navigation.fork.loadingAttachments')}</p> : null}
           <div className="fork-options">
+          <details key={`advanced-${state.idempotencyKey}`}>
+            <summary>{t('navigation.fork.advanced')}</summary>
+            <div className="fork-option-content">
+              <label className="fork-task-choice"><input type="checkbox" checked={resetForkNumber} disabled={locked}
+                onChange={event => setResetForkNumber(event.target.checked)} />{t('navigation.fork.resetNumber')}</label>
+              <p className="fork-secondary">{t('navigation.fork.resetNumberHint')}</p>
+              <label className="session-name-field">
+                <span>{t('navigation.fork.branchInstructions')}</span>
+                <textarea rows={2} maxLength={4000} placeholder={t('navigation.fork.branchInstructionsPlaceholder')}
+                  value={branchInstructions} disabled={locked} onChange={event => setBranchInstructions(event.target.value)} />
+                <span className="fork-secondary">{t('navigation.fork.branchInstructionsHint')}</span>
+              </label>
+            </div>
+          </details>
           {sourceWorkspace && <details>
             <summary>{t('navigation.fork.chooseDestination')} <span className="fork-secondary" title={destination?.label}>
               {destination?.label ?? (creationKind === "new_child_thread" ? t('navigation.fork.currentSession') : sourceWorkspace.name)}
@@ -322,7 +342,7 @@ export default function SessionContextForkDialog({
                 .catch(error => setLocationFeedback({ error: errorMessage(error) }));
             }}><span className="codicon codicon-copy" aria-hidden="true" />{t('navigation.fork.copyLocation')}</button>
           </div>
-        </> : state.published ? <p>{t('navigation.fork.createdWithFollowup', state.frozenRequest?.title ?? sourcePoint?.title)}</p>
+        </> : state.publishedTitle ? <p>{t('navigation.fork.createdWithFollowup', state.publishedTitle)}</p>
           : !state.error ? <p role="status">{t('navigation.fork.loadingHistory')}</p> : null}
         {state.unsafeBoundary ? <div className="session-name-error" role="alert">
           <p>{t('navigation.fork.incompleteTools')}</p>
@@ -332,9 +352,9 @@ export default function SessionContextForkDialog({
         </div> : state.error ? <div className="session-name-error failure-summary" role="alert">{failureSummary(state.error)}</div> : null}
         </div>
         <div className="session-name-actions">
-          <button type="button" disabled={state.submitting} onClick={onCancel}>{t(state.published ? 'navigation.close' : 'navigation.cancel')}</button>
+          <button type="button" disabled={state.submitting} onClick={onCancel}>{t(state.publishedTitle ? 'navigation.close' : 'navigation.cancel')}</button>
           <button type="submit" className="session-name-confirm" disabled={!sourcePoint || (!state.frozenRequest && (!resourcesReady || !readyAgent)) || state.submitting || !targetContainerUri.trim()}>
-            {state.published ? t(state.submitting ? 'navigation.fork.creating' : 'navigation.fork.retry')
+            {state.publishedTitle ? t(state.submitting ? 'navigation.fork.creating' : 'navigation.fork.retry')
               : state.submitting ? t('navigation.fork.creating') : state.frozenRequest ? t('navigation.fork.retry') : t('navigation.fork.create')}
           </button>
         </div>

@@ -3,20 +3,19 @@
 .thread-status-stack { max-height: 48dvh; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 .thread-status-row { display: flex; flex-wrap: nowrap; align-items: center; gap: 4px; min-width: 0; padding: 2px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; }
 .thread-status-row.has-details { border-top: 1px solid var(--bt-panel-border); }
-.thread-status-trigger { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; min-width: 0; max-width: 192px; min-height: 24px; padding: 0 2px; background: transparent; border: 0; border-radius: 4px; color: inherit; font: inherit; font-size: var(--bt-font-size-small); cursor: pointer; white-space: nowrap; text-align: left; }
-.thread-status-trigger:hover, .thread-status-trigger[aria-expanded="true"] { background: var(--bt-toolbar-hover-background); }
-.thread-status-trigger, .composer-submission-status, .composer-task-status, .composer-question-heading { line-height: var(--bt-line-height-small); }
-.thread-status-trigger:focus-visible { outline: 1px solid var(--bt-focus-border); outline-offset: -1px; }
-.thread-status-label { overflow: hidden; text-overflow: ellipsis; }
-.thread-status-trigger .codicon { flex: 0 0 auto; font-size: 16px; }
-.thread-status-trigger.needs-attention { color: var(--bt-status-warning); }
+.thread-status-trigger { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; min-height: 24px; padding: 0 4px; color: inherit; font: inherit; font-size: var(--bt-font-size-small); line-height: var(--bt-line-height-small); background: transparent; border: 0; border-radius: var(--bt-radius-small); cursor: pointer; white-space: nowrap; }
+.thread-status-trigger[aria-expanded="true"] { color: var(--bt-text-primary); background: var(--bt-toolbar-hover-background); }
+.composer-submission-status, .composer-task-status, .composer-question-heading { line-height: var(--bt-line-height-small); }
+.thread-status-trigger .codicon { font-size: 16px; }
 .thread-status-announcement { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .thread-status-detail-body { min-width: 0; padding: 2px 4px; color: var(--bt-text-primary); font-size: var(--bt-font-size); overflow-wrap: anywhere; }
 .thread-status-detail-body[hidden] { display: none; }
 .thread-status-detail-body:not([hidden]) ~ .thread-status-detail-body:not([hidden]) { border-top: 1px solid var(--bt-panel-border); }
 .thread-status-detail-body p { margin: 0 0 4px; white-space: pre-wrap; }
 .thread-status-detail-body p:last-child { margin-bottom: 0; }
-.thread-status-list-actions { display: flex; justify-content: flex-end; }
+.thread-status-summary { color: var(--bt-text-muted); font-size: var(--bt-font-size-small); }
+.thread-status-list-actions { display: flex; align-items: center; justify-content: flex-end; }
+.thread-status-list-actions .thread-status-summary { margin-inline-end: auto; }
 .thread-system-notices { list-style: none; margin: 0; padding: 0; }
 .thread-system-notice { display: grid; gap: 4px; padding: 6px; }
 .thread-system-notice + .thread-system-notice { border-top: 1px solid var(--bt-panel-border); }

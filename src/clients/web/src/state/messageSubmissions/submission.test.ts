@@ -14,15 +14,17 @@ const workspaceKey = gatewayWorkspaceKey({ gatewayId: "gateway-submission", work
 const PORT = 48677;
 let owner: MessageSubmissionOwner;
 let restoreWindow: () => void;
-const originalFileReader = Object.getOwnPropertyDescriptor(globalThis, "FileReader");
+const storageDescriptor = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+const transferRoot = "/api/v1/workspace/files/transfers";
 const nativeFetch = globalThis.fetch;
 
 beforeEach(() => {
   owner = { workspaceKey, sessionId: "ses_submission", threadId: `thr_${crypto.randomUUID()}` };
+  Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: { getItem: () => "test-transfer-client" } });
   restoreWindow = installWindowWithTimers({ port: String(PORT), origin: `http://127.0.0.1:${PORT}` });
 });
 afterEach(async () => {
-  unwrapSessionApiFetch(); restoreWindow(); restoreGlobalDescriptor("FileReader", originalFileReader);
+  unwrapSessionApiFetch(); restoreWindow(); restoreGlobalDescriptor("sessionStorage", storageDescriptor);
   await updateBrowserView(messageSubmissionKey(owner), () => undefined);
 });
 
@@ -47,12 +49,27 @@ test("首次POST之前完整冻结输入，草稿B与清空不改变A及有序�
   const draftKey = `submission-draft-${owner.threadId}`;
   await writeComposerDraft(draftKey, request.message.content);
   let sent: MessageRunRequest | undefined;
+  const files = new Map<string, { path: string; hashes: string[] }>();
   installSessionApiFetchMock(async ({ method, init, path, url }) => {
     if (url.startsWith("data:")) return nativeFetch(url);
-    if (path.endsWith("/attachments")) {
-      const name = new URL(url, "http://localhost").searchParams.get("name")!;
-      expect(await (init!.body as Blob).text()).toBe(name === "a.txt" ? "A" : "B");
-      return response({ file_id: `boxteam://attachments/${name}`, directory_uri: `boxteam://attachments/${name}/`, name });
+    if (path === transferRoot + "/attachments") {
+      const data = JSON.parse(String(init?.body));
+      files.set(data.operation_id, data.file);
+      return response({ state: "receiving" });
+    }
+    if (path.startsWith(transferRoot + "/")) {
+      const [id, suffix] = path.slice(transferRoot.length + 1).split(/\/(.*)/u);
+      const file = files.get(id)!;
+      if (suffix === "claim") return response({ sender: "test-sender" });
+      if (suffix === "parts/0/handshake") return response({ missing: file.hashes });
+      if (suffix === "parts/0/chunk") {
+        expect(await (init!.body as Blob).text()).toBe(file.path === "a.txt" ? "A" : "B");
+        return response({ confirmed: file.hashes[0] });
+      }
+      if (suffix === "complete") return response({ state: "committed" });
+      expect(method).toBe("GET");
+      return response({ result: { file_id: `boxteam://attachments/${file.path}`,
+        directory_uri: `boxteam://attachments/${file.path}/`, name: file.path } });
     }
     expect(method).toBe("POST");
     sent = JSON.parse(String(init?.body)) as MessageRunRequest;
@@ -177,27 +194,23 @@ test("拒绝输入不在重启时发送；明确重提原子交接，丢弃不�
 });
 
 test("原生文件输入只上传一次，结果未知后重试使用冻结引用", async () => {
-  class ReadingFile {
-    result: string | null = null;
-    onload: (() => void) | null = null;
-    onerror: (() => void) | null = null;
-    readAsDataURL(blob: Blob) { void blob.arrayBuffer().then(bytes => {
-      this.result = `data:${blob.type};base64,${Buffer.from(bytes).toString("base64")}`; this.onload?.();
-    }); }
-  }
-  Object.defineProperty(globalThis, "FileReader", { configurable: true, value: ReadingFile });
   const operationId = `op_${crypto.randomUUID()}`;
-  let reads = 0, uploads = 0, posts = 0;
+  let transfers = 0, posts = 0;
+  let transferId: string;
   const bodies: MessageRunRequest[] = [];
-  installSessionApiFetchMock(async ({ path, method, init, url }) => {
-    if (path === "/api/v1/workspace/files/raw") {
-      reads += 1; expect(new URL(url, "http://127.0.0.1").searchParams.get("path")).toBe("/target/native/a.txt");
-      return new Response("文件原输入", { headers: { "Content-Type": "text/plain" } });
+  installSessionApiFetchMock(({ path, method, init }) => {
+    expect(path).not.toBe("/api/v1/workspace/files/raw");
+    if (path === transferRoot + "/attachments/from-file") {
+      transfers += 1;
+      const body = JSON.parse(String(init?.body));
+      expect(body.source).toBe("/target/native/a.txt");
+      expect(body.name).toBe("a.txt");
+      transferId = body.operation_id;
+      return response({ state: "committed" });
     }
-    if (path.endsWith("/attachments")) {
-      uploads += 1;
-      expect(await (init!.body as Blob).text()).toBe("文件原输入");
-      return response({ file_id: "boxteam://attachments/native/a.txt", directory_uri: "boxteam://attachments/native/", name: "a.txt" });
+    if (path === `${transferRoot}/${transferId}`) {
+      return response({ result: { file_id: "boxteam://attachments/native/a.txt",
+        directory_uri: "boxteam://attachments/native/", name: "a.txt" } });
     }
     if (method === "POST") {
       posts += 1; bodies.push(JSON.parse(String(init?.body)) as MessageRunRequest);
@@ -211,7 +224,7 @@ test("原生文件输入只上传一次，结果未知后重试使用冻结引�
   expect(record.request.message.attachments![0]).toEqual({ file_id: "boxteam://attachments/native/a.txt",
     directory_uri: "boxteam://attachments/native/", name: "a.txt" });
   await submitFrozenMessage(PORT, record);
-  expect(reads).toBe(1); expect(uploads).toBe(1); expect(posts).toBe(2); expect(bodies[1]).toEqual(bodies[0]);
+  expect(transfers).toBe(1); expect(posts).toBe(2); expect(bodies[1]).toEqual(bodies[0]);
 });
 
 test("易失URL、重复身份和非拒绝输入改写均不会覆盖原记录", async () => {

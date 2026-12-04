@@ -91,6 +91,7 @@ from app.schemas.internal_v2.session import (
     SessionSkillUntrackResultDTO,
     ThreadArchiveRequest,
     ThreadArchiveResultDTO,
+    ThreadCompactionStatusDTO,
     ThreadSelectionDTO,
     ThreadSelectionUpdateRequest,
 )
@@ -1425,6 +1426,33 @@ async def remove_workspace_file_tree_shortcut(
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     return APIResponse(data=result, request_id=request_id)
+
+
+@router.get(
+    "/{session_id}/threads/{thread_id}/compaction/events",
+    response_class=StreamingResponse,
+    responses=event_responses("Thread 上下文压缩状态", {"compaction_status": ThreadCompactionStatusDTO}),
+)
+async def thread_compaction_events(
+    session_id: CanonicalSessionId, thread_id: CanonicalThreadId,
+    _: Annotated[str, Depends(verify_local_token)],
+    service: Annotated[ContextCompactionService, Depends(get_context_compaction_service)],
+):
+    try:
+        progress = await service.observe_progress(session_id, thread_id)
+    except (KeyError, NotFoundError) as error:
+        raise not_found_http_error(error) from error
+    except SessionDeletionPendingError as error:
+        raise state_conflict_http_error(error) from error
+
+    async def events():
+        async with aclosing(progress):
+            async for status in progress:
+                yield encode_event("compaction_status", status)
+
+    return StreamingResponse(stream_events_with_heartbeat(
+        events(), heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS, close_source_on_exit=True,
+    ), media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS)
 
 
 @router.post(

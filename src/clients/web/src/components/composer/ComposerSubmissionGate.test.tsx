@@ -256,12 +256,13 @@ describe("Composer 提交闸门：同一次提交不得被重复触发", () => {
     });
     expect(sent.length).toBe(1);
     const system = renderer.root.findByProps({ "data-status-section": "system" });
-    expect(system.props["aria-label"]).toBe("发送受阻");
+    expect(system.props["aria-label"]).toBe("提示");
     expect(system.props["aria-expanded"]).toBe(false);
     act(() => system.props.onClick());
     const detail = renderer.root.findByProps({ "data-status-panel": "system" });
     expect(detail.props.hidden).toBe(false);
-    expect(detail.findByType("p").children).toContain("请求失败 500 : 上游不可用");
+    expect(detail.findAllByType("strong").some(heading => heading.children.includes("发送受阻"))).toBe(true);
+    expect(detail.findAllByType("p").some(row => row.children.includes("请求失败 500 : 上游不可用"))).toBe(true);
 
     // 后端恢复后用户重发同一条：失败已回填并清空闸门，必须能发出去。
     shouldFail = false;

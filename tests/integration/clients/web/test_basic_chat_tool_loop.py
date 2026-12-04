@@ -145,6 +145,7 @@ async def test_basic_chat_tool_loop_through_real_browser_composer(
     result_path.unlink(missing_ok=True)
     screenshot_path.unlink(missing_ok=True)
     try:
+        (workspace_root / "交付 报告.bin").write_bytes(b"\x00BoxTeam\xff")
         async with httpx.AsyncClient(
             base_url=f"http://127.0.0.1:{gateway.port}",
             headers=LOCAL_TOKEN_HEADERS,
@@ -175,7 +176,8 @@ async def test_basic_chat_tool_loop_through_real_browser_composer(
                 "index": 0, "id": "call_browser_chat_tool_loop", "type": "function",
                 "function": {"name": "read_file", "arguments": '{"path":"'},
             }]}, {"tool_calls": [{"index": 0, "function": {"arguments": 'README.md"}'}}]}], "tool_calls"),
-            ([{"role": "assistant", "content": "浏览器 SSE 工具调用已完成。"}], "stop"),
+            ([{"role": "assistant", "content": "浏览器 SSE 工具调用已完成。\n\n"
+               "[查看说明](<README.md#L2>) · [交付报告](<交付 报告.bin>)"}], "stop"),
         ]
         interactions = [build_cassette(
             asset_id="browser-chat-tool-loop", model="browser-chat-tool-loop-stub",
@@ -238,8 +240,8 @@ async def test_basic_chat_tool_loop_through_real_browser_composer(
         assert result["workspaceId"] == workspace_id
         assert result["composerSendRequest"] is True
         assert result["sentMessage"] == "请读取 README.md，然后告诉我工具调用是否完成。"
-        assert result["traceSseConnected"] is True
-        assert result["messageSseConnected"] is True
+        assert result["traceSubscribed"] is True
+        assert result["messageSubscribed"] is True
         assert result["completedToolVisible"] is True
         assert "read_file" in result["completedToolText"]
         assert result["finalTextVisible"] is True

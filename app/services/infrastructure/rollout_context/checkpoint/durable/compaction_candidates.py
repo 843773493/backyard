@@ -321,14 +321,16 @@ class RolloutCompactionCandidates:
         with self._storage.read_connection(session_id, thread_id, checkpoint_ns) as connection:
             return self._read(connection, session_id, thread_id, candidate_id, checkpoint_ns)[0]
 
-    def current_status(self, session_id: str, thread_id: str, *, checkpoint_ns: str = "") -> dict[str, object] | None:
+    def current_status(self, session_id: str, thread_id: str, *, checkpoint_ns: str = "",
+                       manual_only: bool = False) -> dict[str, object] | None:
         """只读最近候选的登记事实；运行状态和错误仍由原后台任务提供。"""
         try:
             with self._storage.read_connection(session_id, thread_id, checkpoint_ns) as connection:
                 row = connection.execute(
                     "SELECT candidate_id,task_id,applied_view_id,discarded_reason,result_detail_ref,created_at "
-                    "FROM context_compaction_candidates WHERE checkpoint_ns=? ORDER BY created_at DESC,rowid DESC LIMIT 1",
-                    (checkpoint_ns,),
+                    "FROM context_compaction_candidates WHERE checkpoint_ns=? "
+                    "AND (NOT ? OR apply_on_next_request=1) ORDER BY created_at DESC,rowid DESC LIMIT 1",
+                    (checkpoint_ns, manual_only),
                 ).fetchone()
         except RolloutNotMaterializedError:
             return None

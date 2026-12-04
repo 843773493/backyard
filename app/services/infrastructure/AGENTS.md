@@ -13,6 +13,7 @@ infrastructure/
 ├── config_service/            工作区 ConfigService 实现
 ├── external_resource_leases/   资源身份、operation lease 与增量事务
 ├── events/                    有界事件 channel 与 typed 事件合同
+├── file_transfers/            私有文件字节接收、验证和传输状态
 ├── gateway_search/            复用原 Gateway 连接的发现与联邦搜索传输
 ├── mcp/                       MCP 连接、工具目录与 Agent 工具适配
 ├── persistent_tasks/          持久任务定义版本、运行账本与轻量事件

@@ -11,6 +11,7 @@ import type { ConversationView } from "../../../types/frontend";
 import { queuedThreadMessages } from "../../../state/threadStatus";
 import { ComposerDiagnosticsContext } from "../../composer/ComposerDiagnosticsContext";
 import AnchoredOverlay from "../../overlays/AnchoredOverlay";
+import TooltipButton, { TooltipText } from "../../overlays/TooltipButton";
 
 const PendingQueueItem = React.memo(function PendingQueueItem({
   conversation,
@@ -81,30 +82,30 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
       onDrop={event => { event.preventDefault(); event.stopPropagation(); reorder?.drop(); }}
     >
       <div className="chat-pending-composer-item-row">
-        {reorder ? <button type="button" className="chat-pending-drag-handle"
-          draggable={!reorder.disabled} disabled={reorder.disabled} title={t("chat.pending.reorder")} aria-label={t("chat.pending.reorder")}
+        {reorder ? <TooltipButton type="button" className="chat-pending-drag-handle"
+          draggable={!reorder.disabled} disabled={reorder.disabled} tooltip={t("chat.pending.reorder")} aria-label={t("chat.pending.reorder")}
           onDragStart={event => { event.stopPropagation(); event.dataTransfer.effectAllowed = "move";
             event.dataTransfer.setData("application/x-boxteam-pending-message", userMessage.message_id); reorder.start(); }}
           onDragEnd={reorder.end} onKeyDown={event => {
             if (event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
               event.preventDefault(); event.stopPropagation(); reorder.move(event.key === "ArrowUp" ? -1 : 1);
             }
-          }}><span className="codicon codicon-gripper" aria-hidden="true" /></button> : null}
-        <span className="chat-pending-composer-item-content" title={userMessage.content || undefined}>
+          }}><span className="codicon codicon-gripper" aria-hidden="true" /></TooltipButton> : null}
+        <TooltipText className="chat-pending-composer-item-content" tooltip={userMessage.content || undefined}>
           {userMessage.content || t("chat.pending.attachment")}
-        </span>
-        {error ? <span className="chat-pending-error needs-attention" role="alert" title={t("composer.operationFailed")}>
+        </TooltipText>
+        {error ? <TooltipText className="chat-pending-error needs-attention" role="alert" tooltip={t("composer.operationFailed")}>
           <span className="codicon codicon-warning" aria-hidden="true" />
           <span>{t("composer.operationFailed")}</span>
-        </span> : null}
-        <button
+        </TooltipText> : null}
+        <TooltipButton
           ref={menuAnchor}
           type="button"
           className="chat-pending-direction-button"
           aria-disabled={actionRunning}
           aria-busy={actionRunning}
           aria-label={deliveryLabel}
-          title={conversation.waitingReason ? `${deliveryLabel}\n${conversation.waitingReason}` : deliveryLabel}
+          tooltip={conversation.waitingReason ? `${deliveryLabel}\n${conversation.waitingReason}` : deliveryLabel}
           aria-expanded={menuOpen}
           aria-haspopup="menu"
           onClick={() => { if (!actionRunning) setMenuOpen(open => !open); }}
@@ -112,7 +113,7 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
           <span className="chat-pending-compact-label">{policyLabel}</span>
           <span className={`codicon ${conversation.queueDispatchPolicy === "after_execution" ? "codicon-clock" : "codicon-debug-pause"} chat-pending-policy-icon`} aria-hidden="true" />
           <span className={`codicon ${actionRunning ? "codicon-loading codicon-modifier-spin" : "codicon-chevron-down"}`} aria-hidden="true" />
-        </button>
+        </TooltipButton>
       </div>
       <AnchoredOverlay open={menuOpen} anchorRef={menuAnchor} placement="top-end" manageFocus onClose={closeMenu}>
         <div className="composer-view-menu chat-pending-direction-menu" role="menu" aria-label={t("chat.pending.directionMenu")}

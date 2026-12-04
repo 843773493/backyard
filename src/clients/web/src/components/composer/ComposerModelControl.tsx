@@ -2,12 +2,13 @@ import { t } from "../../../../shared/core/i18n/index.js";
 import { useState, type ReactNode } from "react";
 import TooltipButton from "../overlays/TooltipButton";
 
-export default function ComposerModelControl({ name, isAgentDefault, invalid, pending, unconfirmed, onOpen }: {
+export default function ComposerModelControl({ name, isAgentDefault, invalid, pending, unconfirmed, disabled, onOpen }: {
   name?: string;
   isAgentDefault?: boolean;
   invalid: boolean;
   pending: boolean;
   unconfirmed: boolean;
+  disabled?: boolean;
   onOpen(anchor?: HTMLButtonElement): void | Promise<void>;
 }): ReactNode {
   const [open, setOpen] = useState(false);
@@ -17,9 +18,9 @@ export default function ComposerModelControl({ name, isAgentDefault, invalid, pe
     : t("composer.plan.select", isAgentDefault && name && name !== label ? `${label} · ${name}` : label);
   return <div className="composer-model-control"><TooltipButton type="button"
     className={`composer-model-pill button-with-icon${invalid ? " configuration-error" : ""}`}
-    tooltip={open ? undefined : hint} aria-label={hint} aria-busy={pending} aria-disabled={pending}
+    tooltip={open ? undefined : hint} aria-label={hint} aria-busy={pending} aria-disabled={pending || disabled}
     aria-haspopup={unconfirmed ? undefined : "listbox"} aria-expanded={unconfirmed ? undefined : open} onClick={async event => {
-      if (pending) return;
+      if (pending || disabled) return;
       setOpen(true);
       try { await onOpen(event.shiftKey ? undefined : event.currentTarget); }
       finally { setOpen(false); }

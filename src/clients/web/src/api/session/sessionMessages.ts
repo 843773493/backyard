@@ -20,7 +20,7 @@ import {
   type FrozenMessageSubmission, type FrozenQueuedMessageSubmission, type FrozenSteerSubmission, type MessageSubmissionOwner,
 } from "../../state/messageSubmissions/storage";
 import type { MessageSubmissionResultDTO as GeneratedSubmissionResult } from "../../types/protocol_generated/boxteam/workspace/v2/public";
-import { getWorkspaceRawFileBlob } from "../workspaceFilesystem";
+import { getAttachmentTransfer, newFileOperationId, sendAttachmentTransfer, transferWorkspaceFileToDraft } from "../workspaceFileTransfers";
 import { truncateDisplayText } from "../../utils/displayText";
 type MessageSubmissionResult = Omit<GeneratedSubmissionResult, "accepted"> & { accepted?: MessageRunAccepted | null };
 import {
@@ -36,16 +36,30 @@ export const DEFAULT_AGENT_ID = "default";
 
 export async function uploadSessionAttachment(
   port: number, sessionId: string, threadId: string, workspaceId: string,
-  file: Blob, name: string, contentType: string, signal?: AbortSignal,
+  file: Blob, name: string, contentType: string,
+  options?: { signal?: AbortSignal; operationId?: string; resultKey?: string; resume?: boolean },
 ): Promise<AttachmentRef> {
   if (file.size > 30 * 1024 * 1024) throw new Error("附件超过 30 MiB 限制");
-  const response = await requestGatewayResponse(port,
-    `/api/v1/sessions/${encodeURIComponent(sessionId)}/threads/${encodeURIComponent(threadId)}/attachments?${new URLSearchParams({ name })}`,
-    { method: "POST", body: file, signal,
-      headers: { ...workspaceHeader(workspaceId), "Content-Type": contentType } },
-  );
-  const { data_url: _inlineBytes, ...reference } = unwrapApiData(await response.json() as APIResponse<AttachmentRef>);
-  return reference;
+  const operationId = options?.operationId ?? newFileOperationId();
+  const resultKey = options?.resultKey ?? newFileOperationId();
+  const target = { sessionId, threadId, resultKey };
+  const source = file instanceof File && file.name === name && file.type === contentType
+    ? file : new File([file], name, { type: contentType });
+  const receipt = await sendAttachmentTransfer(port, workspaceId, operationId, source,
+    options?.resume ? undefined : target, options?.signal);
+  return await requireAttachmentResult(port, workspaceId, receipt, operationId, resultKey, options?.signal);
+}
+
+async function requireAttachmentResult(
+  port: number, workspaceId: string, receipt: { state: string; error_detail?: string | null },
+  operationId: string, resultKey: string, signal?: AbortSignal,
+): Promise<AttachmentRef> {
+  if (receipt.state !== "committed") {
+    throw new Error(receipt.error_detail ?? `附件传输尚未完成：${receipt.state}`);
+  }
+  const result = await getAttachmentTransfer(port, workspaceId, operationId, resultKey, signal);
+  if (!result.result) throw new Error("附件传输缺少可发送的草稿引用");
+  return result.result;
 }
 
 export async function discardSessionAttachment(
@@ -507,11 +521,20 @@ async function prepareSessionAttachments(port: number, sessionId: string, thread
   const frozenAttachments: AttachmentRef[] = [];
   for (const attachment of structuredClone(attachments)) {
     if (attachment.directory_uri && !attachment.data_url) { frozenAttachments.push(attachment); continue; }
-    const blob = attachment.data_url?.startsWith("data:")
-      ? await (await fetch(attachment.data_url)).blob()
-      : await getWorkspaceRawFileBlob(port, attachment.file_id, workspaceId);
-    frozenAttachments.push(await uploadSessionAttachment(port, sessionId, threadId, workspaceId,
-      blob, attachment.name ?? "attachment", attachment.content_type ?? (blob.type || "application/octet-stream")));
+    if (attachment.data_url?.startsWith("data:")) {
+      const blob = await (await fetch(attachment.data_url)).blob();
+      frozenAttachments.push(await uploadSessionAttachment(port, sessionId, threadId, workspaceId,
+        blob, attachment.name ?? "attachment", attachment.content_type ?? (blob.type || "application/octet-stream")));
+    } else {
+      const operationId = newFileOperationId();
+      const resultKey = newFileOperationId();
+      const receipt = await transferWorkspaceFileToDraft(port, workspaceId, operationId, {
+        sessionId, threadId, resultKey, source: attachment.file_id,
+        name: attachment.name ?? attachment.file_id.split(/[\\/]/).at(-1) ?? "attachment",
+        contentType: attachment.content_type,
+      });
+      frozenAttachments.push(await requireAttachmentResult(port, workspaceId, receipt, operationId, resultKey));
+    }
   }
   return frozenAttachments;
 }

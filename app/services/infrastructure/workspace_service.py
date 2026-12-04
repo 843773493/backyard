@@ -41,6 +41,9 @@ from app.schemas.internal_v2.workspace_file_operations import (
     WorkspaceFileOperationReceiptDTO,
 )
 from app.services.infrastructure.config_service import ConfigService
+from app.services.infrastructure.workspace_files.attachment_transfers import (
+    AttachmentUploadOwner,
+)
 from app.services.infrastructure.workspace_files.filesystem import (
     PreparedFileDownload,
     file_access,
@@ -104,6 +107,7 @@ class WorkspaceService:
         workspace_root: Path | None = None,
         native_directories: NativeDirectoryBindings | None = None,
         attachments: AttachmentDirectoryPaths | None = None,
+        attachment_uploads: AttachmentUploadOwner | None = None,
     ):
         self._workspace_root = (
             workspace_root or get_workspace_root()
@@ -113,6 +117,7 @@ class WorkspaceService:
         self.user_workspace_root = str(get_user_workspace_root())
         self.name = os.path.basename(self.root_path)
         self._config_service = config_service
+        self._attachment_uploads = attachment_uploads
         self._file_operations: WorkspaceFileOperations | None = None
         self.file_paths = WorkspaceFilePaths(workspace=self._workspace_root, workspace_id=self.workspace_id, bindings=native_directories, attachments=attachments)
 
@@ -124,6 +129,7 @@ class WorkspaceService:
                 resolve=self.file_paths.resolve,
                 validate_name=self._validate_entry_name, observe=self._directory_observation,
                 paths=self.file_paths, gateway_url=self._config_service.get_gateway_connection_url,
+                attachment_uploads=self._attachment_uploads,
             )
         return self._file_operations
 

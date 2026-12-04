@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import os
 import shutil
@@ -11,6 +12,7 @@ import subprocess
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import cast
+from uuid import uuid4
 
 import commentjson
 import httpx
@@ -18,6 +20,7 @@ import pytest
 
 from app.core.resource_uri import file_uri_child, parse_resource_uri
 from app.core.workspace_identity import read_workspace_id
+from app.services.infrastructure.file_transfers.up2k import wire_chunk_hash
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -50,8 +53,25 @@ async def attachment_case(history_target, request) -> AsyncIterator[tuple]:
         yield client, context, history_target.workspace, history_target.replay
 
 
+@pytest.fixture
+def integration_workspace_config_path(integration_workspace_config_path: str) -> str:
+    path = Path(integration_workspace_config_path)
+    config = commentjson.loads(path.read_text(encoding="utf-8"))
+    llm = config["settings"]["workspace"]["llm"]
+    llm["providers"]["primary"]["models"]["replay"] = {
+        "model": "e2e-replay-review-model", "config_ref": "context:provider/primary",
+    }
+    llm["model_plans"]["replay"] = {
+        "name": "历史审查方案", "primary": {"provider_id": "primary", "model_id": "replay"},
+    }
+    model_info = config["profiles"]["provider.primary"]["settings"]["model_options"]["api_mode"]["model_info"]
+    model_info["supports_vision"] = True
+    path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return str(path)
+
+
 @pytest.mark.asyncio
-async def test_composer_uploads_before_send_and_restores_reference_after_reload(attachment_case, request) -> None:
+async def test_composer_uploads_before_send_and_replaces_reference_on_replay(attachment_case, request) -> None:
     client, context, workspace, replay = attachment_case
     health = (await client.get("/api/gateway/health")).json()["data"]
     active = (await client.get("/api/gateway/workspaces")).json()["data"]["active_workspace"]
@@ -59,33 +79,60 @@ async def test_composer_uploads_before_send_and_restores_reference_after_reload(
     client.headers["X-BoxTeam-Workspace-Id"] = active["workspace_id"]
     session = await create_session(client, "附件独立上传验收")
     thread = (await client.get(f"/api/v1/sessions/{session}/main-thread")).json()["data"]["thread_id"]
+    other_session = await create_session(client, "切换后不接收原草稿")
+    other_thread = (await client.get(f"/api/v1/sessions/{other_session}/main-thread")).raise_for_status().json()["data"]["thread_id"]
     config = commentjson.loads((workspace / ".boxteam/workspace.jsonc").read_text())
     provider = config["settings"]["workspace"]["llm"]["providers"]["primary"]
     model = provider["models"]["default"]["model"]
+    replay_model = provider["models"]["replay"]["model"]
     endpoint = config["profiles"]["provider.primary"]["settings"]["model_options"]["endpoint"]
-    replay.control.plan_model_calls(session, thread, cast(list[dict[str, object]], build_cassette(
-        asset_id="composer-preupload", model=model, url=endpoint + "/chat/completions",
-        frames=chat_completion_frames(response_id="chatcmpl-preupload", model=model,
-            deltas=({"role": "assistant", "content": "附件已通过独立上传进入消息。"},), finish_reason="stop"),
-    ).raw["interactions"]))
+    call_ids = replay.control.plan_model_calls(session, thread, [
+        cast(list[dict[str, object]], build_cassette(
+            asset_id="composer-preupload", model=model, url=endpoint + "/chat/completions",
+            frames=chat_completion_frames(response_id=f"chatcmpl-preupload-{index}", model=model,
+                deltas=({"role": "assistant", "content": reply},), finish_reason="stop"),
+        ).raw["interactions"])[0]
+        for index, (model, reply) in enumerate((
+            (model, "附件已通过独立上传进入消息。"),
+            (model, "第二轮附件已收到。"),
+            (replay_model, "替换的图片已收到。"),
+        ))
+    ])
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert chromium, "附件上传 Web 验收需要 Chromium"
     environment = {**os.environ, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
         "BOXTEAM_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
         "BOXTEAM_BROWSER_FIXTURE": json.dumps({"gatewayId": health["gateway_id"], "workspaceId": active["workspace_id"],
-            "sessionId": session, "threadId": thread}),
+            "sessionId": session, "threadId": thread, "otherSessionId": other_session, "otherThreadId": other_thread}),
         "BOXTEAM_BROWSER_RESULT_PATH": str(context.artifacts_dir / "preupload.json"),
         "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "preupload.png"),
     }
     with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
         process = await asyncio.to_thread(subprocess.run, ["bun", "tests/integration/clients/web/attachment_uploads.mjs"],
-            env={**environment, **temporary}, capture_output=True, text=True, timeout=100, check=False)
+            env={**environment, **temporary}, capture_output=True, text=True, timeout=120, check=False)
     (context.artifacts_dir / "preupload.stdout.raw").write_text(process.stdout)
     (context.artifacts_dir / "preupload.stderr.raw").write_text(process.stderr)
     assert process.returncode == 0, process.stdout + process.stderr
     result = json.loads((context.artifacts_dir / "preupload.json").read_text())
-    assert result["restored"] and result["removed"] and result["sent"] and result["pageErrors"] == []
+    assert result["restored"] and result["removed"] and result["replayed"] and result["pageErrors"] == []
     await wait_for_job_done(client, result["jobId"])
+    job = await client.get(f'/api/v1/jobs/{result["jobId"]}')
+    assert job.status_code == 200, job.text
+    assert job.json()["data"]["entry_agent"] == "reviewer"
+    wire = json.loads((replay.artifacts / f"{call_ids[-1]}.json").read_text())["request"]
+    assert wire["model"] == replay_model
+    media_input, = [
+        message for message in wire["messages"]
+        if message["role"] == "user" and isinstance(message["content"], list)
+        and any(block["type"] == "image_url" for block in message["content"])
+    ]
+    assert any(
+        block["type"] == "image_url" and block["image_url"]["url"].startswith("data:image/")
+        for block in media_input["content"]
+    )
+    assert "replacement.jpg" in json.dumps(media_input, ensure_ascii=False)
+    wire_text = json.dumps(wire["messages"], ensure_ascii=False)
+    assert "source.txt" not in wire_text and "later.txt" not in wire_text
 
 
 @pytest.mark.asyncio
@@ -187,3 +234,61 @@ async def test_attachment_directory_shortcut_and_derived_edit_survive_web_reload
     for uri, expected in ((attachment["file_id"], original), (derived, edited)):
         response = await client.get("/api/v1/workspace/files/content", params={"path": uri})
         assert response.status_code == 200 and response.json()["data"]["content"] == expected, response.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.name != "posix", reason="验证目标 Backend 硬退出")
+async def test_attachment_ingest_publication_survives_lost_transfer_receipt(history_target, attachment_case) -> None:
+    client, context, workspace, replay = attachment_case
+    active = (await client.get("/api/gateway/workspaces")).raise_for_status().json()["data"]["active_workspace"]
+    client.headers.update({"X-BoxTeam-Target-Gateway-Id": active["gateway_id"], "X-BoxTeam-Workspace-Id": active["workspace_id"]})
+    session = await create_session(client, "附件交付后硬退出")
+    thread = (await client.get(f"/api/v1/sessions/{session}/main-thread")).raise_for_status().json()["data"]["thread_id"]
+    phase = "attachment.ingest.published"
+    root = "/api/v1/workspace/files/transfers"
+    operation = "op_" + uuid4().hex
+    task = f"{root}/{operation}"
+    raw = "原件已持久化，响应仍在等待".encode()
+    chunk = wire_chunk_hash(raw)
+    key = uuid4().hex
+    client_id = uuid4().hex
+    manifest = {"path": "hard-restart.txt", "size": len(raw), "hashes": [chunk]}
+    start = {"operation_id": operation, "result_key": key, "client_id": client_id, "session_id": session,
+             "thread_id": thread, "file": manifest, "content_type": "text/plain"}
+    (await client.post(root + "/attachments", json=start)).raise_for_status()
+    claim = (await client.post(task + "/claim", json={"client_id": client_id, "files": [manifest]})).raise_for_status().json()
+    sender = {"X-BoxTeam-Upload-Sender": claim["data"]["sender"]}
+    (await client.post(task + "/parts/0/handshake", headers=sender)).raise_for_status()
+    (await client.post(task + "/parts/0/chunk", content=raw,
+                       headers={**sender, "X-BoxTeam-Upload-Hash": chunk})).raise_for_status()
+    ingest_id = "attkey_" + hashlib.sha256(f"{session}|{thread}|draft_{operation}|0".encode()).hexdigest()
+    replay.control.arm(ingest_id, phase)
+    in_flight = asyncio.create_task(client.post(task + "/complete", headers=sender))
+    cancellation = None
+    try:
+        await asyncio.to_thread(replay.control.acknowledged, ingest_id, phase, 12)
+        cancellation = asyncio.create_task(client.post(task + "/cancel"))
+        before = (await client.get(task)).raise_for_status().json()["data"]
+        assert before["state"] == "processing"
+        assert not cancellation.done(), "并发取消必须先等原交付结算"
+        assert history_target.backend is not None
+        history_target.backend.process.kill()
+        await asyncio.to_thread(history_target.backend.process.wait, 8)
+    finally:
+        replay.control.release(ingest_id, phase)
+        lost = await in_flight
+        if cancellation is not None:
+            await cancellation
+    assert lost.status_code >= 500, lost.text
+    await asyncio.to_thread(history_target.restart)
+    result = (await client.get(task, headers={"X-BoxTeam-Attachment-Result-Key": key})).raise_for_status().json()["data"]
+    assert result["state"] == "committed" and result["queue_seq"] == before["queue_seq"]
+    cancelled_after_recovery = (await client.post(task + "/cancel")).raise_for_status().json()["data"]
+    assert cancelled_after_recovery["state"] == "committed" and cancelled_after_recovery["queue_seq"] == result["queue_seq"]
+    content = await client.get(f"/api/v1/sessions/{session}/attachments/content",
+                               params={"file_id": result["result"]["file_id"]})
+    assert content.status_code == 200 and content.content == raw
+    assert not (workspace / ".boxteam/navigation/workspace-up2k" / operation).exists()
+    (context.artifacts_dir / "attachment-delivery-recovery.json").write_text(json.dumps({
+        "processing": before, "recovered": result, "original_sha256": hashlib.sha256(content.content).hexdigest(),
+    }), encoding="utf-8")

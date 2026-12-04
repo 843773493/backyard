@@ -9,7 +9,8 @@
 - 目录观察 revision、操作冻结、依赖解析、领取执行及按原 operation 恢复。
 - `watch_runtime.py` 用每服务一个共享进程隔离原生监听的 GIL；不保存文件事实或新增文件扫描索引。
 - 既有 create 文件/目录、paste 文本、copy、multipart upload 四入口所需的存储与文件执行闭包。
-- 同一 owner 的上传 durable staging、路径/长度/hash 清单与清理。
+- `receiving.py` 装配共同传输记录与接收状态；纯分片协议、完整性验证及暂存原语归 `file_transfers`。
+- `attachment_transfers.py` 按固定会话与 Thread 准入、交付和恢复；附件引用和原件由附件 catalog 权威持有。目录 revision、冲突和发布继续由原文件操作 owner 负责。
 - `mutation_lock.py` 提供正文保存与模型文本工具共用的短写入临界区；`text_publication.py` 负责有界原字节读取、发布前重核和单文件发布后核实，不自动恢复旧内容。
 - `text_owner.py` 是容器装配并经 runtime 显式注入的唯一模型文本入口，接受具名 create/edit/patch 请求；创建与精确替换的内容准备不留在工具层。
 - `gateway_text_mutation.py` 只通过既有签名联邦 relay 传输固定 Workspace files URI；`text_transfer.py` 核逐路径归属与目标观察，禁止 source 文件代执行或自动重放。响应不确认时保留空观察 journal 和 unknown 逐路径结果，不猜原件或 diff。

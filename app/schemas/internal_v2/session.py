@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.core.session_catalog_store.contracts import (
     SessionGenerationOriginDTO,
@@ -117,6 +117,16 @@ class SessionForkResourceResult(BaseModel):
     )
 
 
+class SessionForkBranchContext(BaseModel):
+    """用户分支的独立上下文；空对象也启用历史参考边界。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    instructions: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)] | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+
+
 class SessionForkRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -130,11 +140,13 @@ class SessionForkRequest(BaseModel):
     target_container_uri: str = Field(min_length=1, description="创建容器 URI；结果 thread_uri/thread_id 才是实际新目标 Thread。")
     creation_kind: SessionForkCreationKind = "new_child_thread"
     title: str | None = None
+    reset_fork_number: bool = Field(default=False, exclude_if=lambda value: not value)
     relationship: Literal["detached", "pinned"] = "detached"
     resources: list[SessionForkResourceChoice] = Field(default_factory=list)
     goal: SessionForkGoalSelection | None = None
     target_agent_id: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
     persistent_task_ids: list[str] = Field(default_factory=list, max_length=100, exclude_if=lambda value: not value)
+    branch_context: SessionForkBranchContext | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def validate_fork_point(self) -> Self:
@@ -186,7 +198,8 @@ class SessionForkSourcePointDTO(BaseModel):
     anchor_item_id: str | None = Field(description="所选范围的有效截止 item；完整历史或无默认点击锚点时为空。")
     child_container_uri: SessionContextURI
     main_container_uri: SessionContextURI
-    title: str = Field(description="新目标名称的可编辑预填值，不是来源 Session 名称。")
+    title: str = Field(description="下一分支名称的预览；提交时由来源 Thread 分配实际编号。")
+    source_title: str = Field(description="来源 Thread 的显示名称。")
     goal_available: bool = Field(description="来源 Session 是否有可选 Goal，不表示已经继承到目标。")
     source_agent_id: str
     resources: list[SessionForkResourceSourceDTO]
@@ -293,6 +306,7 @@ class SessionForkExportReleaseDTO(BaseModel):
 
 class SessionForkResultDTO(BaseModel):
     session: SessionDTO = Field(description="实际目标 Thread 所属的完整目标 Session；不表示应切换主会话。")
+    title: str = Field(description="实际创建时冻结的分支名称。")
     thread_id: str = Field(description="实际新目标 Thread 的稳定身份。")
     thread_uri: SessionContextURI = Field(description="实际新目标 Thread URI，区别于请求的创建容器 URI。")
     target_gateway_id: str = Field(min_length=1, description="实际发布目标的稳定 Gateway 身份；客户端据此匹配已登记路由，不自行解析 URI。")
@@ -510,6 +524,16 @@ class SessionCompactResultDTO(BaseModel):
     summary: str | None = None
     strategy: Literal["cache_preserving", "cache_replacement"] | None = None
     compacted_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class ThreadCompactionStatusDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    session_id: str
+    thread_id: str
+    status: Literal["idle", "waiting", "compressing", "scheduled", "generating", "ready", "failed"]
+    task_id: str | None = None
+    error: str | None = None
 
 
 class SessionSkillUntrackRequest(BaseModel):

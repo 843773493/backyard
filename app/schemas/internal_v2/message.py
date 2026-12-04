@@ -118,11 +118,18 @@ class ExecutionSteerReceiptDTO(BaseModel):
 TurnReplayAction = Literal["retry_failed", "regenerate", "edit_and_continue"]
 
 
+class MessageReplayAttachmentSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    attachments: list[AttachmentRef] = Field(default_factory=list)
+
+
 class MessageReplayRequest(BaseModel):
     action: TurnReplayAction
     content: str | None = None
     acknowledge_context_only: bool = False
     selection_revision: int | None = Field(default=None, ge=1)
+    attachment_selection: MessageReplayAttachmentSelection | None = None
 
 
 class MessageReplayAccepted(MessageRunAccepted):

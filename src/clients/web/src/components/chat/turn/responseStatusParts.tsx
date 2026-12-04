@@ -8,6 +8,7 @@ import type { TimelineItem } from "../../../state/timeline/timelineTypes";
 import { historicalBoundaryStatus } from "../../../state/timeline/chatResponseGroups";
 import { activityRendererRegistry } from "./activityRenderers";
 import MarkdownContent from "../MarkdownContent";
+import { TranscriptMedia } from "../TranscriptMedia";
 import ContextNotice from "../ContextNotice";
 import { copyItemAction, responseItemMenuActions, responseItemTarget, useChatItemMenu, type ForkItem } from "../itemContextMenu";
 import type { ChatTurnActions } from "./useChatTurnActions";
@@ -272,11 +273,11 @@ function OutputContentPart({item, parentNode, menu, load}: {
     {pending ? <button type="button" disabled={!load || loading} onClick={() => void read()}>
       {t(loading ? "chat.activity.loading" : "chat.output.load")}</button>
       : item.truncated ? <p role="status">{t("chat.output.tooLarge")}</p>
-        : item.media?.kind === "image" ? <img src={item.media.source} alt={t("chat.output.image")} loading="lazy" onError={() => setMediaError(true)} />
-          : item.media?.kind === "audio" ? <audio src={item.media.source} controls preload="none" onError={() => setMediaError(true)} />
-            : item.media?.kind === "video" ? <video src={item.media.source} controls preload="metadata" onError={() => setMediaError(true)} />
-              : item.content ? <details><summary>{t("chat.output.structured")}</summary><pre>{JSON.stringify(item.content, null, 2)}</pre></details>
-                : <p role="status">{t("chat.output.pending")}</p>}
+        : item.media ? <TranscriptMedia kind={item.media.kind} source={item.media.source}
+          name={t(item.media.kind === "image" ? "chat.output.image" : item.media.kind === "audio" ? "chat.output.audio" : "chat.output.video")}
+          onError={() => setMediaError(true)} />
+          : item.content ? <details><summary>{t("chat.output.structured")}</summary><pre>{JSON.stringify(item.content, null, 2)}</pre></details>
+            : <p role="status">{t("chat.output.pending")}</p>}
     {error ? <p className="chat-inline-error failure-summary" role="alert">{failureSummary(error)}</p> : null}
     {mediaError ? <p className="chat-inline-error" role="alert">{t("chat.output.loadFailed")}</p> : null}
   </section>;

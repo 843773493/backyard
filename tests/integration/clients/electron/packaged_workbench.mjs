@@ -494,10 +494,12 @@ try {
   await expect(cachedContent).toHaveJSProperty('disabled', true);
   await expect(cached.locator('.chat-markdown-show-full')).toBeDisabled();
   await expect(cachedContent.locator('button:enabled, input:enabled, textarea:enabled, select:enabled')).toHaveCount(0);
-  const syncStatus = cached.getByRole('button', { name: '同步中', exact: true });
+  const syncStatus = cached.getByRole('button', { name: '同步', exact: true });
   await expect(cached.locator('button:enabled, input:enabled, textarea:enabled, select:enabled')).toHaveCount(1);
   await syncStatus.click();
-  await expect(cached.getByRole('region', { name: '状态同步', exact: true })).toContainText('正在显示本机历史缓存');
+  const syncDetails = cached.getByRole('region', { name: '同步', exact: true });
+  await expect(syncDetails).toContainText('同步中');
+  await expect(syncDetails).toContainText('正在显示本机历史缓存');
   await expect(thread.getByTestId('composer-input')).toHaveCount(0);
   checks.cacheBeforeSync = true;
   checks.cacheReadOnly = true;

@@ -1,9 +1,8 @@
-import { useEffect, useId, useRef, useState, type ComponentPropsWithoutRef } from "react";
+import { forwardRef, useEffect, useId, useImperativeHandle, useRef, useState, type ComponentPropsWithoutRef, type HTMLAttributes } from "react";
 import AnchoredOverlay from "./AnchoredOverlay";
 
-/** 产品按钮保持原生语义，提示沿所属产品浮层根挂载。 */
-export default function TooltipButton({ tooltip, ...button }: ComponentPropsWithoutRef<"button"> & { tooltip?: string }) {
-  const anchor = useRef<HTMLButtonElement>(null);
+function useTooltip<T extends HTMLElement>(tooltip: string | undefined, target: HTMLAttributes<T>) {
+  const anchor = useRef<T>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>();
   const focus = useRef(false);
   const hovering = useRef(false);
@@ -22,10 +21,12 @@ export default function TooltipButton({ tooltip, ...button }: ComponentPropsWith
   useEffect(() => () => clearTimeout(timer.current), []);
   useEffect(() => {
     if (!open || !tooltip) return;
-    const owner = anchor.current!.ownerDocument;
+    const element = anchor.current;
+    if (!element) return;
+    const owner = element.ownerDocument;
     const keyboard = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !event.isComposing && !event.defaultPrevented) {
-        if (event.composedPath().includes(anchor.current!)) {
+        if (event.composedPath().includes(element)) {
           event.preventDefault();
           event.stopPropagation();
         }
@@ -36,43 +37,60 @@ export default function TooltipButton({ tooltip, ...button }: ComponentPropsWith
     return () => owner.removeEventListener("keydown", keyboard, true);
   }, [open, tooltip]);
 
-  return <>
-    <button {...button} ref={anchor}
-      aria-describedby={open && tooltip ? [button["aria-describedby"], id].filter(Boolean).join(" ") : button["aria-describedby"]}
-      onPointerEnter={event => {
-        button.onPointerEnter?.(event);
+  const trigger: HTMLAttributes<T> = {
+      "aria-describedby": open && tooltip ? [target["aria-describedby"], id].filter(Boolean).join(" ") : target["aria-describedby"],
+      onPointerEnter: event => {
+        target.onPointerEnter?.(event);
         if (event.pointerType === "touch" || !tooltip) return;
         hovering.current = true;
         clearTimeout(timer.current);
         if (!open) timer.current = setTimeout(() => setOpen(true), 350);
-      }}
-      onPointerLeave={event => {
-        button.onPointerLeave?.(event);
+      },
+      onPointerLeave: event => {
+        target.onPointerLeave?.(event);
         hovering.current = false;
         leave();
-      }}
-      onFocus={event => {
-        button.onFocus?.(event);
+      },
+      onFocus: event => {
+        target.onFocus?.(event);
         if (!event.currentTarget.matches(":focus-visible") || !tooltip) return;
         focus.current = true;
         clearTimeout(timer.current);
         setOpen(true);
-      }}
-      onBlur={event => {
-        button.onBlur?.(event);
+      },
+      onBlur: event => {
+        target.onBlur?.(event);
         focus.current = false;
         if (!hovering.current) close();
-      }}
-      onPointerDown={event => { close(); button.onPointerDown?.(event); }}
-      onClick={event => { close(); button.onClick?.(event); }}
-    />
-    <AnchoredOverlay anchorRef={anchor} open={open && Boolean(tooltip)} placement="bottom"
+      },
+      onPointerDown: event => { close(); target.onPointerDown?.(event); },
+      onClick: event => { close(); target.onClick?.(event); },
+  };
+  const overlay = open && tooltip ?
+    <AnchoredOverlay anchorRef={anchor} open placement="bottom"
       offset={0} dismissible={false} onClose={close}>
       <div className="product-tooltip" role="tooltip" id={id}
         onPointerEnter={() => { hovering.current = true; clearTimeout(timer.current); }}
         onPointerLeave={() => { hovering.current = false; leave(); }}>
         {tooltip}
       </div>
-    </AnchoredOverlay>
-  </>;
+    </AnchoredOverlay> : null;
+  return { anchor, trigger, overlay };
+}
+
+/** 保留原生按钮和归焦能力，提示由当前主题的浮层容器渲染。 */
+const TooltipButton = forwardRef<HTMLButtonElement, Omit<ComponentPropsWithoutRef<"button">, "title"> & { tooltip?: string }>(
+  function TooltipButton({ tooltip, ...button }, ref) {
+    const { anchor, trigger, overlay } = useTooltip<HTMLButtonElement>(tooltip, button);
+    useImperativeHandle(ref, () => anchor.current!, []);
+    return <><button {...button} {...trigger} ref={anchor} />{overlay}</>;
+  },
+);
+
+export default TooltipButton;
+
+/** 截断的状态或正文可用鼠标及键盘查看全文。 */
+export function TooltipText({ tooltip, ...text }: Omit<ComponentPropsWithoutRef<"span">, "title"> & { tooltip?: string }) {
+  const { anchor, trigger, overlay } = useTooltip<HTMLSpanElement>(tooltip, text);
+  return <><span tabIndex={tooltip ? 0 : undefined} data-bt-tooltip-text={tooltip ? "" : undefined} {...text} {...trigger} ref={anchor} />{overlay}</>;
 }

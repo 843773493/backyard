@@ -9,6 +9,7 @@ import { errorMessage } from "../../utils/errorMessage";
 import { failureSummary } from "../../../../shared/core/failurePresentation";
 import { MessageSearchLocation, MessageSearchLocationContext } from "./messageSearchLocation";
 import { useWorkspaceFileReferenceContext } from "../workspace/WorkspaceFileReferenceContext";
+import TooltipButton from "../overlays/TooltipButton";
 
 type ToolItem = Extract<TimelineItem, { kind: "aggregated_tool" }>;
 
@@ -80,6 +81,7 @@ function ToolRow({
   const locateRef = React.useCallback((element: HTMLElement | null) => { if (element && locatedToolId && open) onMount(); }, [locatedToolId, open, onMount]);
   const [loading, setLoading] = React.useState(false);
   const [downloading, setDownloading] = React.useState(false);
+  const [downloadError, setDownloadError] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const fileReferences = useWorkspaceFileReferenceContext();
   const status = toolStatus(item);
@@ -96,6 +98,7 @@ function ToolRow({
   const canLoadDetails = Boolean(item.toolCallId && onLoadDetails);
   const hasDetails = hasMaterializedDetails || canLoadDetails;
   const { previewText, detailsContent, download } = deriveToolRowDisplay(item, open);
+  const downloadLabel = download ? t("chat.file.download", download.name) : "";
   React.useEffect(() => {
     if (!open || loading || error || item.detailsLoaded || !item.toolCallId || !onLoadDetails) return;
     setLoading(true);
@@ -108,26 +111,45 @@ function ToolRow({
   const resultSource = item.responseSources?.find(part => part.kind === "tool_result");
   return (
     <section ref={element => { focus.root.current = element; locateRef(element); }} data-tool-result-item-id={locatedToolId} className={`chat-tool-row ${status.className}`} data-response-sources={item.responseSources ? JSON.stringify(item.responseSources) : undefined}>
-      <button ref={focus.header}
-        type="button"
-        className="chat-tool-summary" {...nodeAttributes(key, parentNode)} data-transcript-members={JSON.stringify(item.responseSources?.flatMap(responseNodeMembers) ?? [key])}
-        aria-expanded={open}
-        aria-busy={loading}
-        disabled={!hasDetails}
-        onClick={() => void handleClick()}
-      >
-        <span className={`codicon ${loading ? "codicon-loading codicon-modifier-spin" : status.icon}`} aria-hidden="true" />
-        <span className="chat-tool-label">{status.label}</span>
-        <span className="chat-tool-preview">
-          {loading ? t("chat.tool.loading") : previewText}
-        </span>
-        {hasDetails ? (
-          <span
-            className={`codicon ${open ? "codicon-chevron-down" : "codicon-chevron-right"}`}
-            aria-hidden="true"
-          />
-        ) : null}
-      </button>
+      <div className="chat-tool-actions">
+        <button ref={focus.header}
+          type="button"
+          className="chat-tool-summary" {...nodeAttributes(key, parentNode)} data-transcript-members={JSON.stringify(item.responseSources?.flatMap(responseNodeMembers) ?? [key])}
+          aria-expanded={open}
+          aria-busy={loading}
+          disabled={!hasDetails}
+          onClick={() => void handleClick()}
+        >
+          <span className={`codicon ${loading ? "codicon-loading codicon-modifier-spin" : status.icon}`} aria-hidden="true" />
+          <span className="chat-tool-label">{status.label}</span>
+          {loading || !download || !fileReferences ? <span className="chat-tool-preview">
+            {loading ? t("chat.tool.loading") : previewText}
+          </span> : null}
+          {hasDetails ? (
+            <span
+              className={`codicon ${open ? "codicon-chevron-down" : "codicon-chevron-right"}`}
+              aria-hidden="true"
+            />
+          ) : null}
+        </button>
+        {download && fileReferences ? <TooltipButton type="button" className="chat-file-reference chat-tool-download"
+          tooltip={downloadLabel} aria-label={downloadLabel}
+          disabled={downloading} aria-busy={downloading} onClick={async () => {
+            setDownloading(true);
+            setDownloadError(null);
+            try {
+              await fileReferences.download(download);
+            } catch (cause) {
+              setDownloadError(errorMessage(cause));
+            } finally {
+              setDownloading(false);
+            }
+          }}>
+          <span className="codicon codicon-cloud-download" aria-hidden="true" />
+          <span>{downloadLabel}</span>
+        </TooltipButton> : null}
+      </div>
+      {downloadError ? <div className="chat-inline-error failure-summary" role="alert">{failureSummary(downloadError)}</div> : null}
       {open ? (
         <div className="chat-tool-details">
           {locatedItemId ? <MessageSearchLocation itemId={locatedItemId} /> : null}
@@ -137,23 +159,8 @@ function ToolRow({
           {detailsContent && (inputSource || detailsContent.input) ? <div {...nodeAttributes(inputSource ? responseNode(inputSource,"tool_input") : nodeKey({kind: "stream", id: item.id}, "tool_input"), key)}>
             <MarkdownContent value={detailsContent.input} />
           </div> : null}
-          {detailsContent && (resultSource || detailsContent.result || download) ? <div {...nodeAttributes(resultSource ? responseNode(resultSource,"tool_output") : nodeKey({kind: "stream", id: item.id}, "tool_output"), key)}>
+          {detailsContent && (resultSource || detailsContent.result) ? <div {...nodeAttributes(resultSource ? responseNode(resultSource,"tool_output") : nodeKey({kind: "stream", id: item.id}, "tool_output"), key)}>
             <MarkdownContent value={detailsContent.result} />
-            {download && fileReferences ? <button type="button" className="chat-file-reference"
-              disabled={downloading} aria-busy={downloading} onClick={async () => {
-                setDownloading(true);
-                setError(null);
-                try {
-                  await fileReferences.download(download);
-                } catch (cause) {
-                  setError(errorMessage(cause));
-                } finally {
-                  setDownloading(false);
-                }
-              }}>
-              <span className="codicon codicon-cloud-download" aria-hidden="true" />
-              {t("fileTree.menu.download")} {download.name}
-            </button> : null}
           </div> : null}
           {showRawDetails ? (
             <details className="chat-tool-raw">

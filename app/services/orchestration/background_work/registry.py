@@ -70,8 +70,11 @@ class BackgroundTaskRegistry:
         self._stopping = False
         residency_tracker.add_blocker_source(self)
 
-    def changes(self, session_id: str) -> AsyncIterator[None]:
-        return self._store.changes(session_id)
+    def changes(self, session_id: str, *, thread_id: str | None = None, kind: str | None = None) -> AsyncIterator[None]:
+        return self._store.changes(session_id, thread_id=thread_id, kind=kind)
+
+    def notify_change(self, session_id: str, thread_id: str, kind: str) -> None:
+        self._store.notify_change(session_id, thread_id, kind)
 
     def _handler(self, descriptor: BackgroundTaskDescriptor) -> BackgroundTaskHandler:
         handler = self._handlers.get((descriptor.kind, descriptor.version))

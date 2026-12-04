@@ -4,7 +4,7 @@ import AnchoredOverlay from "../overlays/AnchoredOverlay";
 import type { QueueDispatchPolicy } from "../../types/backend";
 import { QUEUE_DISPATCH_POLICY_LABELS } from "../queueDispatchPolicyPresentation";
 import type { ExecutionControlAction } from "../../api/jobs";
-import { buttonThemeSlots } from "../../theme/buttonTextures";
+import { ComposerSendButton } from "./ComposerInput";
 
 type StopAction = Exclude<ExecutionControlAction, "resume">;
 const STOP_ACTIONS = ["pause", "interrupt", "stop"] as const;
@@ -131,24 +131,19 @@ export default function ComposerActionButtons({
           </svg>}
         </button>
       )}
-      <button
+      <ComposerSendButton
         id="sendButton"
         data-testid="composer-send"
-        data-bt-button-slot={buttonThemeSlots.composerPrimaryAction}
         type="button"
-        className="send-button"
         disabled={hasContent && sendBlocked}
         aria-disabled={!primaryEnabled}
         onClick={() => { if (primaryEnabled) { if (hasContent) onSend(); else onControl("resume"); } }}
-        title={primaryLabel}
-        aria-label={primaryLabel}
+        label={primaryLabel}
         aria-haspopup="menu"
         aria-expanded={controlMenu !== null}
       >
-        {!hasContent && canResume ? <span className="codicon codicon-play" aria-hidden="true" /> : <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
-          <path d="M1.5 1.5L14.5 8L1.5 14.5V9L10 8L1.5 7V1.5Z" />
-        </svg>}
-      </button>
+        {!hasContent && canResume ? <span className="codicon codicon-play" aria-hidden="true" /> : null}
+      </ComposerSendButton>
       <AnchoredOverlay open={controlMenu !== null} anchorRef={actionRef} point={controlMenu ?? undefined}
         placement="top-end" manageFocus onClose={() => setControlMenu(null)}>
         <div className="composer-view-menu" role="menu" aria-label={t("composer.execution.menu")} onKeyDown={event => {

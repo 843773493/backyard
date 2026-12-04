@@ -314,7 +314,7 @@ class ContextSourceVersionsStorageMixin:
             "UPDATE context_source_control_states SET tracking_status = "
             "CASE WHEN source_kind IN ('workspace_agents','csm_protocol','agent_instructions',"
             "'runtime_identity','team_coordination_policy','todo-list','skill_catalog_metadata',"
-            "'filesystem-rules','compact-tool-usage') THEN tracking_status ELSE 'untracked' END, "
+            "'filesystem-rules','compact-tool-usage','fork_branch') THEN tracking_status ELSE 'untracked' END, "
             "latest_visible_committed_revision = NULL, latest_revision = NULL, "
             "selection_sequence = 0, latest_visible_selection_sequence = 0, "
             "state_revision = state_revision + 1, updated_at = ? "

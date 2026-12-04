@@ -4,7 +4,7 @@ import type { TranscriptNodeKey } from "./timeline/transcriptNodes";
 
 export interface ThreadSystemNotice {
   id: string;
-  kind: "submission" | "execution" | "execution-control" | "navigation" | "feedback";
+  kind: "submission" | "execution" | "execution-control" | "navigation" | "feedback" | "compaction";
   message: string;
   diagnostic?: string;
   onDismiss?: () => void;

@@ -237,6 +237,19 @@
   max-width: 100%;
 }
 
+.transcript-preview-image {
+  display: block;
+  max-inline-size: 100%;
+  max-block-size: min(360px, 45vh);
+  object-fit: contain;
+  cursor: zoom-in;
+}
+
+.transcript-preview-image:focus-visible {
+  outline: 2px solid var(--vscode-focusBorder);
+  outline-offset: 2px;
+}
+
 .chat-output-content :is(img, video, audio) {
   display: block;
   max-width: 100%;
@@ -281,66 +294,27 @@
   outline-offset: 2px;
 }
 
-.chat-user-bubble.is-editing {
-  width: min(92%, 760px);
-  max-width: min(92%, 760px);
-  padding: 10px;
-  border-color: var(--bt-focus-border);
-  box-shadow: 0 0 0 1px var(--bt-focus-border) inset;
+.chat-user-editor {
+  width: 100%;
+  min-width: 0;
 }
 
 .chat-request-edit-form {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 4px;
 }
 
-.chat-request-edit-input {
-  width: 100%;
-  min-height: 92px;
-  max-height: 280px;
-  resize: vertical;
-  padding: 7px 9px;
-  border: 1px solid var(--bt-input-border);
-  border-radius: 6px;
-  outline: none;
-  background: var(--bt-input-background);
-  color: var(--bt-input-foreground);
-  font: inherit;
-  line-height: 1.5;
-}
-
-.chat-request-edit-input:focus {
-  border-color: var(--bt-focus-border);
+.chat-request-edit-form > .chat-turn-action-warning {
+  padding-inline: 8px;
 }
 
 .chat-request-edit-actions {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: flex-end;
   gap: 7px;
-}
-
-.chat-request-edit-attachments {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.chat-request-edit-attachment {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 6px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-}
-
-.chat-request-edit-attachment button {
-  border: 0;
-  padding: 0;
-  color: inherit;
-  background: transparent;
-  cursor: pointer;
 }
 
 .visually-hidden {
@@ -354,14 +328,7 @@
   border: 0;
 }
 
-.chat-request-edit-add-attachment {
-  align-self: flex-start;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.chat-request-edit-actions button {
+.chat-request-edit-actions > button {
   min-height: 26px;
   padding: 3px 9px;
   border: 1px solid var(--bt-button-border);
@@ -371,13 +338,13 @@
   font: inherit;
 }
 
-.chat-request-edit-actions button.primary {
+.chat-request-edit-actions > button.primary {
   border-color: var(--bt-button-border);
   background: var(--bt-button-background);
   color: var(--bt-button-foreground);
 }
 
-.chat-request-edit-actions button:disabled {
+.chat-request-edit-actions > button:disabled {
   opacity: 0.55;
 }
 
@@ -611,6 +578,73 @@
   background: transparent;
 }
 
+.chat-code-block {
+  max-width: 100%;
+  min-width: 0;
+  margin-block: 1em;
+  border: 1px solid var(--bt-overlay-border);
+  border-radius: 6px;
+  background: var(--bt-code-background);
+}
+
+.chat-code-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 6px 2px 12px;
+  border-bottom: 1px solid var(--bt-overlay-border);
+}
+
+.chat-code-language {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--bt-text-muted);
+  font-size: var(--bt-font-size-small);
+}
+
+.chat-code-toolbar .button-with-icon {
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--bt-radius-small);
+  color: var(--bt-icon-foreground);
+  background-color: transparent;
+}
+
+.chat-code-toolbar .button-with-icon[aria-pressed="true"] {
+  background-color: var(--bt-toolbar-active-background);
+}
+
+.chat-markdown .chat-code-block pre {
+  margin: 0;
+  border: 0;
+  background: transparent;
+}
+
+.chat-markdown .chat-code-block pre.chat-code-wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.chat-code-copy-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.chat-code-copy-error {
+  padding: 2px 12px 6px;
+  color: var(--bt-status-danger);
+  font-size: var(--bt-font-size-small);
+}
+
 .chat-markdown table {
   display: block;
   width: max-content;
@@ -765,6 +799,27 @@
 .chat-tool-row {
   min-width: 0;
   color: var(--bt-text-muted);
+}
+
+.chat-tool-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.chat-tool-actions .chat-tool-summary {
+  flex: 1;
+  min-width: 0;
+}
+
+.chat-tool-download {
+  min-width: 0;
+}
+
+.chat-tool-download > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .chat-tool-detail-menu-popup {

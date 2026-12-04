@@ -6,6 +6,7 @@ import { taskLabel, taskName, taskSchedule, taskType } from "../workspace/persis
 import { errorMessage } from "../../utils/errorMessage";
 import AnchoredOverlay from "../overlays/AnchoredOverlay";
 import { ComposerDiagnosticsContext } from "./ComposerDiagnosticsContext";
+import TooltipButton, { TooltipText } from "../overlays/TooltipButton";
 
 export interface ComposerTasks {
   items: readonly PersistentTaskDTO[];
@@ -39,23 +40,23 @@ export default function ComposerTaskList({ items, loaded, error, onAction, onMan
         const detail = `${taskType(task)} · ${taskLabel(task.lifecycle)} · ${taskLabel(task.phase)}\n${taskSchedule(task)}${task.reason ? `\n${task.reason}` : ""}`;
         return <div key={task.task_id} className="composer-task-row" role="listitem" data-task-id={task.task_id}>
           <span className={`codicon ${task.application_type === "goal" ? "codicon-target" : "codicon-checklist"}`} aria-hidden="true" />
-          <span className="composer-task-name" title={`${taskName(task)}\n${detail}`}>{taskName(task)}</span>
-          <span className={`composer-task-status${failed === task.task_id ? " needs-attention" : ""}`}
-            role={failed === task.task_id ? "alert" : undefined} title={failed === task.task_id ? t("composer.operationFailed") : detail}>
+          <TooltipText className="composer-task-name" tooltip={taskName(task)}>{taskName(task)}</TooltipText>
+          <TooltipText className={`composer-task-status${failed === task.task_id ? " needs-attention" : ""}`}
+            role={failed === task.task_id ? "alert" : undefined} tooltip={failed === task.task_id ? t("composer.operationFailed") : detail}>
             {failed === task.task_id ? t("composer.operationFailed")
               : taskLabel(task.recovering ? "recovering" : task.lifecycle === "active" ? task.phase : task.lifecycle)}
-          </span>
+          </TooltipText>
           <div className="composer-task-actions">
-            {toggle ? <button type="button" className="composer-status-icon" disabled={Boolean(busy)}
-              title={taskActionLabels[toggle]} aria-label={taskActionLabels[toggle]} aria-busy={busy === task.task_id}
-              onClick={() => void run(task, toggle)}><span className={`codicon ${toggle === "pause" ? "codicon-debug-pause" : "codicon-play"}`} aria-hidden="true" /></button> : null}
-            <button type="button" className="composer-status-icon" disabled={Boolean(busy)}
-              title={taskActionLabels.details} aria-label={taskActionLabels.details} onClick={() => void run(task, "details")}>
-              <span className="codicon codicon-open-preview" aria-hidden="true" /></button>
-            <button type="button" className="composer-status-icon" disabled={Boolean(busy)} aria-haspopup="menu"
-              aria-expanded={menu?.task_id === task.task_id} title={t("composer.status.more")} aria-label={t("composer.status.more")}
+            {toggle ? <TooltipButton type="button" className="composer-status-icon" disabled={Boolean(busy)}
+              tooltip={taskActionLabels[toggle]} aria-label={taskActionLabels[toggle]} aria-busy={busy === task.task_id}
+              onClick={() => void run(task, toggle)}><span className={`codicon ${toggle === "pause" ? "codicon-debug-pause" : "codicon-play"}`} aria-hidden="true" /></TooltipButton> : null}
+            <TooltipButton type="button" className="composer-status-icon" disabled={Boolean(busy)}
+              tooltip={taskActionLabels.details} aria-label={taskActionLabels.details} onClick={() => void run(task, "details")}>
+              <span className="codicon codicon-open-preview" aria-hidden="true" /></TooltipButton>
+            <TooltipButton type="button" className="composer-status-icon" disabled={Boolean(busy)} aria-haspopup="menu"
+              aria-expanded={menu?.task_id === task.task_id} tooltip={t("composer.status.more")} aria-label={t("composer.status.more")}
               onClick={event => { anchor.current = event.currentTarget; setMenu(current => current?.task_id === task.task_id ? null : task); }}>
-              <span className="codicon codicon-ellipsis" aria-hidden="true" /></button>
+              <span className="codicon codicon-ellipsis" aria-hidden="true" /></TooltipButton>
           </div>
         </div>;
       })}

@@ -262,6 +262,7 @@ SSE_JSON_DESCRIPTORS: Mapping[str, Descriptor] = {
     "PluginInventoryResultDTO": service_plugin_pb2.DESCRIPTOR.message_types_by_name["PluginInventoryResultDTO"],
     "ChannelSnapshotDTO": channels_pb2.DESCRIPTOR.message_types_by_name["ChannelSnapshotDTO"],
     "UserQuestionSummaryDTO": public_pb2.DESCRIPTOR.message_types_by_name["UserQuestionSummaryDTO"],
+    "ThreadCompactionStatusDTO": public_pb2.DESCRIPTOR.message_types_by_name["ThreadCompactionStatusDTO"],
     "PluginCommandSnapshotDTO": plugin_commands_pb2.DESCRIPTOR.message_types_by_name["PluginCommandSnapshotDTO"],
     "PluginRuntimeStatusDTO": service_plugin_pb2.DESCRIPTOR.message_types_by_name["PluginRuntimeStatusDTO"],
     "ConfigEventDTO": public_pb2.DESCRIPTOR.message_types_by_name["ConfigEventDTO"],

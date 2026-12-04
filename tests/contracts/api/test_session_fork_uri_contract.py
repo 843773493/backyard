@@ -68,6 +68,7 @@ def fork_output(fork_output_request: SessionForkTransferRequest):
     assert request.source_view_id is not None and request.source_view_revision is not None
     now = datetime(2026, 10, 30, tzinfo=UTC)
     return SessionForkResultDTO(
+        title="/ordinary/fork-title",
         session=SessionDTO(
             session_id=TARGET_SESSION, workspace_id=WORKSPACE_ID,
             resource_identity=session_resource_identity(WORKSPACE_ID, TARGET_SESSION),
@@ -93,7 +94,8 @@ def fork_source_output(fork_output_request: SessionForkTransferRequest):
         "source_view_id": "view-frozen", "source_view_revision": 7, "anchor_item_id": None,
         "child_container_uri": session_resource_uri(WORKSPACE_ID, SOURCE_SESSION),
         "main_container_uri": workspace_session_inventory_uri(WORKSPACE_ID),
-        "title": "/ordinary/branch-title", "goal_available": False,
+        "title": "/ordinary/branch-title-1", "source_title": "/ordinary/branch-title",
+        "goal_available": False, "source_agent_id": "default",
         "resource_mode": "full_rollout_copy", "resource_anchor_mode": "inclusive",
         "resources": [{"resource_uri": FILE_URI, "name": "文 件.txt", "content_type": "text/plain",
                        "availability": "unavailable", "required_for_context": True}],

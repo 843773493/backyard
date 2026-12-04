@@ -141,7 +141,7 @@ try {
     thumbnailRequest: null,
     retryRecovered: false,
     noRawPayloadVisible: false,
-    imageOpenedInResourcePanel: false,
+    imageOpenedInViewer: false,
     pdfOpenedInResourcePanel: false,
     textOpenedInResourcePanel: false,
     failedOriginalVisible: false,
@@ -181,14 +181,16 @@ try {
     await messageSurface.locator('img[alt="broken.png"]').waitFor({ state: "visible", timeout: 10_000 });
     result.retryRecovered = true;
 
-    await messageSurface.locator('button[aria-label="在右侧打开附件：valid.png"]').click();
+    await messageSurface.getByRole("button", { name: "预览 valid.png", exact: true }).click();
+    const viewer = page.getByRole("dialog", { name: "预览 valid.png" });
+    await viewer.locator('img[alt="valid.png"]').waitFor({ state: "visible", timeout: 10_000 });
     const resourcePanel = page.locator(".auxiliary-files-body");
-    await resourcePanel.getByRole("region", { name: "附件预览：valid.png" }).waitFor({ state: "visible", timeout: 10_000 });
-    await resourcePanel.locator('img[alt="valid.png"]').waitFor({ state: "visible", timeout: 10_000 });
-    result.imageOpenedInResourcePanel = await page.locator('[role="dialog"]').count() === 0
+    result.imageOpenedInViewer = await resourcePanel.getByRole("region", { name: "附件预览：valid.png" }).count() === 0
       && attachmentRequests.some(
         (request) => request.fileId.endsWith("att_ca0fdda93084dec429773195bbc9904e") && request.variant === "original",
       );
+    await viewer.getByRole("button", { name: "关闭媒体查看器" }).click();
+    await viewer.waitFor({ state: "hidden" });
 
     await messageSurface.locator('button[aria-label="在右侧打开附件：report.pdf"]').click();
     await resourcePanel.getByRole("region", { name: "附件预览：report.pdf" }).waitFor({ state: "visible", timeout: 10_000 });
@@ -213,7 +215,7 @@ try {
     result.failedOriginalVisible = (await failedOriginal.innerText()).includes("模拟原件已被清理");
 
     result.noPageErrors = pageErrors.length === 0;
-    if (!result.retryRecovered || !result.imageOpenedInResourcePanel || !result.pdfOpenedInResourcePanel || !result.textOpenedInResourcePanel || !result.failedOriginalVisible || !result.noPageErrors) {
+    if (!result.retryRecovered || !result.imageOpenedInViewer || !result.pdfOpenedInResourcePanel || !result.textOpenedInResourcePanel || !result.failedOriginalVisible || !result.noPageErrors) {
       throw new Error(`结构化附件边界断言失败: ${JSON.stringify(result)}`);
     }
     await writeFile(resultPath, `${JSON.stringify({ ...result, attachmentRequests }, null, 2)}\n`, "utf8");

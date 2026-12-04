@@ -127,7 +127,7 @@ def _store_failure(path: object, stage: str, reason: str, error: BaseException |
 
 
 # 同一 Session 的不同控制库句柄共享提交信号；观察不创建数据库或周期读取。
-_commit_observers: dict[tuple[Path, str | None], set[tuple[asyncio.AbstractEventLoop, asyncio.Event]]] = {}
+_commit_observers: dict[tuple[Path, str | None, str | None], set[tuple[asyncio.AbstractEventLoop, asyncio.Event]]] = {}
 _commit_observers_lock = threading.RLock()
 
 
@@ -237,10 +237,10 @@ class SessionControlStore(
         self.notify_change(self.database_path, thread_id=thread_id)
 
     @staticmethod
-    def notify_change(database_path: Path, *, thread_id: str | None = None) -> None:
+    def notify_change(database_path: Path, *, thread_id: str | None = None, topic: str | None = None) -> None:
         """提交后使原 Thread 清单或选择快照失效，不写入控制库。"""
         with _commit_observers_lock:
-            for loop, changed in _commit_observers.get((database_path, thread_id), ()):
+            for loop, changed in _commit_observers.get((database_path, thread_id, topic), ()):
                 loop.call_soon_threadsafe(changed.set)
 
     @staticmethod
@@ -248,14 +248,14 @@ class SessionControlStore(
         """目录版本同时影响清单和每个打开的 Thread 选择快照。"""
         path = database_path.resolve()
         with _commit_observers_lock:
-            for (owner, _thread_id), listeners in _commit_observers.items():
-                if owner == path:
+            for (owner, _thread_id, topic), listeners in _commit_observers.items():
+                if owner == path and topic is None:
                     for loop, changed in listeners:
                         loop.call_soon_threadsafe(changed.set)
 
     @classmethod
-    async def changes(cls, database_path: Path, *, thread_id: str | None = None) -> AsyncIterator[None]:
-        key = database_path.resolve(), thread_id
+    async def changes(cls, database_path: Path, *, thread_id: str | None = None, topic: str | None = None) -> AsyncIterator[None]:
+        key = database_path.resolve(), thread_id, topic
         loop, changed = asyncio.get_running_loop(), asyncio.Event()
         listener = loop, changed
         with _commit_observers_lock:

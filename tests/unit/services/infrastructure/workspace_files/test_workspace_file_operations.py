@@ -6,7 +6,7 @@ import asyncio
 import json
 from threading import Event
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import httpx
@@ -16,17 +16,28 @@ from fastapi import FastAPI
 
 from app.api import workspace as workspace_api
 from app.api.deps import get_workspace_service, verify_local_token
+from app.api.workspace_file_transfers import file_transfer_events
+from app.core.identifier import create_prefixed_id
+from app.core.workspace_upload_paths import upload_staging_root
 from app.schemas.internal_v2.workspace_file_operations import (
     WorkspaceFileMutationIntentDTO,
 )
+from app.schemas.internal_v2.workspace_file_transfers import (
+    AttachmentUploadStart,
+    WorkspaceUploadStart,
+)
 from app.services.infrastructure.config_service import ConfigService
+from app.services.infrastructure.file_transfers.up2k import wire_chunk_hash
 from app.services.infrastructure.workspace_files import operations as operations_module
+from app.services.infrastructure.workspace_files.attachment_transfers import (
+    AttachmentUploadOwner,
+)
 from app.services.infrastructure.workspace_files.filesystem import (
     FileEffectUnverifiedError,
 )
-from app.services.infrastructure.workspace_files.receiving import upload_staging_root
 from app.services.infrastructure.workspace_files.store import (
     WorkspaceFileOperationConflictError,
+    WorkspaceTransferPublicationDeniedError,
 )
 from app.services.infrastructure.workspace_service import WorkspaceService
 from tests.support.workspace_file_transfers import deliver_upload
@@ -65,6 +76,70 @@ async def terminal(case, receipt):
             raise RuntimeError(case.owner.worker_error)
         await asyncio.sleep(0.01)
     raise AssertionError("文件操作未在有界时间收口")
+
+
+async def test_transfer_observers_share_sql_reads_and_idle_wait(file_case):
+    case = file_case
+    cursor = case.owner.store.latest_event_id()
+    reads = []
+    database = case.owner.store._db
+    database.set_trace_callback(lambda sql: reads.append(sql) if "json_type(payload,'$.transfer_actor')" in sql else None)
+    subscriptions = [(await file_transfer_events(case.service, "local", cursor)).body_iterator for _ in range(2)]
+    consumers = [asyncio.create_task(anext(source)) for source in subscriptions]
+    try:
+        async with asyncio.timeout(2):
+            while not reads:
+                await asyncio.sleep(0.005)
+        await asyncio.sleep(0.1)
+        assert len(reads) == 1 and all(not consumer.done() for consumer in consumers)
+        command = await intent(case)
+        start = WorkspaceUploadStart(intent=command, client_id=uuid4().hex,
+                                     files=[{"path": "shared.txt", "size": 3, "hashes": [wire_chunk_hash(b"abc")]}])
+        accepted = await case.owner.upload_receiver.begin("target", "workspace", start, "local")
+        async with asyncio.timeout(2):
+            left, right = await asyncio.gather(*consumers)
+        assert left == right and accepted.operation_id in left
+        assert len(reads) == 2
+    finally:
+        database.set_trace_callback(None)
+        for consumer in consumers:
+            consumer.cancel()
+        await asyncio.gather(*consumers, return_exceptions=True)
+        for source in subscriptions:
+            await source.aclose()
+
+
+@pytest.mark.parametrize(("outcome", "state"), [("absent", "rejected"), ("published", "committed")])
+async def test_attachment_recovery_honors_revocation_before_new_ingest(file_case, monkeypatch, outcome, state):
+    case = file_case
+    receiver = case.owner.upload_receiver
+    uploads = receiver.attachment_transfers
+    attachments = Mock(spec=AttachmentUploadOwner)
+    attachments.verified_draft_outcome.return_value = (outcome, None)
+    attachments.accept_verified_draft = AsyncMock()
+    monkeypatch.setattr(uploads, "_attachments", attachments)
+    publication = Mock(side_effect=WorkspaceTransferPublicationDeniedError("发布权限已撤销"))
+    monkeypatch.setattr(receiver, "authorize_publication", publication)
+    operation = "op_" + uuid4().hex
+    actor = "federation:test-origin"
+    upload = AttachmentUploadStart(operation_id=operation, client_id=uuid4().hex, result_key=uuid4().hex,
+        session_id=create_prefixed_id("ses"), thread_id=create_prefixed_id("thr"), content_type="text/plain",
+        file={"path": "draft.txt", "size": 0, "hashes": []})
+    await uploads.begin(upload, actor)
+    receiver.claim(receiver.get(operation, actor), [upload.file], actor)
+    record = receiver.get(operation, actor)
+    incoming = upload_staging_root(case.workspace) / operation
+    assert incoming.exists()
+    receiver._update_receiving(record, state="processing", payload=record.payload)
+
+    await uploads.recover()
+
+    receipt = case.owner.store.get_attachment_transfer(operation, actor).receipt
+    assert receipt.state == state
+    assert publication.call_count == int(outcome == "absent")
+    attachments.accept_verified_draft.assert_not_awaited()
+    assert not incoming.exists()
+    assert not case.owner.store.attachment_transfer_cleanup_pending()
 
 
 async def test_durable_202_original_id_replay_and_terminal_directory_version(file_case, monkeypatch):

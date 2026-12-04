@@ -1,6 +1,6 @@
 import { ForkOriginActions, OpenForkSourceContext } from "../../../web/src/components/chat/ForkOriginActions.js";
 import { TranscriptVisibilityContext } from "../../../web/src/components/chat/TranscriptViewContext.js";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { t } from '../../../shared/core/i18n/index.js';
 import { useTraceNavigation } from '../../../web/src/hooks/runtime/useTraceNavigation.js';
 import { useRequestLogNavigation } from '../../../web/src/hooks/runtime/useRequestLogNavigation.js';
@@ -26,19 +26,19 @@ import { useChildThreadLoader } from '../../../web/src/hooks/session/useChildThr
 import { getSession } from '../../../web/src/api.js';
 import { getSessionTurnBootstrap } from '../../../web/src/api/session/sessionTurnHistory.js';
 import { browserGatewayId, getBrowserUiSettings } from '../../../web/src/hooks/settings/browserUiSettings.js';
-import type { GatewayWorkspace, Session } from '../../../web/src/types/backend.js';
+import type { GatewayWorkspace, Session, WebUiLayoutSettings } from '../../../web/src/types/backend.js';
 import { gateway } from '../workspace/agentApi.js';
 import { ThreadInput } from './threadInput.js';
 import type { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import type { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
 import { ReactSurface } from '../react/surface.js';
-import { ResourceView } from './resourceView.js';
+import { ResourceView, reportResourceStatus } from './resourceView.js';
 import { DebugOutputContext, type DebugOutputRenderer } from '../../../web/src/components/nodeDebug/NodeDebugConsoleView.js';
 import { createDebugOutputRenderer } from '../debug/output.js';
 import { WorkspaceCodePreviewContext, type WorkspaceCodePreviewRenderer } from '../../../web/src/components/workspace/preview/WorkspaceCodePreview.js';
 import { createCodePreviewRenderer } from './codePreview.js';
 import { ChatItemActions } from './itemActions.js';
-import { ChatHoverContext, ChatItemMenuContext, ContextNoticeContinuationContext } from '../../../web/src/components/chat/itemContextMenu.js';
+import { ChatHoverContext, ChatItemMenuContext, ContextNoticeContinuationContext, TranscriptEditorContext } from '../../../web/src/components/chat/itemContextMenu.js';
 import { ChatItemMenu } from './chatItemMenu.js';
 import type { IInstantiationService } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { productStyles } from '../react/productStyles.js';
@@ -46,6 +46,7 @@ import viewStyle from './chatView.css?text';
 import { WorkspaceFileReferenceProvider } from '../../../web/src/components/workspace/WorkspaceFileReferenceContext.js';
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
 import { workspaceFileUri } from '../workspace/workspaceFiles.js';
+import { useWorkspacePreviewTabs } from '../../../web/src/hooks/workspace/useWorkspacePreviewTabs.js';
 import { resizeThreadResources } from '../../../web/src/layout/workbenchLayout.js';
 import { installPointerDrag } from '../../../web/src/utils/pointerDrag.js';
 import type { FileOpenMenuHandler } from '../../../web/src/components/workspace/fileTree/WorkspaceFileTreeContextMenu.js';
@@ -109,6 +110,22 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, o
     await editors.openEditor(new ThreadInput({ ...owner, sessionId: session.session_id, threadId: session.thread_id, title: session.title }), { pinned: true, sourceGroup: groupId });
   }, [owner, editors, groupId]);
   const runtime = useThreadSessionRuntime({ owner, seed, active, onSessionCreated, onError });
+  const persistFilePreview = useCallback((layout: WebUiLayoutSettings) => { input.filePreviewLayout = layout; }, [input]);
+  const filePreview = useWorkspacePreviewTabs({ apiPort: 0, workspaceId: owner.workspaceKey,
+    settingsLoaded: runtime.state.uiSettingsLoaded, restoredLayout: input.filePreviewLayout,
+    onPersistLayout: persistFilePreview, onStatusChange: reportResourceStatus });
+  const transcriptEditor = useMemo(() => ({
+    openAttachment: async (attachment: { file_id: string; name?: string | null }) => {
+      const root = resourceFileRootUri(attachment.file_id);
+      if (!root) throw new Error(t('thread.host.referenceRootMissing'));
+      await editors.openEditor({ resource: workspaceFileUri(owner, attachment.file_id, root),
+        label: attachment.name ?? undefined, options: { sourceGroup: groupId, pinned: true } });
+    },
+    openCode: async (source: string, language?: string) => {
+      await editors.openEditor({ resource: undefined, forceUntitled: true, contents: source, languageId: language,
+        options: { sourceGroup: groupId, pinned: true } });
+    },
+  }), [editors, groupId, owner]);
   const { acceptSession } = runtime;
   useEffect(() => {
     const subscription = input.onDidRefreshSession(acceptSession);
@@ -189,18 +206,33 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, o
     onUpdate();
   }, [input, onUpdate, state.contentView]);
   const openChanges = () => { input.resourcesVisible = true; input.resourceTab = 'changes'; onUpdate(); };
+  const composerValue = useMemo(() => ({
+    ...runtime.composerValue,
+    onPickModel,
+    onManageConfiguration: (kind: 'agents' | 'modelPlans', id: string, modelId?: string, revealAgentTools?: boolean) => {
+      void commands.executeCommand(`boxteam.settings.${kind}`,
+        { gatewayId: owner.gatewayId, workspaceId: owner.workspaceId }, id, modelId, revealAgentTools)
+        .catch(error => onError(error instanceof Error ? error.message : String(error)));
+    },
+  }), [runtime.composerValue, onPickModel, commands, owner.gatewayId, owner.workspaceId, onError]);
   if (timeline?.restoredFromCache) return <div className="native-thread-conversation">{toolbar(sessionArchived || childArchived)}<CachedThreadHistory owner={owner} timeline={timeline}
     error={timeline.error}
     onRetry={history.refreshTurnHistory} /></div>;
-  return <WarmConfirmProvider><ContextNoticeContinuationContext.Provider value={history.loadMoreContext}><ComposerContext.Provider value={runtime.composerValue}>
-    <WorkspaceFileReferenceProvider apiPort={0} workspaceId={owner.workspaceKey} onOpen={(file, reference) => {
-      const root = resourceFileRootUri(file.path);
+  return <ContextNoticeContinuationContext.Provider value={history.loadMoreContext}><ComposerContext.Provider value={composerValue}>
+    <TranscriptEditorContext.Provider value={transcriptEditor}>
+    <WorkspaceFileReferenceProvider apiPort={0} workspaceId={owner.workspaceKey} onOpen={async reference => {
+      const root = resourceFileRootUri(reference.path);
       if (!root) throw new Error(t('thread.host.referenceRootMissing'));
-      void editors.openEditor({ resource: workspaceFileUri(owner, file.path, root), options: {
+      await editors.openEditor({ resource: workspaceFileUri(owner, reference.path, root), options: {
         sourceGroup: groupId,
         selection: reference.selection ? { startLineNumber: reference.selection.startLine, startColumn: reference.selection.startColumn ?? 1,
           endLineNumber: reference.selection.endLine, endColumn: 1 } : undefined,
-      } }).catch((cause: unknown) => onError(t('thread.host.openReferenceFailed', String(cause))));
+      } });
+    }} onOpenInFiles={(file, reference) => {
+      input.selectedAttachment = undefined;
+      input.resourcesVisible = true; input.resourceTab = 'files';
+      filePreview.openWorkspaceFileReference(file, reference);
+      onUpdate();
     }}>
     <div className="native-thread-content">{toolbar(sessionArchived || childArchived)}
     <div className={`native-thread-layout${input.resourcesVisible ? ' has-resources' : ''}`}><div className="native-thread-conversation" style={{ flexGrow: input.resourcesVisible ? 1 - resourceRatio : 1 }}>
@@ -245,10 +277,11 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, o
         onOpenAttachment={(_sessionId, value) => {
           input.selectedAttachment = { file_id: value.file_id, directory_uri: value.directory_uri,
             name: value.name ?? undefined, content_type: value.content_type ?? undefined };
+          filePreview.setVisible(false);
           input.resourcesVisible = true; input.resourceTab = 'files'; onUpdate();
         }} />
       </ThreadSystemNoticeContext.Provider>
-      <Composer readOnly={readOnlyComposer} threadId={owner.threadId} onDraftReady={onDraftReady} onPickModel={onPickModel}
+      <Composer readOnly={readOnlyComposer} threadId={owner.threadId} onDraftReady={onDraftReady}
         status={{ conversations: runtime.conversations, timeline,
           historySync: timeline?.error ? { error: timeline.error, onRetry: history.refreshTurnHistory } : undefined,
           systemNotices: { selected: selectedSystemNotice,
@@ -272,13 +305,9 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, o
               });
             },
           },
-          questionOwner: { port: 0, workspaceKey: owner.workspaceKey, sessionId: owner.sessionId, threadId: owner.threadId },
+          threadOwner: { port: 0, workspaceKey: owner.workspaceKey, sessionId: owner.sessionId, threadId: owner.threadId },
           active, queueActions: { onClear: actions.clearPendingRequests,
-            onRemove: actions.removePendingRequest, onChangePolicy: actions.updatePendingRequestPolicy, onReorder: actions.reorderPendingRequests } }} onManageConfiguration={(kind, id, modelId, revealAgentTools) => {
-        void commands.executeCommand(kind === 'providers' ? 'boxteam.settings.modelsProviders' : `boxteam.settings.${kind}`,
-          { gatewayId: owner.gatewayId, workspaceId: owner.workspaceId }, id, modelId, revealAgentTools)
-          .catch(error => onError(error instanceof Error ? error.message : String(error)));
-      }} />
+            onRemove: actions.removePendingRequest, onChangePolicy: actions.updatePendingRequestPolicy, onReorder: actions.reorderPendingRequests } }} />
     </div>{input.resourcesVisible ? <button type="button" className="layout-sash" aria-label={t('thread.host.resizeResources')}
       role="separator" aria-orientation="vertical" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(resourceRatio * 100)}
       title={t('thread.host.resizeResourcesHint')} onDoubleClick={() => { input.resourceRatio = 0.42; setResourceRatio(0.42); }}
@@ -303,12 +332,12 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, o
           input.resourceRatio = ratio; setResourceRatio(ratio);
         }, () => { stopResize.current = null; });
       }} /> : null}
-      <ResourceView input={input} runtime={runtime} editors={editors} groupId={groupId} commands={commands} active={active} attachment={input.selectedAttachment ?? null} ratio={resourceRatio} onUpdate={onUpdate} onFileOpenMenu={onFileOpenMenu} onError={onError}
+      <ResourceView input={input} runtime={runtime} editors={editors} groupId={groupId} commands={commands} active={active} attachment={input.selectedAttachment ?? null} filePreview={filePreview} ratio={resourceRatio} onUpdate={onUpdate} onFileOpenMenu={onFileOpenMenu} onError={onError}
         childrenSnapshot={children} archiveScope={archiveScope} onToggleArchiveScope={() => setArchiveScope(value => !value)}
         teamFilter={teamFilter} onTeamFilterChange={setTeamFilter}
         reportRequest={reportRequest} taskIntent={taskIntent} onForkThread={(threadId, point) => fork({ ...point, threadId })} /></div></div>
     </WorkspaceFileReferenceProvider>
-  </ComposerContext.Provider></ContextNoticeContinuationContext.Provider></WarmConfirmProvider>;
+    </TranscriptEditorContext.Provider></ComposerContext.Provider></ContextNoticeContinuationContext.Provider>;
 }
 
 function ChatView({ input, initialSession, initialWorkspaces, presentation, active, editors, groupId, commands, onPickModel, onUpdate, onFileOpenMenu, onError, onChooseThread, navigation, onViewportReady, onDraftReady, onPositionChange, onCloseNavigation, onLocateSystemNotice }: { input: ThreadInput; initialSession?: Session; initialWorkspaces: GatewayWorkspace[]; presentation: ReturnType<ThreadInput['getPresentation']>; active: boolean; editors: IEditorService; groupId: number; commands: ICommandService; onPickModel(request: ModelPickerRequest): Promise<void>; onUpdate: () => void; onFileOpenMenu: FileOpenMenuHandler; onError: (message: string) => void; onChooseThread: (anchor: HTMLElement, browse: () => void) => void; navigation?: SearchNavigation; onViewportReady: (controller: ThreadViewportController | undefined) => void; onDraftReady: (controller: ComposerDraftController | undefined) => void; onPositionChange: (position: TranscriptViewportPosition, reason: TranscriptViewportChangeReason) => void; onCloseNavigation: () => void; onLocateSystemNotice: (key: TranscriptNodeKey) => void }) {
@@ -392,7 +421,7 @@ function ChatView({ input, initialSession, initialWorkspaces, presentation, acti
     </button>
   </header>;
   return <div className="thread-history-host">
-    {seed ? <ThreadConversation input={input} seed={seed} active={active} editors={editors} groupId={groupId} commands={commands} onPickModel={onPickModel} onUpdate={onUpdate} onFileOpenMenu={onFileOpenMenu} onError={onError} navigation={navigation} onViewportReady={onViewportReady} onDraftReady={onDraftReady} onPositionChange={onPositionChange} onCloseNavigation={onCloseNavigation} onLocateSystemNotice={onLocateSystemNotice} toolbar={toolbar} />
+    {seed ? <WarmConfirmProvider><ThreadConversation input={input} seed={seed} active={active} editors={editors} groupId={groupId} commands={commands} onPickModel={onPickModel} onUpdate={onUpdate} onFileOpenMenu={onFileOpenMenu} onError={onError} navigation={navigation} onViewportReady={onViewportReady} onDraftReady={onDraftReady} onPositionChange={onPositionChange} onCloseNavigation={onCloseNavigation} onLocateSystemNotice={onLocateSystemNotice} toolbar={toolbar} /></WarmConfirmProvider>
       : <div className="native-thread-conversation">{toolbar()}{cached ? <CachedThreadHistory owner={owner} timeline={cached} error={error ? t('thread.host.syncFailed', error) : null} onRetry={retry} />
         : error ? <p role="alert">{t('thread.host.initializeFailed', error)}</p> : <p role="status">{t('thread.host.restoring')}</p>}</div>}</div>;
 }
@@ -547,6 +576,7 @@ export class ChatSurface {
   private readonly reportComposerDiagnostic = (message: string) => this.log.error(
     `[workspace=${this.input.owner.workspaceId} session=${this.input.owner.sessionId} thread=${this.input.owner.threadId}] ${message}`);
   private readonly showItemMenu = (request: import('../../../web/src/components/chat/itemContextMenu.js').ChatItemMenuRequest): void => {
+    if (!request.target) { this.itemMenu.show(request); return; }
     this.itemMenu.show({ ...request, actions: [...request.actions, ...this.itemActions.actions(request, this.input.owner, this.groupId, (result, owner) => {
       if (owner.sessionId !== this.input.owner.sessionId || owner.threadId !== this.input.owner.threadId) {
         const options: import('./threadPane.js').ThreadEditorOptions = { boxteamLogRecord: true,

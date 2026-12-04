@@ -6,10 +6,7 @@ from app.schemas.internal_v2.workspace_file_operations import (
     WorkspaceFileMutationIntentDTO,
 )
 from app.schemas.internal_v2.workspace_file_transfers import WorkspaceUploadStart
-from app.services.infrastructure.workspace_files.receiving import (
-    PRIVATE_WIRE_NAME,
-    wire_chunk_hash,
-)
+from app.services.infrastructure.file_transfers.up2k import wire_chunk_hash
 from app.services.infrastructure.workspace_service import WorkspaceService
 
 
@@ -35,8 +32,8 @@ async def deliver_upload(
         receiver.claim(record, manifest.files, "local")
         for index, (_, data) in enumerate(entries):
             record = receiver.get(operation_id, "local")
-            part, _ = receiver.part(record, index)
-            part.mkdir(parents=True)
-            (part / PRIVATE_WIRE_NAME).write_bytes(data)
+            part = receiver.part(record, index)
+            part.directory.mkdir(parents=True)
+            part.path.write_bytes(data)
             receiver._update_progress(record, index, None, [])
         return await receiver.ready(receiver.get(operation_id, "local"), "local", "req-test-verified-part-" + uuid4().hex)

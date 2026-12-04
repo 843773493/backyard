@@ -1,36 +1,29 @@
 """普通文件的固定 up2k 接收清单与送达确认。"""
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.core.resource_uri import parse_resource_uri
-from app.schemas.canonical_params import CanonicalGatewayId
+from app.schemas.canonical_params import (
+    CanonicalGatewayId,
+    CanonicalSessionId,
+    CanonicalThreadId,
+)
+from app.schemas.internal_v2.message import AttachmentRef
+from app.schemas.internal_v2.session_navigation.operations import validate_operation_id
 from app.schemas.internal_v2.workspace_file_operations import (
     WorkspaceFileMutationIntentDTO,
 )
+from app.services.infrastructure.file_transfers.up2k import upload_chunk_size
 
 COPY_PARTY_URL_HEADER = "x-boxteam-internal-upload-url"
 COPY_PARTY_PASSWORD_HEADER = "x-boxteam-internal-upload-password"
 UPLOAD_PUBLICATION_AUTH_PATH = "/api/gateway/files/authorize-publication"
-# 分片经 SSH 发送及全文件核实可能超过普通 API 等待期限。
-UPLOAD_LONG_REQUEST_SECONDS = 300.0
 UploadHash = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{44}$")]
 TransferClient = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9_-]{16,80}$")]
 UploadPath = Annotated[str, StringConstraints(max_length=4096)]
 SourceVersion = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
-
-
-def upload_chunk_size(size: int) -> int:
-    # Copyparty 1.20.28 up2k_chunksize，传输入口与浏览器使用同一个上限。
-    chunk, step = 1024 * 1024, 512 * 1024
-    while True:
-        for multiplier in (1, 2):
-            count = (size + chunk - 1) // chunk
-            if count <= 256 or (chunk >= 32 * 1024 * 1024 and count <= 4096):
-                return chunk
-            chunk += step
-            step *= multiplier
 
 
 class WorkspaceUploadFile(BaseModel):
@@ -76,6 +69,42 @@ class WorkspaceUploadClaim(BaseModel):
     files: list[WorkspaceUploadFile] = Field(max_length=100)
     resume: bool = False
     retry_path: str | None = None
+
+
+class AttachmentTransferIntent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    operation_id: str
+    client_id: TransferClient
+    result_key: TransferClient
+    session_id: CanonicalSessionId
+    thread_id: CanonicalThreadId
+    @model_validator(mode="after")
+    def check_operation_id(self):
+        validate_operation_id(self.operation_id)
+        return self
+
+
+class AttachmentUploadStart(AttachmentTransferIntent):
+    file: WorkspaceUploadFile
+    content_type: str = Field(min_length=1, max_length=255)
+
+
+class AttachmentTransferFromFile(AttachmentTransferIntent):
+    source: str = Field(min_length=1, max_length=4096)
+    name: str = Field(min_length=1, max_length=255)
+    content_type: str | None = Field(default=None, min_length=1, max_length=255)
+
+
+class AttachmentUploadReceipt(BaseModel):
+    operation_id: str
+    kind: Literal["attachment"] = "attachment"
+    state: Literal["receiving", "paused", "processing", "committed", "cancelled", "rejected"]
+    receipt_revision: int
+    queue_seq: int
+    result: AttachmentRef | None = None
+    error_code: str | None = None
+    error_detail: str | None = None
 
 
 def server_file_source(uri: str):

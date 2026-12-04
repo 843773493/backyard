@@ -16,6 +16,7 @@ from app.services.infrastructure.attachment_blob_catalog.locator import (
 from app.services.infrastructure.attachment_blob_catalog.records import (
     DirectoryIngestRecord,
 )
+from app.services.infrastructure.file_transfers.content import receive_stream
 from app.services.infrastructure.workspace_files.mutation_lock import (
     workspace_file_mutation_lock,
 )
@@ -38,25 +39,15 @@ class AttachmentUploadsMixin:
     async def upload_attachment(self, session_id: str, thread_id: str, *, name: str,
                                 content_type: str, chunks: AsyncIterator[bytes]) -> AttachmentRef:
         """传输中的临时文件由 OS 句柄托管；完整接收后才发布可引用附件。"""
-        self._catalog.acquire_access()
-        async with self.deletion_holder.lock_for(session_id, exclusive=False):
-            async with self._topology_gate.shared(), self._gate.exclusive(session_id):
-                self._assert_session_active(session_id, thread_id)
-            await run_sync_shielded(self._attachments_root.mkdir, parents=True, exist_ok=True)
-            # TemporaryFile 在 Unix 创建后即 unlink，Windows 使用 delete-on-close；
-            # 断连/取消关闭句柄，硬退出也不会留下需扫盘猜测归属的半文件。
-            with TemporaryFile(dir=self._attachments_root) as temporary:
-                length = 0
-                async for chunk in chunks:
-                    length += len(chunk)
-                    if length > MAX_ATTACHMENT_BYTES:
-                        raise ValueError("附件超过 30 MiB 限制")
-                    await run_sync_shielded(temporary.write, chunk)
-                await run_sync_shielded(temporary.seek, 0)
-                data = await run_sync_shielded(temporary.read)
-            draft_id = "draft_" + create_uuid_hex(namespace="attachment_upload")
-            return await self._persist_content(session_id, thread_id, draft_id, 0,
-                AttachmentRef(file_id=draft_id, name=name, content_type=content_type), data, content_type)
+        await self.admit_draft_upload(session_id, thread_id)
+        await run_sync_shielded(self._attachments_root.mkdir, parents=True, exist_ok=True)
+        # TemporaryFile 由系统回收，断连或硬退出无需扫描半文件。
+        with TemporaryFile(dir=self._attachments_root) as temporary:
+            content = await receive_stream(chunks, temporary, limit=MAX_ATTACHMENT_BYTES)
+            return await self.accept_verified_draft(
+                session_id, thread_id, upload_id=create_uuid_hex(namespace="attachment_upload"),
+                name=name, content_type=content_type, content=content,
+            )
 
     def _discard_draft_record(self, record: DirectoryIngestRecord) -> bool:
         """调用方已排空 Session 上传；只回收该次未发送上传，不动消息资产。"""

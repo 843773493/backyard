@@ -54,7 +54,7 @@ def verify_content(content: bytes | Path, digest: str, length: int, attachment_i
         raise RuntimeError(f"附件正文与冻结版本不一致：attachment_id={attachment_id}, expected={digest}/{length}, actual={actual_digest}/{actual_length}")
 
 
-def save_file_version(attachments_root: Path, content: bytes | Path, *, digest: str, length: int, attachment_id: str) -> Path:
+def save_file_version(attachments_root: Path, content: bytes | Path | BinaryIO, *, digest: str, length: int, attachment_id: str) -> Path:
     """原 owner 在目录锁/写锁内发布不可变版本；已有损坏资产明确失败，绝不覆盖。"""
     target = native_io_path(resolve_file_version(attachments_root, digest))
     if target.exists():
@@ -73,9 +73,11 @@ def save_file_version(attachments_root: Path, content: bytes | Path, *, digest: 
             actual = _read_file_version(content, "original/content", copy_to=writer)
             if (actual.digest, actual.length) != (digest, length):
                 raise RuntimeError(f"附件原件来源与登记版本不一致：attachment_id={attachment_id}")
-        else:
+        elif isinstance(content, bytes):
             verify_content(content, digest, length, attachment_id)
             writer.write(content)
+        else:
+            shutil.copyfileobj(content, writer, length=256 * 1024)
         writer.flush()
         staging.chmod(0o400)
         os.fsync(writer.fileno())

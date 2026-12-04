@@ -1013,7 +1013,6 @@ test("子 Thread 手动压缩传递精确目标，回执保留 scheduled 与原�
   const result = await actions.compactSession();
   expect(targets).toEqual([child]);
   expect(result.status).toBe("scheduled");
-  expect(mirror.current().status).toBe("已安排后台摘要，完整候选通过下一次模型请求的预算核验后采用");
   expect(mirror.current().lastCompactResult).toEqual(result);
   const event = mirror.current().eventQueuesBySession.get(cacheKey)?.at(-1);
   expect(event?.kind).toBe("frontend");

@@ -25,7 +25,7 @@ const businessRequests: string[] = [];
 
 function installSessionApiFetchMock(...[handler, options]: Parameters<typeof installSessionApiFetch>): void {
   installSessionApiFetch((request) => {
-    expect(request.path.startsWith("/api/v1/sessions/")).toBe(true);
+    expect(/^\/api\/v1\/(sessions|workspace\/files\/transfers)(?:\/|$)/u.test(request.path)).toBe(true);
     const headers = new Headers(request.init?.headers);
     expect(headers.get("X-BoxTeam-Target-Gateway-Id")).toBe(OWNER.gatewayId);
     expect(headers.get("X-BoxTeam-Workspace-Id")).toBe(OWNER.workspaceId);
@@ -263,14 +263,35 @@ describe("发送与重放统一消费真实准入身份", () => {
       directory_uri: "boxteam://gateway-test/workspaces/ws/attachments/att_test", name: "报告.txt", content_type: "text/plain" };
     const file = new File(["原始文件 Ω"], attachment.name, { type: "text/plain" });
     const requests: string[] = [];
+    const operationId = "op_0199e600000070008000000000000002";
+    const resultKey = "op_0199e600000070008000000000000003";
+    const root = "/api/v1/workspace/files/transfers";
+    const task = `${root}/${operationId}`;
+    let hash: string;
     installSessionApiFetchMock(async ({ path, method, init }) => {
       requests.push(`${method} ${path}`);
+      const headers = new Headers(init?.headers);
+      if (path === root + "/attachments") {
+        const body = JSON.parse(String(init?.body));
+        expect(body).toMatchObject({ operation_id: operationId, result_key: resultKey, session_id: "session-accepted",
+          thread_id: "thread-accepted", file: { path: file.name, size: file.size }, content_type: file.type });
+        [hash] = body.file.hashes;
+        return Response.json({ data: { state: "receiving" }, request_id: "req-start" });
+      }
+      if (path === task + "/claim") return Response.json({ data: { sender: "send-token" }, request_id: "req-claim" });
+      if (path === task + "/parts/0/handshake") return Response.json({ data: { missing: [hash] }, request_id: "req-handshake" });
+      if (path === task + "/parts/0/chunk") {
+        expect(headers.get("X-BoxTeam-Upload-Hash")).toBe(hash);
+        expect(headers.get("X-BoxTeam-Upload-Sender")).toBe("send-token");
+        expect(await (init!.body as Blob).text()).toBe(await file.text());
+        return Response.json({ data: { confirmed: hash }, request_id: "req-chunk" });
+      }
+      if (path === task + "/complete") return Response.json({ data: { state: "committed" }, request_id: "req-complete" });
+      if (path === task) {
+        expect(headers.get("X-BoxTeam-Attachment-Result-Key")).toBe(resultKey);
+        return Response.json({ data: { result: attachment }, request_id: "req-result" });
+      }
       if (path.endsWith("/attachments")) {
-        if (method === "POST") {
-          expect(init?.body).toBe(file);
-          expect(new Headers(init?.headers).get("Content-Type")).toBe(file.type);
-          return Response.json({ data: attachment, request_id: "req-upload" });
-        }
         expect(method).toBe("DELETE");
         return Response.json({ data: null, request_id: "req-discard" });
       }
@@ -282,10 +303,18 @@ describe("发送与重放统一消费真实准入身份", () => {
       expect(pending.request.message.attachments).toEqual([attachment]);
       return Response.json({ data: accepted, request_id: "req-send" });
     });
-    const uploaded = await uploadSessionAttachment(48_311, "session-accepted", "thread-accepted", WORKSPACE_KEY, file, file.name, file.type);
+    const storage = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+    Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: { getItem: () => "test-transfer-client" } });
+    let uploaded;
+    try {
+      uploaded = await uploadSessionAttachment(48_311, "session-accepted", "thread-accepted", WORKSPACE_KEY,
+        file, file.name, file.type, { operationId, resultKey });
+    } finally {
+      restoreGlobalDescriptor("sessionStorage", storage);
+    }
     await sendUserMessage(48_311, "session-accepted", "读取附件", undefined, [uploaded], WORKSPACE_KEY, "after_execution", "thread-accepted", MESSAGE_OPERATION_ID);
     await discardSessionAttachment(48_311, "session-accepted", "thread-accepted", WORKSPACE_KEY, uploaded.file_id);
-    expect(requests.map(request => request.split(" ")[0])).toEqual(["POST", "POST", "DELETE"]);
+    expect(requests.map(request => request.split(" ")[0])).toEqual(["POST", "POST", "POST", "POST", "POST", "GET", "POST", "DELETE"]);
   });
   const actions = [
     { name: "发送消息", run: () => sendUserMessage(48_311, "session-accepted", "实际用户输入", undefined, [],

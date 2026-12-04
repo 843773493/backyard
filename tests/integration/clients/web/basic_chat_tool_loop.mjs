@@ -1,5 +1,5 @@
 import { observeRealtime } from "../../../support/workbench/realtime.mjs";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
@@ -458,7 +458,11 @@ async function verifyReplayFailure(page, owner, turnId, messageId, jobId) {
     expect(request.method()).toBe("POST");
     expect(request.headers()["x-boxteam-workspace-id"]).toBe(owner.workspaceId);
     expect(request.headers()["x-boxteam-target-gateway-id"]).toBe(owner.gatewayId);
-    expect(request.postDataJSON()).toEqual({ action: "edit_and_continue", content: edited, acknowledge_context_only: true });
+    expect(request.postDataJSON()).toEqual({
+      action: "edit_and_continue", content: edited, acknowledge_context_only: true,
+      attachment_selection: { attachments: [] },
+      selection_revision: before.thread_selection.revision,
+    });
     interceptions.push({ method: request.method(), path: new URL(request.url()).pathname,
       gatewayId: request.headers()["x-boxteam-target-gateway-id"],
       workspaceId: request.headers()["x-boxteam-workspace-id"], payload: request.postDataJSON() });
@@ -595,7 +599,7 @@ try {
     if (response.status !== 200) return;
     if (request.path.includes('/traces/stream') || request.path.includes('/message-stream?')) streamResponses.push(request.url);
     const match = new URL(request.url).pathname.match(/\/sessions\/([^/]+)\/traces\/stream$/);
-    if (match && response.headers['content-type']?.includes('text/event-stream')) traceStreams.push({
+    if (match && response.headers['content-type']?.split(';', 1)[0] === 'application/x-ndjson') traceStreams.push({
       session_id: match[1], thread_id: new URL(request.url).searchParams.get('thread_id'),
       gatewayId: request.headers['x-boxteam-target-gateway-id'], workspaceId: request.headers['x-boxteam-workspace-id'],
     });
@@ -649,7 +653,7 @@ try {
   await composer.waitFor({ state: "visible", timeout: 30_000 });
   await waitUntil(
     async () => traceStreams.some(entry => entry.gatewayId === gatewayId && entry.workspaceId === workspaceId && entry.session_id === sessionId),
-    "会话 trace SSE",
+    "会话 Trace 实时订阅",
   );
   result.phase = "tab-lifecycle";
   const tabs = await verifyPreviewTabs(page, owner);
@@ -706,7 +710,7 @@ try {
   result.phase = "message-stream";
   await waitUntil(
     async () => streamResponses.some((url) => url.includes("/message-stream?")),
-    "Turn message SSE",
+    "Turn 消息实时订阅",
   );
   await testControl({ action: "acknowledged", operation_id: heldFinalCall, phase: "model.response_ready" });
   const liveHeader = turn.locator(".chat-turn-activity > .chat-thinking-toggle");
@@ -727,6 +731,28 @@ try {
   await expect(composer).toHaveValue(pendingDraft);
   result.autoFoldPreservedComposer = true;
   await composer.fill("");
+  result.phase = "chat-file-download";
+  const downloadBinding = () => page.waitForResponse(response =>
+    new URL(response.url()).pathname === "/api/gateway/files/download-binding" && hasWorkspaceOwner(response.request(), owner));
+  for (const [label, filename, fromMenu] of [
+    ["查看说明", "README.md", true],
+    ["交付报告", "交付 报告.bin", false],
+  ]) {
+    const link = turn.locator("button.chat-file-reference").filter({ hasText: label });
+    if (fromMenu) await link.click({ button: "right" });
+    const download = page.waitForEvent("download");
+    const binding = downloadBinding();
+    const button = fromMenu ? page.getByRole("menuitem", { name: "下载", exact: true }) : link;
+    await button.click({ delay: fromMenu ? 120 : 0 });
+    const response = await binding;
+    expect(response.ok()).toBe(true);
+    expect(new URL(response.url()).searchParams.get("path")).toBe(filename);
+    const file = await download;
+    expect(file.suggestedFilename()).toBe(filename);
+    const bytes = await readFile(await file.path());
+    if (fromMenu) expect(bytes.toString("utf8")).toContain("统一测试工作区");
+    else expect(bytes).toEqual(Buffer.from([0, ...Buffer.from("BoxTeam"), 255]));
+  }
   result.phase = "tool-details";
   perf.record("end", "ui.send.final_visible", { stage_id: crypto.randomUUID(), status: "passed", inclusive: true,
     elapsed_ns: Math.round((performance.now() - sendStarted) * 1e6) });
@@ -779,8 +805,8 @@ try {
     modelCallIds,
     composerSendRequest: true,
     sentMessage: sentPayload.message.content,
-    traceSseConnected: traceStreams.some(entry => entry.gatewayId === gatewayId && entry.workspaceId === workspaceId && entry.session_id === sessionId),
-    messageSseConnected: streamResponses.some((url) => url.includes("/message-stream?")),
+    traceSubscribed: traceStreams.some(entry => entry.gatewayId === gatewayId && entry.workspaceId === workspaceId && entry.session_id === sessionId),
+    messageSubscribed: streamResponses.some((url) => url.includes("/message-stream?")),
     completedToolVisible,
     completedToolText,
     finalTextVisible: true,

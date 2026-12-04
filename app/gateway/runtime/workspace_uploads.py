@@ -16,10 +16,10 @@ import httpx
 from app.core.file_permissions import restrict_private_path_access
 from app.core.logging_layout import get_runtime_log_root
 from app.core.shielded_cleanup import run_sync_shielded
+from app.core.workspace_upload_paths import upload_staging_root
 from app.gateway.runtime.process_lifecycle import ManagedProcess, _spawn_logged_process
 from app.gateway.runtime.process_logs import ProcessLogStore
 from app.gateway.runtime.process_ports import allocate_local_port
-from app.services.infrastructure.workspace_files.receiving import upload_staging_root
 
 COPY_PARTY_VERSION = "1.20.28"
 COPY_PARTY_STARTUP_TIMEOUT_SECONDS = 30.0

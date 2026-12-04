@@ -193,7 +193,22 @@ class TurnProjectionReadMixin:
         reasoning_truncated = "CASE WHEN rb.reasoning_text IS NOT NULL THEN rb.reasoning_truncated ELSE rb.summary_truncated END" if read_reasoning else (
             "rb.summary_truncated" if read_summary else "0"
         )
-        content_sql = "CASE WHEN ic.semantic_kind='reasoning' THEN " + reasoning_content + " WHEN ic.semantic_kind IN (" + ",".join("'" + kind + "'" for kind in sorted(content_kinds)) + ") THEN ip.content ELSE '' END, "
+        # 下载回执是可直接操作的短摘要。仅从本页已绑定的成功结果读取，不打开消息正文。
+        download_sequences = {sequence for _, _, _, name, _, sequence, *_ in tool_rows
+                              if name == "workspace_file_transfer" and sequence is not None}
+        download_parameters = (json.dumps(sorted(download_sequences)),) if download_sequences else ()
+        download_content = (
+            " WHEN ic.semantic_kind='tool_result' AND ic.status='completed' AND ip.content_truncated=0 "
+            "AND item_message.message_sequence IN (SELECT value FROM json_each(?)) THEN "
+            "CASE WHEN json_valid(ip.content) THEN "
+            "CASE WHEN json_extract(ip.content,'$.state')='awaiting_user_confirmation' THEN ip.content ELSE '' END "
+            "ELSE '' END"
+        ) if download_sequences else ""
+        content_sql = (
+            "CASE WHEN ic.semantic_kind='reasoning' THEN " + reasoning_content
+            + " WHEN ic.semantic_kind IN (" + ",".join("'" + kind + "'" for kind in sorted(content_kinds)) + ") THEN ip.content"
+            + download_content + " ELSE '' END, "
+        )
         activity_rows = connection.execute(
             "SELECT ic.turn_id, ic.item_sequence, ic.item_id, ic.semantic_kind, "
             "ic.payload_kind, ic.status, ic.created_at, ic.producer_ref_json, "
@@ -213,7 +228,7 @@ class TurnProjectionReadMixin:
             f"WHERE ic.turn_id IN ({placeholders}) AND ic.semantic_kind IN "
             "('reasoning','tool_call','tool_result','compaction_summary','assistant_output') "
             + activity_filter + activity_tail,
-            (view_id, *ids, *activity_parameters),
+            (*download_parameters, view_id, *ids, *activity_parameters),
         )
         activity_rows = list(activity_rows)
         result: dict[str, dict[str, object]] = {}

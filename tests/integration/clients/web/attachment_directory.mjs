@@ -37,8 +37,11 @@ try {
     && response.request().headers()["x-boxteam-target-gateway-id"] === fixture.gatewayId);
   await page.goto(target.href, { waitUntil: "domcontentloaded" });
   await expect(page.locator("#workbench .monaco-workbench")).toBeVisible();
-  await page.getByTestId(`workspace-node-${JSON.stringify([fixture.gatewayId, fixture.workspaceId])}`)
-    .locator("..").locator(`button[data-session-id="${fixture.sessionId}"]`).dblclick();
+  const sessionEntry = page.getByTestId(`workspace-node-${JSON.stringify([fixture.gatewayId, fixture.workspaceId])}`)
+    .locator("..").locator(`button[data-session-id="${fixture.sessionId}"]`);
+  await expect(sessionEntry).toBeVisible();
+  const sessionStarted = performance.now();
+  await sessionEntry.dblclick();
   await expect(thread).toBeVisible();
   const response = await metadata;
   assert.equal(response.status(), 200, await response.text());
@@ -48,6 +51,10 @@ try {
   assert.equal(initialized.data.session_id, fixture.sessionId);
   assert.equal(initialized.data.thread_id, fixture.threadId);
   await thread.locator(`.chat-stream-virtual-shell[data-owner-session-id="${fixture.sessionId}"]`).waitFor({ state: "visible" });
+  await expect(thread.locator("footer.composer textarea")).toBeEditable();
+  result.sessionOpen = { ms: performance.now() - sessionStarted, requestId: initialized.request_id,
+    size: (await response.body()).length, domNodes: await thread.locator("*").count() };
+  assert.ok(result.sessionOpen.ms <= 2000, JSON.stringify(result.sessionOpen));
   const card = thread.locator(".message-attachment").filter({ hasText: fixture.attachment.name });
   await card.getByRole("button", { name: `在右侧打开附件：${fixture.attachment.name}`, exact: true }).click();
   const preview = thread.getByRole("region", { name: `附件预览：${fixture.attachment.name}` });
@@ -72,11 +79,27 @@ try {
     if (await shortcut.getAttribute("aria-expanded") !== "true") await shortcut.click();
     const derived = tree.getByText("derived", { exact: true }).locator("..");
     if (await derived.locator(".codicon-chevron-down").count() === 0) await derived.click();
-    await tree.getByText("result.txt", { exact: true }).click();
-    return filePreviewEditor(page, thread, fixture.directoryUri + "/derived/result.txt");
+    const entry = tree.getByText("result.txt", { exact: true });
+    await expect(entry).toBeVisible();
+    const read = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return response.request().method() === "GET" && url.pathname === "/api/v1/workspace/files/content"
+        && url.searchParams.get("path") === fixture.directoryUri + "/derived/result.txt";
+    });
+    const started = performance.now();
+    await entry.click();
+    const editor = await filePreviewEditor(page, thread, fixture.directoryUri + "/derived/result.txt");
+    await expect.poll(() => readFilePreviewText(editor)).toBe(fixture.content);
+    const response = await read;
+    const payload = await response.json();
+    assert.equal(response.headers()["x-request-id"], payload.request_id);
+    assert.equal(payload.data.content, fixture.content);
+    result.fileOpen = { ms: performance.now() - started, requestId: payload.request_id,
+      size: (await response.body()).length, domNodes: await editor.locator("*").count() };
+    assert.ok(result.fileOpen.ms <= 2000, JSON.stringify(result.fileOpen));
+    return editor;
   };
   const editor = await openResult();
-  await expect.poll(() => readFilePreviewText(editor)).toBe(fixture.content);
   await replaceFilePreviewText(page, thread, editor, fixture.edited);
   const saving = page.waitForResponse((response) => response.request().method() === "PUT"
     && new URL(response.url()).pathname === "/api/v1/workspace/files/content");

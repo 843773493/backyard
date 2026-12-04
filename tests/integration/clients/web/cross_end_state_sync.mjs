@@ -329,11 +329,11 @@ try {
     result.phase = "archive-fork";
     await send(pages[0], first, main, "待归档的原消息");
     await first.locator(".chat-user-bubble").filter({ hasText: "待归档的原消息" }).click({ button: "right" });
-    await expect(pages[0].getByRole("menuitem", { name: "自定义创建分支…", exact: true })).toBeVisible();
+    await expect(pages[0].getByRole("menuitem", { name: "分支选项…", exact: true })).toBeVisible();
     const [quickResponse] = await Promise.all([
       pages[0].waitForResponse(response => response.request().method() === "POST"
         && new URL(response.url()).pathname === root + "/fork-context"),
-      pages[0].getByRole("menuitem", { name: "从此处创建分支", exact: true }).click(),
+      pages[0].getByRole("menuitem", { name: "分支到子会话", exact: true }).click({ delay: 120 }),
     ]);
     assert.equal(quickResponse.status(), 200, await quickResponse.text());
     const quickResult = (await quickResponse.json()).data;

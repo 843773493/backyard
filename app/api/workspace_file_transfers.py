@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from hmac import compare_digest
 from typing import Annotated
 
 import httpx
@@ -24,6 +25,7 @@ from app.api.event_stream import (
 )
 from app.api.workspace_file_response import file_operation_http_error
 from app.core.exceptions import ForbiddenError
+from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.trace_middleware import (
     require_current_gateway_id,
@@ -37,6 +39,9 @@ from app.schemas.internal_v2.workspace_file_operations import (
 from app.schemas.internal_v2.workspace_file_transfers import (
     COPY_PARTY_PASSWORD_HEADER,
     COPY_PARTY_URL_HEADER,
+    AttachmentTransferFromFile,
+    AttachmentUploadReceipt,
+    AttachmentUploadStart,
     TransferClient,
     UploadHash,
     WorkspaceServerCopy,
@@ -45,12 +50,18 @@ from app.schemas.internal_v2.workspace_file_transfers import (
     WorkspaceUploadStart,
     server_file_source,
 )
-from app.services.infrastructure.workspace_files.receiving import (
+from app.services.infrastructure.file_transfers.content import (
+    UploadIntegrityError,
+)
+from app.services.infrastructure.file_transfers.reception import ReceptionConflictError
+from app.services.infrastructure.file_transfers.up2k import (
     Up2kEndpoint,
     UploadUpstreamError,
 )
 from app.services.infrastructure.workspace_files.store import (
+    AttachmentTransferRecord,
     WorkspaceFileOperationConflictError,
+    digest,
 )
 from app.services.infrastructure.workspace_service import WorkspaceService
 
@@ -77,7 +88,16 @@ TransferActor = Annotated[str, Depends(_file_transfer_actor)]
 TransferRequestId = Annotated[str, Depends(get_request_id)]
 TransferEndpoint = Annotated[Up2kEndpoint, Depends(_up2k_endpoint)]
 TransferSender = Annotated[TransferClient, Header(alias="X-BoxTeam-Upload-Sender")]
-_TRANSFER_ERRORS = (ForbiddenError, OSError, ValueError, KeyError, WorkspaceFileOperationConflictError, UploadUpstreamError)
+_TRANSFER_ERRORS = (ForbiddenError, OSError, ValueError, KeyError, WorkspaceFileOperationConflictError,
+                    ReceptionConflictError, SessionDeletionPendingError, UploadIntegrityError, UploadUpstreamError)
+TransferReceipt = APIResponse[WorkspaceFileOperationReceiptDTO | AttachmentUploadReceipt]
+AttachmentResultKey = Annotated[TransferClient | None, Header(alias="X-BoxTeam-Attachment-Result-Key")]
+
+
+def _public_receipt(receipt: WorkspaceFileOperationReceiptDTO | AttachmentUploadReceipt):
+    if isinstance(receipt, AttachmentUploadReceipt):
+        return receipt.model_copy(update={"result": None})
+    return receipt
 
 
 @router.post("", status_code=202, response_model=APIResponse[WorkspaceFileOperationReceiptDTO])
@@ -96,6 +116,31 @@ async def begin_file_transfer(
     except _TRANSFER_ERRORS as error:
         raise file_operation_http_error(error) from error
     return APIResponse(data=result, request_id=request_id)
+
+
+@router.post("/attachments", status_code=202, response_model=APIResponse[AttachmentUploadReceipt])
+async def begin_attachment_transfer(
+    payload: AttachmentUploadStart, workspace: TransferWorkspace, actor: TransferActor, request_id: TransferRequestId,
+):
+    try:
+        result = await workspace.file_operations.upload_receiver.attachment_transfers.begin(payload, actor)
+    except _TRANSFER_ERRORS as error:
+        raise file_operation_http_error(error) from error
+    return APIResponse(data=_public_receipt(result), request_id=request_id)
+
+
+@router.post("/attachments/from-file", response_model=APIResponse[AttachmentUploadReceipt])
+async def begin_attachment_from_file(
+    payload: AttachmentTransferFromFile, workspace: TransferWorkspace, actor: TransferActor, request_id: TransferRequestId,
+):
+    try:
+        result = await workspace.file_operations.upload_receiver.attachment_transfers.begin_from_file(
+            payload, lambda: workspace.prepare_file_download(path=payload.source, archive_directory=False),
+            actor, require_current_gateway_id("工作区文件附件交付"), request_id,
+        )
+    except _TRANSFER_ERRORS as error:
+        raise file_operation_http_error(error) from error
+    return APIResponse(data=_public_receipt(result), request_id=request_id)
 
 
 @router.post("/server", status_code=202, response_model=APIResponse[WorkspaceFileOperationReceiptDTO])
@@ -150,6 +195,7 @@ async def claim_file_transfer(
     try:
         async with receiver.lock(operation_id):
             record = receiver.get(operation_id, actor)
+            await receiver.attachment_transfers.admit(record)
             sender = await run_sync_shielded(receiver.claim, record, payload.files, actor,
                                              resume=payload.resume, retry_path=payload.retry_path)
     except _TRANSFER_ERRORS as error:
@@ -167,6 +213,7 @@ async def handshake_file_transfer(
         async with receiver.lock(operation_id):
             record = receiver.get(operation_id, actor)
             await run_sync_shielded(receiver.require_receiving, record, sender, actor)
+            await receiver.attachment_transfers.admit(record)
             missing = await receiver.handshake(record, index, endpoint)
     except _TRANSFER_ERRORS as error:
         raise file_operation_http_error(error) from error
@@ -185,13 +232,14 @@ async def upload_file_transfer_chunk(
         async with receiver.lock(operation_id):
             record = receiver.get(operation_id, actor)
             await run_sync_shielded(receiver.require_receiving, record, sender, actor)
+            await receiver.attachment_transfers.admit(record)
             await receiver.chunk(record, index, chunk_hash, length, request.stream(), endpoint)
     except _TRANSFER_ERRORS as error:
         raise file_operation_http_error(error) from error
     return APIResponse(data={"confirmed": chunk_hash}, request_id=request_id)
 
 
-@router.post("/{operation_id}/complete", response_model=APIResponse[WorkspaceFileOperationReceiptDTO])
+@router.post("/{operation_id}/complete", response_model=TransferReceipt)
 async def complete_file_transfer(
     operation_id: str, workspace: TransferWorkspace, actor: TransferActor,
     sender: TransferSender, request_id: TransferRequestId,
@@ -201,13 +249,16 @@ async def complete_file_transfer(
         async with receiver.lock(operation_id):
             record = receiver.get(operation_id, actor)
             if record.state in ("receiving", "paused"):
+                await receiver.attachment_transfers.admit(record)
                 await run_sync_shielded(receiver.require_receiving, record, sender, actor)
                 result = await receiver.ready(record, require_current_gateway_id("文件传输发布"), request_id)
+            elif record.state == "processing":
+                result = await receiver.ready(record, require_current_gateway_id("文件传输交付"), request_id)
             else:
                 result = record.receipt
     except _TRANSFER_ERRORS as error:
         raise file_operation_http_error(error) from error
-    return APIResponse(data=result, request_id=request_id)
+    return APIResponse(data=_public_receipt(result), request_id=request_id)
 
 
 @router.get("")
@@ -241,10 +292,26 @@ async def file_transfer_events(workspace: TransferWorkspace, actor: TransferActo
     )
 
 
-@router.get("/{operation_id}", response_model=APIResponse[WorkspaceFileOperationReceiptDTO])
-async def get_file_transfer(operation_id: str, workspace: TransferWorkspace, actor: TransferActor, request_id: TransferRequestId):
+@router.get("/{operation_id}", response_model=TransferReceipt)
+async def get_file_transfer(
+    operation_id: str, workspace: TransferWorkspace, actor: TransferActor, request_id: TransferRequestId,
+    result_key: AttachmentResultKey = None,
+):
+    receiver = workspace.file_operations.upload_receiver
     try:
-        result = workspace.file_operations.upload_receiver.get(operation_id, actor).receipt
+        record = await run_sync_shielded(receiver.get, operation_id, actor)
+        result = _public_receipt(record.receipt)
+        if isinstance(record, AttachmentTransferRecord) and result_key is not None:
+            if not compare_digest(record.payload["result_key_hash"], digest(result_key)):
+                raise ForbiddenError("附件传输结果不属于当前草稿")
+            await receiver.attachment_transfers.admit(record)
+            if record.state == "committed":
+                outcome, reference = await run_sync_shielded(receiver.attachment_transfers.outcome, record)
+                if outcome == "published" and reference is None:
+                    raise FileNotFoundError("该上传的草稿附件已经释放")
+                if reference is None:
+                    raise RuntimeError("已完成的附件传输缺少原件发布记录")
+                result = result.model_copy(update={"result": reference})
     except _TRANSFER_ERRORS as error:
         raise file_operation_http_error(error) from error
     return APIResponse(data=result, request_id=request_id)
@@ -257,13 +324,15 @@ async def get_file_transfer_details(
     owner = workspace.file_operations
     try:
         record = await run_sync_shielded(owner.upload_receiver.get, operation_id, actor)
-        result = {**owner.store.transfer_view(record.payload, record.receipt), "intent": record.payload["intent"]}
+        result = owner.store.transfer_view(record.payload, record.receipt)
+        if "intent" in record.payload:
+            result["intent"] = record.payload["intent"]
     except _TRANSFER_ERRORS as error:
         raise file_operation_http_error(error) from error
     return APIResponse(data=result, request_id=request_id)
 
 
-@router.post("/{operation_id}/pause", response_model=APIResponse[WorkspaceFileOperationReceiptDTO])
+@router.post("/{operation_id}/pause", response_model=TransferReceipt)
 async def pause_file_transfer(
     operation_id: str, workspace: TransferWorkspace,
     actor: TransferActor, request_id: TransferRequestId,
@@ -275,10 +344,10 @@ async def pause_file_transfer(
             result = await run_sync_shielded(receiver.request_pause, record)
     except _TRANSFER_ERRORS as error:
         raise file_operation_http_error(error) from error
-    return APIResponse(data=result, request_id=request_id)
+    return APIResponse(data=_public_receipt(result), request_id=request_id)
 
 
-@router.post("/{operation_id}/source-stopped", response_model=APIResponse[WorkspaceFileOperationReceiptDTO])
+@router.post("/{operation_id}/source-stopped", response_model=TransferReceipt)
 async def stop_server_file_source(
     operation_id: str, workspace: TransferWorkspace, actor: TransferActor, sender: TransferSender,
     request_id: TransferRequestId,
@@ -290,10 +359,10 @@ async def stop_server_file_source(
             result = await run_sync_shielded(receiver.sender_stopped, record, sender, actor)
     except _TRANSFER_ERRORS as error:
         raise file_operation_http_error(error) from error
-    return APIResponse(data=result, request_id=request_id)
+    return APIResponse(data=_public_receipt(result), request_id=request_id)
 
 
-@router.post("/{operation_id}/cancel", response_model=APIResponse[WorkspaceFileOperationReceiptDTO])
+@router.post("/{operation_id}/cancel", response_model=TransferReceipt)
 async def cancel_file_transfer(
     operation_id: str, request: Request, workspace: TransferWorkspace, actor: TransferActor,
     request_id: TransferRequestId,
@@ -306,4 +375,4 @@ async def cancel_file_transfer(
             result = await receiver.cancel(receiver.get(operation_id, actor), endpoint)
     except _TRANSFER_ERRORS as error:
         raise file_operation_http_error(error) from error
-    return APIResponse(data=result, request_id=request_id)
+    return APIResponse(data=_public_receipt(result), request_id=request_id)

@@ -78,6 +78,7 @@ from app.schemas.internal_v2.session import (
     SessionCreatedDTO,
     SessionCreateRequest,
     SessionDTO,
+    SessionForkBranchContext,
     SessionListResultDTO,
     ThreadArchiveRequest,
     ThreadArchiveResultDTO,
@@ -643,6 +644,21 @@ class SessionService:
             self._path_resolver.catalog_store.get_published_creation_for_session, session_id,
         )
         return self._creation_selection(record)
+
+    def fork_branch_context(self, session_id: str, thread_id: str) -> SessionForkBranchContext | None:
+        """运行时读取目标创建意图中的分支说明，调用方已持有会话准入。"""
+        resolver = self._path_resolver
+        if resolver.main_thread_id(session_id) == thread_id:
+            record = resolver.catalog_store.get_published_creation_for_session(session_id)
+            intent = record.request_intent_json if record.purpose == "context_fork" else None
+        else:
+            database = resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME
+            with closing(SessionControlStore(database, read_only=True)) as control:
+                intent = control.get_published_child_fork_intent(thread_id)
+        if intent is None:
+            return None
+        branch_context = json.loads(intent)["request"].get("branch_context")
+        return None if branch_context is None else SessionForkBranchContext.model_validate(branch_context)
 
     @staticmethod
     def _creation_selection(record: SessionCreationRecord) -> ThreadSelection:

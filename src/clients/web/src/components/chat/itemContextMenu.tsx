@@ -4,6 +4,7 @@ import type { TimelineItem } from "../../state/timeline/timelineTypes";
 import type { QuickForkDestination } from "../../types/frontend";
 import { copyTextToClipboard } from "../../utils/clipboard";
 import type { ContextContentReferenceDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
+import type { AttachmentRef } from "../../types/backend";
 
 export interface ChatItemMenuAction {
   id: string;
@@ -42,6 +43,10 @@ export interface ChatItemMenuRequest {
 }
 
 export const ChatItemMenuContext = React.createContext<((request: ChatItemMenuRequest) => void) | null>(null);
+export const TranscriptEditorContext = React.createContext<{
+  openAttachment: (attachment: AttachmentRef) => Promise<void>;
+  openCode: (source: string, language?: string) => Promise<void>;
+} | null>(null);
 export type ChatHoverRow = { label: string; value: string };
 export const ChatHoverContext = React.createContext<((element: HTMLElement, rows: () => readonly ChatHoverRow[], position?: "side") => () => void) | null>(null);
 
@@ -64,8 +69,8 @@ export function copyItemAction(text: string, tooltip = t("chat.itemMenu.copyHint
 export function forkItemActions(run?: (quickDestination?: QuickForkDestination) => void, pending = false): ChatItemMenuAction[] {
   const unavailable = pending ? "chat.itemMenu.forkPendingHint" : "chat.itemMenu.forkUnavailableHint";
   return [
-    { id: "forkItemQuick", label: t("chat.itemMenu.fork"), enabled: Boolean(run),
-      tooltip: t(run ? "chat.itemMenu.forkHint" : unavailable), run: () => run?.("sibling_session") },
+    { id: "forkItemChildThread", label: t("chat.itemMenu.forkChildThread"), enabled: Boolean(run),
+      tooltip: t(run ? "chat.itemMenu.forkChildThreadHint" : unavailable), run: () => run?.("child_thread") },
     { id: "forkItemChildSession", label: t("chat.itemMenu.forkChildSession"), enabled: Boolean(run),
       tooltip: t(run ? "chat.itemMenu.forkChildSessionHint" : unavailable), run: () => run?.("child_session") },
     { id: "forkItem", label: t("chat.itemMenu.customFork"), enabled: Boolean(run),
@@ -83,9 +88,11 @@ export function useChatItemMenu(
   const open = (event: React.MouseEvent<HTMLElement> | React.KeyboardEvent<HTMLElement>, keyboard: boolean) => {
     if (!showMenu || !enabled || event.defaultPrevented) return;
     const target = event.target as HTMLElement;
-    // 链接、输入框和嵌入编辑器继续使用自己的上下文菜单。
-    if (target.closest('a[href], input, textarea, [contenteditable="true"], .monaco-editor')) return;
     const source = event.currentTarget;
+    // 链接与图片的专属菜单优先于外层消息；输入框及嵌入编辑器保留自己的菜单。
+    if (target.closest('input, textarea, [contenteditable="true"], .monaco-editor')) return;
+    const link = target.closest('a[href]');
+    if (link && link !== source && !(source === target && target.tagName === "IMG")) return;
     const actions = getActions();
     const selection = source.ownerDocument.getSelection();
     const root = source.getRootNode();

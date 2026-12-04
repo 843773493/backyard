@@ -496,9 +496,10 @@ export type MessageRunAccepted = Omit<WorkspaceProtocol.MessageRunAccepted, "sta
   dispatch: JobDispatchSnapshot;
   turn_id: string | null;
 };
-export type MessageReplayRequest = Omit<WorkspaceProtocol.MessageReplayRequest, "action" | "content"> & {
+export type MessageReplayRequest = Omit<WorkspaceProtocol.MessageReplayRequest, "action" | "content" | "attachment_selection"> & {
   action: "retry_failed" | "regenerate" | "edit_and_continue";
   content?: string | null;
+  attachment_selection?: { attachments: AttachmentRef[] };
 };
 export type MessageReplayAccepted = Omit<WorkspaceProtocol.MessageReplayAccepted, "status" | "dispatch" | "action" | "turn_id"> & {
   status: JobDispatchStatus;

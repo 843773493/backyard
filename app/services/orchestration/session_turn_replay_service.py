@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from copy import deepcopy
 from typing import Literal, Protocol
 from uuid import uuid4
@@ -18,6 +18,7 @@ from app.core.session_lifecycle_gate import OperationHolderGate
 from app.core.session_thread_context import session_thread_owner_scope
 from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.mutation_intents import MutationIntentOwner
+from app.schemas.internal_v2.attachment import AttachmentRef
 from app.schemas.internal_v2.common import MessageRole
 from app.schemas.internal_v2.message import (
     MessageCreateRequest,
@@ -50,6 +51,7 @@ class PreparedMessageDispatcher(Protocol):
         message: MessageDTO,
         *,
         selection: ThreadSelection,
+        prepare_context: Callable[[], Awaitable[None]],
     ) -> MessageRunAccepted: ...
 
 
@@ -161,20 +163,25 @@ class SessionTurnReplayService:
                 if not isinstance(target_turn_id, str) or not target_turn_id:
                     raise RuntimeError(f"目标用户消息缺少权威 Turn identity: message_id={target_message_id}")
 
+                attachments = (
+                    target.attachments if request.attachment_selection is None
+                    else request.attachment_selection.attachments
+                )
                 await self._validate_action(
                     session_id=session_id,
                     request=request,
                     target=target,
                     target_index=target_index,
                     visible_messages=visible_messages,
+                    attachments=attachments,
                 )
-                content = self._resolved_content(request, target)
+                content = target.content if request.content is None else request.content.strip()
                 replacement = await self._message_service.create(
                     session_id,
                     MessageCreateRequest(
                         role=MessageRole.user,
                         content=content,
-                        attachments=target.attachments,
+                        attachments=list(attachments),
                         metadata={
                             "replay_action": request.action,
                             "replaced_message_id": target_message_id,
@@ -226,10 +233,11 @@ class SessionTurnReplayService:
         target: MessageDTO,
         target_index: int,
         visible_messages: list[MessageDTO],
+        attachments: Sequence[AttachmentRef],
     ) -> None:
         if request.action == "edit_and_continue":
-            if request.content is None or not request.content.strip():
-                raise ValueError("编辑并从此处继续需要非空消息内容")
+            if request.content is None or (not request.content.strip() and not attachments):
+                raise ValueError("编辑并从此处继续需要正文或附件")
             return
 
         user_messages = [
@@ -237,8 +245,8 @@ class SessionTurnReplayService:
         ]
         if not user_messages or user_messages[-1].message_id != target.message_id:
             raise ValueError("重试或重新生成只能作用于当前最后一个用户轮次")
-        if request.content is not None:
-            raise ValueError("重试或重新生成不接受替换内容")
+        if request.content is not None or request.attachment_selection is not None:
+            raise ValueError("重试或重新生成不接受替换正文或附件")
 
         following = visible_messages[target_index + 1 :]
         if request.action == "regenerate":
@@ -293,13 +301,6 @@ class SessionTurnReplayService:
             in {EventType.JOB_FAILED, EventType.SESSION_INTERRUPTED}
             for job_id, job_message_id in job_message_ids.items()
         )
-
-    @staticmethod
-    def _resolved_content(request: MessageReplayRequest, target: MessageDTO) -> str:
-        if request.action == "edit_and_continue":
-            assert request.content is not None
-            return request.content.strip()
-        return target.content
 
     async def _rewind_and_write_checkpoint(
         self,

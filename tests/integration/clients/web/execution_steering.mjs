@@ -92,13 +92,28 @@ try {
     return action;
   };
   const steerResponse = response => response.request().method() === 'POST' && response.url().endsWith('/steer');
-  const submitSupplement = async text => {
+  const uploadInputAttachment = async name => {
+    const transfer = page.waitForResponse(response => {
+      const request = response.request();
+      return request.method() === 'GET' && new URL(response.url()).pathname.startsWith('/api/v1/workspace/files/transfers/op_')
+        && Boolean(request.headers()['x-boxteam-attachment-result-key']);
+    });
+    await section(page).locator('input.composer-file-input').setInputFiles({ name, mimeType: 'text/plain', buffer: Buffer.from(name) });
+    const response = await transfer;
+    expect(response.status()).toBe(200);
+    const receipt = (await response.json()).data;
+    expect(receipt.state).toBe('committed');
+    await expect(section(page).locator('.composer-attachment').filter({ hasText: name }).getByRole('progressbar')).toHaveCount(0);
+    return receipt.result.file_id;
+  };
+  const submitSupplement = async (text, attachmentId) => {
     const action = await openSupplement(text);
     const accepted = page.waitForResponse(steerResponse);
     const started = performance.now();
     await action.click();
     const response = await accepted;
     expect(response.status()).toBe(200);
+    if (attachmentId) expect(response.request().postDataJSON().message.attachments.map(item => item.file_id)).toEqual([attachmentId]);
     const envelope = await response.json();
     expect(response.headers()['x-request-id']).toBe(envelope.request_id);
     result.receipts.push({ path: new URL(response.url()).pathname, requestId: envelope.request_id,
@@ -110,7 +125,20 @@ try {
   await composer(page).fill('原始请求一');
   await section(page).locator('[data-testid="composer-send"]').click();
   await testControl({ action: 'acknowledged', operation_id: calls[0], phase: 'model.response_frame/1' });
-  const firstStarted = await submitSupplement('第一条补充输入');
+  const queuedAttachment = await uploadInputAttachment('排队附件.txt');
+  const queuedResponse = page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/messages'));
+  await composer(page).fill('附件排队期间保持原执行');
+  await section(page).locator('[data-testid="composer-send"]').click();
+  const queued = await queuedResponse;
+  expect(queued.ok()).toBe(true);
+  expect(queued.request().postDataJSON().message.attachments.map(item => item.file_id)).toEqual([queuedAttachment]);
+  const queuedRow = section(page).locator('.chat-pending-composer-item').filter({ hasText: '附件排队期间保持原执行' });
+  await expect(queuedRow).toBeVisible();
+  await queuedRow.getByRole('button', { name: /^投递时机：/ }).click();
+  await page.getByRole('menuitem', { name: '撤回排队消息', exact: true }).click();
+  await expect(queuedRow).toHaveCount(0);
+  const steerAttachment = await uploadInputAttachment('补充输入附件.txt');
+  const firstStarted = await submitSupplement('第一条补充输入', steerAttachment);
   const first = result.receipts.at(-1).data;
   expect(first.after_model_call_id).toBeTruthy();
   for (const target of pages) {
@@ -119,11 +147,13 @@ try {
     await openProcess(target, first);
     const bubble = steerBubble(target, first);
     await expect(bubble).toContainText('第一条补充输入');
+    await expect(bubble).toContainText('补充输入附件.txt');
     await expect(bubble.getByRole('status')).toHaveText('补充输入：已加入请求');
     const header = processHeader(target, first);
     expect(JSON.parse(await header.getAttribute('data-transcript-members')))
       .toContainEqual({ source_ref: { kind: 'item', id: first.item_id }, slot: 'body' });
   }
+  result.inputAttachments = { queued: queuedAttachment, steer: steerAttachment };
   result.handoffs.push({ scenario: 'live', elapsedMs: performance.now() - firstStarted });
   await expect(composer(pages[1])).toHaveValue('观察端独立草稿');
   const scroller = section(pages[1]).locator('[data-virtuoso-scroller]');

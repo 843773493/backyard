@@ -21,6 +21,7 @@ from app.api.deps import (
     get_session_orchestrator,
     get_session_service,
     get_session_turn_replay_service,
+    get_workspace_service,
     verify_local_token,
 )
 from app.api.errors import (
@@ -28,9 +29,14 @@ from app.api.errors import (
     state_conflict_error,
     state_conflict_http_error,
 )
-from app.core.exceptions import NotFoundError
+from app.api.workspace_file_response import (
+    WorkspaceFileResponse,
+    file_operation_http_error,
+)
+from app.core.exceptions import ForbiddenError, NotFoundError
 from app.core.session_control_store.contracts import ThreadSelectionChangedError
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
+from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.execution_queue import (
     MessageSubmissionConflictError,
     QueueOrderConflictError,
@@ -69,6 +75,7 @@ from app.services.infrastructure.attachment_blob_catalog.store import (
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
+from app.services.infrastructure.workspace_service import WorkspaceService
 from app.services.orchestration.communication.service import SessionCommunicationService
 from app.services.orchestration.session_messages import SessionMessageOrchestrator
 from app.services.orchestration.session_turn_replay_service import (
@@ -558,6 +565,36 @@ async def get_session_attachment_content(
         media_type=content.content_type,
         headers={"Cache-Control": "private, max-age=3600"},
     )
+
+
+@router.get("/{session_id}/attachments/download", include_in_schema=False)
+async def download_session_attachment(
+    session_id: CanonicalSessionId,
+    _: Annotated[str, Depends(verify_local_token)],
+    sessions: Annotated[SessionThreadReaderProtocol, Depends(get_session_service)],
+    attachments: Annotated[AttachmentBlobStore, Depends(get_attachment_blob_store)],
+    workspace: Annotated[WorkspaceService, Depends(get_workspace_service)],
+    file_id: Annotated[str, Query(min_length=1)],
+    thread_id: CanonicalThreadId | None = None,
+    check_only: bool = False,
+) -> Response:
+    try:
+        async with sessions.session_read_admission(session_id):
+            if thread_id is not None:
+                await sessions.resolve_thread(session_id, thread_id)
+            path = await run_sync_shielded(attachments.original_download_reference, session_id, file_id,
+                                           thread_id=thread_id)
+            if check_only:
+                await run_sync_shielded(workspace.check_file_download, path=path, scope="workspace")
+                return Response(status_code=204)
+            download = await run_sync_shielded(workspace.prepare_file_download, path=path, archive_directory=False)
+    except (KeyError, NotFoundError) as error:
+        raise not_found_http_error(error) from error
+    except SessionDeletionPendingError as error:
+        raise state_conflict_http_error(error) from error
+    except (OSError, ValueError, ForbiddenError) as error:
+        raise file_operation_http_error(error) from error
+    return WorkspaceFileResponse(download, disposition="attachment")
 
 
 @router.get(

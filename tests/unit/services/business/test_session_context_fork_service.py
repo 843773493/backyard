@@ -110,6 +110,7 @@ def fork_request() -> SessionForkRequest:
 def fork_result(fork_request: SessionForkRequest) -> SessionForkResultDTO:
     now = datetime.now(UTC)
     return SessionForkResultDTO(
+        title="远端目标",
         target_gateway_id="gateway_target",
         session=SessionDTO(
             session_id=TARGET_SESSION_ID, workspace_id=TARGET_WORKSPACE_ID,

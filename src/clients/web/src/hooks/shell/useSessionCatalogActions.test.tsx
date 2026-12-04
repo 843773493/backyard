@@ -442,7 +442,7 @@ describe("上下文分支候选与冻结重试", () => {
     source_view_id: "view-source", source_view_revision: 9, anchor_item_id: "item-source",
     child_container_uri: "boxteam://workspace/ws-source/resources/session/ses-source",
     main_container_uri: "boxteam://workspace/ws-source/resources/session",
-    title: "目标预填名称", source_agent_id: "default", goal_available: false, resources: [], live_resources: [],
+    title: "用户来源名称-1", source_title: "用户来源名称", source_agent_id: "default", goal_available: false, resources: [], live_resources: [],
     resource_mode: "view_prefix_fork", resource_anchor_mode: "inclusive", ...overrides,
   });
 
@@ -460,10 +460,10 @@ describe("上下文分支候选与冻结重试", () => {
     let completed = false;
     await act(async () => {
       void mounted.hook().forkSession(workspaceKey("ws-source"), "ses-source", { threadId: "tid-source" },
-        { title: "命令读取的权威标题", assertAccess() {} }).then(() => { completed = true; });
+        { assertAccess() {} }).then(() => { completed = true; });
     });
     expect(completed).toBe(false);
-    expect(mounted.hook().forkDialog!.sourceTitle).toBe("命令读取的权威标题");
+    expect(mounted.hook().forkDialog!.sourcePoint?.source_title).toBe("用户来源名称");
     expect(read.mock.calls[0]).toEqual([8014, "ses-source", { threadId: "tid-source" }, workspaceKey("ws-source")]);
     await act(async () => { mounted.hook().closeForkDialog(); });
     expect(completed).toBe(true); expect(mounted.hook().forkDialog).toBeNull();
@@ -493,7 +493,7 @@ describe("上下文分支候选与冻结重试", () => {
     await mounted.mount();
     let invalidated = false;
     await act(async () => {
-      void mounted.hook().forkSession(workspaceKey("ws-source"), "ses-source", {}, { title: "来源", assertAccess() {
+      void mounted.hook().forkSession(workspaceKey("ws-source"), "ses-source", {}, { assertAccess() {
         if (invalidated) throw new Error("访问凭据已改变");
       } });
     });
@@ -521,7 +521,7 @@ describe("上下文分支候选与冻结重试", () => {
     await mounted.mount();
     let invalidated = false, completed = false;
     await act(async () => {
-      void mounted.hook().forkSession(workspaceKey("ws-source"), "ses-source", {}, { title: "来源", assertAccess() {
+      void mounted.hook().forkSession(workspaceKey("ws-source"), "ses-source", {}, { assertAccess() {
         if (invalidated) throw new Error("访问凭据已改变");
       } }).then(() => { completed = true; });
     });
@@ -532,7 +532,7 @@ describe("上下文分支候选与冻结重试", () => {
     await act(async () => { mounted.hook().closeForkDialog(); });
     expect(mounted.hook().forkDialog!.submitting).toBe(true); expect(completed).toBe(false);
     await expect(mounted.hook().forkSession(workspaceKey("ws-other"), "other")).rejects.toThrow("正在提交");
-    const result = { thread_id: "published-child", resources: [] } as unknown as SessionForkResult;
+    const result = { thread_id: "published-child", title: "用户来源名称-1", resources: [] } as unknown as SessionForkResult;
     await act(async () => { finish(result); await pending; });
     expect(submitted).toEqual([request]); expect(opened).toEqual([result]);
     expect(completed).toBe(true); expect(mounted.hook().forkDialog).toBeNull();
@@ -545,7 +545,7 @@ describe("上下文分支候选与冻结重试", () => {
     const mounted = mountHook(); await mounted.mount();
     let invalidated = false, completed = false;
     await act(async () => {
-      void mounted.hook().forkSession(workspaceKey("ws-source"), "ses-source", {}, { title: "来源", assertAccess() {
+      void mounted.hook().forkSession(workspaceKey("ws-source"), "ses-source", {}, { assertAccess() {
         if (invalidated) throw new Error("访问凭据已改变");
       } }).then(() => { completed = true; });
     });
@@ -706,7 +706,6 @@ describe("上下文分支候选与冻结重试", () => {
     const portal = spyOn(ReactDOM, "createPortal").mockImplementation((children) => children as React.ReactPortal);
     spies.push(portal);
     const read = spyOn(sessionApi, "getSessionForkSourcePoint").mockImplementation(async (_port, _session, selection) => sourcePointFixture({
-      title: "用户原始名称",
       resource_mode: selection?.mode ?? "view_prefix_fork",
       resource_anchor_mode: selection?.anchorMode ?? "inclusive",
       anchor_item_id: selection?.mode === "full_rollout_copy" ? null : "item-source",
@@ -721,13 +720,16 @@ describe("上下文分支候选与冻结重试", () => {
       await mounted.mount();
       await act(async () => {
         void mounted.hook().forkSession(workspaceKey("ws-source"), "ses-source", { threadId: "tid-source" },
-          { title: "用户来源名称", assertAccess() {} });
+          { assertAccess() {} });
       });
       const paragraphs = mounted.renderer().root.findAllByType("p").map((paragraph) => paragraph.children
         .map((child) => typeof child === "string" ? child : child.children.join("")).join(""));
       expect(mounted.renderer().root.findByType("strong").children).toEqual(["用户来源名称"]);
       expect(paragraphs).toContain("Copy through ‘this history item’, including this item");
       expect(mounted.renderer().root.findAllByType("code")).toHaveLength(0);
+      const name = mounted.renderer().root.findAllByType("input").find(input => input.props.autoFocus)!;
+      expect(name.props.value).toBe("用户来源名称-1");
+      await act(async () => { name.props.onChange({ target: { value: "用户原始名称" } }); });
       const range = () => mounted.renderer().root.findByProps({ "aria-label": "Copy range" });
       expect(range().props.value).toBe("view_prefix_fork");
       expect(range().findAllByType("option").find((option) => option.props.value === "full_rollout_copy")!.children)
@@ -771,6 +773,7 @@ describe("上下文分支候选与冻结重试", () => {
     const submitted: SessionForkRequest[] = [];
     const opened: SessionForkResult[] = [];
     const result: SessionForkResult = {
+      title: "用户来源名称-1",
       session: { session_id: "ses-source", workspace_id: "ws-source", resource_identity: "session:ws-source:ses-source",
         uri: sourcePointFixture().child_container_uri, scope: "workspace", title: "来源", created_at: "2026-10-15T00:00:00Z", updated_at: "2026-10-15T00:00:00Z", archived_at: null, title_source: "default", kind: "normal" },
       thread_id: "tid-published", thread_uri: "boxteam://workspace/ws-source/resources/session/ses-source/threads/tid-published",

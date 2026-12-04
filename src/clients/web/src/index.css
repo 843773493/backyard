@@ -506,9 +506,8 @@ body > #root {
   font-size: var(--bt-font-size-small);
 }
 
-.session-name-field input {
+.session-name-field :is(input, textarea) {
   width: 100%;
-  height: 34px;
   padding: 0 10px;
   border: 1px solid color-mix(in srgb, var(--bt-text-muted) 24%, transparent);
   border-radius: var(--bt-radius-small);
@@ -517,7 +516,15 @@ body > #root {
   outline: none;
 }
 
-.session-name-field input:focus {
+.session-name-field input { height: 34px; }
+
+.session-name-field textarea {
+  padding-block: 7px;
+  resize: vertical;
+  font: inherit;
+}
+
+.session-name-field :is(input, textarea):focus {
   border-color: color-mix(in srgb, var(--bt-accent) 52%, transparent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--bt-accent) 14%, transparent);
 }
@@ -544,7 +551,7 @@ body > #root {
 
 .session-name-actions button:disabled,
 .session-name-close:disabled,
-.session-name-field input:disabled {
+.session-name-field :is(input, textarea):disabled {
   cursor: not-allowed;
   opacity: 0.6;
 }
@@ -673,7 +680,7 @@ body > #root {
   min-height: 0;
   position: relative;
 }
-.composer textarea {
+.sessions-chat-editor > textarea {
   width: 100%;
   resize: none;
   min-height: 70px;
@@ -686,18 +693,14 @@ body > #root {
   outline: none;
   line-height: 1.55;
 }
-.composer-file-input {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  opacity: 0;
-  pointer-events: none;
-}
 .composer-attachments {
+  --composer-attachment-size: 72px;
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  padding: 6px 4px 0;
+  gap: 6px;
+  max-block-size: clamp(var(--composer-attachment-size), 32dvh, calc(2 * var(--composer-attachment-size) + 6px));
+  overflow: auto;
+  margin-block-end: 6px;
 }
 .composer-browser-elements {
   display: flex;
@@ -725,46 +728,111 @@ body > #root {
   font-size: var(--bt-font-size-small);
 }
 .composer-attachment {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  max-width: min(280px, 100%);
-  min-height: 48px;
-  padding: 5px 8px 5px 5px;
+  position: relative;
+  flex: none;
+  box-sizing: border-box;
+  inline-size: min(var(--composer-attachment-size), 100%);
+  aspect-ratio: 1;
   border: 1px solid var(--bt-border);
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--bt-input-background), var(--bt-surface-raised) 12%);
+  border-radius: var(--bt-radius-large);
+  background: color-mix(in srgb, var(--bt-surface-raised) 45%, transparent);
+}
+
+.composer-attachment-preview,
+.composer-attachment-retry {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: inherit;
 }
 .composer-attachment-thumb {
-  width: 42px;
-  height: 42px;
-  flex: 0 0 42px;
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
   object-fit: cover;
-  border-radius: 6px;
-  border: 1px solid var(--bt-border);
-}
-.composer-attachment-video {
-  background: var(--bt-terminal-background);
 }
 .composer-attachment-file {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  background: var(--bt-surface-raised);
-  color: var(--bt-text-secondary);
-  font-size: var(--bt-font-size-small);
-  font-weight: 600;
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  padding: 5px;
+}
+.composer-attachment-file-icon.codicon {
+  place-self: center;
+  font-size: 22px;
+  color: var(--bt-icon-foreground);
 }
 .composer-attachment-name {
-  min-width: 0;
+  min-inline-size: 0;
+  padding: 3px 0 0;
+  border-block-start: 1px solid var(--bt-border);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: var(--bt-font-size-small);
   color: var(--bt-input-foreground);
 }
-.composer-attachment-remove {
+.composer-attachment-progress {
+  position: relative;
+  display: grid;
+  place-items: center;
+  inline-size: 36px;
+  aspect-ratio: 1;
+  font-size: var(--bt-font-size-small);
+  font-variant-numeric: tabular-nums;
+}
+.composer-attachment-progress::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: conic-gradient(var(--bt-accent) var(--composer-upload-progress),
+    color-mix(in srgb, var(--bt-input-foreground) 18%, transparent) 0);
+  mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 0);
+}
+.composer-attachment-retry {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--bt-status-danger);
+  cursor: pointer;
+}
+.composer-attachment-retry:focus-visible,
+.composer-attachment-remove:focus-visible {
+  outline-offset: -1px;
+}
+.composer-attachment-remove.button-with-icon {
+  position: absolute;
+  inset-block-start: 4px;
+  inset-inline-end: 4px;
+  display: grid;
+  place-items: center;
+  inline-size: 22px;
+  block-size: 22px;
+  padding: 0;
+  border: 1px solid var(--bt-border);
+  border-radius: var(--bt-radius-small);
+  background: var(--bt-panel-background);
+  color: var(--bt-icon-foreground);
+  opacity: 0;
+  pointer-events: none;
+}
+.composer-attachment-remove > .codicon { font-size: 13px; }
+.composer-attachment:is(:hover, :focus-within) .composer-attachment-remove {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: none), (pointer: coarse) {
+  .composer-attachment-remove.button-with-icon { opacity: 1; pointer-events: auto; }
+}
+@media (forced-colors: active) {
+  .composer-attachment-progress::before { border: 2px solid currentColor; mask: none; }
+}
+.composer-browser-element-remove {
   width: 22px !important;
   height: 22px !important;
   min-width: 22px !important;
@@ -773,7 +841,7 @@ body > #root {
   line-height: 1 !important;
 }
 .composer-attachment-error {
-  padding: 4px 4px 0;
+  margin-block-end: 6px;
   color: var(--bt-status-danger);
   font-size: var(--bt-font-size-small);
   line-height: var(--bt-line-height-small);
@@ -1484,7 +1552,7 @@ body {
   padding: 8px 10px 0;
 }
 
-.composer textarea {
+.sessions-chat-editor > textarea {
   min-height: 36px;
   max-height: 180px;
   padding: 0;
@@ -1493,7 +1561,7 @@ body {
   line-height: 20px;
 }
 
-.composer textarea::placeholder {
+.sessions-chat-editor > textarea::placeholder {
   color: var(--bt-chat-input-placeholder);
 }
 
@@ -1538,6 +1606,10 @@ body {
   line-height: 18px !important;
 }
 
+.composer-edit-cancel {
+  flex: 0 0 22px;
+}
+
 .composer-hint {
   color: var(--bt-text-muted);
   font-size: var(--bt-font-size-small);
@@ -1565,15 +1637,6 @@ body {
 }
 .composer-view-menu {
   pointer-events: auto;
-}
-
-.composer-attachments {
-  padding: 6px 0 0;
-}
-
-.composer-attachment {
-  border-radius: var(--bt-radius-large);
-  background: color-mix(in srgb, var(--bt-surface-raised) 45%, transparent);
 }
 
 .event-card-body {

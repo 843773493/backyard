@@ -1,7 +1,8 @@
 import { t } from "../../../../shared/core/i18n/index.js";
-import React, { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import React, { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { DEFAULT_BACKEND_PORT } from "../../api";
-import { discardSessionAttachment, uploadSessionAttachment, MessageSubmissionRejectedError, MessageSubmissionUnknownError } from "../../api/session/sessionMessages";
+import { MessageSubmissionRejectedError, MessageSubmissionUnknownError } from "../../api/session/sessionMessages";
+import { useAttachmentUpload } from "../../hooks/composer/useAttachmentUpload";
 import { useComposerState } from "../../hooks/app/appContext";
 import { useComposerSlashCommands } from "../../hooks/composer/useComposerSlashCommands";
 import { useComposerAttachments, useComposerDraft, writeComposerAttachments, type ComposerDraftController } from "../../hooks/composer/useComposerDraft";
@@ -22,18 +23,11 @@ import {
 import type { ConversationContentView } from "../../types/frontend";
 import type { QueueDispatchPolicy } from "../../types/backend";
 import {
-  fileToSelectedAttachment,
   MEDIA_ONLY_PROMPT,
-  attachmentFilesFromClipboard,
-  type SelectedAttachment,
 } from "../../utils/media/mediaAttachments";
 import ComposerActionButtons from "./ComposerActionButtons";
-import ComposerAgentControl from "./ComposerAgentControl";
-import ComposerModelControl from "./ComposerModelControl";
-import {
-  ModelPlanDirectory, observePlanSelection, planSelectionStatus, withPlanSelection, type ModelPickerRequest,
-} from "../../state/modelPicker";
-import ComposerAttachmentTray from "./ComposerAttachmentTray";
+import { useComposerSelection } from "./ComposerSelectionControls";
+import ComposerInput from "./ComposerInput";
 import MessageSubmissionRecovery from "./MessageSubmissionRecovery";
 import ComposerSlashCommandMenu from "./ComposerSlashCommandMenu";
 import ComposerViewControl from "./ComposerViewControl";
@@ -57,15 +51,6 @@ import ThreadStatusBar, { type ThreadStatusBarProps } from "./ThreadStatusBar";
 import { ComposerDiagnosticsContext } from "./ComposerDiagnosticsContext";
 import { latestThreadExecutionNotice, type ThreadSystemNotice } from "../../state/threadStatus";
 
-function resizeTextarea(textarea: HTMLTextAreaElement | null) {
-  if (!textarea) {
-    return;
-  }
-
-  textarea.style.height = "0px";
-  textarea.style.height = `${Math.min(textarea.scrollHeight, 220)}px`;
-}
-
 function insertLineBreak(value: string, start: number, end: number): string {
   return value.slice(0, start) + "\n" + value.slice(end);
 }
@@ -74,10 +59,8 @@ function nextQueueDispatchPolicy(policy: QueueDispatchPolicy): QueueDispatchPoli
   return policy === "after_execution" ? "after_execution_interrupt" : "after_execution";
 }
 
-function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, status, readOnly }: { readOnly?: { message: string; action?: { label: string; run: () => void } }; threadId?: string; onDraftReady?: (controller: ComposerDraftController | undefined) => void;
-  status?: Omit<ThreadStatusBarProps, "submission" | "syncError" | "activeJobId">;
-  onManageConfiguration?: (kind: 'providers' | 'agents' | 'modelPlans', id: string, modelId?: string, revealAgentTools?: boolean) => void;
-  onPickModel?: (request: ModelPickerRequest) => Promise<void> }) {
+function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { message: string; action?: { label: string; run: () => void } }; threadId?: string; onDraftReady?: (controller: ComposerDraftController | undefined) => void;
+  status?: Omit<ThreadStatusBarProps, "submission" | "syncError" | "activeJobId"> }) {
   const reportDiagnostic = useContext(ComposerDiagnosticsContext);
   const {
     state,
@@ -87,8 +70,6 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
     refreshGoal,
     updateGoal,
     clearGoal,
-    switchAgent,
-    switchModelPlan,
     switchContentView,
     createSession,
     renameSession,
@@ -106,7 +87,6 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
   const [composerNotice, setComposerFeedback] = useState<{ scope: string | null; notice: ThreadSystemNotice }>();
   const feedbackSequence = useRef(0);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
-  const [agentMenuOpen, setAgentMenuOpen] = useState(false);
   const [slashCommandIndex, setSlashCommandIndex] = useState(0);
   const [renameDialogOpen, setRenameDialogOpen] = useState(false);
   const [renameDialogSubmitting, setRenameDialogSubmitting] = useState(false);
@@ -114,7 +94,6 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
   const [goalEditOpen, setGoalEditOpen] = useState(false);
   const confirm = useWarmConfirm();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const viewMenuRef = useRef<HTMLDivElement | null>(null);
   // 同一份输入内容的重入闸门。产品明确支持「生成中继续排队下一条消息」
   // （运行状态显示在输入区上方），因此不能
@@ -124,7 +103,6 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
   // 该身份在每次提交同步建立、按 payload 去重，成功的同内容再提交不会被误挡，
   // 失败回填后也会被清空以允许重试。
   const inFlightSubmissionRef = useRef<{ content: string; policy: QueueDispatchPolicy; executionId?: string } | null>(null);
-  const agentMenuRef = useRef<HTMLDivElement | null>(null);
   const currentSessionId = state.currentSession?.session_id ?? null;
   const currentWorkspaceId =
     state.currentSessionWorkspaceId ?? state.activeGatewayWorkspaceId;
@@ -150,23 +128,20 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
   // 否则用户在发送在途期间切走会话后，失败回填会把上一个会话的输入写进新会话。
   const currentScopeKeyRef = useRef(currentSessionCacheKey);
   currentScopeKeyRef.current = currentSessionCacheKey;
-  const setComposerNotice = useCallback((message: string) => {
+  const setComposerNotice = useCallback((message: string, kind: "feedback" | "compaction" = "feedback") => {
     if (currentScopeKeyRef.current !== currentSessionCacheKey) return;
     setComposerFeedback(message ? { scope: currentSessionCacheKey,
-      notice: { id: `composer:${++feedbackSequence.current}`, kind: "feedback", message } } : undefined);
+      notice: { id: `composer:${++feedbackSequence.current}`, kind, message } } : undefined);
   }, [currentSessionCacheKey]);
-  const attachmentScope = useMemo(() => ({
-    active: false, preparing: new Set<symbol>(), pending: new Map<string, AbortController>(),
-  }), [currentSessionCacheKey]);
-  useEffect(() => {
-    attachmentScope.active = true;
-    return () => {
-      attachmentScope.active = false;
-      attachmentScope.preparing.clear();
-      for (const controller of attachmentScope.pending.values()) controller.abort();
-      attachmentScope.pending.clear();
-    };
-  }, [attachmentScope]);
+  const attachmentUpload = useAttachmentUpload({
+    apiPort: state.apiPort ?? DEFAULT_BACKEND_PORT,
+    sessionId: currentSessionId, workspaceId: currentWorkspaceId, threadId: selectedThreadId,
+    attachments, setAttachments, setError: setAttachmentError,
+  });
+  const attachFiles = (files: File[]) => {
+    setComposerNotice("");
+    void attachmentUpload.addFiles(files);
+  };
   const previousSessionIdRef = useRef<string | null>(currentSessionCacheKey);
   const visibleGoal = state.currentGoalSessionId === currentSessionId
     ? state.currentGoal
@@ -176,24 +151,10 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
   const hasContent = input.trim().length > 0
     || attachments.length > 0
     || selectedBrowserElements.length > 0;
-  const selection = state.threadSelection?.session_id === currentSessionId
-    && state.threadSelection?.thread_id === selectedThreadId ? state.threadSelection : null;
-  const currentAgent = selection?.agent_id;
-  const currentAgentConfig = state.agents.find(
-    (agent) => agent.agent_id === currentAgent,
-  );
-  const currentPlanId = selection?.model_plan_id ?? null;
-  const agentDefaultPlanId = currentAgentConfig?.default_model_plan_id;
-  const directory = useMemo(() => currentWorkspaceId
-    ? ModelPlanDirectory.forWorkspace(state.apiPort ?? DEFAULT_BACKEND_PORT, currentWorkspaceId) : undefined,
-  [state.apiPort, currentWorkspaceId]);
-  const catalog = useSyncExternalStore(directory?.subscribe ?? (() => () => {}), directory?.getSnapshot ?? (() => undefined));
-  const plan = catalog?.value?.plans.find(item => item.model_plan_id === currentPlanId);
-  const planInvalid = Boolean(currentPlanId && catalog?.value && !plan);
-  const selectionKey = currentSessionId ? currentSessionCacheKey : null;
-  const planSelection = useSyncExternalStore(observePlanSelection, () => planSelectionStatus(selectionKey));
-  const agentInvalid = Boolean(state.agents.length && currentAgent && !currentAgentConfig);
-  const selectionBlocked = Boolean(currentSessionId && (planSelection || planInvalid || !currentAgentConfig || !selection));
+  const selection = useComposerSelection({
+    workspaceId: currentWorkspaceId, sessionId: currentSessionId,
+    threadId: selectedThreadId, setError: setAttachmentError,
+  });
   const defaultQueueDispatchPolicy =
     state.uiSettings.layout.queue_dispatch_policy_default ?? "after_execution";
   const currentView =
@@ -209,10 +170,6 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
   const refreshExecutionControls = () => { void executionControls.refresh().catch(() => {}); };
 
   useEffect(() => {
-    resizeTextarea(textareaRef.current);
-  }, [input]);
-
-  useEffect(() => {
     if (previousSessionIdRef.current === currentSessionCacheKey) {
       return;
     }
@@ -221,7 +178,6 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
     setAttachmentError("");
     setComposerNotice("");
     setSendFailure(undefined);
-    setAgentMenuOpen(false);
     setViewMenuOpen(false);
     setSlashCommandIndex(0);
     setRenameDialogOpen(false);
@@ -464,10 +420,10 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
     compactLoading: state.compactLoading,
     getLatestAssistantContent,
     setInput,
-    clearAttachments,
+    clearAttachments: attachmentUpload.clear,
     setAttachmentError,
     setComposerNotice,
-    setAgentMenuOpen,
+    setAgentMenuOpen: selection.setAgentMenuOpen,
     setViewMenuOpen,
     setStatus,
     createSession: async (title) => {
@@ -489,8 +445,8 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
     if (executionId === undefined && submitSlashInput(slashCommandIndex)) {
       return;
     }
-    if (executionId === undefined && (planSelectionStatus(selectionKey) || selectionBlocked)) return;
-    if (attachmentScope.preparing.size > 0 || attachments.some(attachment => attachment.uploadState)) {
+    if (executionId === undefined && selection.blocksSubmit()) return;
+    if (attachmentUpload.blocksSubmit()) {
       setAttachmentError(t("composer.attachments.waitForUpload"));
       return;
     }
@@ -578,114 +534,9 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
     });
   };
 
-  const handleAttachClick = () => {
-    fileInputRef.current?.click();
-  };
-
-  const uploadAttachment = async (attachment: SelectedAttachment, file: Blob) => {
-    if (!attachmentScope.active || attachmentScope.pending.has(attachment.file_id)) return;
-    const targetThread = threadId ?? state.currentSession?.thread_id;
-    if (!currentWorkspaceId || !currentSessionId || !targetThread) {
-      setAttachmentError(t("composer.attachments.missingOwner"));
-      setAttachments(current => current.map(item => item.file_id === attachment.file_id ? { ...item, uploadState: "failed" } : item));
-      return;
-    }
-    const controller = new AbortController();
-    attachmentScope.pending.set(attachment.file_id, controller);
-    setAttachments(current => current.map(item => item.file_id === attachment.file_id ? { ...item, uploadState: "uploading" } : item));
-    try {
-      const uploaded = await uploadSessionAttachment(state.apiPort ?? DEFAULT_BACKEND_PORT,
-        currentSessionId, targetThread, currentWorkspaceId, file, attachment.name ?? "attachment",
-        attachment.content_type ?? "application/octet-stream", controller.signal);
-      if (controller.signal.aborted || !attachmentScope.active) {
-        await discardSessionAttachment(state.apiPort ?? DEFAULT_BACKEND_PORT,
-          currentSessionId, targetThread, currentWorkspaceId, uploaded.file_id)
-          .catch(error => reportDiagnostic(t("composer.attachments.removeFailed", errorMessage(error))));
-        return;
-      }
-      setAttachments(current => current.map(item => item.file_id === attachment.file_id
-        ? { ...uploaded, mediaKind: attachment.mediaKind, previewUrl: attachment.previewUrl } : item));
-    } catch (error) {
-      if (!controller.signal.aborted && attachmentScope.active) {
-        setAttachments(current => current.map(item => item.file_id === attachment.file_id ? { ...item, uploadState: "failed" } : item));
-        setAttachmentError(t("composer.attachments.uploadFailed", errorMessage(error)));
-      }
-    } finally {
-      if (attachmentScope.pending.get(attachment.file_id) === controller) attachmentScope.pending.delete(attachment.file_id);
-    }
-  };
-
-  const appendFilesToAttachments = async (files: File[]) => {
-    if (files.length === 0) {
-      return;
-    }
-
-    const batch = Symbol();
-    attachmentScope.preparing.add(batch);
-    const results = await Promise.allSettled(files.map(async (file, index) => {
-      if (file.size > 30 * 1024 * 1024) throw new Error(t("composer.attachments.tooLarge"));
-      return { file, attachment: { ...await fileToSelectedAttachment(file, attachments.length + index), uploadState: "uploading" as const } };
-    }));
-    if (!attachmentScope.preparing.delete(batch) || !attachmentScope.active) return;
-    const nextAttachments = results.flatMap((result) =>
-      result.status === "fulfilled" ? [result.value.attachment] : [],
-    );
-    const errors = results.flatMap((result) =>
-      result.status === "rejected"
-        ? [errorMessage(result.reason)]
-        : [],
-    );
-
-    if (nextAttachments.length > 0) {
-      setAttachments((current) => [...current, ...nextAttachments]);
-      for (const result of results) if (result.status === "fulfilled") void uploadAttachment(result.value.attachment, result.value.file);
-    }
-    if (errors.length > 0) {
-      setAttachmentError(errors.join("；"));
-    } else {
-      setAttachmentError("");
-    }
-    setComposerNotice("");
-  };
-
-  const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(event.target.files ?? []);
-    event.target.value = "";
-    void appendFilesToAttachments(files);
-  };
-
-  const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const files = attachmentFilesFromClipboard(event.clipboardData);
-    if (files.length === 0) return;
-    event.preventDefault();
-    void appendFilesToAttachments(files);
-  };
-
-  const handleRemoveAttachment = (fileId: string) => {
-    attachmentScope.pending.get(fileId)?.abort();
-    const attachment = attachments.find(item => item.file_id === fileId);
-    const targetThread = threadId ?? state.currentSession?.thread_id;
-    const scopeKey = currentSessionCacheKey;
-    if (attachment?.directory_uri && currentSessionId && currentWorkspaceId && targetThread) {
-      void discardSessionAttachment(state.apiPort ?? DEFAULT_BACKEND_PORT, currentSessionId, targetThread, currentWorkspaceId, fileId)
-        .catch(error => { if (currentScopeKeyRef.current === scopeKey) setAttachmentError(t("composer.attachments.removeFailed", errorMessage(error))); });
-    }
-    setAttachments((current) =>
-      current.filter((attachment) => attachment.file_id !== fileId),
-    );
-    setAttachmentError("");
-    setComposerNotice("");
-  };
-
-  function clearAttachments() {
-    attachmentScope.preparing.clear();
-    for (const attachment of attachments) handleRemoveAttachment(attachment.file_id);
-  }
-
   const handleClear = () => {
     setInput("");
-    clearAttachments();
-    setAttachments([]);
+    attachmentUpload.clear();
     setSelectedBrowserElements([]);
     setAttachmentError("");
     setComposerNotice("");
@@ -696,59 +547,12 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
     void switchContentView(view);
   };
 
-  const handleAgentSelect = (agentId: string) => {
-    setAgentMenuOpen(false);
-    setAttachmentError("");
-    if (!selectionKey) return;
-    void withPlanSelection(selectionKey, () => switchAgent(agentId)).catch((error: unknown) => {
-      // 切换失败必须让用户看得见：写进 Composer 本地错误区，同时 AppProvider
-      // 已把同一条失败写进 AppState.status，状态栏也会显示。
-      if (currentScopeKeyRef.current === currentSessionCacheKey) setAttachmentError(
-        t("composer.agentFailed", errorMessage(error)),
-      );
-    });
-  };
-
-  const handleModelPicker = (anchor?: HTMLButtonElement) => {
-    const scopeKey = currentSessionCacheKey;
-    setAttachmentError("");
-    const open = async () => {
-      if (!onPickModel) throw new Error(t("composer.model.pickerMissing"));
-      if (!directory || !selectionKey || !selection) throw new Error(t("composer.model.sourceGone"));
-      if (planSelectionStatus(selectionKey) === "pending") return;
-      if (planSelectionStatus(selectionKey) === "unconfirmed") {
-        await withPlanSelection(selectionKey, () => switchModelPlan());
-        return;
-      }
-      const select = (planId: string | null) => withPlanSelection(selectionKey, async () => {
-          if (currentScopeKeyRef.current !== scopeKey) throw new Error(t("composer.model.sourceGone"));
-          await switchModelPlan(planId);
-        }).catch(error => { throw new Error(t("composer.plan.switchFailed", errorMessage(error)), { cause: error }); });
-      await onPickModel({
-        anchor, directory, currentPlanId, agentId: selection.agent_id,
-        onSelect: select,
-        onManage: onManageConfiguration ? planId => onManageConfiguration('modelPlans', planId ?? currentPlanId ?? '') : undefined,
-      });
-    };
-    return open().catch((error: unknown) => {
-      if (currentScopeKeyRef.current === scopeKey) setAttachmentError(errorMessage(error));
-    });
-  };
-
   const handleViewMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.key !== "Escape") {
       return;
     }
     e.preventDefault();
     setViewMenuOpen(false);
-  };
-
-  const handleAgentMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (e.key !== "Escape") {
-      return;
-    }
-    e.preventDefault();
-    setAgentMenuOpen(false);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -798,7 +602,7 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
     }
 
     e.preventDefault();
-    if (!hasContent && attachmentScope.preparing.size === 0) {
+    if (!hasContent && !attachmentUpload.isPreparing()) {
       if (executionControls.snapshot?.can_resume && !executionControls.pending) void executionControls.control("resume");
       return;
     }
@@ -835,175 +639,93 @@ function Composer({ threadId, onDraftReady, onManageConfiguration, onPickModel, 
               systemNotices={{ ...status?.systemNotices, notices,
                 onRefreshExecution: readOnly ? undefined : refreshExecutionControls,
                 onInspectContext: currentSessionId ? status?.systemNotices?.onInspectContext : undefined,
-                onPickModel: !readOnly && onPickModel && directory && selection && !selectionBlocked ? handleModelPicker : undefined }} />;
+                onPickModel: readOnly ? undefined : selection.pickModelForNotice }} />;
           }} />
         {readOnly ? <div className="composer-read-only" role="status">
           <span className="codicon codicon-lock" aria-hidden="true" />
           <span>{readOnly.message}</span>
           {readOnly.action ? <button type="button" className="button-with-icon" onClick={readOnly.action.run}>{readOnly.action.label}</button> : null}
         </div> : null}
-        <div className="composer-surface new-chat-input-container" style={readOnly ? { display: "none" } : undefined}>
-          <div className="new-chat-input-area">
-            <span className="composer-ornament" aria-hidden="true">
-              <span className="composer-ornament-band"><span className="composer-ornament-cap" /><span className="composer-ornament-body" /><span className="composer-ornament-cap right" /></span>
-              <span className="composer-ornament-corner top-left" /><span className="composer-ornament-corner top-right" />
-              <span className="composer-ornament-corner bottom-left" /><span className="composer-ornament-corner bottom-right" />
-              <span className="composer-ornament-edging top" /><span className="composer-ornament-edging bottom" />
-            </span>
-            <div className="composer-copy sessions-chat-editor">
-              <ComposerSlashCommandMenu
-                query={readOnly ? null : slashQuery}
-                commands={matchingSlashCommands}
-                activeIndex={slashCommandIndex}
-                anchorRef={textareaRef}
-                onSelect={(command) =>
-                  runSlashCommand(command, getSlashCommandArgs(input, command.command))
-                }
-              />
-              <textarea
-                ref={textareaRef}
-                id="input"
-                data-testid="composer-input"
-                placeholder={t("composer.placeholder")}
-                value={input}
-                onChange={(e) => {
-                  setInput(e.target.value);
-                  setComposerNotice("");
-                  setAttachmentError("");
-                }}
-                onKeyDown={handleKeyDown}
-                onPaste={handlePaste}
-                rows={1}
-              />
-              <ComposerAttachmentTray
-                attachments={attachments}
-                error={attachmentError}
-                onRemove={handleRemoveAttachment}
-                onRetry={fileId => {
-                  const attachment = attachments.find(item => item.file_id === fileId);
-                  if (!attachment?.data_url) return;
-                  void fetch(attachment.data_url).then(response => response.blob()).then(file => uploadAttachment(attachment, file))
-                    .catch(error => setAttachmentError(t("composer.attachments.uploadFailed", errorMessage(error))));
-                }}
-              />
-              {selectedBrowserElements.length > 0 ? (
-                <div className="composer-browser-elements" aria-label={t("composer.selectedElements")}>
-                  {selectedBrowserElements.map((element) => (
-                    <div className="composer-browser-element" key={`${element.browserId}:${element.ref}`}>
-                      <span className="codicon codicon-symbol-interface" aria-hidden="true" />
-                      <span className="composer-browser-element-name" title={`${element.selector}\n${element.url}`}>
-                        {`<${element.tag}> ${element.text || element.ref}`}
-                      </span>
-                      <button
-                        type="button"
-                        className="composer-attachment-remove"
-                        aria-label={t("composer.removeElement", element.text || element.ref)}
-                        onClick={() => setSelectedBrowserElements((currentSelections) =>
-                          currentSelections.filter((selection) =>
-                            selection.browserId !== element.browserId || selection.ref !== element.ref
-                          )
-                        )}
-                      >
-                        ×
-                      </button>
-                    </div>
-                  ))}
+        <ComposerInput hidden={Boolean(readOnly)} inputRef={textareaRef} attachButtonId="attachButton"
+          agentButtonId="agentSelectButton" selection={currentSessionId ? selection : undefined}
+          input={{
+            id: "input", "data-testid": "composer-input", placeholder: t("composer.placeholder"), value: input,
+            onChange: event => {
+              setInput(event.target.value);
+              setComposerNotice("");
+              setAttachmentError("");
+            },
+            onKeyDown: handleKeyDown,
+          }}
+          onAttachFiles={attachFiles}
+          attachments={{ attachments, error: attachmentError, progress: attachmentUpload.progress,
+            onRemove: fileId => { attachmentUpload.remove(fileId); setComposerNotice(""); }, onRetry: attachmentUpload.retry }}
+          beforeInput={<ComposerSlashCommandMenu
+            query={readOnly ? null : slashQuery}
+            commands={matchingSlashCommands}
+            activeIndex={slashCommandIndex}
+            anchorRef={textareaRef}
+            onSelect={command => runSlashCommand(command, getSlashCommandArgs(input, command.command))}
+          />}
+          afterInput={selectedBrowserElements.length > 0 && (
+            <div className="composer-browser-elements" aria-label={t("composer.selectedElements")}>
+              {selectedBrowserElements.map(element => (
+                <div className="composer-browser-element" key={`${element.browserId}:${element.ref}`}>
+                  <span className="codicon codicon-symbol-interface" aria-hidden="true" />
+                  <span className="composer-browser-element-name" title={`${element.selector}\n${element.url}`}>
+                    {`<${element.tag}> ${element.text || element.ref}`}
+                  </span>
+                  <button type="button" className="composer-browser-element-remove"
+                    aria-label={t("composer.removeElement", element.text || element.ref)}
+                    onClick={() => setSelectedBrowserElements(currentSelections =>
+                      currentSelections.filter(selection => selection.browserId !== element.browserId || selection.ref !== element.ref)
+                    )}>
+                    ×
+                  </button>
                 </div>
-              ) : null}
+              ))}
             </div>
-            <div className="composer-actions sessions-chat-toolbar">
-              <div className="composer-actions-left">
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  accept="*/*"
-                  className="composer-file-input"
-                  onChange={handleFileChange}
-                />
-                <button
-                  id="attachButton"
-                  type="button"
-                  className="composer-icon-button sessions-chat-attach-button"
-                  onClick={handleAttachClick}
-                  title={t("composer.attach")}
-                  aria-label={t("composer.attach")}
-                >
-                  +
-                </button>
-                <ComposerViewControl
-                  controlRef={viewMenuRef}
-                  currentView={currentView}
-                  selectedView={state.contentView}
-                  open={!readOnly && viewMenuOpen}
-                  onToggle={() => setViewMenuOpen((open) => !open)}
-                  onClose={() => setViewMenuOpen(false)}
-                  onSelect={handleViewSelect}
-                  onKeyDown={handleViewMenuKeyDown}
-                />
-                <div className="composer-hint">{t("composer.sendHint")}</div>
-              </div>
-              <div className="composer-actions-right">
-                <div className="composer-actions-row sessions-chat-config-toolbar">
-                  {currentSessionId && <ComposerAgentControl
-                    controlRef={agentMenuRef}
-                    agents={state.agents}
-                    currentAgent={currentAgent}
-                    invalid={agentInvalid}
-                    pending={planSelection === "pending"}
-                    open={!readOnly && agentMenuOpen}
-                    onToggle={() => setAgentMenuOpen((open) => !open)}
-                    onClose={() => setAgentMenuOpen(false)}
-                    onSelect={handleAgentSelect}
-                    onKeyDown={handleAgentMenuKeyDown}
-                    onManage={onManageConfiguration ? () => { setAgentMenuOpen(false); onManageConfiguration('agents', currentAgent ?? ''); } : undefined}
-                    onManageTools={onManageConfiguration && currentAgent ? () => {
-                      setAgentMenuOpen(false);
-                      onManageConfiguration('agents', currentAgent, undefined, true);
-                    } : undefined}
-                  />}
-                  {currentSessionId && <ComposerModelControl name={plan?.name ?? currentPlanId ?? undefined}
-                    isAgentDefault={currentPlanId === agentDefaultPlanId} invalid={planInvalid}
-                    pending={!selection || planSelection === "pending"} unconfirmed={planSelection === "unconfirmed"} onOpen={handleModelPicker} />}
-                  <ComposerActionButtons
-                    hasContent={hasContent}
-                    sendBlocked={!slashCommandMode && (selectionBlocked || attachments.some(attachment => Boolean(attachment.uploadState)))}
-                    showInterrupt={showInterrupt}
-                    stopPending={executionControls.pending}
-                    pausing={executionControls.snapshot?.state === "pausing"}
-                    controlReady={executionControls.snapshot !== null}
-                    canResume={executionControls.snapshot?.can_resume ?? false}
-                    advancementPaused={executionControls.snapshot?.advancement_paused ?? false}
-                    onClear={handleClear}
-                    onControl={action => { void executionControls.control(action); }}
-                    onRefreshControl={refreshExecutionControls}
-                    onSend={() => handleSend(defaultQueueDispatchPolicy)}
-                    canSteer={!slashCommandMode && Boolean(executionControls.snapshot?.can_steer)}
-                    steerUnavailableReason={executionControls.snapshot?.steer_unavailable_reason ?? "idle"}
-                    onSteer={() => {
-                      const snapshot = executionControls.snapshot;
-                      if (snapshot?.can_steer && snapshot.execution_id) handleSend(defaultQueueDispatchPolicy, snapshot.execution_id);
-                    }}
-                    onAlternate={() => handleSend(nextQueueDispatchPolicy(defaultQueueDispatchPolicy))}
-                    defaultQueueDispatchPolicy={defaultQueueDispatchPolicy}
-                    onToggleDefault={() => {
-                      const nextPolicy = nextQueueDispatchPolicy(defaultQueueDispatchPolicy);
-                      void updateUiSettings({
-                        layout: {
-                          queue_dispatch_policy_default: nextPolicy,
-                        },
-                      }).catch((error: unknown) => {
-                        setAttachmentError(
-                          t("composer.saveDeliveryFailed", errorMessage(error)),
-                        );
-                      });
-                    }}
-                  />
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
+          )}
+          toolbarLeft={<>
+            <ComposerViewControl
+              controlRef={viewMenuRef}
+              currentView={currentView}
+              selectedView={state.contentView}
+              open={!readOnly && viewMenuOpen}
+              onToggle={() => setViewMenuOpen(open => !open)}
+              onClose={() => setViewMenuOpen(false)}
+              onSelect={handleViewSelect}
+              onKeyDown={handleViewMenuKeyDown}
+            />
+            <div className="composer-hint">{t("composer.sendHint")}</div>
+          </>}
+          actions={<ComposerActionButtons
+            hasContent={hasContent}
+            sendBlocked={!slashCommandMode && (selection.blocked || attachmentUpload.blocksSubmit())}
+            showInterrupt={showInterrupt}
+            stopPending={executionControls.pending}
+            pausing={executionControls.snapshot?.state === "pausing"}
+            controlReady={executionControls.snapshot !== null}
+            canResume={executionControls.snapshot?.can_resume ?? false}
+            advancementPaused={executionControls.snapshot?.advancement_paused ?? false}
+            onClear={handleClear}
+            onControl={action => { void executionControls.control(action); }}
+            onRefreshControl={refreshExecutionControls}
+            onSend={() => handleSend(defaultQueueDispatchPolicy)}
+            canSteer={!slashCommandMode && Boolean(executionControls.snapshot?.can_steer)}
+            steerUnavailableReason={executionControls.snapshot?.steer_unavailable_reason ?? "idle"}
+            onSteer={() => {
+              const snapshot = executionControls.snapshot;
+              if (snapshot?.can_steer && snapshot.execution_id) handleSend(defaultQueueDispatchPolicy, snapshot.execution_id);
+            }}
+            onAlternate={() => handleSend(nextQueueDispatchPolicy(defaultQueueDispatchPolicy))}
+            defaultQueueDispatchPolicy={defaultQueueDispatchPolicy}
+            onToggleDefault={() => {
+              const nextPolicy = nextQueueDispatchPolicy(defaultQueueDispatchPolicy);
+              void updateUiSettings({ layout: { queue_dispatch_policy_default: nextPolicy } })
+                .catch((error: unknown) => setAttachmentError(t("composer.saveDeliveryFailed", errorMessage(error))));
+            }}
+          />} />
       </footer>
       <SessionNameDialog
         open={!readOnly && renameDialogOpen}

@@ -42,7 +42,7 @@ export function useComposerSlashCommands({
   setInput: Dispatch<SetStateAction<string>>;
   clearAttachments: () => void;
   setAttachmentError: Dispatch<SetStateAction<string>>;
-  setComposerNotice: (message: string) => void;
+  setComposerNotice: (message: string, kind?: "feedback" | "compaction") => void;
   setAgentMenuOpen: Dispatch<SetStateAction<boolean>>;
   setViewMenuOpen: Dispatch<SetStateAction<boolean>>;
   setStatus: (text: string) => void;
@@ -74,9 +74,6 @@ export function useComposerSlashCommands({
         case "new":
           clearAttachments();
           void createSession(args.trim() || undefined).catch((error: unknown) => {
-            // 与 /compact 分支同范式：失败写进 Composer 可见错误区，并接住
-            // rejection 避免未处理拒绝。AppProvider 也会把同一条失败写进
-            // AppState.status，状态栏同样会显示。
             setAttachmentError(
               t("slash.createFailed", errorMessage(error)),
             );
@@ -152,16 +149,14 @@ export function useComposerSlashCommands({
           if (currentSession && !compactLoading) {
             void compactSession()
               .then((compactResult) => {
-                setComposerNotice(compactResult.status === "scheduled"
-                  ? t("slash.compactScheduled")
-                  : compactResult.status === "compacted"
+                if (compactResult.status !== "scheduled") {
+                  setComposerNotice(compactResult.status === "compacted"
                     ? t("slash.compacted", compactResult.summarized_message_count)
                     : t("slash.notCompacted", compactResult.message));
+                }
               })
               .catch((error: unknown) => {
-                setAttachmentError(
-                  t("slash.compactFailed", errorMessage(error)),
-                );
+                setComposerNotice(errorMessage(error), "compaction");
               });
           }
           break;

@@ -14,7 +14,7 @@ import pytest
 
 from app.core.identifier import create_prefixed_id
 from app.core.resource_uri import parse_resource_uri, resource_display_uri
-from app.services.infrastructure.workspace_files.receiving import wire_chunk_hash
+from app.services.infrastructure.file_transfers.up2k import wire_chunk_hash
 from tests.support.communication.cases import (
     CommunicationCase,
 )

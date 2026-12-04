@@ -22,7 +22,7 @@ describe("MessageAttachments", () => {
     act(() => renderer.unmount());
   });
 
-  test("点击图片时把稳定附件引用交给右侧资源入口，不打开正文 modal", () => {
+  test("点击图片时打开悬浮预览，关闭后回到附件", () => {
     const opened: AttachmentRef[] = [];
     let renderer!: ReturnType<typeof create>;
     act(() => {
@@ -37,13 +37,16 @@ describe("MessageAttachments", () => {
     });
 
     const button = renderer.root.findAllByProps({
-      "aria-label": "在右侧打开附件：image.png",
+      "aria-label": "预览 image.png",
     })[0];
     act(() => button.props.onClick());
 
-    expect(opened).toEqual([image]);
-    expect(renderer.root.findAllByProps({ role: "dialog" })).toHaveLength(0);
-    renderer.unmount();
+    expect(opened).toEqual([]);
+    expect(renderer.root.findByType("dialog").props["aria-label"]).toBe("预览 image.png");
+    const close = renderer.root.findAllByType("button").find(button => button.props["aria-label"] === "关闭媒体查看器")!;
+    act(() => close.props.onClick());
+    expect(renderer.root.findAllByType("dialog")).toHaveLength(0);
+    act(() => renderer.unmount());
   });
 
   test("通用文件即使没有图片预览也可以通过右侧入口打开", () => {

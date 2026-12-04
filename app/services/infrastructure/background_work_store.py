@@ -24,9 +24,17 @@ class BackgroundWorkStore:
         self._topology = NavigationTopologyGate(sessions_dir)
         self._lifecycle = SessionLifecycleGate(sessions_dir)
 
-    def changes(self, session_id: str) -> AsyncIterator[None]:
+    def changes(self, session_id: str, *, thread_id: str | None = None, kind: str | None = None) -> AsyncIterator[None]:
         path = self._resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME
-        return SessionControlStore.changes(path)
+        return SessionControlStore.changes(path, thread_id=thread_id, topic=kind)
+
+    def notify_change(self, session_id: str, thread_id: str, kind: str) -> None:
+        try:
+            path = self._resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME
+        except KeyError:
+            # 等待清理和会话删除可以同时完成。原会话的观察者由实时链路收尾。
+            return
+        SessionControlStore.notify_change(path, thread_id=thread_id, topic=kind)
 
     def session_ids(self) -> list[str]:
         _revision, nodes = self._resolver.catalog_store.read_nodes_snapshot(kind="session")

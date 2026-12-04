@@ -7,6 +7,7 @@ import type { IEditorService } from '../../upstream/src/vs/workbench/services/ed
 import type { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
 import type { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
 import type { IContextMenuService } from '../../upstream/src/vs/platform/contextview/browser/contextView.js';
+import type { IHoverService } from '../../upstream/src/vs/platform/hover/browser/hover.js';
 import { toAction } from '../../upstream/src/vs/base/common/actions.js';
 import { TerminalContent } from '../../../web/src/components/panels/bottomPanel/TerminalContent.js';
 import { TerminalThemeContext } from '../../../web/src/components/panels/bottomPanel/TerminalOutput.js';
@@ -216,7 +217,7 @@ export class WorkspacePanelSurface {
   private readonly selectionListener: IDisposable;
   constructor(container: HTMLElement, private readonly editors: IEditorService, id: string, visible: boolean,
     private readonly notifications: INotificationService, private readonly commands: ICommandService,
-    private readonly menus: IContextMenuService, private theme: IColorTheme, onDiagnostic?: (message: string) => void) {
+    private readonly menus: IContextMenuService, private readonly hover: IHoverService, private theme: IColorTheme, onDiagnostic?: (message: string) => void) {
     const kind = panelKinds[id];
     if (!kind) throw new Error(t('workbench.panel.unregistered', id));
     this.kind = kind;
@@ -241,7 +242,7 @@ export class WorkspacePanelSurface {
   dispose(): void { this.selectionListener.dispose(); this.surface.dispose(); }
   private render(): void {
     if (this.kind === 'transfers') {
-      this.surface.render(<ToolbarView.Provider value={panelViewIds.transfers}><FileTransferViewPanel visible={this.visible} renderToolbar={toolbar} /></ToolbarView.Provider>);
+      this.surface.render(<ToolbarView.Provider value={panelViewIds.transfers}><FileTransferViewPanel visible={this.visible} renderToolbar={toolbar} hover={this.hover} /></ToolbarView.Provider>);
       return;
     }
     this.surface.render(<TerminalThemeContext.Provider value={getTerminalTheme(this.theme)}><TerminalMenus.Provider value={this.menus}><WorkspacePanelView editors={this.editors} kind={this.kind} visible={this.visible} commands={this.commands} notifications={this.notifications} reveal={this.reveal} /></TerminalMenus.Provider></TerminalThemeContext.Provider>);

@@ -1,5 +1,5 @@
 // Integration：真实 Thread 附件目录、原 Quick Access 与原附件预览；仅记录网络事实。
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../../../harness/js/run-context.mjs';
@@ -10,6 +10,7 @@ const output = required('BOXTEAM_BROWSER_RESULT_PATH');
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/resources/test_attachments.py');
 const result = { classification: 'Integration', phase: 'initialize', pageErrors: [], attachmentPages: [], contentReads: [],
   workspaceContentReads: [], browseContentReads: [], copiedReferences: [], initializationResponses: [], messageWrites: [],
+  downloadBindings: [],
   boundary: '真实 Gateway／Backend 与正式 Workbench；消息通过产品 HTTP 入口上传，附件候选来自精确 Thread 分页，原文件读取仅在接受后由原预览执行' };
 const pending = [], collectionErrors = [], pageRequests = new WeakMap();
 let page, failure;
@@ -33,6 +34,10 @@ try {
   });
   page.on('request', request => {
     const url = new URL(request.url()), headers = request.headers();
+    if (url.pathname === '/api/gateway/files/download-binding') {
+      result.downloadBindings.push({ path: url.searchParams.get('path'), sessionId: url.searchParams.get('session_id'),
+        threadId: url.searchParams.get('thread_id') });
+    }
     if (request.method() === 'POST' && /\/threads\/[^/]+\/messages$/.test(url.pathname)) result.messageWrites.push(url.pathname);
     if (/^\/api\/v1\/sessions\/[^/]+\/threads\/[^/]+\/attachments$/.test(url.pathname)) {
       const observed = {
@@ -221,7 +226,16 @@ try {
   preview = readRegion(fixture.mediaName);
   await expect(preview).toBeVisible();
   await expect(preview.locator('iframe[title^="PDF 附件："]')).toBeVisible();
-  await expect(preview.getByRole('link', { name: '下载原件', exact: true })).toBeVisible();
+  await expect(preview.getByRole('button', { name: '下载原件', exact: true })).toBeVisible();
+  expect(result.downloadBindings).toEqual([]);
+  const downloading = page.waitForEvent('download');
+  await preview.getByRole('button', { name: '下载原件', exact: true }).click();
+  const download = await downloading;
+  expect(new URL(download.url()).origin).toBe(new URL(page.url()).origin);
+  expect(new URL(download.url()).pathname).toMatch(/^\/api\/gateway\/files\/download\//);
+  expect(download.suggestedFilename()).toBe(fixture.mediaName);
+  expect(await readFile(await download.path(), 'utf8')).toBe(fixture.mediaContent);
+  expect(result.downloadBindings).toEqual([{ path: result.mediaFileId, sessionId: fixture.sessionId, threadId: fixture.threadId }]);
   result.sideFocus = true;
   result.mediaPreview = true;
 

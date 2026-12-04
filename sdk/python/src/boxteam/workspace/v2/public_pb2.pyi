@@ -2056,17 +2056,25 @@ class MessageReplayAccepted(_message.Message):
     turn_id: str
     def __init__(self, message_id: _Optional[str] = ..., job_id: _Optional[str] = ..., status: _Optional[str] = ..., dispatch: _Optional[_Union[JobDispatchSnapshotDTO, _Mapping]] = ..., session_id: _Optional[str] = ..., action: _Optional[str] = ..., replaced_message_id: _Optional[str] = ..., removed_message_count: _Optional[int] = ..., workspace_changes_reverted: _Optional[bool] = ..., notice: _Optional[str] = ..., thread_id: _Optional[str] = ..., turn_id: _Optional[str] = ...) -> None: ...
 
+class MessageReplayAttachmentSelection(_message.Message):
+    __slots__ = ("attachments",)
+    ATTACHMENTS_FIELD_NUMBER: _ClassVar[int]
+    attachments: _containers.RepeatedCompositeFieldContainer[_message_pb2.AttachmentRef]
+    def __init__(self, attachments: _Optional[_Iterable[_Union[_message_pb2.AttachmentRef, _Mapping]]] = ...) -> None: ...
+
 class MessageReplayRequest(_message.Message):
-    __slots__ = ("action", "content", "acknowledge_context_only", "selection_revision")
+    __slots__ = ("action", "content", "acknowledge_context_only", "selection_revision", "attachment_selection")
     ACTION_FIELD_NUMBER: _ClassVar[int]
     CONTENT_FIELD_NUMBER: _ClassVar[int]
     ACKNOWLEDGE_CONTEXT_ONLY_FIELD_NUMBER: _ClassVar[int]
     SELECTION_REVISION_FIELD_NUMBER: _ClassVar[int]
+    ATTACHMENT_SELECTION_FIELD_NUMBER: _ClassVar[int]
     action: str
     content: str
     acknowledge_context_only: bool
     selection_revision: int
-    def __init__(self, action: _Optional[str] = ..., content: _Optional[str] = ..., acknowledge_context_only: _Optional[bool] = ..., selection_revision: _Optional[int] = ...) -> None: ...
+    attachment_selection: MessageReplayAttachmentSelection
+    def __init__(self, action: _Optional[str] = ..., content: _Optional[str] = ..., acknowledge_context_only: _Optional[bool] = ..., selection_revision: _Optional[int] = ..., attachment_selection: _Optional[_Union[MessageReplayAttachmentSelection, _Mapping]] = ...) -> None: ...
 
 class MessageRunAccepted(_message.Message):
     __slots__ = ("message_id", "job_id", "status", "dispatch", "thread_id", "turn_id", "operation_id")
@@ -3160,6 +3168,20 @@ class SessionCompactResultDTO(_message.Message):
     task_id: str
     def __init__(self, session_id: _Optional[str] = ..., status: _Optional[str] = ..., message: _Optional[str] = ..., before_message_count: _Optional[int] = ..., effective_message_count_before: _Optional[int] = ..., effective_message_count_after: _Optional[int] = ..., summarized_message_count: _Optional[int] = ..., retained_message_count: _Optional[int] = ..., summary: _Optional[str] = ..., strategy: _Optional[str] = ..., compacted_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., thread_id: _Optional[str] = ..., task_id: _Optional[str] = ...) -> None: ...
 
+class ThreadCompactionStatusDTO(_message.Message):
+    __slots__ = ("session_id", "thread_id", "status", "task_id", "error")
+    SESSION_ID_FIELD_NUMBER: _ClassVar[int]
+    THREAD_ID_FIELD_NUMBER: _ClassVar[int]
+    STATUS_FIELD_NUMBER: _ClassVar[int]
+    TASK_ID_FIELD_NUMBER: _ClassVar[int]
+    ERROR_FIELD_NUMBER: _ClassVar[int]
+    session_id: str
+    thread_id: str
+    status: str
+    task_id: str
+    error: str
+    def __init__(self, session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., status: _Optional[str] = ..., task_id: _Optional[str] = ..., error: _Optional[str] = ...) -> None: ...
+
 class SessionContextProvenanceRefDTO(_message.Message):
     __slots__ = ("kind", "token")
     KIND_FIELD_NUMBER: _ClassVar[int]
@@ -3559,7 +3581,7 @@ class SessionFileTreeSettingsDTO(_message.Message):
     def __init__(self, session_id: _Optional[str] = ..., session_shortcuts: _Optional[_Iterable[_Union[FileTreeShortcutDTO, _Mapping]]] = ..., workspace_shortcuts: _Optional[_Iterable[_Union[FileTreeShortcutDTO, _Mapping]]] = ..., default_shortcuts: _Optional[_Iterable[_Union[FileTreeShortcutDTO, _Mapping]]] = ..., effective_shortcuts: _Optional[_Iterable[_Union[FileTreeShortcutDTO, _Mapping]]] = ...) -> None: ...
 
 class SessionForkRequest(_message.Message):
-    __slots__ = ("mode", "anchor_mode", "source_uri", "idempotency_key", "source_view_id", "source_view_revision", "anchor_item_id", "target_container_uri", "creation_kind", "title", "relationship", "resources", "goal", "target_agent_id", "persistent_task_ids")
+    __slots__ = ("mode", "anchor_mode", "source_uri", "idempotency_key", "source_view_id", "source_view_revision", "anchor_item_id", "target_container_uri", "creation_kind", "title", "relationship", "resources", "goal", "target_agent_id", "persistent_task_ids", "branch_context", "reset_fork_number")
     MODE_FIELD_NUMBER: _ClassVar[int]
     ANCHOR_MODE_FIELD_NUMBER: _ClassVar[int]
     SOURCE_URI_FIELD_NUMBER: _ClassVar[int]
@@ -3575,6 +3597,8 @@ class SessionForkRequest(_message.Message):
     GOAL_FIELD_NUMBER: _ClassVar[int]
     TARGET_AGENT_ID_FIELD_NUMBER: _ClassVar[int]
     PERSISTENT_TASK_IDS_FIELD_NUMBER: _ClassVar[int]
+    BRANCH_CONTEXT_FIELD_NUMBER: _ClassVar[int]
+    RESET_FORK_NUMBER_FIELD_NUMBER: _ClassVar[int]
     mode: str
     anchor_mode: str
     source_uri: str
@@ -3590,7 +3614,15 @@ class SessionForkRequest(_message.Message):
     goal: SessionForkGoalSelection
     target_agent_id: str
     persistent_task_ids: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, mode: _Optional[str] = ..., anchor_mode: _Optional[str] = ..., source_uri: _Optional[str] = ..., idempotency_key: _Optional[str] = ..., source_view_id: _Optional[str] = ..., source_view_revision: _Optional[int] = ..., anchor_item_id: _Optional[str] = ..., target_container_uri: _Optional[str] = ..., creation_kind: _Optional[str] = ..., title: _Optional[str] = ..., relationship: _Optional[str] = ..., resources: _Optional[_Iterable[_Union[SessionForkResourceChoice, _Mapping]]] = ..., goal: _Optional[_Union[SessionForkGoalSelection, _Mapping]] = ..., target_agent_id: _Optional[str] = ..., persistent_task_ids: _Optional[_Iterable[str]] = ...) -> None: ...
+    branch_context: SessionForkBranchContext
+    reset_fork_number: bool
+    def __init__(self, mode: _Optional[str] = ..., anchor_mode: _Optional[str] = ..., source_uri: _Optional[str] = ..., idempotency_key: _Optional[str] = ..., source_view_id: _Optional[str] = ..., source_view_revision: _Optional[int] = ..., anchor_item_id: _Optional[str] = ..., target_container_uri: _Optional[str] = ..., creation_kind: _Optional[str] = ..., title: _Optional[str] = ..., relationship: _Optional[str] = ..., resources: _Optional[_Iterable[_Union[SessionForkResourceChoice, _Mapping]]] = ..., goal: _Optional[_Union[SessionForkGoalSelection, _Mapping]] = ..., target_agent_id: _Optional[str] = ..., persistent_task_ids: _Optional[_Iterable[str]] = ..., branch_context: _Optional[_Union[SessionForkBranchContext, _Mapping]] = ..., reset_fork_number: _Optional[bool] = ...) -> None: ...
+
+class SessionForkBranchContext(_message.Message):
+    __slots__ = ("instructions",)
+    INSTRUCTIONS_FIELD_NUMBER: _ClassVar[int]
+    instructions: str
+    def __init__(self, instructions: _Optional[str] = ...) -> None: ...
 
 class SessionForkGoalSelection(_message.Message):
     __slots__ = ("token_budget",)
@@ -3651,7 +3683,7 @@ class SessionForkExportReleaseDTO(_message.Message):
     def __init__(self, state: _Optional[str] = ..., error: _Optional[str] = ...) -> None: ...
 
 class SessionForkResultDTO(_message.Message):
-    __slots__ = ("session", "thread_id", "thread_uri", "creation_kind", "source_uri", "source_view_id", "source_view_revision", "anchor_item_id", "mode", "resources", "goal_id", "export_release", "target_gateway_id", "pending_persistent_tasks")
+    __slots__ = ("session", "thread_id", "thread_uri", "creation_kind", "source_uri", "source_view_id", "source_view_revision", "anchor_item_id", "mode", "resources", "goal_id", "export_release", "target_gateway_id", "pending_persistent_tasks", "title")
     class PendingPersistentTasksEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -3673,6 +3705,7 @@ class SessionForkResultDTO(_message.Message):
     EXPORT_RELEASE_FIELD_NUMBER: _ClassVar[int]
     TARGET_GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
     PENDING_PERSISTENT_TASKS_FIELD_NUMBER: _ClassVar[int]
+    TITLE_FIELD_NUMBER: _ClassVar[int]
     session: SessionDTO
     thread_id: str
     thread_uri: str
@@ -3687,7 +3720,8 @@ class SessionForkResultDTO(_message.Message):
     export_release: SessionForkExportReleaseDTO
     target_gateway_id: str
     pending_persistent_tasks: _containers.ScalarMap[str, str]
-    def __init__(self, session: _Optional[_Union[SessionDTO, _Mapping]] = ..., thread_id: _Optional[str] = ..., thread_uri: _Optional[str] = ..., creation_kind: _Optional[str] = ..., source_uri: _Optional[str] = ..., source_view_id: _Optional[str] = ..., source_view_revision: _Optional[int] = ..., anchor_item_id: _Optional[str] = ..., mode: _Optional[str] = ..., resources: _Optional[_Iterable[_Union[SessionForkResourceResult, _Mapping]]] = ..., goal_id: _Optional[str] = ..., export_release: _Optional[_Union[SessionForkExportReleaseDTO, _Mapping]] = ..., target_gateway_id: _Optional[str] = ..., pending_persistent_tasks: _Optional[_Mapping[str, str]] = ...) -> None: ...
+    title: str
+    def __init__(self, session: _Optional[_Union[SessionDTO, _Mapping]] = ..., thread_id: _Optional[str] = ..., thread_uri: _Optional[str] = ..., creation_kind: _Optional[str] = ..., source_uri: _Optional[str] = ..., source_view_id: _Optional[str] = ..., source_view_revision: _Optional[int] = ..., anchor_item_id: _Optional[str] = ..., mode: _Optional[str] = ..., resources: _Optional[_Iterable[_Union[SessionForkResourceResult, _Mapping]]] = ..., goal_id: _Optional[str] = ..., export_release: _Optional[_Union[SessionForkExportReleaseDTO, _Mapping]] = ..., target_gateway_id: _Optional[str] = ..., pending_persistent_tasks: _Optional[_Mapping[str, str]] = ..., title: _Optional[str] = ...) -> None: ...
 
 class SessionForkResourceSourceDTO(_message.Message):
     __slots__ = ("resource_uri", "name", "content_type", "availability", "required_for_context")
@@ -3704,7 +3738,7 @@ class SessionForkResourceSourceDTO(_message.Message):
     def __init__(self, resource_uri: _Optional[str] = ..., name: _Optional[str] = ..., content_type: _Optional[str] = ..., availability: _Optional[str] = ..., required_for_context: _Optional[bool] = ...) -> None: ...
 
 class SessionForkSourcePointDTO(_message.Message):
-    __slots__ = ("source_uri", "source_view_id", "source_view_revision", "anchor_item_id", "child_container_uri", "main_container_uri", "title", "goal_available", "resources", "resource_mode", "resource_anchor_mode", "live_resources", "source_agent_id", "anchor_kind", "anchor_preview")
+    __slots__ = ("source_uri", "source_view_id", "source_view_revision", "anchor_item_id", "child_container_uri", "main_container_uri", "title", "goal_available", "resources", "resource_mode", "resource_anchor_mode", "live_resources", "source_agent_id", "anchor_kind", "anchor_preview", "source_title")
     SOURCE_URI_FIELD_NUMBER: _ClassVar[int]
     SOURCE_VIEW_ID_FIELD_NUMBER: _ClassVar[int]
     SOURCE_VIEW_REVISION_FIELD_NUMBER: _ClassVar[int]
@@ -3720,6 +3754,7 @@ class SessionForkSourcePointDTO(_message.Message):
     SOURCE_AGENT_ID_FIELD_NUMBER: _ClassVar[int]
     ANCHOR_KIND_FIELD_NUMBER: _ClassVar[int]
     ANCHOR_PREVIEW_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_TITLE_FIELD_NUMBER: _ClassVar[int]
     source_uri: str
     source_view_id: str
     source_view_revision: int
@@ -3735,7 +3770,8 @@ class SessionForkSourcePointDTO(_message.Message):
     source_agent_id: str
     anchor_kind: str
     anchor_preview: str
-    def __init__(self, source_uri: _Optional[str] = ..., source_view_id: _Optional[str] = ..., source_view_revision: _Optional[int] = ..., anchor_item_id: _Optional[str] = ..., child_container_uri: _Optional[str] = ..., main_container_uri: _Optional[str] = ..., title: _Optional[str] = ..., goal_available: _Optional[bool] = ..., resources: _Optional[_Iterable[_Union[SessionForkResourceSourceDTO, _Mapping]]] = ..., resource_mode: _Optional[str] = ..., resource_anchor_mode: _Optional[str] = ..., live_resources: _Optional[_Iterable[_Union[WorkspaceResourceDTO, _Mapping]]] = ..., source_agent_id: _Optional[str] = ..., anchor_kind: _Optional[str] = ..., anchor_preview: _Optional[str] = ...) -> None: ...
+    source_title: str
+    def __init__(self, source_uri: _Optional[str] = ..., source_view_id: _Optional[str] = ..., source_view_revision: _Optional[int] = ..., anchor_item_id: _Optional[str] = ..., child_container_uri: _Optional[str] = ..., main_container_uri: _Optional[str] = ..., title: _Optional[str] = ..., goal_available: _Optional[bool] = ..., resources: _Optional[_Iterable[_Union[SessionForkResourceSourceDTO, _Mapping]]] = ..., resource_mode: _Optional[str] = ..., resource_anchor_mode: _Optional[str] = ..., live_resources: _Optional[_Iterable[_Union[WorkspaceResourceDTO, _Mapping]]] = ..., source_agent_id: _Optional[str] = ..., anchor_kind: _Optional[str] = ..., anchor_preview: _Optional[str] = ..., source_title: _Optional[str] = ...) -> None: ...
 
 class SessionForkOriginDTO(_message.Message):
     __slots__ = ("source_uri", "source_title", "anchor_preview", "mode", "anchor_mode", "pending_persistent_tasks")

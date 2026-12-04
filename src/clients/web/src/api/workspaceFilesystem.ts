@@ -220,8 +220,12 @@ export function createWorkspaceFileDownloadRequest(
   path: string,
   suggestedName: string,
   workspaceId?: string | null,
+  attachmentOwner?: { sessionId: string; threadId?: string },
 ): WorkspaceFileDownloadRequest {
-  const { query } = fileTreeLocationQuery(path);
+  const query = attachmentOwner
+    ? new URLSearchParams({ path, session_id: attachmentOwner.sessionId })
+    : fileTreeLocationQuery(path).query;
+  if (attachmentOwner?.threadId) query.set("thread_id", attachmentOwner.threadId);
   return {
     port,
     path: `/api/v1/workspace/files/download?${query.toString()}`,

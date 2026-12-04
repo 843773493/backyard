@@ -4,18 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import shutil
 import time
 from collections.abc import Callable
 from pathlib import Path, PureWindowsPath
 from threading import RLock
 
-from app.core.atomic_fs import fsync_directory, native_io_path
+from app.core.atomic_fs import native_io_path
 from app.core.exceptions import ForbiddenError
 from app.core.failures import failure_detail, mark_public_failure, report_failure
 from app.core.path_utils import is_resource_uri_input, safe_join
 from app.core.resource_uri import file_uri_child, file_uri_root, parse_resource_uri
 from app.core.session_lifecycle_gate import OperationHolderGate
+from app.core.workspace_upload_paths import upload_staging_root
 from app.schemas.internal_v2.session_navigation.operations import (
     NAVIGATION_MUTATION_TERMINAL_STATES,
 )
@@ -24,6 +24,12 @@ from app.schemas.internal_v2.workspace_file_operations import (
     WorkspaceFileMutationIntentDTO,
     WorkspaceFileOperationReceiptDTO,
     WorkspaceFileOperationStatusDTO,
+)
+from app.services.infrastructure.file_transfers.reception import (
+    remove_private_reception,
+)
+from app.services.infrastructure.workspace_files.attachment_transfers import (
+    AttachmentUploadOwner,
 )
 from app.services.infrastructure.workspace_files.filesystem import (
     FileEffectUnverifiedError,
@@ -36,7 +42,6 @@ from app.services.infrastructure.workspace_files.filesystem import (
 from app.services.infrastructure.workspace_files.paths import WorkspaceFilePaths
 from app.services.infrastructure.workspace_files.receiving import (
     WorkspaceUploadReceiver,
-    upload_staging_root,
 )
 from app.services.infrastructure.workspace_files.sending import (
     WorkspaceServerFileSender,
@@ -59,7 +64,8 @@ class WorkspaceFileOperations:
                  resolve: Callable[..., tuple[Path, str]],
                  validate_name: Callable[[str], str],
                  observe: Callable[[WorkspaceDirectoryKeyDTO, Path, bool], tuple[DirectoryObservation, dict | None]],
-                 paths: WorkspaceFilePaths, gateway_url: Callable[[], str]) -> None:
+                 paths: WorkspaceFilePaths, gateway_url: Callable[[], str],
+                 attachment_uploads: AttachmentUploadOwner | None = None) -> None:
         self.workspace, self.workspace_id = workspace, workspace_id
         self.store = WorkspaceFileStore(workspace, workspace_id)
         # 扫描与发布观察必须同序；迟到的旧扫描不能把新事实反向发布。
@@ -79,7 +85,7 @@ class WorkspaceFileOperations:
         self.worker_state = "stopped"
         self.worker_error: str | None = None
         self._incoming = workspace / ".boxteam/navigation/workspace-files-staging"
-        self.upload_receiver = WorkspaceUploadReceiver(self)
+        self.upload_receiver = WorkspaceUploadReceiver(self, attachment_uploads)
         self.server_sender = WorkspaceServerFileSender(self)
         self.transfer_changed = asyncio.Event()
 
@@ -157,6 +163,7 @@ class WorkspaceFileOperations:
             while not self._stopping:
                 self._changed.clear()
                 if time.monotonic() >= next_cleanup:
+                    await self.upload_receiver.attachment_transfers.recover()
                     await self.upload_receiver.collect_expired()
                     next_cleanup = time.monotonic() + 3600
                 pending = self.store.pending()
@@ -626,20 +633,12 @@ class WorkspaceFileOperations:
         results.update((item["path"], item) for item in updated)
         return list(results.values())
 
-    def _cleanup_incoming(self, record: FileOperationRecord) -> None:
-        if record.payload["incoming"] is not None:
-            root = self._incoming_path(record)
-            physical = native_io_path(root)
-            if physical.exists():
-                expected = canonical_json({"workspace_id": self.workspace_id, "operation_id": record.operation_id})
-                marker = physical / "owner.json"
-                if physical.is_symlink() or not marker.is_file() or marker.is_symlink() or marker.read_text(encoding="utf-8") != expected:
-                    raise RuntimeError(f"文件上传暂存的原 owner 证明失效: {root}")
-                shutil.rmtree(physical)
-                fsync_directory(root.parent)
+    def upload_owner_marker(self, operation_id: str) -> str:
+        return canonical_json({"workspace_id": self.workspace_id, "operation_id": operation_id})
 
     def _cleanup(self, record: FileOperationRecord) -> None:
         cleanup_steps([{**step, "stage_root": str(self._stage_root(record, index))} for index, step in enumerate(record.steps)],
                       operation_id=record.operation_id, request_hash=record.payload["request_hash"])
-        self._cleanup_incoming(record)
+        if (root := self._incoming_path(record)) is not None:
+            remove_private_reception(root, self.upload_owner_marker(record.operation_id))
         self.store.complete_cleanup(record)

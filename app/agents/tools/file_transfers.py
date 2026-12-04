@@ -49,7 +49,8 @@ def create_workspace_file_transfer_tool(
         source 是当前 Gateway／工作区中带 Gateway ID 的普通文件或目录 URI。
         status、pause、cancel、resume、retry 同时提供原目标目录和 operation_id。
         retry 还需提供状态回执中未发布条目的 retry_path。
-        request_download 的 target 是待下载文件或目录，工具结果会显示供用户确认的下载按钮。
+        用户要求下载文件或目录时，使用 request_download，target 复用工具返回的带 Gateway ID 的资源 URI。
+        工具结果会显示供用户确认的下载按钮。
         接收回执只表示任务已登记，最终结果以 status 的回执为准。
         """
         local = require_current_gateway_id("Agent 文件传输")

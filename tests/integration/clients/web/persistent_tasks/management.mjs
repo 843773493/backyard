@@ -63,7 +63,7 @@ try {
   const status = thread.getByTestId("thread-status");
   const manage = status.getByRole("button", { name: "管理任务", exact: true });
   await expect(manage).toBeHidden();
-  await status.getByRole("button", { name: /^持续任务 \d+$/ }).click();
+  await status.getByRole("button", { name: "任务", exact: true }).click();
   await status.locator(".composer-task-row").filter({ hasText: "同一owner的编辑目标" })
     .getByRole("button", { name: "查看任务详情", exact: true }).click();
   let linked = thread.getByRole("region", { name: "当前会话关联任务", exact: true });

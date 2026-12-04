@@ -1,5 +1,5 @@
 import { failureSummary } from "../../../../../shared/core/failurePresentation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { t } from "../../../../../shared/core/i18n/index.js";
 import { getWorkspaceRawFileBlob } from "../../../api";
 import { onGatewayTokenInvalidated } from "../../../api/http";
@@ -20,18 +20,20 @@ interface WorkspaceMarkdownImageProps {
 
 type WorkspaceImageTarget = Extract<WorkspaceMarkdownTarget, { kind: "workspace" }>;
 
-function WorkspaceFileMarkdownImage({
+export function WorkspaceFileMarkdownImage({
   apiPort,
   workspaceId,
   target,
   alt,
   title,
+  renderImage,
 }: {
   apiPort: number;
   workspaceId: string | null;
   target: WorkspaceImageTarget;
   alt: string;
   title?: string;
+  renderImage?: (source: string) => ReactNode;
 }) {
   const placeholderRef = useRef<HTMLSpanElement | null>(null);
   const [isWithinPreloadMargin, setWithinPreloadMargin] = useState(false);
@@ -100,7 +102,7 @@ function WorkspaceFileMarkdownImage({
       </span>
     );
   }
-  return <img src={resolvedSrc} alt={alt} title={title} loading="lazy" />;
+  return renderImage ? renderImage(resolvedSrc) : <img src={resolvedSrc} alt={alt} title={title} loading="lazy" />;
 }
 
 export default function WorkspaceMarkdownImage({

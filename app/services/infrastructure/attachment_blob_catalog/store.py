@@ -6,6 +6,7 @@ import base64
 import hashlib
 import mimetypes
 import os
+import shutil
 import sqlite3
 import stat
 import sys
@@ -93,6 +94,7 @@ from app.services.infrastructure.attachment_blob_catalog.working_copies import (
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
+from app.services.infrastructure.file_transfers.content import VerifiedFile
 from app.services.infrastructure.workspace_files.mutation_lock import (
     workspace_file_mutation_lock,
 )
@@ -194,6 +196,12 @@ class AttachmentBlobStore(AttachmentUploadsMixin, WorkingCopiesMixin, ForkAttach
     def _parse_canonical_attachment_id(self, session_id: str, file_id: str, *, thread_id: str | None = None) -> str:
         return self._resource_id(file_id, session_id=session_id, thread_id=thread_id, canonical=True)[0]
 
+    def original_download_reference(self, session_id: str, file_id: str, *, thread_id: str | None = None) -> str:
+        attachment_id, _ = self._resource_id(file_id, session_id=session_id, thread_id=thread_id)
+        if not self._catalog.belongs_to_session(attachment_id, session_id, thread_id):
+            raise FileNotFoundError("该会话没有此附件原件")
+        return self.reference(attachment_id)
+
     async def list_thread_attachments(self, session_id: str, thread_id: str, *, after: str = "", limit: int = 100) -> ThreadAttachmentListDTO:
         # 调用方的 Session 读取准入覆盖 worker；只读 catalog 快照不再反向取得上传 holder。
         rows = await run_sync_shielded(self._catalog.thread_originals, session_id, thread_id, after=after, limit=limit + 1)
@@ -258,14 +266,62 @@ class AttachmentBlobStore(AttachmentUploadsMixin, WorkingCopiesMixin, ForkAttach
             raise ValueError("附件 content_type 与 data_url MIME 不一致")
         return await self._persist_content(session_id, thread_id, message_id, ordinal, attachment, data, mime_type)
 
+    async def admit_draft_upload(self, session_id: str, thread_id: str) -> None:
+        self._catalog.acquire_access()
+        async with self._topology_gate.shared(), self._gate.exclusive(session_id):
+            self._assert_session_active(session_id, thread_id)
+
+    def verified_draft_outcome(self, session_id: str, thread_id: str, upload_id: str) -> tuple[str, AttachmentRef | None]:
+        """仅查询同一 ingest 的提交事实。恢复和结果读取都沿原目录 owner。"""
+        operation_id = self._ingest_operation_id(session_id, thread_id, "draft_" + upload_id, 0)
+        try:
+            record = self._catalog.get_ingest_record(operation_id)
+        except KeyError:
+            try:
+                control = self._open_control_store(session_id)
+            except (FileNotFoundError, KeyError):
+                return "aborted", None
+            try:
+                pin = control.find_lease_by_operation(operation_id)
+            finally:
+                control.close()
+            return ("aborted" if pin is not None and pin.state in ("failed", "cancelled") else "absent"), None
+        if record.state != "published":
+            return record.state, None
+        if self._catalog.connection.execute(
+            "SELECT 1 FROM attachment_directory_associations "
+            "WHERE attachment_id=? AND session_id=? AND thread_id=? AND binding_token=? AND state='active'",
+            (record.attachment_id, session_id, thread_id, "upload:" + operation_id),
+        ).fetchone() is None:
+            return "published", None
+        return "published", AttachmentRef(
+            file_id=self.reference(record.attachment_id), directory_uri=self.directory_uri(record.attachment_id),
+            name=record.file_name, content_type=record.mime_type,
+        )
+
+    @staticmethod
+    def _ingest_operation_id(session_id: str, thread_id: str, message_id: str, ordinal: int) -> str:
+        return "attkey_" + hashlib.sha256(f"{session_id}|{thread_id}|{message_id}|{ordinal}".encode()).hexdigest()
+
+    async def accept_verified_draft(
+        self, session_id: str, thread_id: str, *, upload_id: str, name: str,
+        content_type: str, content: VerifiedFile,
+    ) -> AttachmentRef:
+        self._catalog.acquire_access()
+        draft_id = "draft_" + upload_id
+        attachment = AttachmentRef(file_id=draft_id, name=name, content_type=content_type)
+        async with self.deletion_holder.lock_for(session_id, exclusive=False):
+            return await self._persist_content(session_id, thread_id, draft_id, 0, attachment, content, content_type)
+
     async def _persist_content(self, session_id: str, thread_id: str, message_id: str, ordinal: int,
-                               attachment: AttachmentRef, data: bytes, mime_type: str) -> AttachmentRef:
-        if len(data) > MAX_ATTACHMENT_BYTES:
+                               attachment: AttachmentRef, data: bytes | VerifiedFile, mime_type: str) -> AttachmentRef:
+        length = len(data) if isinstance(data, bytes) else data.size
+        if length > MAX_ATTACHMENT_BYTES:
             raise ValueError(f"附件超过 {MAX_ATTACHMENT_BYTES // (1024 * 1024)} MiB 限制")
-        digest = "sha256:" + hashlib.sha256(data).hexdigest()
+        digest = "sha256:" + (hashlib.sha256(data).hexdigest() if isinstance(data, bytes) else data.sha256)
         # 操作按明确消息及序号幂等；字节相同的不同消息/序号仍是独立上传。
-        operation_id = "attkey_" + hashlib.sha256(f"{session_id}|{thread_id}|{message_id}|{ordinal}".encode()).hexdigest()
-        preimage = hashlib.sha256(canonical_json_bytes([session_id, thread_id, message_id, operation_id, digest, len(data), attachment.name, mime_type])).hexdigest()
+        operation_id = self._ingest_operation_id(session_id, thread_id, message_id, ordinal)
+        preimage = hashlib.sha256(canonical_json_bytes([session_id, thread_id, message_id, operation_id, digest, length, attachment.name, mime_type])).hexdigest()
         control = self._open_control_store(session_id)
         try:
             async with self._topology_gate.shared(), self._gate.exclusive(session_id):
@@ -273,7 +329,7 @@ class AttachmentBlobStore(AttachmentUploadsMixin, WorkingCopiesMixin, ForkAttach
                 pin = control.create_or_get_lease(operation_kind="attachment", operation_identity=operation_id, preimage_hash=preimage, expected_generation=generation, recovery_ref=f"attachment:{session_id}:{thread_id}:{message_id}")
             details = {"session_id": session_id, "thread_id": thread_id, "message_id": message_id, "lease_id": pin.lease_id}
             await observe_phase(operation_id, "attachment.ingest.pin_acquired", details=details)
-            record = self._catalog.create_ingest(operation_id=operation_id, ingest_id="ing_" + hashlib.sha256(operation_id.encode()).hexdigest()[:32], session_id=session_id, thread_id=thread_id, message_id=message_id, pin=pin, digest=digest, length=len(data), file_name=attachment.name, mime_type=mime_type, now=self._clock())
+            record = self._catalog.create_ingest(operation_id=operation_id, ingest_id="ing_" + hashlib.sha256(operation_id.encode()).hexdigest()[:32], session_id=session_id, thread_id=thread_id, message_id=message_id, pin=pin, digest=digest, length=length, file_name=attachment.name, mime_type=mime_type, now=self._clock())
             if pin.state != "active":
                 if pin.state != "completed" or record.state != "published":
                     raise RuntimeError("附件上传 pin 已终止，不能重开原操作")
@@ -308,9 +364,10 @@ class AttachmentBlobStore(AttachmentUploadsMixin, WorkingCopiesMixin, ForkAttach
         finally:
             control.close()
 
-    def _write_directory(self, record: DirectoryIngestRecord, data: bytes) -> None:
+    def _write_directory(self, record: DirectoryIngestRecord, data: bytes | VerifiedFile) -> None:
         with workspace_file_mutation_lock(self._workspace_root):
-            save_file_version(self._attachments_root, data, digest=record.digest, length=record.length, attachment_id=record.attachment_id)
+            version = save_file_version(self._attachments_root, data if isinstance(data, bytes) else data.source,
+                                        digest=record.digest, length=record.length, attachment_id=record.attachment_id)
         destination = resolve_attachment_directory(self._attachments_root, record.relative_locator)
         if destination.exists():
             verify_content(resolve_attachment_file(destination, ("original", "content")), record.digest, record.length, record.attachment_id)
@@ -327,7 +384,11 @@ class AttachmentBlobStore(AttachmentUploadsMixin, WorkingCopiesMixin, ForkAttach
         original = staging / "original/content"
         with original.open("xb") as stream:
             restrict_private_path_access(original, descriptor=stream.fileno())
-            stream.write(data)
+            if isinstance(data, bytes):
+                stream.write(data)
+            else:
+                with version.open("rb") as source:
+                    shutil.copyfileobj(source, stream, length=256 * 1024)
             stream.flush()
             os.fsync(stream.fileno())
         protect_original(staging)

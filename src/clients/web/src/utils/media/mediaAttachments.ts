@@ -5,7 +5,9 @@ export type AttachmentMediaKind = "image" | "video" | "file";
 export type SelectedAttachment = AttachmentRef & {
   mediaKind: AttachmentMediaKind;
   previewUrl: string;
-  uploadState?: "uploading" | "failed";
+  previewBlob?: Blob;
+  uploadState?: "uploading" | "processing" | "paused" | "failed";
+  transfer?: { resultKey: string; source?: File };
 };
 
 export const MEDIA_ONLY_PROMPT = "请查看这个附件并根据附件内容回应。";
@@ -23,38 +25,6 @@ const VIDEO_EXTENSION_CONTENT_TYPES: Record<string, string> = {
 const SUPPORTED_VIDEO_CONTENT_TYPES = new Set(
   Object.values(VIDEO_EXTENSION_CONTENT_TYPES),
 );
-
-function readFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result !== "string") {
-        reject(new Error("附件读取结果不是 data URL"));
-        return;
-      }
-      resolve(reader.result);
-    };
-    reader.onerror = () => {
-      reject(reader.error ?? new Error("附件读取失败"));
-    };
-    reader.readAsDataURL(file);
-  });
-}
-
-function normalizeDataUrlContentType(dataUrl: string, contentType: string): string {
-  const commaIndex = dataUrl.indexOf(",");
-  if (!dataUrl.startsWith("data:") || commaIndex === -1) {
-    throw new Error("附件读取结果不是合法 data URL");
-  }
-
-  const header = dataUrl.slice(0, commaIndex);
-  const encoding = header.includes(";base64") ? ";base64" : "";
-  const normalizedHeader = `data:${contentType}${encoding}`;
-  if (header === normalizedHeader) {
-    return dataUrl;
-  }
-  return `${normalizedHeader},${dataUrl.slice(commaIndex + 1)}`;
-}
 
 function extensionFromName(name: string): string {
   const match = name.toLowerCase().match(/\.[^.]+$/);
@@ -142,10 +112,10 @@ function inlineAttachmentFileId(name: string, index: number): string {
   return `inline:${uniqueId}:${name}`;
 }
 
-export async function fileToSelectedAttachment(
+export function fileToSelectedAttachment(
   file: File,
   fallbackIndex = 0,
-): Promise<SelectedAttachment> {
+): SelectedAttachment {
   const mediaKind = detectAttachmentMediaKind(file);
   const contentType = fallbackContentType(file, mediaKind);
   const name = generatedAttachmentName(
@@ -154,17 +124,13 @@ export async function fileToSelectedAttachment(
     contentType,
     fallbackIndex,
   );
-  const dataUrl = normalizeDataUrlContentType(
-    await readFileAsDataUrl(file),
-    contentType,
-  );
   return {
     file_id: inlineAttachmentFileId(name, fallbackIndex),
     name,
     content_type: contentType,
-    data_url: dataUrl,
     mediaKind,
-    previewUrl: dataUrl,
+    previewUrl: "",
+    previewBlob: mediaKind === "image" ? file : undefined,
   };
 }
 

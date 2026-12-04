@@ -231,20 +231,20 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
     createSession: runtime.createSession, openWorkspaceSession: openSession, removeGatewayWorkspace: runtime.removeGatewayWorkspace,
     deleteSession: runtime.deleteSession, renameSession: runtime.renameSession, forkSessionContext: runtime.forkSessionContext,
     readSessionSelectionIntent: () => runtime.selectionIntentRef.current, setSessionParent: runtime.setSessionParent,
-    onForkCreated: async (_source, result, intent, title, notice) => {
+    onForkCreated: async (_source, result, intent, notice) => {
       if (notice) notifications.info(notice);
       if (selectionIntent.current !== intent) return;
       const target = requireGatewayWorkspaceRequestTarget(state.gatewayWorkspaces, { gatewayId: result.target_gateway_id, workspaceId: result.session.workspace_id });
       await editors.openEditor(new ThreadInput({ gatewayId: result.target_gateway_id, workspaceKey: gatewayWorkspaceKey(target), workspaceId: result.session.workspace_id,
         sessionId: result.session.session_id, threadId: result.thread_id,
-        title: result.creation_kind === 'new_child_thread' && title ? title : result.session.title }), { pinned: true });
+        title: result.creation_kind === 'new_child_thread' ? result.title : result.session.title }), { pinned: true });
     },
   });
   const copySession = useSessionInformationClipboard(0);
   const copyWorkspace = useWorkspaceInformationClipboard(state.gatewayWorkspaces);
   useEffect(() => {
     bindSessionActions({ rename: actions.openRenameDialog, delete: actions.removeSession,
-      fork: (id, title, key, assertAccess, source) => actions.forkSession(key, id, source, { title, assertAccess }) });
+      fork: (id, _title, key, assertAccess, source) => actions.forkSession(key, id, source, { assertAccess }) });
     return () => bindSessionActions();
   }, [bindSessionActions, actions.openRenameDialog, actions.removeSession, actions.forkSession]);
   const runSessionAction = (action: SessionAction, sessionId: string, _title: string, workspaceKey: string) => {

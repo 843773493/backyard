@@ -72,14 +72,14 @@ export function useComposerDraft(workspaceId: string | null, sessionId: string |
 async function readAttachments(key: string | null): Promise<SelectedAttachment[]> {
   const attachments = key ? await readBrowserView<SelectedAttachment[]>(`attachments:${key}`) ?? EMPTY_ATTACHMENTS : EMPTY_ATTACHMENTS;
   // 页面关闭后没有仍在运行的上传；保留原输入并让用户显式重试。
-  return attachments.map(attachment => attachment.uploadState === "uploading"
+  return attachments.map(attachment => attachment.uploadState === "uploading" && !attachment.transfer
     ? { ...attachment, uploadState: "failed" } : attachment);
 }
 export async function writeComposerAttachments(key: string | null, attachments: SelectedAttachment[]): Promise<void> {
   if (key) await updateBrowserView(`attachments:${key}`, () => attachments.length ? attachments : undefined);
 }
 
-/** 附件 data URL 与引用由 IndexedDB 保存，不再随输入框卸载而丢失。 */
+/** 附件原始 File、任务身份和已交付引用随本端草稿保存。 */
 export function useComposerAttachments(key: string | null, onError: (message: string) => void): [SelectedAttachment[], Dispatch<SetStateAction<SelectedAttachment[]>>] {
   const [value, update] = useStoredDraft(key, EMPTY_ATTACHMENTS, readAttachments, writeComposerAttachments, onError);
   return [value, update];

@@ -27,6 +27,8 @@ function AgentOption({ agent, selected, onSelect }: {
 
 export default function ComposerAgentControl({
   controlRef,
+  buttonId,
+  disabled,
   agents,
   currentAgent,
   invalid,
@@ -40,6 +42,8 @@ export default function ComposerAgentControl({
   onManageTools,
 }: {
   controlRef: React.RefObject<HTMLDivElement>;
+  buttonId?: string;
+  disabled?: boolean;
   agents: Agent[];
   currentAgent?: string;
   invalid: boolean;
@@ -69,7 +73,7 @@ export default function ComposerAgentControl({
       onKeyDown={onKeyDown}
     >
       <TooltipButton
-        id="agentSelectButton"
+        id={buttonId}
         type="button"
         className="composer-agent-button button-with-icon"
         tooltip={open ? undefined : hint}
@@ -77,7 +81,7 @@ export default function ComposerAgentControl({
         aria-busy={pending}
         aria-haspopup="dialog"
         aria-expanded={open}
-        disabled={pending}
+        disabled={pending || disabled}
         onClick={onToggle}
       >
         <span
@@ -99,9 +103,9 @@ export default function ComposerAgentControl({
             <input type="search" aria-label={searchLabel} placeholder={searchLabel} value={query}
               onChange={event => setQuery(event.currentTarget.value)}
               onKeyDown={event => {
-                if (event.key !== "Enter" || event.nativeEvent.isComposing || !matching[0]) return;
+                if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
                 event.preventDefault();
-                onSelect(matching[0].agent_id);
+                if (matching[0]) onSelect(matching[0].agent_id);
               }} />
             {onManage && <button type="button" className="composer-agent-menu-manage"
               title={t("workbench.settings.agents")} aria-label={t("workbench.settings.agents")} onClick={onManage}>

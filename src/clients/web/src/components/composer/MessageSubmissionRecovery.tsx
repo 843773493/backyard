@@ -10,6 +10,7 @@ import {
 import { errorMessage } from "../../utils/errorMessage";
 import { ComposerDiagnosticsContext } from "./ComposerDiagnosticsContext";
 import AnchoredOverlay from "../overlays/AnchoredOverlay";
+import TooltipButton, { TooltipText } from "../overlays/TooltipButton";
 import type { ThreadSystemNotice } from "../../state/threadStatus";
 
 /** 失败输入独立编辑，不覆盖用户后来写下的 Composer 草稿。 */
@@ -130,32 +131,32 @@ export default function MessageSubmissionRecovery({ owner, port, onAccepted, ren
         rows={1}
         value={edited[record.request.operation_id] ?? record.request.message.content}
         onChange={event => setEdited(current => ({ ...current, [record.request.operation_id]: event.target.value }))} />
-        : <span title={record.request.message.content}>{record.request.message.content}</span>}
+        : <TooltipText tooltip={record.request.message.content}>{record.request.message.content}</TooltipText>}
       </div>
-      <span className={`composer-submission-status${failed ? " needs-attention" : ""}`}
+      <TooltipText className={`composer-submission-status${failed ? " needs-attention" : ""}`}
         role={failed ? "alert" : undefined}
-        title={[record.error ?? (rejected ? t("composer.submission.rejected")
+        tooltip={[record.error ?? (rejected ? t("composer.submission.rejected")
           : record.state === "unconfirmed" ? t("composer.submission.unknown") : status),
           ...(failed ? [t("composer.operationFailed")] : [])].join("\n")}>
         {status}
-      </span>
-      {!pendingSteer && <button type="button" className="composer-submission-action" disabled={busy}
-        aria-label={actionLabel} title={actionLabel}
+      </TooltipText>
+      {!pendingSteer && <TooltipButton type="button" className="composer-submission-action" disabled={busy}
+        aria-label={actionLabel} tooltip={actionLabel}
         onClick={() => run(record.request.operation_id, async () => {
         const input = forwardable && record.executionId !== undefined ? await forwardUnappliedSteer(record)
           : rejected ? await resubmitRejectedMessage(record,
             edited[record.request.operation_id] ?? record.request.message.content) : record;
         await submitFrozenMessage(port, input); return true;
-      })}><span className={`codicon ${rejected || forwardable ? "codicon-arrow-up" : "codicon-refresh"}`} aria-hidden="true" /></button>}
-      {rejected || forwardable ? <button type="button" className="composer-submission-action" disabled={busy}
-        aria-label={t("composer.submission.discard")} title={t("composer.submission.discard")}
+      })}><span className={`codicon ${rejected || forwardable ? "codicon-arrow-up" : "codicon-refresh"}`} aria-hidden="true" /></TooltipButton>}
+      {rejected || forwardable ? <TooltipButton type="button" className="composer-submission-action" disabled={busy}
+        aria-label={t("composer.submission.discard")} tooltip={t("composer.submission.discard")}
         onClick={() => run(record.request.operation_id, () => releaseMessageSubmission(record))}>
-        <span className="codicon codicon-trash" aria-hidden="true" /></button>
-        : <button type="button" className="composer-submission-action" disabled={busy}
-          aria-label={t("composer.status.more")} title={t("composer.status.more")} aria-haspopup="menu"
+        <span className="codicon codicon-trash" aria-hidden="true" /></TooltipButton>
+        : <TooltipButton type="button" className="composer-submission-action" disabled={busy}
+          aria-label={t("composer.status.more")} tooltip={t("composer.status.more")} aria-haspopup="menu"
           aria-expanded={menuId === record.request.operation_id}
           onClick={event => { menuAnchor.current = event.currentTarget; setMenuId(current => current === record.request.operation_id ? null : record.request.operation_id); }}>
-          <span className="codicon codicon-ellipsis" aria-hidden="true" /></button>}
+          <span className="codicon codicon-ellipsis" aria-hidden="true" /></TooltipButton>}
     </div>; })}
     <AnchoredOverlay open={Boolean(menuRecord)} anchorRef={menuAnchor} placement="top-end" manageFocus onClose={() => setMenuId(null)}>
       {menuRecord ? <div className="composer-view-menu" role="menu" aria-label={t("composer.status.more")}

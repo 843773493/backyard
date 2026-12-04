@@ -5179,6 +5179,22 @@ export declare type MessageReplayAccepted = Message<"boxteam.workspace.v2.Messag
 export declare const MessageReplayAcceptedSchema: GenMessage<MessageReplayAccepted>;
 
 /**
+ * @generated from message boxteam.workspace.v2.MessageReplayAttachmentSelection
+ */
+export declare type MessageReplayAttachmentSelection = Message<"boxteam.workspace.v2.MessageReplayAttachmentSelection"> & {
+  /**
+   * @generated from field: repeated boxteam.workspace.v2.AttachmentRef attachments = 1;
+   */
+  attachments: AttachmentRef[];
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.MessageReplayAttachmentSelection.
+ * Use `create(MessageReplayAttachmentSelectionSchema)` to create a new message.
+ */
+export declare const MessageReplayAttachmentSelectionSchema: GenMessage<MessageReplayAttachmentSelection>;
+
+/**
  * @generated from message boxteam.workspace.v2.MessageReplayRequest
  */
 export declare type MessageReplayRequest = Message<"boxteam.workspace.v2.MessageReplayRequest"> & {
@@ -5201,6 +5217,13 @@ export declare type MessageReplayRequest = Message<"boxteam.workspace.v2.Message
    * @generated from field: optional int64 selection_revision = 4;
    */
   selectionRevision?: bigint | undefined;
+
+  /**
+   * 省略时沿用原附件；显式空对象表示移除全部附件。
+   *
+   * @generated from field: boxteam.workspace.v2.MessageReplayAttachmentSelection attachment_selection = 5;
+   */
+  attachmentSelection?: MessageReplayAttachmentSelection | undefined;
 };
 
 /**
@@ -8026,6 +8049,42 @@ export declare type SessionCompactResultDTO = Message<"boxteam.workspace.v2.Sess
 export declare const SessionCompactResultDTOSchema: GenMessage<SessionCompactResultDTO>;
 
 /**
+ * @generated from message boxteam.workspace.v2.ThreadCompactionStatusDTO
+ */
+export declare type ThreadCompactionStatusDTO = Message<"boxteam.workspace.v2.ThreadCompactionStatusDTO"> & {
+  /**
+   * @generated from field: string session_id = 1;
+   */
+  sessionId: string;
+
+  /**
+   * @generated from field: string thread_id = 2;
+   */
+  threadId: string;
+
+  /**
+   * @generated from field: string status = 3;
+   */
+  status: string;
+
+  /**
+   * @generated from field: optional string task_id = 4;
+   */
+  taskId?: string | undefined;
+
+  /**
+   * @generated from field: optional string error = 5;
+   */
+  error?: string | undefined;
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.ThreadCompactionStatusDTO.
+ * Use `create(ThreadCompactionStatusDTOSchema)` to create a new message.
+ */
+export declare const ThreadCompactionStatusDTOSchema: GenMessage<ThreadCompactionStatusDTO>;
+
+/**
  * 仅标识封存来源，不是当前资源定位器或访问凭据。
  *
  * @generated from message boxteam.workspace.v2.SessionContextProvenanceRefDTO
@@ -9150,6 +9209,18 @@ export declare type SessionForkRequest = Message<"boxteam.workspace.v2.SessionFo
    * @generated from field: repeated string persistent_task_ids = 18;
    */
   persistentTaskIds: string[];
+
+  /**
+   * 空对象同样启用独立分支边界；省略表示保持调用方原有的 fork 用途。
+   *
+   * @generated from field: optional boxteam.workspace.v2.SessionForkBranchContext branch_context = 19;
+   */
+  branchContext?: SessionForkBranchContext | undefined;
+
+  /**
+   * @generated from field: optional bool reset_fork_number = 20;
+   */
+  resetForkNumber?: boolean | undefined;
 };
 
 /**
@@ -9157,6 +9228,22 @@ export declare type SessionForkRequest = Message<"boxteam.workspace.v2.SessionFo
  * Use `create(SessionForkRequestSchema)` to create a new message.
  */
 export declare const SessionForkRequestSchema: GenMessage<SessionForkRequest>;
+
+/**
+ * @generated from message boxteam.workspace.v2.SessionForkBranchContext
+ */
+export declare type SessionForkBranchContext = Message<"boxteam.workspace.v2.SessionForkBranchContext"> & {
+  /**
+   * @generated from field: optional string instructions = 1;
+   */
+  instructions?: string | undefined;
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.SessionForkBranchContext.
+ * Use `create(SessionForkBranchContextSchema)` to create a new message.
+ */
+export declare const SessionForkBranchContextSchema: GenMessage<SessionForkBranchContext>;
 
 /**
  * @generated from message boxteam.workspace.v2.SessionForkGoalSelection
@@ -9393,6 +9480,11 @@ export declare type SessionForkResultDTO = Message<"boxteam.workspace.v2.Session
    * @generated from field: map<string, string> pending_persistent_tasks = 14;
    */
   pendingPersistentTasks: { [key: string]: string };
+
+  /**
+   * @generated from field: string title = 15;
+   */
+  title: string;
 };
 
 /**
@@ -9476,7 +9568,7 @@ export declare type SessionForkSourcePointDTO = Message<"boxteam.workspace.v2.Se
   mainContainerUri: string;
 
   /**
-   * 新目标名称的可编辑预填值。
+   * 下一分支名称的预览，提交时才分配编号。
    *
    * @generated from field: string title = 7;
    */
@@ -9525,6 +9617,11 @@ export declare type SessionForkSourcePointDTO = Message<"boxteam.workspace.v2.Se
    * @generated from field: optional string anchor_preview = 15;
    */
   anchorPreview?: string | undefined;
+
+  /**
+   * @generated from field: string source_title = 16;
+   */
+  sourceTitle: string;
 };
 
 /**

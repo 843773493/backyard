@@ -1176,11 +1176,17 @@ message MessageReplayAccepted {
   optional string turn_id = 12;
 }
 
+message MessageReplayAttachmentSelection {
+  repeated AttachmentRef attachments = 1;
+}
+
 message MessageReplayRequest {
   string action = 1;
   optional string content = 2;
   optional bool acknowledge_context_only = 3;
   optional int64 selection_revision = 4;
+  // 省略时沿用原附件；显式空对象表示移除全部附件。
+  MessageReplayAttachmentSelection attachment_selection = 5;
 }
 
 message MessageRunAccepted {
@@ -1804,6 +1810,14 @@ message SessionCompactResultDTO {
   optional string task_id = 14;
 }
 
+message ThreadCompactionStatusDTO {
+  string session_id = 1;
+  string thread_id = 2;
+  string status = 3;
+  optional string task_id = 4;
+  optional string error = 5;
+}
+
 // 仅标识封存来源，不是当前资源定位器或访问凭据。
 message SessionContextProvenanceRefDTO {
   string kind = 1;
@@ -2095,6 +2109,13 @@ message SessionForkRequest {
   optional SessionForkGoalSelection goal = 16;
   optional string target_agent_id = 17;
   repeated string persistent_task_ids = 18;
+  // 空对象同样启用独立分支边界；省略表示保持调用方原有的 fork 用途。
+  optional SessionForkBranchContext branch_context = 19;
+  optional bool reset_fork_number = 20;
+}
+
+message SessionForkBranchContext {
+  optional string instructions = 1;
 }
 
 message SessionForkGoalSelection {
@@ -2152,6 +2173,7 @@ message SessionForkResultDTO {
   // 由实际发布 owner 冻结的 Gateway 身份，客户端不拆解 URI 推导路由。
   string target_gateway_id = 13;
   map<string, string> pending_persistent_tasks = 14;
+  string title = 15;
 }
 
 message SessionForkResourceSourceDTO {
@@ -2171,7 +2193,7 @@ message SessionForkSourcePointDTO {
   optional string anchor_item_id = 4;
   string child_container_uri = 5;
   string main_container_uri = 6;
-  string title = 7; // 新目标名称的可编辑预填值。
+  string title = 7; // 下一分支名称的预览，提交时才分配编号。
   bool goal_available = 8; // 来源是否有可选 Goal，不表示目标已继承。
   repeated SessionForkResourceSourceDTO resources = 9;
   string resource_mode = 10;
@@ -2181,6 +2203,7 @@ message SessionForkSourcePointDTO {
   string source_agent_id = 13;
   optional string anchor_kind = 14;
   optional string anchor_preview = 15;
+  string source_title = 16;
 }
 
 message SessionForkOriginDTO {

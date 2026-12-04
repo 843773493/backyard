@@ -98,8 +98,10 @@ class RecordingDispatcher:
         message,
         *,
         selection: ThreadSelection,
+        prepare_context,
     ) -> MessageRunAccepted:
         assert selection == ThreadSelection("reviewer", "review", 4)
+        await prepare_context()
         owner = self.saver.forks.source.resolve_main_thread_owner(session_id)
         with session_thread_owner_scope(owner, langgraph_thread_id=owner.thread_id):
             checkpoint_tuple = await self.saver.aget_tuple(

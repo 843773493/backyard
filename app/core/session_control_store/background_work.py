@@ -48,6 +48,9 @@ def background_task_from_row(row: sqlite3.Row) -> BackgroundTaskHandle:
 class BackgroundWorkMixin:
     """仅依赖宿主连接、事务与 mailbox 同事务插入方法；不持有运行实体。"""
 
+    def _notify_background_task(self, handle: BackgroundTaskHandle) -> None:
+        self.notify_change(self.database_path, thread_id=handle.thread_id, topic=handle.descriptor.kind)
+
     def create_background_task(
         self, *, task_id: str, session_id: str, thread_id: str, agent_id: str,
         descriptor: BackgroundTaskDescriptor, checkpoint: dict[str, JsonValue], preimage_hash: str,
@@ -84,9 +87,11 @@ class BackgroundWorkMixin:
                  json.dumps(checkpoint, ensure_ascii=False), lease.lease_id,
                  lease.created_at, json.dumps(metadata, ensure_ascii=False)),
             )
-            return background_task_from_row(connection.execute(
+            handle = background_task_from_row(connection.execute(
                 "SELECT * FROM background_tasks WHERE task_id=?", (task_id,),
             ).fetchone())
+        self._notify_background_task(handle)
+        return handle
 
     def get_background_task(self, task_id: str) -> BackgroundTaskHandle | None:
         self._ensure_open()
@@ -155,9 +160,11 @@ class BackgroundWorkMixin:
             ).rowcount
             if updated != 1:
                 raise RuntimeError(f"后台任务领取 CAS 失败: {task_id}, token={expected_token}")
-            return background_task_from_row(connection.execute(
+            handle = background_task_from_row(connection.execute(
                 "SELECT * FROM background_tasks WHERE task_id=?", (task_id,),
             ).fetchone())
+        self._notify_background_task(handle)
+        return handle
 
     def retry_background_task(
         self, task_id: str, *, expected_token: int, deadline: datetime, request_context: dict[str, str | None],
@@ -190,7 +197,9 @@ class BackgroundWorkMixin:
             ).rowcount
             if changed != 1:
                 raise RuntimeError(f"后台补尝试 CAS 失败: {task_id}, token={expected_token}")
-            return background_task_from_row(connection.execute("SELECT * FROM background_tasks WHERE task_id=?", (task_id,)).fetchone())
+            handle = background_task_from_row(connection.execute("SELECT * FROM background_tasks WHERE task_id=?", (task_id,)).fetchone())
+        self._notify_background_task(handle)
+        return handle
 
     def mark_background_external_effect(self, task_id: str, *, token: int) -> None:
         with self._write_transaction() as connection:
@@ -246,9 +255,12 @@ class BackgroundWorkMixin:
                  datetime.now(UTC).isoformat() if step.completed else None,
                  result_json, task_id, token),
             )
-            return background_task_from_row(connection.execute(
+            handle = background_task_from_row(connection.execute(
                 "SELECT * FROM background_tasks WHERE task_id=?", (task_id,),
             ).fetchone())
+        if step.completed:
+            self._notify_background_task(handle)
+        return handle
 
     def finish_background_task(
         self, task_id: str, *, token: int, status: BackgroundTaskStatus,
@@ -275,6 +287,8 @@ class BackgroundWorkMixin:
                 (status, None if status in ACTIVE_BACKGROUND_TASK_STATUSES else datetime.now(UTC).isoformat(),
                  json.dumps(metadata, ensure_ascii=False), task_id, token),
             )
-            return background_task_from_row(connection.execute(
+            handle = background_task_from_row(connection.execute(
                 "SELECT * FROM background_tasks WHERE task_id=?", (task_id,),
             ).fetchone())
+        self._notify_background_task(handle)
+        return handle

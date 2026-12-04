@@ -25,10 +25,12 @@ from app.schemas.internal_v2.workspace_file_operations import (
     WorkspaceFileOperationReceiptDTO,
 )
 from app.schemas.internal_v2.workspace_file_transfers import (
-    UPLOAD_LONG_REQUEST_SECONDS,
     WorkspaceServerTransferStart,
     WorkspaceUploadFile,
     server_file_source,
+)
+from app.services.infrastructure.file_transfers.up2k import (
+    UPLOAD_LONG_REQUEST_SECONDS,
     upload_chunk_size,
 )
 from app.services.infrastructure.workspace_files.store import (

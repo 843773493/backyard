@@ -450,6 +450,8 @@ class WorkspaceLifespan:
                 recovered_ingests = await container.attachment_blob_store.recover_pending_ingests(messages=container.checkpointer)
             if recovered_ingests:
                 logger.info("已按持久 operation 收敛 %s 个附件上传 pin", recovered_ingests)
+            with _workspace_startup_stage(container, "workspace_file_transfers.recover_attachment_deliveries"):
+                await container.workspace_service.file_operations.upload_receiver.attachment_transfers.recover()
             with _workspace_startup_stage(container, "attachment_blob_store.reconcile_runtime_bindings"):
                 await container.attachment_blob_store.reconcile_runtime_bindings(
                     messages=container.checkpointer,

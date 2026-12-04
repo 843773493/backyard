@@ -1211,11 +1211,19 @@ export interface MessageReplayAccepted {
   turn_id?: string | undefined;
 }
 
+export interface MessageReplayAttachmentSelection {
+  attachments: AttachmentRef[];
+}
+
 export interface MessageReplayRequest {
   action: string;
   content?: string | undefined;
   acknowledge_context_only?: boolean | undefined;
-  selection_revision?: number | undefined;
+  selection_revision?:
+    | number
+    | undefined;
+  /** 省略时沿用原附件；显式空对象表示移除全部附件。 */
+  attachment_selection: MessageReplayAttachmentSelection | undefined;
 }
 
 export interface MessageRunAccepted {
@@ -1833,6 +1841,14 @@ export interface SessionCompactResultDTO {
   task_id?: string | undefined;
 }
 
+export interface ThreadCompactionStatusDTO {
+  session_id: string;
+  thread_id: string;
+  status: string;
+  task_id?: string | undefined;
+  error?: string | undefined;
+}
+
 /** 仅标识封存来源，不是当前资源定位器或访问凭据。 */
 export interface SessionContextProvenanceRefDTO {
   kind: string;
@@ -2107,6 +2123,13 @@ export interface SessionForkRequest {
   goal?: SessionForkGoalSelection | undefined;
   target_agent_id?: string | undefined;
   persistent_task_ids: string[];
+  /** 空对象同样启用独立分支边界；省略表示保持调用方原有的 fork 用途。 */
+  branch_context?: SessionForkBranchContext | undefined;
+  reset_fork_number?: boolean | undefined;
+}
+
+export interface SessionForkBranchContext {
+  instructions?: string | undefined;
 }
 
 export interface SessionForkGoalSelection {
@@ -2170,6 +2193,7 @@ export interface SessionForkResultDTO {
   /** 由实际发布 owner 冻结的 Gateway 身份，客户端不拆解 URI 推导路由。 */
   target_gateway_id: string;
   pending_persistent_tasks: { [key: string]: string };
+  title: string;
 }
 
 export interface SessionForkResultDTO_PendingPersistentTasksEntry {
@@ -2196,7 +2220,7 @@ export interface SessionForkSourcePointDTO {
   anchor_item_id?: string | undefined;
   child_container_uri: string;
   main_container_uri: string;
-  /** 新目标名称的可编辑预填值。 */
+  /** 下一分支名称的预览，提交时才分配编号。 */
   title: string;
   /** 来源是否有可选 Goal，不表示目标已继承。 */
   goal_available: boolean;
@@ -2208,6 +2232,7 @@ export interface SessionForkSourcePointDTO {
   source_agent_id: string;
   anchor_kind?: string | undefined;
   anchor_preview?: string | undefined;
+  source_title: string;
 }
 
 export interface SessionForkOriginDTO {
@@ -12476,8 +12501,49 @@ export const MessageReplayAccepted: MessageFns<MessageReplayAccepted> = {
   },
 };
 
+function createBaseMessageReplayAttachmentSelection(): MessageReplayAttachmentSelection {
+  return { attachments: [] };
+}
+
+export const MessageReplayAttachmentSelection: MessageFns<MessageReplayAttachmentSelection> = {
+  fromJSON(object: any): MessageReplayAttachmentSelection {
+    return {
+      attachments: globalThis.Array.isArray(object?.attachments)
+        ? object.attachments.map((e: any) => AttachmentRef.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: MessageReplayAttachmentSelection): unknown {
+    const obj: any = {};
+    if (message.attachments?.length) {
+      obj.attachments = message.attachments.map((e) => AttachmentRef.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<MessageReplayAttachmentSelection>, I>>(
+    base?: I,
+  ): MessageReplayAttachmentSelection {
+    return MessageReplayAttachmentSelection.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<MessageReplayAttachmentSelection>, I>>(
+    object: I,
+  ): MessageReplayAttachmentSelection {
+    const message = createBaseMessageReplayAttachmentSelection();
+    message.attachments = object.attachments?.map((e) => AttachmentRef.fromPartial(e)) || [];
+    return message;
+  },
+};
+
 function createBaseMessageReplayRequest(): MessageReplayRequest {
-  return { action: "", content: undefined, acknowledge_context_only: undefined, selection_revision: undefined };
+  return {
+    action: "",
+    content: undefined,
+    acknowledge_context_only: undefined,
+    selection_revision: undefined,
+    attachment_selection: undefined,
+  };
 }
 
 export const MessageReplayRequest: MessageFns<MessageReplayRequest> = {
@@ -12489,6 +12555,9 @@ export const MessageReplayRequest: MessageFns<MessageReplayRequest> = {
         ? globalThis.Boolean(object.acknowledge_context_only)
         : undefined,
       selection_revision: isSet(object.selection_revision) ? globalThis.Number(object.selection_revision) : undefined,
+      attachment_selection: isSet(object.attachment_selection)
+        ? MessageReplayAttachmentSelection.fromJSON(object.attachment_selection)
+        : undefined,
     };
   },
 
@@ -12506,6 +12575,9 @@ export const MessageReplayRequest: MessageFns<MessageReplayRequest> = {
     if (message.selection_revision !== undefined) {
       obj.selection_revision = Math.round(message.selection_revision);
     }
+    if (message.attachment_selection !== undefined) {
+      obj.attachment_selection = MessageReplayAttachmentSelection.toJSON(message.attachment_selection);
+    }
     return obj;
   },
 
@@ -12518,6 +12590,9 @@ export const MessageReplayRequest: MessageFns<MessageReplayRequest> = {
     message.content = object.content ?? undefined;
     message.acknowledge_context_only = object.acknowledge_context_only ?? undefined;
     message.selection_revision = object.selection_revision ?? undefined;
+    message.attachment_selection = (object.attachment_selection !== undefined && object.attachment_selection !== null)
+      ? MessageReplayAttachmentSelection.fromPartial(object.attachment_selection)
+      : undefined;
     return message;
   },
 };
@@ -16705,6 +16780,55 @@ export const SessionCompactResultDTO: MessageFns<SessionCompactResultDTO> = {
   },
 };
 
+function createBaseThreadCompactionStatusDTO(): ThreadCompactionStatusDTO {
+  return { session_id: "", thread_id: "", status: "", task_id: undefined, error: undefined };
+}
+
+export const ThreadCompactionStatusDTO: MessageFns<ThreadCompactionStatusDTO> = {
+  fromJSON(object: any): ThreadCompactionStatusDTO {
+    return {
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      status: isSet(object.status) ? globalThis.String(object.status) : "",
+      task_id: isSet(object.task_id) ? globalThis.String(object.task_id) : undefined,
+      error: isSet(object.error) ? globalThis.String(object.error) : undefined,
+    };
+  },
+
+  toJSON(message: ThreadCompactionStatusDTO): unknown {
+    const obj: any = {};
+    if (message.session_id !== "") {
+      obj.session_id = message.session_id;
+    }
+    if (message.thread_id !== "") {
+      obj.thread_id = message.thread_id;
+    }
+    if (message.status !== "") {
+      obj.status = message.status;
+    }
+    if (message.task_id !== undefined) {
+      obj.task_id = message.task_id;
+    }
+    if (message.error !== undefined) {
+      obj.error = message.error;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ThreadCompactionStatusDTO>, I>>(base?: I): ThreadCompactionStatusDTO {
+    return ThreadCompactionStatusDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ThreadCompactionStatusDTO>, I>>(object: I): ThreadCompactionStatusDTO {
+    const message = createBaseThreadCompactionStatusDTO();
+    message.session_id = object.session_id ?? "";
+    message.thread_id = object.thread_id ?? "";
+    message.status = object.status ?? "";
+    message.task_id = object.task_id ?? undefined;
+    message.error = object.error ?? undefined;
+    return message;
+  },
+};
+
 function createBaseSessionContextProvenanceRefDTO(): SessionContextProvenanceRefDTO {
   return { kind: "", token: "" };
 }
@@ -18197,6 +18321,8 @@ function createBaseSessionForkRequest(): SessionForkRequest {
     goal: undefined,
     target_agent_id: undefined,
     persistent_task_ids: [],
+    branch_context: undefined,
+    reset_fork_number: undefined,
   };
 }
 
@@ -18224,6 +18350,10 @@ export const SessionForkRequest: MessageFns<SessionForkRequest> = {
       persistent_task_ids: globalThis.Array.isArray(object?.persistent_task_ids)
         ? object.persistent_task_ids.map((e: any) => globalThis.String(e))
         : [],
+      branch_context: isSet(object.branch_context)
+        ? SessionForkBranchContext.fromJSON(object.branch_context)
+        : undefined,
+      reset_fork_number: isSet(object.reset_fork_number) ? globalThis.Boolean(object.reset_fork_number) : undefined,
     };
   },
 
@@ -18274,6 +18404,12 @@ export const SessionForkRequest: MessageFns<SessionForkRequest> = {
     if (message.persistent_task_ids?.length) {
       obj.persistent_task_ids = message.persistent_task_ids;
     }
+    if (message.branch_context !== undefined) {
+      obj.branch_context = SessionForkBranchContext.toJSON(message.branch_context);
+    }
+    if (message.reset_fork_number !== undefined) {
+      obj.reset_fork_number = message.reset_fork_number;
+    }
     return obj;
   },
 
@@ -18299,6 +18435,37 @@ export const SessionForkRequest: MessageFns<SessionForkRequest> = {
       : undefined;
     message.target_agent_id = object.target_agent_id ?? undefined;
     message.persistent_task_ids = object.persistent_task_ids?.map((e) => e) || [];
+    message.branch_context = (object.branch_context !== undefined && object.branch_context !== null)
+      ? SessionForkBranchContext.fromPartial(object.branch_context)
+      : undefined;
+    message.reset_fork_number = object.reset_fork_number ?? undefined;
+    return message;
+  },
+};
+
+function createBaseSessionForkBranchContext(): SessionForkBranchContext {
+  return { instructions: undefined };
+}
+
+export const SessionForkBranchContext: MessageFns<SessionForkBranchContext> = {
+  fromJSON(object: any): SessionForkBranchContext {
+    return { instructions: isSet(object.instructions) ? globalThis.String(object.instructions) : undefined };
+  },
+
+  toJSON(message: SessionForkBranchContext): unknown {
+    const obj: any = {};
+    if (message.instructions !== undefined) {
+      obj.instructions = message.instructions;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<SessionForkBranchContext>, I>>(base?: I): SessionForkBranchContext {
+    return SessionForkBranchContext.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<SessionForkBranchContext>, I>>(object: I): SessionForkBranchContext {
+    const message = createBaseSessionForkBranchContext();
+    message.instructions = object.instructions ?? undefined;
     return message;
   },
 };
@@ -18552,6 +18719,7 @@ function createBaseSessionForkResultDTO(): SessionForkResultDTO {
     export_release: undefined,
     target_gateway_id: "",
     pending_persistent_tasks: {},
+    title: "",
   };
 }
 
@@ -18589,6 +18757,7 @@ export const SessionForkResultDTO: MessageFns<SessionForkResultDTO> = {
           {},
         )
         : {},
+      title: isSet(object.title) ? globalThis.String(object.title) : "",
     };
   },
 
@@ -18642,6 +18811,9 @@ export const SessionForkResultDTO: MessageFns<SessionForkResultDTO> = {
         });
       }
     }
+    if (message.title !== "") {
+      obj.title = message.title;
+    }
     return obj;
   },
 
@@ -18677,6 +18849,7 @@ export const SessionForkResultDTO: MessageFns<SessionForkResultDTO> = {
         },
         {},
       );
+    message.title = object.title ?? "";
     return message;
   },
 };
@@ -18789,6 +18962,7 @@ function createBaseSessionForkSourcePointDTO(): SessionForkSourcePointDTO {
     source_agent_id: "",
     anchor_kind: undefined,
     anchor_preview: undefined,
+    source_title: "",
   };
 }
 
@@ -18814,6 +18988,7 @@ export const SessionForkSourcePointDTO: MessageFns<SessionForkSourcePointDTO> = 
       source_agent_id: isSet(object.source_agent_id) ? globalThis.String(object.source_agent_id) : "",
       anchor_kind: isSet(object.anchor_kind) ? globalThis.String(object.anchor_kind) : undefined,
       anchor_preview: isSet(object.anchor_preview) ? globalThis.String(object.anchor_preview) : undefined,
+      source_title: isSet(object.source_title) ? globalThis.String(object.source_title) : "",
     };
   },
 
@@ -18864,6 +19039,9 @@ export const SessionForkSourcePointDTO: MessageFns<SessionForkSourcePointDTO> = 
     if (message.anchor_preview !== undefined) {
       obj.anchor_preview = message.anchor_preview;
     }
+    if (message.source_title !== "") {
+      obj.source_title = message.source_title;
+    }
     return obj;
   },
 
@@ -18887,6 +19065,7 @@ export const SessionForkSourcePointDTO: MessageFns<SessionForkSourcePointDTO> = 
     message.source_agent_id = object.source_agent_id ?? "";
     message.anchor_kind = object.anchor_kind ?? undefined;
     message.anchor_preview = object.anchor_preview ?? undefined;
+    message.source_title = object.source_title ?? "";
     return message;
   },
 };

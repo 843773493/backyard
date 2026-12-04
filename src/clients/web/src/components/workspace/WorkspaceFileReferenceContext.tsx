@@ -10,6 +10,7 @@ import {
   createWorkspaceFileDownloadRequest,
   getWorkspaceFileContent,
   getWorkspaceFiles,
+  resolveWorkspaceFileReferences,
 } from "../../api";
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import type { WorkspaceFileDownloadTarget } from "../../api/workspaceFilesystem";
@@ -33,11 +34,16 @@ export type WorkspaceFileReferenceResolution =
   | { status: "error"; message: string };
 
 interface WorkspaceFileReferenceContextValue {
+  apiPort: number;
+  workspaceId: string | null;
   resolve: (target: string, exact?: boolean) => Promise<WorkspaceFileReferenceResolution>;
   open: (
     resolution: Extract<WorkspaceFileReferenceResolution, { status: "resolved" }>,
-  ) => void;
+  ) => void | Promise<void>;
+  openInEditor: (target: string, exact?: boolean) => Promise<void>;
+  openInFiles?: (target: string, exact?: boolean) => Promise<void>;
   download: (target: WorkspaceFileDownloadTarget) => Promise<void>;
+  downloadReference: (target: string) => Promise<void>;
 }
 
 type WorkspaceFileLookup =
@@ -134,14 +140,13 @@ export function WorkspaceFileReferenceProvider({
   apiPort,
   workspaceId,
   onOpen,
+  onOpenInFiles,
   children,
 }: {
   apiPort: number;
   workspaceId: string | null;
-  onOpen: (
-    content: WorkspaceFileContent,
-    reference: WorkspaceFileReference,
-  ) => void;
+  onOpen: (reference: WorkspaceFileReference) => void | Promise<void>;
+  onOpenInFiles?: (content: WorkspaceFileContent, reference: WorkspaceFileReference) => void;
   children: React.ReactNode;
 }) {
   const resolve = useCallback(
@@ -197,7 +202,7 @@ export function WorkspaceFileReferenceProvider({
         { status: "resolved" }
       >,
     ) => {
-      onOpen(resolution.content, resolution.reference);
+      return onOpen(resolution.reference);
     },
     [onOpen],
   );
@@ -207,7 +212,42 @@ export function WorkspaceFileReferenceProvider({
       apiPort, target.path, target.name, gatewayWorkspaceKey(target),
     )), [apiPort]);
 
-  const value = useMemo(() => ({ resolve, open, download }), [open, resolve, download]);
+  const downloadReference = useCallback(async (target: string) => {
+    if (!workspaceId) throw new Error(t("workspace.fileReference.missingWorkspace"));
+    const reference = parseWorkspaceFileReference(target);
+    if (!reference) throw new Error(t("fileTree.menu.downloadFailed"));
+    const { path } = reference;
+    const segment = path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
+    const name = path.startsWith("boxteam://") ? decodeURIComponent(segment) : segment;
+    // 下载使用精确目标，不读文本正文，也不进入预览的同名查找。
+    await getFileTransferHost().downloadWorkspaceFile(createWorkspaceFileDownloadRequest(apiPort, path, name, workspaceId));
+  }, [apiPort, workspaceId]);
+
+  const requireTextFile = useCallback(async (target: string, exact?: boolean) => {
+    const result = await resolve(target, exact);
+    if (result.status === "error") throw new Error(result.message);
+    if (result.status === "missing") throw new Error(t("chat.file.notFound", target));
+    return result;
+  }, [resolve]);
+  const openInEditor = useCallback(async (target: string, exact?: boolean) => {
+    if (!workspaceId) throw new Error(t("workspace.fileReference.missingWorkspace"));
+    const reference = parseWorkspaceFileReference(target);
+    if (!reference) throw new Error(t("chat.file.notFound", target));
+    if (isWorkspaceTextFilePath(reference.path) && !exact) {
+      const result = await requireTextFile(target, exact);
+      await onOpen(result.reference);
+      return;
+    }
+    const [path] = await resolveWorkspaceFileReferences(apiPort, [reference.path], workspaceId);
+    await onOpen({ ...reference, path });
+  }, [apiPort, onOpen, requireTextFile, workspaceId]);
+  const value = useMemo(() => ({
+    apiPort, workspaceId, resolve, open, openInEditor, download, downloadReference,
+    openInFiles: onOpenInFiles ? async (target: string, exact?: boolean) => {
+      const result = await requireTextFile(target, exact);
+      onOpenInFiles(result.content, result.reference);
+    } : undefined,
+  }), [apiPort, workspaceId, resolve, open, openInEditor, download, downloadReference, onOpenInFiles, requireTextFile]);
   return (
     <WorkspaceFileReferenceContext.Provider value={value}>
       {children}

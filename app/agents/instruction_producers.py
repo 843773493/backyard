@@ -36,7 +36,7 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     ContextSourceManager,
 )
 
-InstructionProducerId = Literal["R01", "R02", "R03", "R04", "R05", "R06", "R07", "R10"]
+InstructionProducerId = Literal["R01", "R02", "R03", "R04", "R05", "R06", "R07", "R10", "R11"]
 """设计表 4.6 列出的初始 instruction producer 与 CSM 协议身份。"""
 
 
@@ -54,15 +54,16 @@ class InstructionProducerError(RuntimeError):
 class InstructionUpdateBinding:
     """实际 owner 的发布版本及生效边界；由原配置、软件或 catalog 入口绑定。"""
 
-    owner: Literal["workspace_config", "software_release", "skill_catalog"]
+    owner: Literal["workspace_config", "software_release", "skill_catalog", "fork_creation"]
     publication_revision: str
-    activation_boundary: Literal["next_job", "epoch", "resource_activation"]
+    activation_boundary: Literal["next_job", "epoch", "resource_activation", "thread_creation"]
 
     def __post_init__(self) -> None:
         boundaries = {
             "workspace_config": "next_job",
             "software_release": "epoch",
             "skill_catalog": "resource_activation",
+            "fork_creation": "thread_creation",
         }
         if boundaries.get(self.owner) != self.activation_boundary:
             raise InstructionProducerError(
@@ -141,7 +142,8 @@ def assert_producer_registrable(spec: InstructionProducerSpec) -> None:
         )
     expected_owner = (
         "workspace_config" if spec.producer_id in {"R01", "R02"}
-        else "skill_catalog" if spec.producer_id == "R05" else "software_release"
+        else "skill_catalog" if spec.producer_id == "R05"
+        else "fork_creation" if spec.producer_id == "R11" else "software_release"
     )
     if binding.owner != expected_owner or (
         expected_owner != "workspace_config" and binding.publication_revision != spec.revision
@@ -321,7 +323,7 @@ def freeze_initial_derived_sources(
 
 
 _KNOWN_PRODUCER_IDS: frozenset[str] = frozenset(
-    {"R01", "R02", "R03", "R04", "R05", "R06", "R07", "R10"}
+    {"R01", "R02", "R03", "R04", "R05", "R06", "R07", "R10", "R11"}
 )
 _FORBIDDEN_METADATA_KEYS: frozenset[str] = frozenset(
     {

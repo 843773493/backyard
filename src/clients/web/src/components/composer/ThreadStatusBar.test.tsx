@@ -40,7 +40,7 @@ test("系统提示折叠后可重开，逐条及清空只隐藏对应提示", ()
   expect(visiblePanels(renderer)).toEqual(["system"]);
   click(renderer, "system");
   expect(panel(renderer, "system").props.hidden).toBe(true);
-  expect(renderer.root.findByProps({ "data-status-section": "system" }).props["aria-label"]).toBe("系统提示 · 2");
+  expect(renderer.root.findByProps({ "data-status-section": "system" }).props["aria-label"]).toBe("提示");
   click(renderer, "system");
   act(() => panel(renderer, "system").findAllByProps({ "aria-label": "关闭提示" })[0].props.onClick());
   expect(panel(renderer, "system").findAllByType("p").map(row => row.children)).toEqual([["最新错误"]]);
@@ -76,11 +76,13 @@ test("只读缓存的同步状态和重试复用状态栏", () => {
     historySync={{ error, onRetry: () => retried++, cached: true }} />;
   act(() => { renderer = create(view(null)); });
   const trigger = () => renderer.root.findByProps({ "data-status-section": "history-sync" });
-  expect(trigger().props["aria-label"]).toBe("同步中");
+  expect(trigger().props["aria-label"]).toBe("同步");
+  expect(panel(renderer, "history-sync").findAllByType("p")[0].children).toContain("同步中");
   expect(panel(renderer, "history-sync").findAllByType("button")).toHaveLength(0);
   act(() => renderer.update(view("后端暂时无法同步")));
-  expect(trigger().props["aria-label"]).toBe("同步失败");
+  expect(trigger().props["aria-label"]).toBe("同步");
   click(renderer, "history-sync");
+  expect(panel(renderer, "history-sync").findAllByType("p")[0].children).toContain("同步失败");
   act(() => panel(renderer, "history-sync").findByType("button").props.onClick());
   expect(retried).toBe(1);
   act(() => renderer.update(<ThreadStatusBar {...props()} />));
@@ -94,13 +96,14 @@ test("编辑器反馈在系统提示内显示，关闭一条反馈后仍可显�
     systemNotices={{ notices: [{ id, kind: "feedback", message: "当前草稿已清空" }] }} />;
   act(() => { renderer = create(view("first")); });
   const trigger = () => renderer.root.findByProps({ "data-status-section": "system" });
-  expect(trigger().props["aria-label"]).toBe("当前草稿已清空");
+  expect(trigger().props["aria-label"]).toBe("提示");
   expect(trigger().props.className).not.toContain("needs-attention");
   click(renderer, "system");
+  expect(panel(renderer, "system").findByType("strong").children).toContain("当前草稿已清空");
   act(() => panel(renderer, "system").findByProps({ "aria-label": "关闭提示" }).props.onClick());
   expect(renderer.toJSON()).toBeNull();
   act(() => renderer.update(view("second")));
-  expect(trigger().props["aria-label"]).toBe("当前草稿已清空");
+  expect(trigger().props["aria-label"]).toBe("提示");
   act(() => renderer.unmount());
 });
 
@@ -119,7 +122,7 @@ test("执行控制失败可重新读取状态，并在恢复后重新报告同�
   expect(renderer.toJSON()).toBeNull();
   act(() => renderer.update(view(false)));
   act(() => renderer.update(view(true)));
-  expect(renderer.root.findByProps({ "data-status-section": "system" }).props["aria-label"]).toBe("执行控制失败");
+  expect(renderer.root.findByProps({ "data-status-section": "system" }).props["aria-label"]).toBe("提示");
   act(() => renderer.unmount());
 });
 
@@ -183,7 +186,7 @@ test("已有任务同步失败保留任务和折叠状态，并记录原始错�
     <ThreadStatusBar {...props()} tasks={{ ...tasks, error: "HTTP 503" }} />
   </ComposerDiagnosticsContext.Provider>); });
   expect(renderer.root.findByProps({ "data-status-section": "tasks" }).props.className).toContain("needs-attention");
-  expect(renderer.root.findByProps({ "data-status-section": "tasks" }).props["aria-label"]).toBe("持续任务 1");
+  expect(renderer.root.findByProps({ "data-status-section": "tasks" }).props["aria-label"]).toBe("任务");
   expect(visiblePanels(renderer)).toEqual([]);
   expect(messages).toEqual(["持续任务: HTTP 503"]);
   act(() => renderer.unmount());
@@ -219,7 +222,8 @@ test("本地待确认消息与后端消息共用队列入口，折叠仍保留�
   const submission = { count: 1, attention: true, content: <Draft /> };
   let renderer!: ReactTestRenderer;
   act(() => { renderer = create(<ThreadStatusBar {...props()} conversations={[queued]} submission={submission} />); });
-  expect(renderer.root.findByProps({ "data-status-section": "queue" }).props["aria-label"]).toBe("排队 1 · 待处理 1");
+  expect(renderer.root.findByProps({ "data-status-section": "queue" }).props["aria-label"]).toBe("队列");
+  expect(panel(renderer, "queue").findByType("p").children).toContain("排队 1 · 待处理 1");
   expect(renderer.root.findAllByProps({ "data-status-section": "submissions" })).toHaveLength(0);
   act(() => renderer.root.findByType("textarea").props.onChange({ target: { value: "保留的恢复输入" } }));
   click(renderer, "queue");
@@ -228,7 +232,8 @@ test("本地待确认消息与后端消息共用队列入口，折叠仍保留�
   click(renderer, "queue");
   expect(renderer.root.findByType("textarea").props.value).toBe("保留的恢复输入");
   act(() => renderer.update(<ThreadStatusBar {...props()} submission={submission} />));
-  expect(renderer.root.findByProps({ "data-status-section": "queue" }).props["aria-label"]).toBe("待处理 1");
+  expect(renderer.root.findByProps({ "data-status-section": "queue" }).props["aria-label"]).toBe("队列");
+  expect(panel(renderer, "queue").findByType("p").children).toContain("待处理 1");
   act(() => renderer.update(<ThreadStatusBar {...props()} submission={{ count: 0, attention: true, content: null }} />));
   expect(renderer.toJSON()).toBeNull();
   act(() => renderer.unmount());
@@ -306,7 +311,7 @@ test("边界切换失败只标记原消息，保留原边界，详细原因交�
   await act(async () => renderer.root.findAllByProps({ role: "menuitemradio" })[1]!.props.onClick());
   expect(renderer.root.findByProps({ className: "chat-pending-direction-button" }).props["aria-label"]).toBe("投递时机：执行结束后");
   expect(renderer.root.findAllByProps({ role: "listitem" })).toHaveLength(1);
-  expect(renderer.root.findByProps({ role: "alert" }).type).toBe("span");
+  expect(renderer.root.findAllByType("span").filter(node => node.props.role === "alert")).toHaveLength(1);
   expect(JSON.stringify(renderer.toJSON())).not.toContain("HTTP 409");
   expect(messages).toEqual([`message_id=${queued.userMessage!.message_id}: HTTP 409 snapshot_version=7, current=8`]);
   act(() => renderer.unmount());

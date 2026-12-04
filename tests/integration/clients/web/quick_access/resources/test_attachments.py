@@ -147,6 +147,13 @@ async def test_thread_attachment_quick_access_paginates_and_opens_original_previ
     assert first_attachment_page["session_id"] == session_id
     assert first_attachment_page["thread_id"] == thread_id
     assert len(first_attachment_page["items"]) == 100 and first_attachment_page["next_after"]
+    listed = cast(list[dict[str, str]], first_attachment_page["items"])
+    attachment_id = listed[0]["file_id"]
+    other_session = _api_data(await client.post("/api/v1/sessions", json={"title": "不含该附件的会话"}))
+    foreign_binding = await client.get("/api/gateway/files/download-binding", params={
+        "path": attachment_id, "session_id": cast(str, other_session["session_id"]),
+    })
+    assert foreign_binding.status_code == 404, foreign_binding.text
     (context.artifacts_dir / "attachment-metadata-preflight.json").write_text(
         json.dumps(first_attachment_page, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
     )
@@ -166,6 +173,7 @@ async def test_thread_attachment_quick_access_paginates_and_opens_original_previ
         "textName": text_name,
         "textContent": text_content,
         "mediaName": media_name,
+        "mediaContent": media_content.decode("ascii"),
     }
     with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
         completed = await asyncio.to_thread(

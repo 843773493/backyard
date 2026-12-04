@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -9,14 +10,19 @@ import signal
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from urllib.parse import unquote
 from uuid import uuid4
 
+import commentjson
 import httpx
 import psutil
 import pytest
 
-from app.services.infrastructure.workspace_files.receiving import wire_chunk_hash
+from app.services.infrastructure.file_transfers.up2k import wire_chunk_hash
 from tests.harness.python.run_context import TestRunContext
+from tests.support.api_helpers import create_session
+from tests.support.communication.federation import open_communication_triad
+from tests.support.communication.workspace import prepare_communication_workspace
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     GatewayProcess,
@@ -26,6 +32,114 @@ from tests.support.processes.gateway import (
 
 TRANSFER = "/api/v1/workspace/files/transfers"
 CHUNKS = (b"a" * 2**20, b"b" * 2**20, "最后一片".encode())
+
+
+async def test_attachment_transfer_over_ssh_rechecks_target_policy() -> None:
+    context = TestRunContext.from_test_file(Path(__file__)).prepare()
+    async with open_communication_triad(
+        context, prepare_communication_workspace, entry_nodes=("a", "c"),
+        backend_environment={"LITELLM_LOCAL_MODEL_COST_MAP": "true"},
+    ) as nodes:
+        source, target, other = (nodes[name] for name in ("a", "b", "c"))
+        local = target.client
+        via = source.client
+        destination = {"X-BoxTeam-Target-Gateway-Id": target.gateway_id, "X-BoxTeam-Workspace-Id": target.workspace_id}
+        via.headers.update(destination)
+        other.client.headers.update(destination)
+        session = await create_session(local, "SSH 附件验收")
+        thread = (await local.get(f"/api/v1/sessions/{session}/main-thread")).raise_for_status().json()["data"]["thread_id"]
+        operation_id = "op_" + uuid4().hex
+        task = f"{TRANSFER}/{operation_id}"
+        hashes = list(map(wire_chunk_hash, CHUNKS))
+        file = {"path": "远程原件.txt", "size": sum(map(len, CHUNKS)), "hashes": hashes}
+        claim = {"client_id": uuid4().hex, "files": [file]}
+        intent = {"operation_id": operation_id, "client_id": claim["client_id"], "file": file,
+                  "session_id": session, "thread_id": thread, "result_key": uuid4().hex, "content_type": "text/plain"}
+        private = {"X-BoxTeam-Attachment-Result-Key": intent["result_key"]}
+
+        async def post(path: str, **kwargs):
+            reply = await via.post(path, **kwargs)
+            return reply.raise_for_status().json()["data"]
+
+        async def edit_policy(*denied: str) -> None:
+            path = "/api/gateway/config/sources/gateway_mutable_override"
+            document = (await local.get(path)).raise_for_status().json()["data"]
+            config = commentjson.loads(document["jsonc"])
+            permissions = config.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {})
+            permissions["federation"] = {"default_effect": "allow", "rules": [
+                {"origin_gateway_id": source.gateway_id, "capability": capability, "effect": "deny"}
+                for capability in denied
+            ]}
+            request = {"gateway_id": target.gateway_id, "source_key": "gateway_mutable_override",
+                       "jsonc": json.dumps(config, ensure_ascii=False), "base_file_digest": document["file_digest"],
+                       "base_layer_revision": document["layer_revision"], "base_layer_digest": document["layer_digest"],
+                       "expected_active_revision": document["active_revision"], "expected_active_digest": document["active_digest"],
+                       "idempotency_key": uuid4().hex}
+            reply = await local.put(path, json=request)
+            assert reply.raise_for_status().json()["data"]["edit"]["state"] == "active", reply.text
+
+        async def restart_receiver() -> None:
+            assert target.gateway is not None
+            receiver, = [child for child in psutil.Process(target.gateway.process.pid).children()
+                         if "copyparty" in child.cmdline()]
+            receiver.send_signal(signal.SIGKILL)
+            async with asyncio.timeout(8):
+                while receiver.is_running() and receiver.status() != psutil.STATUS_ZOMBIE:
+                    await asyncio.sleep(0.02)
+
+        assert (await post(TRANSFER + "/attachments", json=intent))["state"] == "receiving"
+        initial = {"X-BoxTeam-Upload-Sender": (await post(task + "/claim", json=claim))["sender"]}
+        parts = task + "/parts/0/"
+        assert (await post(parts + "handshake", headers=initial))["missing"] == hashes
+        await post(parts + "chunk", content=CHUNKS[0], headers={**initial, "X-BoxTeam-Upload-Hash": hashes[0]})
+        assert (await other.client.get(task, headers=private)).status_code == 404
+        assert operation_id not in (await other.client.get(TRANSFER)).raise_for_status().text
+
+        await edit_policy("file_write")
+        assert (await via.post(task + "/claim", json=claim)).status_code == 403
+        assert (await via.get(task, headers=private)).status_code == 403
+        await edit_policy()
+        await restart_receiver()
+        changed = {"X-BoxTeam-Upload-Sender": (await post(task + "/claim", json={**claim, "client_id": uuid4().hex}))["sender"]}
+        assert changed != initial
+        remaining = (await post(parts + "handshake", headers=changed))["missing"]
+        assert remaining[-2:] == hashes[-2:]
+        assert (await via.post(parts + "handshake", headers=initial)).status_code == 409
+        for content, digest in zip(CHUNKS, hashes, strict=True):
+            if digest in remaining:
+                await post(parts + "chunk", content=content, headers={**changed, "X-BoxTeam-Upload-Hash": digest})
+        assert (await post(task + "/complete", headers=changed))["state"] == "committed"
+        reference = (await via.get(task, headers=private)).raise_for_status().json()["data"]["result"]["file_id"]
+        for relay in (source, other):
+            assert not (relay.workspace / ".boxteam/navigation/workspace-up2k" / operation_id).exists()
+        assert not (target.workspace / ".boxteam/navigation/workspace-up2k" / operation_id).exists()
+        bind = "/api/gateway/files/download-binding"
+        query = {"session_id": session, "thread_id": thread, "path": reference}
+        first = (await via.get(bind, params=query)).raise_for_status().json()["data"]["url"]
+        content = (await via.get(first)).raise_for_status()
+        assert content.content == b"".join(CHUNKS)
+        disposition = content.headers["Content-Disposition"]
+        assert disposition.startswith("attachment;")
+        encoding, filename = disposition.split("filename*=", 1)[1].split("''", 1)
+        assert encoding.lower() == "utf-8" and unquote(filename) == file["path"]
+        assert content.headers["Content-Type"].split(";")[0] == "text/plain"
+        native_source = target.workspace / "ssh-source.txt"
+        native_source.write_bytes(CHUNKS[-1])
+        from_file = {"operation_id": "op_" + uuid4().hex, "client_id": claim["client_id"],
+                     "session_id": session, "thread_id": thread, "result_key": uuid4().hex,
+                     "name": native_source.name, "source": str(native_source), "content_type": "text/plain"}
+        assert (await post(TRANSFER + "/attachments/from-file", json=from_file))["state"] == "committed"
+        await edit_policy("read")
+        assert (await via.get(first)).status_code == 403
+        assert (await via.get(bind, params=query)).status_code == 403
+        assert (await via.get(TRANSFER)).status_code == 403
+        assert (await via.post(TRANSFER + "/attachments/from-file",
+                               json={**from_file, "operation_id": "op_" + uuid4().hex})).status_code == 403
+        (context.artifacts_dir / "ssh-attachment.json").write_text(json.dumps({
+            "target": destination, "operation_id": operation_id, "confirmed_after_restart": remaining,
+            "bytes": len(content.content), "sha256": hashlib.sha256(content.content).hexdigest(),
+            "request_id": content.headers["X-Request-ID"],
+        }), encoding="utf-8")
 
 
 @pytest.fixture
@@ -246,3 +360,135 @@ def test_up2k_restart_and_exclusive_publication(
         observations.append({"source_pause_ack": True, "retry_operation_id": operation, "terminal": settled})
 
     (context.artifacts_dir / "integrity.json").write_text(json.dumps(observations, ensure_ascii=False), encoding="utf-8")
+
+
+def test_attachment_transfers_preserve_drafts_and_read_latency(
+    local_gateway: tuple[TestRunContext, GatewayProcess],
+) -> None:
+    context, gateway = local_gateway
+    raw = "仅冻结目标端的实际原件".encode()
+    data = [raw, raw, raw]
+    with httpx.Client(base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS,
+                      timeout=20, trust_env=False) as client:
+        target = client.get("/api/gateway/workspaces").raise_for_status().json()["data"]["items"][0]
+        client.headers.update({"X-BoxTeam-Workspace-Id": target["workspace_id"],
+                               "X-BoxTeam-Target-Gateway-Id": target["gateway_id"]})
+        session = client.post("/api/v1/sessions", json={"title": "共用传输验收"}).raise_for_status().json()["data"]["session_id"]
+        thread = client.get(f"/api/v1/sessions/{session}/main-thread").raise_for_status().json()["data"]["thread_id"]
+        client_id = uuid4().hex
+
+        def request(path, *, method="GET", **kwargs):
+            return client.request(method, path, **kwargs).raise_for_status().json()["data"]
+
+        def new_intent():
+            return {"operation_id": "op_" + uuid4().hex, "client_id": client_id, "session_id": session,
+                    "thread_id": thread, "result_key": uuid4().hex}
+
+        references = []
+        for content in data:
+            intent = new_intent()
+            task = f"{TRANSFER}/{intent['operation_id']}"
+            upload_hash = wire_chunk_hash(content)
+            file = {"path": "草稿.txt", "size": len(content), "hashes": [upload_hash]}
+            start = {**intent, "file": file, "content_type": "text/plain"}
+            first = request(TRANSFER + "/attachments", method="POST", json=start)
+            assert first["state"] == "receiving"
+            assert request(TRANSFER + "/attachments", method="POST", json=start) == first
+            assert client.post(TRANSFER + "/attachments", json={**start, "content_type": "application/pdf"}).status_code == 409
+            if len(references) == 2:
+                assert request(task + "/cancel", method="POST")["state"] == "cancelled"
+                assert client.post(task + "/claim", json={"client_id": client_id, "files": [file]}).status_code == 409
+                continue
+            sender = request(task + "/claim", method="POST", json={"client_id": client_id, "files": [file]})["sender"]
+            headers = {"X-BoxTeam-Upload-Sender": sender}
+            assert request(task + "/parts/0/handshake", method="POST", headers=headers)["missing"] == [upload_hash]
+            request(task + "/parts/0/chunk", method="POST",
+                    headers={**headers, "X-BoxTeam-Upload-Hash": upload_hash}, content=content)
+            completed = request(task + "/complete", method="POST", headers=headers)
+            assert completed["state"] == "committed" and completed["result"] is None
+            assert request(task + "/complete", method="POST", headers=headers) == completed
+            assert request(task)["result"] is None
+            assert client.get(task, headers={"X-BoxTeam-Attachment-Result-Key": uuid4().hex}).status_code == 403
+            key = {"X-BoxTeam-Attachment-Result-Key": intent["result_key"]}
+            attachment = request(task, headers=key)["result"]
+            assert request(task, headers=key)["result"] == attachment
+            evidence = request(task + "/details")
+            assert evidence["receipt"]["queue_seq"] == completed["queue_seq"]
+            assert evidence["session_id"] == session and evidence["thread_id"] == thread
+            assert "result" not in evidence["receipt"]
+            assert not (context.workspace_root / ".boxteam/navigation/workspace-up2k" / intent["operation_id"]).exists()
+            references.append(attachment)
+        assert references[0]["file_id"] != references[1]["file_id"]
+        draft_api = f"/api/v1/sessions/{session}/threads/{thread}/attachments"
+        removed = client.delete(draft_api, params={"file_id": references[-1]["file_id"]})
+        assert removed.status_code == 200, removed.text
+        assert client.get(f"{TRANSFER}/{completed['operation_id']}", headers=key).status_code == 404
+        assert request(f"{TRANSFER}/{completed['operation_id']}")["state"] == "committed"
+
+        direct = request(draft_api, method="POST", params={"name": "外部入口.txt"}, content=raw,
+                         headers={"Content-Type": "text/plain"})
+        direct_content = client.get(f"/api/v1/sessions/{session}/attachments/content",
+                                    params={"file_id": direct["file_id"]})
+        assert direct_content.raise_for_status().content == raw
+
+        too_large = 30 * 2**20 + 1
+        oversized = {**new_intent(), "content_type": "text/plain", "file": {
+            "path": "超限.txt", "size": too_large, "hashes": [wire_chunk_hash(raw)] * 31,
+        }}
+        assert client.post(TRANSFER + "/attachments", json=oversized).status_code == 400
+
+        source = context.workspace_root / "server-source.txt"
+        source.write_bytes(raw)
+        native = {**new_intent(), "source": str(source), "name": source.name}
+        task = f"{TRANSFER}/{native['operation_id']}"
+        receipt = request(TRANSFER + "/attachments/from-file", method="POST", json=native)
+        assert receipt["state"] == "committed" and receipt["result"] is None
+        source.unlink()
+        assert request(TRANSFER + "/attachments/from-file", method="POST", json=native) == receipt
+        references.append(request(task, headers={"X-BoxTeam-Attachment-Result-Key": native["result_key"]})["result"])
+
+        warmups = {}
+        source.write_bytes(raw)
+        routes = {"directory": ("/api/v1/workspace/files", {}),
+                  "file": ("/api/v1/workspace/files/raw", {"path": source.name}),
+                  "attachment": (f"/api/v1/sessions/{session}/attachments/content", {"file_id": references[-1]["file_id"]})}
+        for name, (path, params) in routes.items():
+            samples = []
+            for index in range(21):
+                request_id = f"transfer-warm-{name}-{index}"
+                before = time.perf_counter()
+                response = client.get(path, params=params, headers={"X-Request-ID": request_id})
+                elapsed = (time.perf_counter() - before) * 1000
+                assert response.status_code == 200, response.text
+                assert response.headers["X-Request-ID"] == request_id
+                if name != "directory":
+                    assert response.content == raw
+                samples.append({"elapsed_ms": elapsed, "bytes": len(response.content), "request_id": request_id})
+            ordered = sorted(sample["elapsed_ms"] for sample in samples[1:])
+            warmups[name] = {"first": samples[0], "warm": samples[1:], "p50": ordered[9], "p95": ordered[18], "max": ordered[-1]}
+        navigation = []
+        for index in range(20):
+            started = time.perf_counter()
+            steps = []
+            for path in ("/api/gateway/workspaces", "/api/v1/workspace", "/api/v1/workspace/files"):
+                request_id = f"transfer-nav-{index}-{len(steps)}"
+                response = client.get(path, headers={"X-Request-ID": request_id}).raise_for_status()
+                assert response.headers["X-Request-ID"] == response.json()["request_id"] == request_id
+                steps.append({"path": path, "request_id": request_id, "bytes": len(response.content)})
+                result = response.json()["data"]
+                if path == "/api/gateway/workspaces":
+                    assert any(item["workspace_id"] == target["workspace_id"] for item in result["items"])
+                elif path == "/api/v1/workspace":
+                    assert result["workspace_id"] == target["workspace_id"]
+                else:
+                    assert source.name in [item["name"] for item in result["items"]]
+            navigation.append({"elapsed_ms": (time.perf_counter() - started) * 1000, "steps": steps})
+        timings = sorted(sample["elapsed_ms"] for sample in navigation)
+        (context.artifacts_dir / "navigation-latency.json").write_text(json.dumps({
+            "samples": navigation, "p50": timings[9], "p95": timings[18], "max": timings[-1],
+        }), encoding="utf-8")
+        assert timings[18] <= 1000 and timings[-1] <= 2000, navigation
+        (context.artifacts_dir / "read-latency.json").write_text(json.dumps(warmups), encoding="utf-8")
+        for name, timings in warmups.items():
+            assert timings["first"]["elapsed_ms"] <= 3000, (name, timings)
+            assert timings["p95"] <= 500 and timings["max"] <= 1500, (name, timings)

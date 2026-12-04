@@ -27,6 +27,7 @@ try {
     args: ['--no-sandbox', '--disable-dev-shm-usage'] });
   run.addCleanup('Session 分支 Chromium', () => browser.close());
   page = await browser.newPage({ viewport: { width: 1700, height: 1080 } });
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   page.setDefaultTimeout(20_000);
   page.on('pageerror', cause => result.pageErrors.push(String(cause)));
   page.on('request', request => {
@@ -117,6 +118,7 @@ try {
 
   const quick = page.locator('.quick-input-widget'), input = quick.locator('input').first();
   const dialog = page.getByRole('dialog', { name: '创建上下文分支', exact: true });
+  const advanced = dialog.locator('details').filter({ hasText: '高级' });
   const treeRow = page.getByTestId(`catalog-node-${JSON.stringify([owner.gateway_id, owner.workspace_id])}-${beta.session_id}`);
   const forkReads = () => result.sourcePointReceipts.filter(item => item.phase === result.phase);
   const forkWrites = () => result.forkWrites.filter(item => item.phase === result.phase);
@@ -146,6 +148,8 @@ try {
   expect(forkReads()[0].path).toContain(beta.session_id);
   expect(new URLSearchParams(forkReads()[0].query).has('thread_id')).toBe(false);
   await expect(dialog.getByLabel('复制范围', { exact: true })).toBeEnabled();
+  await expect(dialog.getByLabel('目标名称', { exact: true })).toHaveValue('Quick Session Beta-1');
+  await expect(advanced).not.toHaveAttribute('open');
   await expect(dialog.locator('.fork-boundary')).toContainText('用于分支验收的来源消息');
   await page.screenshot({ path: join(dirname(output), 'session-fork-default.png') });
   const destination = dialog.locator('details').filter({ hasText: '选择位置' });
@@ -178,6 +182,8 @@ try {
   await page.screenshot({ path: join(dirname(output), 'session-fork-compact.png') });
   await page.setViewportSize({ width: 1700, height: 1080 });
   await dialog.getByLabel('目标名称', { exact: true }).fill('Fork for progress check');
+  await advanced.locator('summary').click();
+  await dialog.getByRole('textbox', { name: /^分支补充说明/ }).fill('只分析进度。');
   await taskSection.locator('summary').click();
   const sourcePointCount = result.sourcePointReceipts.length;
   const copyRange = dialog.getByLabel('复制范围', { exact: true });
@@ -207,6 +213,7 @@ try {
   expect(firstWrite.body).toEqual(committedWrite.body);
   expect(committedWrite.body).toMatchObject({ mode: 'full_rollout_copy', anchor_item_id: null,
     creation_kind: 'new_child_thread', source_view_id: expect.any(String), source_view_revision: expect.any(Number),
+    branch_context: { instructions: '只分析进度。' },
     persistent_task_ids: [originalTask.task_id] });
   expect(committedWrite.body.source_uri).toContain(`/resources/session/${beta.session_id}/threads/${betaMain.thread_id}`);
   expect(committedWrite.receipt).toMatchObject({ status: 200, requestId: committedWrite.receipt.header });
@@ -272,6 +279,7 @@ try {
   await expect.poll(() => forkReads().length).toBe(1);
   expect(new URLSearchParams(forkReads()[0].query).get('thread_id')).toBe(child.thread_id);
   expect(sourceUriIn(forkReads())).toContain(`/threads/${child.thread_id}`);
+  await expect(dialog.getByLabel('目标名称', { exact: true })).toHaveValue('Fork for progress check-1');
   await cancelDialog();
   expect(forkWrites()).toEqual([]);
   result.childThreadF1UsesExactSource = true;
@@ -281,15 +289,43 @@ try {
   await expect(page.locator(`section.boxteam-thread[data-session-id="${beta.session_id}"][data-thread-id="${betaMain.thread_id}"] textarea[data-testid="composer-input"]`))
     .toBeEnabled({ timeout: 30_000 });
 
-  result.phase = 'quick-child-session';
   const sourcePane = page.locator(`section.boxteam-thread[data-session-id="${beta.session_id}"][data-thread-id="${betaMain.thread_id}"]`);
+  result.phase = 'code-toolbar';
+  const codeBlock = sourcePane.locator('.chat-code-block');
+  await expect(codeBlock).toContainText('python');
+  const wrap = codeBlock.getByRole('button', { name: '自动换行', exact: true });
+  await wrap.hover();
+  await expect(page.getByRole('tooltip').filter({ hasText: '自动换行' })).toBeVisible();
+  await wrap.click();
+  await expect(codeBlock.locator('pre')).toHaveCSS('white-space', 'pre-wrap');
+  await codeBlock.getByRole('button', { name: '复制代码', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("print('branch')\n");
+
   const sourceMessage = '为 Session fork 验收创建真实来源消息。';
+  result.phase = 'quick-child-thread';
+  await sourcePane.locator('.chat-user-bubble').filter({ hasText: sourceMessage }).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '分支到子线程', exact: true }).click({ delay: 120 });
+  await expect.poll(() => forkWrites()[0]?.receipt?.status, { timeout: 60_000 }).toBe(200);
+  const quickChild = forkWrites()[0].receipt.data;
+  expect(forkWrites()[0].body.branch_context).toEqual({});
+  expect(quickChild.creation_kind).toBe('new_child_thread');
+  expect(quickChild.title).toBe('Quick Session Beta-2');
+  expect(quickChild.session.session_id).toBe(beta.session_id);
+  expect(quickChild.thread_id).not.toBe(betaMain.thread_id);
+  await expect(page.locator(`section.boxteam-thread[data-thread-id="${quickChild.thread_id}"]`)
+    .getByTestId('composer-input')).toBeEditable();
+  await command('_workbench.open', publicThreadUri(beta.session_id, betaMain.thread_id));
+  await expect(sourcePane.getByTestId('composer-input')).toBeEditable();
+
+  result.phase = 'quick-child-session';
   await sourcePane.locator('.chat-user-bubble').filter({ hasText: sourceMessage }).click({ button: 'right' });
   const confirmedAt = performance.now();
-  await page.getByRole('menuitem', { name: '分支为子会话', exact: true }).click();
+  await page.getByRole('menuitem', { name: '分支到子会话', exact: true }).click({ delay: 120 });
   await expect.poll(() => forkWrites()[0]?.receipt?.status, { timeout: 60_000 }).toBe(200);
   const childSession = forkWrites()[0].receipt.data;
+  expect(forkWrites()[0].body.branch_context).toEqual({});
   expect(childSession.creation_kind).toBe('new_session_main');
+  expect(childSession.session.title).toBe('Quick Session Beta-3');
   expect(childSession.session.session_id).not.toBe(beta.session_id);
   expect(childSession.session.parent_session_id).toBe(beta.session_id);
   const childSessionPane = page.locator(`section.boxteam-thread[data-session-id="${childSession.session.session_id}"][data-thread-id="${childSession.thread_id}"]`);
@@ -306,11 +342,27 @@ try {
   await expect(dialog).toBeHidden();
   result.quickChildSessionId = childSession.session.session_id;
 
+  result.phase = 'reset-fork-number';
+  await forkFromTree();
+  const targetTitle = dialog.getByLabel('目标名称', { exact: true });
+  await expect(targetTitle).toHaveValue('Quick Session Beta-4');
+  await expect(advanced).not.toHaveAttribute('open');
+  await advanced.locator('summary').click();
+  await dialog.getByRole('checkbox', { name: '从 1 重新编号' }).check();
+  await expect(targetTitle).toHaveValue('Quick Session Beta-1');
+  await dialog.getByRole('button', { name: '创建分支', exact: true }).click();
+  await expect(dialog).toBeHidden({ timeout: 60_000 });
+  await expect.poll(() => forkWrites()[0]?.receipt?.data.title).toBe('Quick Session Beta-1');
+  await expect(page.getByRole('tab', { name: /Quick Session Beta-1/ })).toBeVisible();
+  await forkFromTree();
+  await expect(targetTitle).toHaveValue('Quick Session Beta-2');
+  await cancelDialog();
+
   await Promise.all(pendingReceipts);
   expect(receiptErrors).toEqual([]);
   expect(result.sourcePointReceipts.every(item => item.receipt?.status === 200
     && item.receipt.requestId === item.receipt.header)).toBe(true);
-  expect(result.forkWrites).toHaveLength(3);
+  expect(result.forkWrites).toHaveLength(5);
   expect(result.messageWrites).toHaveLength(1);
   expect(result.messageWrites[0].phase).toBe('create-history');
   expect(result.pageErrors).toEqual([]);

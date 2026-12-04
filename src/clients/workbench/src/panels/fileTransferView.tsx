@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { createContext, createElement, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentPropsWithoutRef, type ReactNode } from 'react';
 import { t } from '../../../shared/core/i18n/index.js';
 import { errorMessage } from '../../../web/src/utils/errorMessage.js';
 import { formatByteSize } from '../../../web/src/utils/format.js';
@@ -7,10 +7,13 @@ import { revealWorkspaceFileEntry } from '../../../web/src/api/workspaceFilesyst
 import type { RenderPanelToolbar } from '../../../web/src/components/panels/bottomPanel/PanelToolbar.js';
 import { localDownloadHandoffs } from '../../../web/src/utils/fileTransferHost.js';
 import {
-  controlWorkspaceUpload, fileTransferClientId, listWorkspaceFileTransfers,
-  resumeServerFileTransfer, sendWorkspaceUpload, serverFileSourceOwner, streamWorkspaceFileTransfers, type FileTransferView,
+  controlWorkspaceUpload, fileTransferClientId, isAttachmentTransfer, observeWorkspaceFileTransfers, sendAttachmentTransfer,
+  resumeServerFileTransfer, sendWorkspaceUpload, serverFileSourceOwner, type FileTransferView,
 } from '../../../web/src/api/workspaceFileTransfers.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
+import { getDefaultHoverDelegate } from '../../upstream/src/vs/base/browser/ui/hover/hoverDelegateFactory.js';
+import type { IManagedHover } from '../../upstream/src/vs/base/browser/ui/hover/hover.js';
+import type { IHoverService } from '../../upstream/src/vs/platform/hover/browser/hover.js';
 import css from './fileTransferView.css?text';
 
 interface ObservedTransfer extends FileTransferView {
@@ -28,8 +31,8 @@ function transferState(transfer: FileTransferView) {
 function transferGroup(transfer: FileTransferView): TransferGroup {
   const state = transferState(transfer);
   if ((state === 'receiving' && transfer.pause_requested) || state === 'paused' || state === 'rejected'
-      || state === 'dependency_failed' || transfer.receipt.effect === 'unverified') return 'attention';
-  return state === 'receiving' || state === 'queued' || state === 'running' ? 'active' : 'history';
+      || state === 'dependency_failed' || !isAttachmentTransfer(transfer.receipt) && transfer.receipt.effect === 'unverified') return 'attention';
+  return state === 'receiving' || state === 'queued' || (state === 'running' || state === 'processing') ? 'active' : 'history';
 }
 
 function displayPath(uri: string) {
@@ -44,10 +47,29 @@ function transferTitle(transfer: FileTransferView) {
   const folder = first?.includes('/') ? first.split('/', 1)[0] : null;
   if (folder && transfer.files.every(file => file.path.startsWith(folder + '/'))
       && transfer.empty_directories.every(path => path.startsWith(folder + '/'))) return folder + '/';
-  return first ?? displayPath(transfer.server_source ?? transfer.receipt.items[0]?.path ?? transfer.directory);
+  const itemPath = isAttachmentTransfer(transfer.receipt) ? undefined : transfer.receipt.items[0]?.path;
+  const target = transfer.server_source ?? itemPath ?? transfer.directory;
+  return first ?? (target ? displayPath(target) : t('fileTree.transfer.attachment'));
 }
 
 const detailPageSize = 20;
+const TransferHover = createContext<IHoverService | null>(null);
+
+function TransferHint<Tag extends 'button' | 'div' | 'span' | 'dd'>({ as, hint, ...props }: {
+  as: Tag;
+  hint: string;
+} & ComponentPropsWithoutRef<Tag>) {
+  const hover = useContext(TransferHover);
+  const target = useRef<HTMLElement>(null);
+  const binding = useRef<IManagedHover>();
+  useLayoutEffect(() => {
+    const managed = hover!.setupManagedHover(getDefaultHoverDelegate('element'), target.current!, '');
+    binding.current = managed;
+    return () => managed.dispose();
+  }, [hover]);
+  useLayoutEffect(() => { void binding.current!.update(hint); }, [hover, hint]);
+  return createElement(as, { ...props, ref: target });
+}
 
 function TransferSourceButton({ paths, disabled, retry, onSelect }: {
   paths: readonly string[];
@@ -58,15 +80,15 @@ function TransferSourceButton({ paths, disabled, retry, onSelect }: {
   const input = useRef<HTMLInputElement>(null);
   const description = t(retry ? 'fileTree.transfer.retry' : 'fileTree.transfer.reselect');
   return <>
-    <button type="button" className="transfer-button button-with-icon" data-compact-label="" disabled={disabled}
-      aria-label={description} title={description} onClick={() => {
+    <TransferHint as="button" type="button" className="transfer-button button-with-icon" data-compact-label="" disabled={disabled}
+      aria-label={description} hint={description} onClick={() => {
         if (!paths.length) { onSelect([]); return; }
         input.current?.toggleAttribute('webkitdirectory', paths.some(path => path.includes('/')));
         input.current?.click();
       }}>
       <span className={`codicon codicon-${retry ? 'refresh' : 'debug-continue'}`} aria-hidden="true" />
       <span className="button-label">{retry ? description : t('resources.action.resume')}</span>
-    </button>
+    </TransferHint>
     {paths.length > 0 && <input ref={input} type="file" hidden multiple disabled={disabled} onChange={event => {
       const files = Array.from(event.currentTarget.files ?? []);
       if (files.length) onSelect(files);
@@ -75,31 +97,34 @@ function TransferSourceButton({ paths, disabled, retry, onSelect }: {
   </>;
 }
 
-function TransferDetails({ transfer, directory, sourceName, error, busy, chooseSource, resume, canReselect }: {
+function TransferDetails({ transfer, directory, sourceName, error, progress, busy, chooseSource, resume, canReselect }: {
   transfer: ObservedTransfer;
   directory: string;
   sourceName: string | null | undefined;
   error?: string | null;
+  progress: string | null;
   busy: boolean;
   chooseSource: (paths: readonly string[], retryPath?: string) => ReactNode;
   resume: (retryPath?: string) => Promise<void>;
   canReselect: boolean;
 }) {
   const { receipt, files, empty_directories: directories } = transfer;
+  const results = isAttachmentTransfer(receipt) ? [] : receipt.items;
   const [section, setSection] = useState<'files' | 'results'>();
   const [page, setPage] = useState(0);
   const sections = (['files', 'results'] as const).filter(key =>
-    key === 'results' ? receipt.items.length : files.length + directories.length);
+    key === 'results' ? results.length : files.length + directories.length);
   const view = section && sections.includes(section) ? section : sections.at(-1);
-  const count = view === 'results' ? receipt.items.length : files.length + directories.length;
+  const count = view === 'results' ? results.length : files.length + directories.length;
   const lastPage = Math.max(0, Math.ceil(count / detailPageSize) - 1);
   const current = Math.min(page, lastPage);
   const start = current * detailPageSize;
   const end = start + detailPageSize;
   return <div className="transfer-detail">
     {error && <p className="transfer-problem" role="alert">{error}</p>}
-    <dl><dt>{t('fileTree.transfer.target')}</dt><dd title={transfer.directory}>{transfer.workspaceName} · {directory}</dd>
-      {transfer.server_source && <><dt>{t('fileTree.transfer.source')}</dt><dd title={transfer.server_source}>{sourceName && `${sourceName} · `}{displayPath(transfer.server_source)}</dd></>}
+    <dl><dt>{t(transfer.directory ? 'fileTree.transfer.target' : 'fileTree.transfer.attachment')}</dt><TransferHint as="dd" hint={transfer.directory ?? directory}>{transfer.workspaceName} · {directory}</TransferHint>
+      {transfer.server_source && <><dt>{t('fileTree.transfer.source')}</dt><TransferHint as="dd" hint={transfer.server_source}>{sourceName && `${sourceName} · `}{displayPath(transfer.server_source)}</TransferHint></>}
+      {progress && <><dt>{t('fileTree.transfer.column.progress')}</dt><dd>{progress}</dd></>}
     </dl>
     {view && <div className="transfer-detail-toolbar">
       {sections.length === 1 ? <strong>{t(`fileTree.transfer.${view}`)}</strong>
@@ -111,19 +136,19 @@ function TransferDetails({ transfer, directory, sourceName, error, busy, chooseS
         <button type="button" className="transfer-button button-with-icon" disabled={current === lastPage} onClick={() => setPage(current + 1)}>{t('fileTree.transfer.nextPage')}</button>
       </div>}
     </div>}
-    {view === 'files' && <div>
-      {files.slice(start, end).map(file => <div className="transfer-detail-item" key={file.path}><span title={file.path}>{file.path}</span>
+    {view === 'files' && <div className="transfer-detail-items">
+      {files.slice(start, end).map(file => <div className="transfer-detail-item" key={file.path}><TransferHint as="span" className="transfer-detail-path" hint={file.path}>{file.path}</TransferHint>
         <span>{file.confirmed !== file.size ? `${formatByteSize(file.confirmed)} / ` : ''}{formatByteSize(file.size)}</span></div>)}
       {directories.slice(Math.max(0, start - files.length), Math.max(0, end - files.length))
-        .map(path => <div className="transfer-detail-item" key={path}>{path}/</div>)}
+        .map(path => <div className="transfer-detail-item" key={path}><TransferHint as="span" className="transfer-detail-path" hint={path}>{path}/</TransferHint></div>)}
     </div>}
-    {view === 'results' && <div>
-      {receipt.items.slice(start, end).map(item => {
+    {view === 'results' && <div className="transfer-detail-items">
+      {results.slice(start, end).map(item => {
         const retry = receipt.kind === 'upload' && transferState(transfer) === 'rejected' && (item.state === 'pending' || item.state === 'conflict');
-        const relative = retry ? decodeURIComponent(item.path.slice(transfer.directory.length + 1)) : '';
+        const relative = retry ? decodeURIComponent(item.path.slice((transfer.directory?.length ?? 0) + 1)) : '';
         return <div className="transfer-detail-item" key={item.path}>
-          <span title={item.path}>{displayPath(item.path)}</span><span>{t(`fileTree.transfer.item.${item.state}`)}</span>
-          {item.error && <span className="transfer-problem">{item.error}</span>}
+          <TransferHint as="span" className="transfer-detail-path" hint={item.path}>{displayPath(item.path)}</TransferHint><span>{t(`fileTree.transfer.item.${item.state}`)}</span>
+          {item.error && <TransferHint as="span" className="transfer-problem transfer-detail-path" hint={item.error}>{item.error}</TransferHint>}
           {retry && (transfer.server_source
             ? <button type="button" className="transfer-button button-with-icon" disabled={busy} onClick={() => void resume(item.path)}>{t('fileTree.transfer.retry')}</button>
             : chooseSource(transfer.original_paths.filter(path => path === relative || path.startsWith(`${relative}/`)), item.path))}
@@ -134,7 +159,7 @@ function TransferDetails({ transfer, directory, sourceName, error, busy, chooseS
   </div>;
 }
 
-export function FileTransferViewPanel({ visible, renderToolbar }: { visible: boolean; renderToolbar: RenderPanelToolbar }) {
+export function FileTransferViewPanel({ visible, renderToolbar, hover }: { visible: boolean; renderToolbar: RenderPanelToolbar; hover: IHoverService }) {
   const environment = useSyncExternalStore(workspaceContext.subscribe, workspaceContext.getSnapshot);
   const handoffs = useSyncExternalStore(localDownloadHandoffs.subscribe, localDownloadHandoffs.getSnapshot);
   const [scope, setScope] = useState('client');
@@ -152,33 +177,18 @@ export function FileTransferViewPanel({ visible, renderToolbar }: { visible: boo
     if (!visible) return;
     setReceipts({});
     setProblems({});
-    const controller = new AbortController();
-    const { signal } = controller;
-    for (const { value: workspace, label: workspaceName } of JSON.parse(targets) as typeof choices) {
-      const observe = (event: FileTransferView) => {
-        if (signal.aborted) return;
-        setReceipts(previous => {
-          const items = previous[workspace] ?? [];
-          const index = items.findIndex(item => item.receipt.operation_id === event.receipt.operation_id);
-          if (index !== -1 && items[index].receipt.receipt_revision >= event.receipt.receipt_revision) return previous;
-          const next = items.filter((_, position) => position !== index);
-          next.push({ ...event, workspace, workspaceName });
-          next.sort((left, right) => right.receipt.queue_seq - left.receipt.queue_seq);
-          return { ...previous, [workspace]: next.slice(0, 100) };
-        });
-      };
-      void listWorkspaceFileTransfers(0, workspace, signal).then(snapshot => {
-        if (signal.aborted) return;
-        setReceipts(previous => ({ ...previous, [workspace]: snapshot.items.map(event => ({ ...event, workspace, workspaceName })) }));
-        return streamWorkspaceFileTransfers(0, workspace, snapshot.after, observe, signal);
-      }).catch(error => {
-        if (!signal.aborted) {
+    const releases = (JSON.parse(targets) as typeof choices).map(({ value: workspace, label: workspaceName }) =>
+      observeWorkspaceFileTransfers(0, workspace, {
+        update: items => {
+          setReceipts(previous => ({ ...previous, [workspace]: items.map(item => ({ ...item, workspace, workspaceName })) }));
+          setProblems(previous => previous[workspace] ? { ...previous, [workspace]: '' } : previous);
+        },
+        error: error => {
           setReceipts(previous => ({ ...previous, [workspace]: [] }));
           setProblems(previous => ({ ...previous, [workspace]: errorMessage(error) }));
-        }
-      });
-    }
-    return () => controller.abort();
+        },
+      }));
+    return () => releases.forEach(release => release());
   }, [visible, targets]);
 
   const client = fileTransferClientId();
@@ -220,6 +230,10 @@ export function FileTransferViewPanel({ visible, renderToolbar }: { visible: boo
         if (!file) throw new Error(t('fileTree.transfer.reselectSame'));
         return { file, name: file.name, relativePath: path };
       });
+      if (isAttachmentTransfer(transfer.receipt)) {
+        await sendAttachmentTransfer(0, transfer.workspace, transfer.receipt.operation_id, entries[0].file, undefined);
+        return;
+      }
       await sendWorkspaceUpload(0, transfer.workspace, entries, { client_operation_id: transfer.receipt.operation_id }, undefined, retryPath);
     });
     return <TransferSourceButton paths={paths} disabled={changing.has(key)} retry={Boolean(retryPath)} onSelect={files => void resume(files)} />;
@@ -227,7 +241,7 @@ export function FileTransferViewPanel({ visible, renderToolbar }: { visible: boo
 
   const selectedScope = choices.find(choice => choice.value === scope)?.label
     ?? t(scope === 'all' ? 'fileTree.transfer.allWorkspaces' : 'fileTree.transfer.thisClient');
-  return <div className="boxteam-file-transfers">
+  return <TransferHover.Provider value={hover}><div className="boxteam-file-transfers">
     <style>{css}</style>
     {renderToolbar([{ id: 'transferScope', kind: 'select', value: scope, label: selectedScope, primary: true, onChange: setScope,
       options: [{ value: 'client', label: t('fileTree.transfer.thisClient') }, { value: 'all', label: t('fileTree.transfer.allWorkspaces') }, ...choices] }])}
@@ -264,81 +278,82 @@ export function FileTransferViewPanel({ visible, renderToolbar }: { visible: boo
             const waitingForSource = sourceInterrupted && (transfer.resume_after ?? 0) * 1000 > clock;
             const status = busy ? t('fileTree.transfer.changing') : waitingForSource ? t('fileTree.transfer.awaitingSource')
               : sourceInterrupted ? t('fileTree.transfer.sourceDisconnected')
-              : state === 'rejected' && receipt.effect === 'partial' ? t('fileTree.transfer.partiallyPublished')
+              : state === 'rejected' && !isAttachmentTransfer(receipt) && receipt.effect === 'partial' ? t('fileTree.transfer.partiallyPublished')
+              : isAttachmentTransfer(receipt) && state === "committed" ? t("fileTree.transfer.attachmentComplete")
               : t(`fileTree.transfer.state.${state}`);
             const entryCount = files.length + directories.length;
             const title = transferTitle(transfer);
-            const directory = displayPath(transfer.directory);
+            const directory = transfer.directory ? displayPath(transfer.directory)
+              : `${t('fileTree.transfer.attachment')} · ${transfer.session_id}`;
             const total = files.reduce((sum, file) => sum + file.size, 0);
             const confirmed = files.reduce((sum, file) => sum + file.confirmed, 0);
-            const progress = inReceive && total > 0 ? {
-              bytes: `${formatByteSize(confirmed)} / ${formatByteSize(total)}`,
-              percent: `${Math.floor(confirmed / total * 100)}%`,
-            } : null;
+            const bytes = inReceive && total > 0 ? `${formatByteSize(confirmed)} / ${formatByteSize(total)}` : null;
+            const progressText = bytes ? `${bytes} · ${Math.floor(confirmed / total * 100)}%` : null;
             const direction = t(transfer.server_source ? 'fileTree.transfer.direction.server' : 'fileTree.transfer.direction.upload');
+            const destination = `${transfer.workspaceName} · ${directory}`;
             const sourceOwner = open && transfer.server_source ? serverFileSourceOwner(transfer.server_source) : null;
             const sourceName = sourceOwner && choices.find(choice => choice.value === sourceOwner)?.label;
             const tone = state === 'committed' ? 'success' : state === 'paused' || waitingForSource ? 'paused' : transferGroup(transfer);
-            const error = problems[key] || receipt.error_detail || receipt.items.find(item => item.error)?.error;
+            const error = problems[key] || receipt.error_detail || (isAttachmentTransfer(receipt) ? null : receipt.items.find(item => item.error)?.error);
             const control = (action: 'pause' | 'cancel') => runAction(key, () => controlWorkspaceUpload(0, transfer.workspace, receipt.operation_id, action));
-            const reveal = () => runAction(key, () => revealWorkspaceFileEntry(0, transfer.directory, transfer.workspace));
+            const targetDirectory = transfer.directory;
+            const reveal = (directory: string) => runAction(key, () => revealWorkspaceFileEntry(0, directory, transfer.workspace));
             const resume = (retryPath?: string) => runAction(key, () => resumeServerFileTransfer(0, transfer.workspace, receipt.operation_id, retryPath));
             return <li className="transfer-entry" key={key}>
               <div className="transfer-columns transfer-row">
-                <button type="button" className="transfer-file button-with-icon" aria-expanded={open} title={`${title}\n${direction} · ${transfer.workspaceName} · ${directory}`} onClick={() => setExpanded(open ? null : key)}>
+                <TransferHint as="button" type="button" className="transfer-file button-with-icon" aria-expanded={open}
+                  hint={`${title}\n${direction} · ${destination}`} onClick={() => setExpanded(open ? null : key)}>
                   <span className={`codicon codicon-${open ? 'chevron-down' : 'chevron-right'} transfer-chevron`} aria-hidden="true" />
                   <span className={`codicon codicon-${transfer.server_source ? 'arrow-swap' : 'cloud-upload'} transfer-direction`} aria-hidden="true" />
                   <span className="transfer-name">{title}</span>
                   {entryCount > 1 && <small>{t('fileTree.transfer.entryCount', entryCount)}</small>}
-                </button>
-                <span className="transfer-destination" title={`${direction} · ${transfer.workspaceName} · ${directory}`}>{transfer.workspaceName} · {directory}</span>
+                </TransferHint>
+                <TransferHint as="span" className="transfer-destination" hint={destination}>{destination}</TransferHint>
                 <div className="transfer-state">
-                  <span className="transfer-status" data-tone={tone} title={status}>{status}</span>
-                  {error && <span className="codicon codicon-warning transfer-problem" role="img" aria-label={error} title={error} />}
+                  <TransferHint as="span" className="transfer-status" data-tone={tone} hint={status}>{status}</TransferHint>
+                  {error && <TransferHint as="span" className="codicon codicon-warning transfer-problem" role="img" aria-label={error} hint={error} />}
                 </div>
                 <div className="transfer-progress">
-                  {progress ? <div className="transfer-meter" title={`${progress.bytes} · ${progress.percent}`}>
+                  {progressText ? <TransferHint as="div" className="transfer-meter" hint={progressText}>
                     <progress max={total} value={confirmed} aria-label={t('fileTree.transfer.confirmed')}
-                      aria-valuetext={`${progress.bytes} · ${progress.percent}`} />
-                    <span className="transfer-meter-label" aria-hidden="true">
-                      <span className="transfer-bytes">{progress.bytes}</span><strong>{progress.percent}</strong>
-                    </span>
-                  </div>
+                      aria-valuetext={progressText} tabIndex={0} />
+                    <span className="transfer-meter-label" aria-hidden="true">{bytes}</span>
+                  </TransferHint>
                     : total > 0 ? <span>{formatByteSize(total)}</span> : null}
                 </div>
                 <div className="transfer-actions">
-                  {state === 'receiving' && !transfer.pause_requested && <button type="button" className="transfer-button button-with-icon" data-compact-label="" disabled={busy} onClick={() => void control('pause')} aria-label={t('fileTree.transfer.pause')} title={t('fileTree.transfer.pause')}>
+                  {state === 'receiving' && !transfer.pause_requested && <TransferHint as="button" type="button" className="transfer-button button-with-icon" data-compact-label="" disabled={busy} onClick={() => void control('pause')} aria-label={t('fileTree.transfer.pause')} hint={t('fileTree.transfer.pause')}>
                     <span className="codicon codicon-debug-pause" aria-hidden="true" /><span className="button-label">{t('fileTree.transfer.pause')}</span>
-                  </button>}
+                  </TransferHint>}
                   {inReceive && !waitingForSource && (state === 'paused' || transfer.pause_requested) && (transfer.server_source
-                    ? <button type="button" className="transfer-button button-with-icon" data-compact-label="" disabled={busy} onClick={() => void resume()} aria-label={t('fileTree.transfer.resumeServer')} title={t('fileTree.transfer.resumeServer')}>
+                    ? <TransferHint as="button" type="button" className="transfer-button button-with-icon" data-compact-label="" disabled={busy} onClick={() => void resume()} aria-label={t('fileTree.transfer.resumeServer')} hint={t('fileTree.transfer.resumeServer')}>
                       <span className="codicon codicon-debug-continue" aria-hidden="true" /><span className="button-label">{t('resources.action.resume')}</span>
-                    </button>
+                    </TransferHint>
                     : chooseSource(key, transfer, files.map(file => file.path)))}
-                  {inReceive && <button type="button" className="transfer-button button-with-icon" data-compact-label="" disabled={busy} onClick={() => void control('cancel')} aria-label={t('fileTree.transfer.cancel')} title={t('fileTree.transfer.cancel')}>
+                  {inReceive && <TransferHint as="button" type="button" className="transfer-button button-with-icon" data-compact-label="" disabled={busy} onClick={() => void control('cancel')} aria-label={t('fileTree.transfer.cancel')} hint={t('fileTree.transfer.cancel')}>
                     <span className="codicon codicon-close" aria-hidden="true" /><span className="button-label">{t('fileTree.transfer.cancel')}</span>
-                  </button>}
-                  {(state === 'committed' || state === 'rejected') && <button type="button" className="transfer-button button-with-icon" data-compact-label="" disabled={busy} onClick={() => void reveal()} aria-label={t('fileTree.transfer.openTarget')} title={t('fileTree.transfer.revealTarget')}>
+                  </TransferHint>}
+                  {targetDirectory && (state === 'committed' || state === 'rejected') && <TransferHint as="button" type="button" className="transfer-button button-with-icon" data-compact-label="" disabled={busy} onClick={() => void reveal(targetDirectory)} aria-label={t('fileTree.transfer.openTarget')} hint={t('fileTree.transfer.revealTarget')}>
                     <span className="codicon codicon-folder-opened" aria-hidden="true" /><span className="button-label">{t('fileTree.transfer.openTarget')}</span>
-                  </button>}
+                  </TransferHint>}
                 </div>
               </div>
-              {problems[key] && !open && <p className="transfer-problem transfer-action-error" role="alert" title={problems[key]}>{problems[key]}</p>}
-              {open && <TransferDetails transfer={transfer} directory={directory} sourceName={sourceName} error={error} busy={busy}
+              {problems[key] && !open && <span className="visually-hidden" role="alert">{problems[key]}</span>}
+              {open && <TransferDetails transfer={transfer} directory={directory} sourceName={sourceName} error={error} progress={progressText} busy={busy}
                 chooseSource={(paths, retryPath) => chooseSource(key, transfer, paths, retryPath)} resume={resume}
                 canReselect={state === 'receiving' && !transfer.pause_requested && !transfer.server_source} />}
             </li>;
           })}
           {visibleDownloads.map(download => <li className="transfer-entry transfer-columns transfer-row" key={download.id}>
-            <div className="transfer-file transfer-download" title={`${download.name}\n${t('fileTree.transfer.direction.download')}`}>
+            <TransferHint as="div" className="transfer-file transfer-download" hint={`${download.name}\n${t('fileTree.transfer.direction.download')}`}>
               <span className="codicon codicon-cloud-download transfer-direction" aria-hidden="true" />
               <span className="transfer-name">{download.name}</span>
-            </div>
+            </TransferHint>
             <span className="transfer-destination">{download.workspace && choices.find(choice => choice.value === download.workspace)?.label}</span>
-            <span className="transfer-status" data-tone="history" title={t('fileTree.transfer.downloadHandoff')}>{t('fileTree.transfer.downloadHandoff')}</span>
+            <TransferHint as="span" className="transfer-status" data-tone="history" hint={t('fileTree.transfer.downloadHandoff')}>{t('fileTree.transfer.downloadHandoff')}</TransferHint>
           </li>)}
         </ul>
       </>}
     </div>
-  </div>;
+  </div></TransferHover.Provider>;
 }

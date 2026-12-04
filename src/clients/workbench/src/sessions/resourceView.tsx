@@ -33,14 +33,13 @@ import type { useChildThreadLoader } from '../../../web/src/hooks/session/useChi
 import { changeChildThreadMembership, controlTeamTask, createSessionTeam, listTeamMembershipChanges, listThreadDirectory } from '../../../web/src/api/session/sessions.js';
 import { useChildThreadConversation } from '../../../web/src/hooks/sessionTurnHistory/useChildThreadConversation.js';
 import WorkspaceFilePreviewArea from '../../../web/src/components/workspace/WorkspaceFilePreviewArea.js';
-import { useWorkspacePreviewTabs } from '../../../web/src/hooks/workspace/useWorkspacePreviewTabs.js';
+import type { useWorkspacePreviewTabs } from '../../../web/src/hooks/workspace/useWorkspacePreviewTabs.js';
 import type { FileOpenMenuHandler } from '../../../web/src/components/workspace/fileTree/WorkspaceFileTreeContextMenu.js';
-import type { WebUiLayoutSettings } from '../../../web/src/types/backend.js';
 import type { ResourceAction, ResourceThreadRef } from '../../../web/src/api/workspaceResources.js';
 
 type Runtime = ReturnType<typeof useThreadSessionRuntime>;
 const resourceTab: Record<ThreadInput['resourceTab'], WorkspaceAuxiliaryTab> = { files: 'files', changes: 'changes', tasks: 'goal', connections: 'resources', threads: 'threads', debug: 'debug' };
-function reportResourceStatus(message: string): void { console.info('会话资源：', message); }
+export function reportResourceStatus(message: string): void { console.info('会话资源：', message); }
 
 function registerFileDropTarget(element: HTMLElement): () => void {
   const registration = registerInputDropTarget(element);
@@ -48,9 +47,10 @@ function registerFileDropTarget(element: HTMLElement): () => void {
 }
 
 /** 文件树、变更审阅和资源操作均使用旧前端完整组件。 */
-export function ResourceView({ input, runtime, editors, groupId, commands, active, attachment, ratio, onUpdate, onFileOpenMenu, reportRequest, taskIntent, onForkThread, onError,
+export function ResourceView({ input, runtime, editors, groupId, commands, active, attachment, filePreview, ratio, onUpdate, onFileOpenMenu, reportRequest, taskIntent, onForkThread, onError,
   childrenSnapshot: children, archiveScope, onToggleArchiveScope, teamFilter, onTeamFilterChange }: {
   input: ThreadInput; runtime: Runtime; editors: IEditorService; groupId: number; commands: ICommandService; active: boolean; attachment: AttachmentRef | null; ratio: number; onUpdate: () => void;
+  filePreview: ReturnType<typeof useWorkspacePreviewTabs>;
   onFileOpenMenu: FileOpenMenuHandler;
   reportRequest: InternalDisplayProvenance | null;
   taskIntent?: TaskViewIntent;
@@ -75,10 +75,6 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
   const thread = { session_id: owner.sessionId, thread_id: owner.threadId };
   const visible = input.resourcesVisible && active;
   const [markdownSource, setMarkdownSource] = useState(false);
-  const persistPreview = useCallback((layout: WebUiLayoutSettings) => { input.filePreviewLayout = layout; }, [input]);
-  const filePreview = useWorkspacePreviewTabs({ apiPort: 0, workspaceId: owner.workspaceKey,
-    settingsLoaded: state.uiSettingsLoaded, restoredLayout: input.filePreviewLayout,
-    onPersistLayout: persistPreview, onStatusChange: reportResourceStatus });
   const filePreviewVisible = tab === 'files' && filePreview.visible;
   const debug = useNodeDebugController({ apiPort: 0, workspaceId: owner.workspaceKey, sessionId: owner.sessionId,
     threadId: owner.threadId, enabled: visible && tab === 'debug', onStatusChange: reportResourceStatus });
@@ -181,7 +177,7 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
         void editors.openEditor({ original: { resource: changeFileUri(owner, id, file, 'before') }, modified: { resource: changeFileUri(owner, id, file, 'after') }, label: file.file_path, options: { pinned: true, sourceGroup: groupId } }).catch((cause: unknown) => onError(t('thread.resources.openChangesFailed', String(cause))));
       }}
       onOpenFile={filePreview.openWorkspaceFilePreview} onFileOpenMenu={onFileOpenMenu} onStatusChange={reportResourceStatus}
-      attachmentPreview={attachment ? <WorkspaceAttachmentPreview attachment={attachment} apiPort={0} workspaceId={owner.workspaceKey} sessionId={owner.sessionId}
+      attachmentPreview={attachment ? <WorkspaceAttachmentPreview attachment={attachment} apiPort={0} workspaceId={owner.workspaceKey} sessionId={owner.sessionId} threadId={owner.threadId}
         onDirectoryShortcutUpdated={() => setFileTreeSettingsVersion(value => value + 1)} /> : null}
       taskPanel={<TaskView owner={owner} sessionId={owner.sessionId} editors={editors} active={visible && tab === 'goal'} intent={taskIntent} />}
       runtimePreview={preview ? <WorkspaceRuntimePreviewArea tab={preview} onClose={async () => setPreview(null)} /> : null}

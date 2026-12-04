@@ -199,6 +199,13 @@ class AttachmentBlobCatalog(IngestMixin, ForkAttachmentClaimsMixin):
             originals.append((AttachmentFileVersion(**values), availability))
         return tuple(originals)
 
+    def belongs_to_session(self, attachment_id: str, session_id: str, thread_id: str | None) -> bool:
+        # 工作副本释放后，原关联仍证明历史附件的归属。
+        return self._connected().execute(
+            "SELECT 1 FROM attachment_directory_associations WHERE attachment_id=? AND session_id=? "
+            "AND (? IS NULL OR thread_id=?) LIMIT 1", (attachment_id, session_id, thread_id, thread_id),
+        ).fetchone() is not None
+
     def publish_file_version(self, version: AttachmentFileVersion) -> None:
         """原件与预览都是不可变版本；同一登记位置出现不同内容必须报错。"""
         with self.write_transaction() as connection:

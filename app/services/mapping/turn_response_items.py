@@ -181,16 +181,15 @@ def activity_items_from_projection(
         if not isinstance(message_sequence, int) or isinstance(message_sequence, bool):
             raise TypeError("Turn activity item message_sequence 非法")
         text = raw.get("text") if isinstance(raw.get("text"), str) else ""
+        tool_name = raw.get("tool_name")
         part_projection = "summary" if "activity_outline" in include else _item_projection(kind, mode=mode, include=include)
         # 工具部件在 summary 投影不携带正文：tool_summary 只提供身份与状态，
         # 完整参数/结果必须经显式 tool_call/tool_result include 补拉。这与
         # summary 模式「不物化工具 payload」的既有契约一致；否则默认历史页
         # 会把 item_projections 的整段工具正文（上限 64KB）随页带出。
-        part_text = (
-            ""
-            if part_projection == "summary" and (kind in {"tool_call", "tool_result"} or "activity_outline" in include and kind != "text")
-            else text
-        )
+        download_receipt = kind == "tool_result" and tool_name == "workspace_file_transfer"
+        hide_text = kind in {"tool_call", "tool_result"} or "activity_outline" in include and kind != "text"
+        part_text = "" if part_projection == "summary" and hide_text and not download_receipt else text
         tool_call_id = raw.get("tool_call_id")
         identity = ItemProjectionIdentity.from_dict(
             {"model_call_id": raw.get("model_call_id")}
@@ -207,7 +206,6 @@ def activity_items_from_projection(
             )
         ):
             continue
-        tool_name = raw.get("tool_name")
         parts.append(
             TurnResponseItemDTO(
                 id=item_id,

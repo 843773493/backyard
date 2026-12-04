@@ -1726,6 +1726,13 @@ function threadSurface(owner) {
   return owner.page.locator(`section.boxteam-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`);
 }
 
+async function openSystemNotices(owner) {
+  const surface = threadSurface(owner);
+  const button = surface.getByRole("button", { name: "提示", exact: true });
+  if (await button.getAttribute("aria-expanded") === "false") await button.click();
+  return surface.locator('[data-status-panel="system"]');
+}
+
 function threadTab(owner) {
   return owner.page.locator(`.tabs-container .tab[data-resource-name="${owner.threadId}"]`);
 }
@@ -1941,7 +1948,7 @@ async function runGoalOwner(surface) {
   const refresh = responseFor("GET");
   await command("/goal");
   await readResponse(refresh);
-  await expect(threadSurface(owner).locator('[data-status-section="system"]')).toContainText(initial.objective);
+  await expect((await openSystemNotices(owner)).getByText(initial.objective, { exact: false })).toBeVisible();
   await command("/goal edit");
   const dialog = owner.page.getByRole("dialog", { name: "编辑 Goal", exact: true });
   await dialog.getByRole("textbox").fill("浏览器已编辑的暂停目标");
@@ -1958,7 +1965,7 @@ async function runGoalOwner(surface) {
   const reread = responseFor("GET");
   await command("/goal");
   assert.deepEqual(await readResponse(reread), edited);
-  await expect(threadSurface(owner).locator('[data-status-section="system"]')).toContainText(edited.objective);
+  await expect((await openSystemNotices(owner)).getByText(edited.objective, { exact: false })).toBeVisible();
   const clear = responseFor("DELETE");
   await command("/goal clear");
   const cleared = await readResponse(clear);
@@ -1970,8 +1977,7 @@ async function runGoalOwner(surface) {
   const clearedRead = responseFor("GET");
   await command("/goal");
   assert.equal(await readResponse(clearedRead), null);
-  await expect(threadSurface(owner).locator('[data-status-section="system"]'))
-    .toContainText("当前会话没有 Goal");
+  await expect((await openSystemNotices(owner)).getByText("当前会话没有 Goal")).toBeVisible();
   return { ...expectedOwner, initial, edited, cleared };
 }
 
@@ -6471,7 +6477,7 @@ async function runDefaultChildForkUi(surface) {
       await targetArticle.locator(".chat-user-bubble").click({ button: "right" });
       menuObservation.afterTriggerClick = await observer.capture("after-context-menu");
       // 原生菜单保留 100ms 的防误触窗口，鼠标松开须晚于此窗口。
-      await source.page.getByRole("menuitem", { name: "自定义创建分支…", exact: true }).click({ delay: 120 });
+      await source.page.getByRole("menuitem", { name: "分支选项…", exact: true }).click({ delay: 120 });
     } catch (error) {
       actionError = error;
     }
@@ -6620,7 +6626,7 @@ async function runDefaultChildForkUi(surface) {
   const childTurnElement = childContainer.locator(`.chat-turn[data-turn-id="${childSuccessorTurn.turn_id}"]`);
   await childTurnElement.waitFor({ state: "visible" });
   await childTurnElement.locator(".chat-user-bubble").click({ button: "right" });
-  const childUserForkButton = child.page.getByRole("menuitem", { name: "自定义创建分支…", exact: true });
+  const childUserForkButton = child.page.getByRole("menuitem", { name: "分支选项…", exact: true });
   const childFinalItem = childTurnElement.locator(`.chat-markdown[data-response-sources*="${childFinalPart.source.item_id}"]`);
   await childUserForkButton.waitFor({ state: "visible" });
   assert.equal(await childUserForkButton.count(), 1, "必须定位到后继 Turn 的用户消息按钮");
@@ -6649,7 +6655,7 @@ async function runDefaultChildForkUi(surface) {
   await childTurnDialog.waitFor({ state: "visible" });
   await childTurnDialog.getByRole("button", { name: "取消", exact: true }).click();
   await childFinalItem.click({ button: "right" });
-  const childFinalForkAction = child.page.getByRole("menuitem", { name: "自定义创建分支…", exact: true });
+  const childFinalForkAction = child.page.getByRole("menuitem", { name: "分支选项…", exact: true });
   await expect(childFinalForkAction).toBeVisible();
   const [childItemPointResponse] = await Promise.all([
     child.page.waitForResponse((response) => {
@@ -10423,8 +10429,8 @@ async function runSkillUntrack(surface) {
       assert.equal(receipt.tracked, false);
       assert.equal(receipt.queued, false);
       assert.equal(receipt.error, null);
-      await expect(threadSurface(owner).locator('[data-status-section="system"]')).toHaveText(
-        explicitThread ? `${skillName} 在该线程未被跟踪，已有上下文保留` : `已停止跟踪 ${skillName}，已有上下文保留`);
+      const feedback = explicitThread ? `${skillName} 在该线程未被跟踪，已有上下文保留` : `已停止跟踪 ${skillName}，已有上下文保留`;
+      await expect((await openSystemNotices(owner)).getByText(feedback, { exact: true })).toBeVisible();
       assert.equal(await input.inputValue(), "");
       receipts.push(payload);
     }
@@ -11197,7 +11203,8 @@ async function runForkSuccessorRewind(surfaces) {
   const replayRequest = response.request();
   const { selection_revision: selectionRevision, ...replayBody } = replayRequest.postDataJSON();
   assert.ok(Number.isInteger(selectionRevision) && selectionRevision >= 1);
-  assert.deepEqual(replayBody, { action: "edit_and_continue", content: replacement, acknowledge_context_only: true });
+  assert.deepEqual(replayBody, { action: "edit_and_continue", content: replacement, acknowledge_context_only: true,
+    attachment_selection: { attachments: [] } });
   assert.deepEqual([replayRequest.headers()["x-boxteam-workspace-id"], replayRequest.headers()["x-boxteam-target-gateway-id"]],
     [main.owner.workspaceId, main.owner.gatewayId]);
   const accepted = await response.json();
@@ -11208,8 +11215,7 @@ async function runForkSuccessorRewind(surfaces) {
   assert.notEqual(accepted.data.message_id, main.first.sent.accepted.message_id);
   assert.notEqual(accepted.data.turn_id, main.first.sent.turnId);
   assert.notEqual(accepted.data.job_id, main.first.sent.jobId);
-  await expect(threadSurface(main.owner).locator('[data-status-section="system"]'))
-    .toHaveText("已回退上下文，从编辑后的消息继续");
+  await expect((await openSystemNotices(main.owner)).getByText("已回退上下文，从编辑后的消息继续", { exact: true })).toBeVisible();
   const replaySent = { prompt: replacement, accepted: accepted.data, turnId: accepted.data.turn_id,
     jobId: accepted.data.job_id, requestId: accepted.request_id };
   await waitForJobStatus(main.owner, replaySent.jobId);

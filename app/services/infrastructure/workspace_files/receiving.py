@@ -1,12 +1,9 @@
-"""接收记录与完整性证明由原 Workspace 文件 operation 持有。"""
+"""在 Workspace 产品入口装配接收记录、授权和业务交付。"""
 
 from __future__ import annotations
 
 import asyncio
-import base64
-import hashlib
 import os
-import re
 import secrets
 import shutil
 import time
@@ -16,127 +13,67 @@ from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING
 
 import httpx
+from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.core.atomic_fs import fsync_directory, native_io_path
 from app.core.exceptions import ForbiddenError
 from app.core.failures import mark_public_failure, report_failure
-from app.core.file_permissions import restrict_private_path_access
 from app.core.path_utils import safe_join
 from app.core.resource_uri import file_uri_child, parse_resource_uri
 from app.core.shielded_cleanup import run_sync_shielded
+from app.core.workspace_upload_paths import upload_staging_root
 from app.schemas.internal_v2.workspace_file_operations import (
     WorkspaceDirectoryKeyDTO,
     WorkspaceFileMutationIntentDTO,
 )
 from app.schemas.internal_v2.workspace_file_transfers import (
-    UPLOAD_LONG_REQUEST_SECONDS,
     UPLOAD_PUBLICATION_AUTH_PATH,
     WorkspaceUploadFile,
     WorkspaceUploadStart,
-    upload_chunk_size,
+)
+from app.services.infrastructure.file_transfers.content import (
+    UploadIntegrityError,
+)
+from app.services.infrastructure.file_transfers.reception import (
+    PROGRESS_EVENT_INTERVAL_SECONDS,
+    UPLOAD_LIFETIME_SECONDS,
+    PartProgress,
+    claim_sender,
+    ensure_private_root,
+    remove_private_part,
+    remove_private_reception,
+    require_claimable,
+    require_sender,
+)
+from app.services.infrastructure.file_transfers.up2k import (
+    Up2kEndpoint,
+    UploadPart,
+)
+from app.services.infrastructure.workspace_files.attachment_transfers import (
+    WorkspaceAttachmentTransfers,
 )
 from app.services.infrastructure.workspace_files.store import (
+    AttachmentTransferRecord,
+    FileOperationRecord,
+    TransferRecord,
     WorkspaceFileOperationConflictError,
-    canonical_json,
+    WorkspaceTransferPublicationDeniedError,
     digest,
 )
 
 if TYPE_CHECKING:
+    from app.services.infrastructure.workspace_files.attachment_transfers import (
+        AttachmentUploadOwner,
+    )
     from app.services.infrastructure.workspace_files.operations import (
         WorkspaceFileOperations,
     )
-    from app.services.infrastructure.workspace_files.store import FileOperationRecord
-
-UPLOAD_LIFETIME_SECONDS = 12 * 3600
-PROGRESS_EVENT_INTERVAL_SECONDS = 1
-PRIVATE_WIRE_NAME = "payload"
-PRIVATE_PART_NAME = f".{PRIVATE_WIRE_NAME}.PARTIAL"
-
-
-class UploadUpstreamError(RuntimeError):
-    pass
-
-
-class UploadIntegrityError(WorkspaceFileOperationConflictError):
-    pass
-
-
-class Up2kEndpoint:
-    def __init__(self, url: str, password: str, request_id: str) -> None:
-        base = httpx.URL(url)
-        if (base.scheme != "http" or base.host != "127.0.0.1" or base.port is None
-                or base.path != "/" or base.userinfo or base.query or base.fragment):
-            raise ValueError("私有文件接收地址不是预期的本机监听")
-        self.base = base
-        self.headers = {"PW": password, "X-Request-ID": request_id}
-
-    async def post(
-        self, path: str, *, content=None, json=None, headers=None,
-        query: bytes | None = None, allowed_status: tuple[int, ...] = (),
-    ) -> httpx.Response:
-        try:
-            async with httpx.AsyncClient(trust_env=False, timeout=55) as client:
-                response = await client.post(self.base.copy_with(path=path, query=query), content=content, json=json,
-                                             headers={**self.headers, **(headers or {})})
-        except httpx.TransportError as error:
-            raise UploadUpstreamError("私有文件接收连接中断") from error
-        if not response.is_success and response.status_code not in allowed_status:
-            raise UploadUpstreamError(f"私有文件接收拒绝请求 (HTTP {response.status_code})")
-        return response
-
-    async def unpost(self, path: str) -> None:
-        response = await self.post(path, json=[path.lstrip("/")], query=b"delete&unpost&lim=1", allowed_status=(400, 404))
-        # 上游进程可能已重启且没有恢复该分片记录。其明确的不存在回执允许清理由 owner 保管的残留文件。
-        if response.is_success and response.text.startswith("deleted 1 files"):
-            return
-        if response.status_code in (400, 404) and "file not found" in response.text:
-            return
-        raise UploadUpstreamError("未确认私有接收端已撤销未完成文件")
-
-
-def upload_staging_root(workspace: Path) -> Path:
-    return workspace / ".boxteam/navigation/workspace-up2k"
-
-
-def wire_chunk_hash(raw: bytes) -> str:
-    return wire_digest(hashlib.sha512(raw).digest())
-
-
-def wire_digest(value: bytes) -> str:
-    return base64.urlsafe_b64encode(value[:33]).decode("ascii")
-
-
-def verified_file(path: Path, descriptor: dict) -> dict:
-    physical = native_io_path(path)
-    sha256 = hashlib.sha256()
-    chunk_size = upload_chunk_size(descriptor["size"])
-    # Windows 的文件同步要求可写描述符，核验与同步继续使用同一文件身份。
-    with physical.open("r+b") as stream:
-        before = os.fstat(stream.fileno())
-        remaining = descriptor["size"]
-        for expected in descriptor["hashes"]:
-            width = min(chunk_size, remaining)
-            digest_chunk = hashlib.sha512()
-            while width:
-                raw = stream.read(min(256 * 1024, width))
-                if not raw:
-                    raise UploadIntegrityError("已接收文件的分片内容被截断")
-                digest_chunk.update(raw)
-                sha256.update(raw)
-                width -= len(raw)
-                remaining -= len(raw)
-            if wire_digest(digest_chunk.digest()) != expected:
-                raise UploadIntegrityError("已接收文件的分片内容校验失败")
-        after = os.fstat(stream.fileno())
-        if remaining or stream.read(1) or before.st_size != descriptor["size"] or before.st_mtime_ns != after.st_mtime_ns:
-            raise UploadIntegrityError("已接收文件的长度或版本发生变化")
-        os.fsync(stream.fileno())
-    return {"kind": "file", "size": descriptor["size"], "hash": sha256.hexdigest()}
 
 
 class WorkspaceUploadReceiver:
-    def __init__(self, owner: WorkspaceFileOperations) -> None:
+    def __init__(self, owner: WorkspaceFileOperations, attachments: AttachmentUploadOwner | None = None) -> None:
         self.owner = owner
+        self.attachment_transfers = WorkspaceAttachmentTransfers(self, attachments)
         # 固定规模的锁覆盖认领、分片、取消、恢复和接收→发布的交接。
         self._locks = tuple(asyncio.Lock() for _ in range(64))
         self._event_lock = asyncio.Lock()
@@ -187,11 +124,8 @@ class WorkspaceUploadReceiver:
         if original is not None:
             return original
         root = upload_staging_root(self.owner.workspace)
-        if root.resolve() != root:
-            raise WorkspaceFileOperationConflictError("工作区的私有接收卷路径已变更")
         try:
-            native_io_path(root).mkdir(parents=True, exist_ok=True, mode=0o700)
-            restrict_private_path_access(root, is_directory=True)
+            ensure_private_root(root)
         except OSError as error:
             detail = f"私有文件接收卷准备失败: error={type(error).__name__}, errno={error.errno}"
             mark_public_failure(error, report_failure(error, detail=detail))
@@ -204,64 +138,38 @@ class WorkspaceUploadReceiver:
         return self.owner._accept("upload", key, target, intent, actor, {"transfer": transfer},
                                   root / intent.client_operation_id, request_hash)
 
-    def get(self, operation_id: str, actor: str) -> FileOperationRecord:
+    def get(self, operation_id: str, actor: str) -> TransferRecord:
         if actor == "local":
             actor = self.owner.store.transfer_actor(operation_id)
-        record = self.owner.store.get(operation_id, actor)
-        if "transfer" not in record.payload:
-            raise KeyError("该操作不是可控制的文件传输")
-        return record
+        return self.owner.store.get_transfer(operation_id, actor)
 
-    def require_receiving(self, record: FileOperationRecord, sender: str, actor: str) -> None:
+    def require_receiving(self, record: TransferRecord, sender: str, actor: str) -> None:
         self.owner.require_ready()
         transfer = record.payload["transfer"]
-        if record.state != "receiving" or transfer["sender"] != sender or transfer["sender_actor"] != actor:
-            raise WorkspaceFileOperationConflictError("文件接收已停止或发送权已变更")
-        if transfer.get("pause_requested"):
-            raise WorkspaceFileOperationConflictError("文件传输正在等待发送方暂停")
-        if record.payload["transfer"]["expires_at"] <= time.time():
-            raise WorkspaceFileOperationConflictError("文件接收已过期")
-        key = record.payload["target"]
-        for item in record.payload["transfer"]["files"]:
-            self.owner.paths.native(file_uri_child(key, *item["path"].split("/")), for_write=True)
+        require_sender(record.state, transfer.get("expires_at", 0),
+                       authorized=(transfer.get("sender"), transfer.get("sender_actor")) == (sender, actor),
+                       pausing=bool(transfer.get("pause_requested")))
+        if isinstance(record, FileOperationRecord):
+            key = record.payload["target"]
+            for item in transfer["files"]:
+                self.owner.paths.native(file_uri_child(key, *item["path"].split("/")), for_write=True)
 
-    def claim(self, record: FileOperationRecord, files: list[WorkspaceUploadFile], actor: str, *, resume: bool = False,
+    def claim(self, record: TransferRecord, files: list[WorkspaceUploadFile], actor: str, *, resume: bool = False,
               retry_path: str | None = None) -> str:
         self.owner.require_ready()
-        manifest, _ = self._manifest(files, [])
-        if retry_path is not None and record.state == "rejected":
-            record = self._retry(record, retry_path, manifest)
-        if record.state not in ("receiving", "paused"):
-            raise WorkspaceFileOperationConflictError("此文件传输已进入发布或已有终态")
+        if isinstance(record, FileOperationRecord):
+            manifest, _ = self._manifest(files, [])
+            if retry_path is not None and record.state == "rejected":
+                record = self._retry(record, retry_path, manifest)
+        else:
+            manifest = [file.model_dump() for file in files]
         transfer = record.payload["transfer"]
-        pause_pending = transfer.get("pause_requested") and time.time() < transfer.get("pause_requested_at", 0) + UPLOAD_LONG_REQUEST_SECONDS
-        if (not resume and (record.state == "paused" or transfer.get("pause_requested"))) or pause_pending:
-            raise WorkspaceFileOperationConflictError("文件传输已暂停或正在暂停，请显式重新选择源文件")
-        if record.payload["transfer"]["expires_at"] <= time.time():
-            raise WorkspaceFileOperationConflictError("文件接收已过期")
+        pause = transfer.get("pause_requested_at", 0) if transfer.get("pause_requested") else None
+        require_claimable(record.state, transfer.get("expires_at", 0), pause, resume=resume)
         if transfer["files"] != manifest or retry_path is not None and retry_path != transfer.get("retry_path"):
             raise WorkspaceFileOperationConflictError("重新选择的文件与原内容清单不一致")
-        sender = secrets.token_urlsafe(24)
-        root = native_io_path(self.owner._incoming_path(record))
-        created = False
-        try:
-            root.mkdir(mode=0o700)
-            created = True
-        except FileExistsError:
-            if not root.is_dir() or root.is_symlink():
-                raise WorkspaceFileOperationConflictError("原传输暂存归属无效") from None
-        marker = root / "owner.json"
-        expected = canonical_json({"workspace_id": self.owner.workspace_id, "operation_id": record.operation_id})
-        if created:
-            with marker.open("x", encoding="utf-8") as stream:
-                stream.write(expected)
-                stream.flush()
-                os.fsync(stream.fileno())
-            fsync_directory(root)
-            fsync_directory(root.parent)
-        elif not marker.is_file() or marker.is_symlink() or marker.read_text(encoding="utf-8") != expected:
-            raise WorkspaceFileOperationConflictError("原传输暂存归属无效")
-        self.owner.store.update_receiving(
+        sender = claim_sender(self._incoming(record), self.owner.upload_owner_marker(record.operation_id))
+        self._update_receiving(
             record, state="receiving",
             payload=self._with_transfer(record, sender=sender, sender_actor=actor, pause_requested=False),
         )
@@ -305,85 +213,57 @@ class WorkspaceUploadReceiver:
             return self.owner.store.retry_receiving(record, payload)
 
     @staticmethod
-    def _with_transfer(record: FileOperationRecord, **changes) -> dict:
+    def _with_transfer(record: TransferRecord, **changes) -> dict:
         return {**record.payload, "transfer": {**record.payload["transfer"], **changes}}
 
-    def part(self, record: FileOperationRecord, index: int) -> tuple[Path, dict]:
+    def _incoming(self, record: TransferRecord) -> Path:
+        if isinstance(record, AttachmentTransferRecord):
+            return safe_join(upload_staging_root(self.owner.workspace), record.operation_id)
+        return self.owner._incoming_path(record)
+
+    def part(self, record: TransferRecord, index: int) -> UploadPart:
         files = record.payload["transfer"]["files"]
         if index < 0 or index >= len(files):
             raise KeyError("文件不属于此传输")
-        progress = record.payload["transfer"]["progress"].get(str(index), {})
-        attempt = progress.get("attempt")
-        leaf = str(index) if attempt is None else f"{index}-{attempt}"
-        return self.owner._incoming_path(record) / "parts" / leaf, files[index]
+        item = files[index]
+        return self._part_progress(record, index).part(record.operation_id, self._incoming(record),
+                                                       index, item["size"], item["hashes"])
 
     @staticmethod
-    def _wire_path(operation_id: str, part: Path) -> str:
-        return f"/stage/{operation_id}/parts/{part.name}/"
+    def _part_progress(record: TransferRecord, index: int) -> PartProgress:
+        return PartProgress(**record.payload["transfer"]["progress"].get(str(index), {}))
 
-    async def handshake(self, record: FileOperationRecord, index: int, endpoint: Up2kEndpoint,
+    async def handshake(self, record: TransferRecord, index: int, endpoint: Up2kEndpoint,
                         *, recover_conflict: bool = True) -> list[str]:
-        private_part, descriptor = self.part(record, index)
-        physical = native_io_path(private_part)
-        physical.mkdir(parents=True, exist_ok=True)
-        path = self._wire_path(record.operation_id, private_part)
-        response = await endpoint.post(path, json={
-            "name": PRIVATE_WIRE_NAME, "hash": descriptor["hashes"],
-            "size": descriptor["size"], "lmod": 1, "replace": "skip",
-        }, allowed_status=(409,))
-        if response.status_code == 409:
-            if not recover_conflict:
-                raise UploadUpstreamError("新建的私有接收目录出现同名冲突")
-            # 快照落后时上游可能只留下同名占位，或已交付定稿但丢失最后回执。
-            # 只有此任务的定稿通过全量校验才可复用，否则更换该条目的私有接收目录。
-            try:
-                await run_sync_shielded(verified_file, physical / PRIVATE_WIRE_NAME, descriptor)
-            except (UploadIntegrityError, FileNotFoundError):
-                await run_sync_shielded(self._reset_part, record, index, private_part, descriptor, None)
-                return await self.handshake(
-                    self.get(record.operation_id, record.actor), index, endpoint, recover_conflict=False,
-                )
-            await run_sync_shielded(self._update_progress, record, index, None, [])
-            return []
-        data = response.json()
-        pending, handle = data.get("hash"), data.get("wark")
-        if (data.get("purl") != path or data.get("name") != PRIVATE_WIRE_NAME
-                or data.get("size") != descriptor["size"]
-                or not isinstance(handle, str) or re.fullmatch(r"#[A-Za-z0-9_-]{43}", handle) is None
-                or not isinstance(pending, list) or any(item not in descriptor["hashes"] for item in pending)):
-            raise UploadUpstreamError("私有文件接收回执与已登记的清单或路径不一致")
-        await run_sync_shielded(self._update_progress, record, index, handle, list(dict.fromkeys(pending)))
+        part = self.part(record, index)
+        try:
+            handle, pending = await endpoint.handshake(part, recover_conflict=recover_conflict)
+        except (UploadIntegrityError, FileNotFoundError):
+            await run_sync_shielded(self._reset_part, record, index, part, None)
+            return await self.handshake(self.get(record.operation_id, record.actor), index, endpoint,
+                                        recover_conflict=False)
+        await run_sync_shielded(self._update_progress, record, index, handle, pending)
         return pending
 
-    async def chunk(self, record: FileOperationRecord, index: int, chunk_hash: str, length: int,
+    async def chunk(self, record: TransferRecord, index: int, chunk_hash: str, length: int,
                     body: AsyncIterator[bytes], endpoint: Up2kEndpoint) -> None:
-        path, descriptor = self.part(record, index)
-        progress = record.payload["transfer"]["progress"].get(str(index))
-        if progress is None or chunk_hash not in progress["missing"]:
-            raise WorkspaceFileOperationConflictError("分片不属于当前缺片清单，请重新握手")
-        chunk_size = upload_chunk_size(descriptor["size"])
-        offset = descriptor["hashes"].index(chunk_hash) * chunk_size
-        if length != min(chunk_size, descriptor["size"] - offset):
-            raise ValueError("分片长度与已登记清单不符")
-
-        async def bounded_body() -> AsyncIterator[bytes]:
-            remaining = length
-            async for data in body:
-                remaining -= len(data)
-                if remaining < 0:
-                    raise ValueError("分片正文超过已登记长度")
-                yield data
-            if remaining:
-                raise ValueError("分片正文短于已登记长度")
-
-        handle = progress["handle"]
-        await endpoint.post(self._wire_path(record.operation_id, path), content=bounded_body(),
-                            headers={"Content-Type": "application/octet-stream", "Content-Length": str(length),
-                                     "X-Up2k-Hash": chunk_hash, "X-Up2k-Wark": handle})
-        missing = [item for item in progress["missing"] if item != chunk_hash]
+        part = self.part(record, index)
+        progress = self._part_progress(record, index)
+        handle = progress.require_missing(chunk_hash)
+        await endpoint.chunk(part, handle, chunk_hash, length, body)
+        missing = [item for item in progress.missing or () if item != chunk_hash]
         await run_sync_shielded(self._update_progress, record, index, handle, missing)
 
-    def _update_progress(self, record: FileOperationRecord, index: int, handle: str | None, missing: list[str]) -> None:
+    def _update_receiving(self, record: TransferRecord, *, state, payload: dict, error_detail: str | None = None,
+                          error_code: str | None = None, emit_event: bool = True):
+        if isinstance(record, AttachmentTransferRecord):
+            receipt = record.receipt.model_copy(update={"state": state, "receipt_revision": record.receipt.receipt_revision + 1,
+                                                        "error_detail": error_detail, "error_code": error_code})
+            return self.owner.store.update_attachment_transfer(record, receipt, payload, emit_event=emit_event)
+        return self.owner.store.update_receiving(record, state=state, payload=payload, error_detail=error_detail,
+                                                 error_code=error_code, emit_event=emit_event)
+
+    def _update_progress(self, record: TransferRecord, index: int, handle: str | None, missing: list[str]) -> None:
         transfer = record.payload["transfer"]
         old = transfer["progress"]
         part = {**old.get(str(index), {}), "handle": handle, "missing": missing}
@@ -392,36 +272,36 @@ class WorkspaceUploadReceiver:
         now = time.time()
         last = transfer.get("progress_event_at", 0)
         emit = not missing or now - last >= PROGRESS_EVENT_INTERVAL_SECONDS
-        self.owner.store.update_receiving(
+        self._update_receiving(
             record, state="receiving", emit_event=emit,
             payload=self._with_transfer(record, progress={**old, str(index): part}, progress_event_at=now if emit else last),
         )
 
-    def request_pause(self, record: FileOperationRecord):
+    def request_pause(self, record: TransferRecord):
         transfer = record.payload["transfer"]
         if record.state != "receiving" or transfer.get("pause_requested"):
             return record.receipt
         if transfer["sender"] is None:
             return self._pause(record)
-        return self.owner.store.update_receiving(
+        return self._update_receiving(
             record, state="receiving", payload=self._with_transfer(record, pause_requested=True, pause_requested_at=time.time()),
         )
 
-    def _pause(self, record: FileOperationRecord, *, detail: str | None = None):
-        return self.owner.store.update_receiving(
+    def _pause(self, record: TransferRecord, *, detail: str | None = None):
+        return self._update_receiving(
             record, state="paused",
             payload=self._with_transfer(record, sender=None, sender_actor=None, pause_requested=False),
             error_detail=detail,
         )
 
-    def sender_stopped(self, record: FileOperationRecord, sender: str, actor: str):
+    def sender_stopped(self, record: TransferRecord, sender: str, actor: str):
         transfer = record.payload["transfer"]
         if record.state != "receiving" or (transfer["sender"], transfer["sender_actor"]) != (sender, actor):
             return record.receipt
         detail = None if transfer.get("pause_requested") else "源文件发送已中断，可在文件传输中继续"
         return self._pause(record, detail=detail)
 
-    async def cancel(self, record: FileOperationRecord, endpoint: Up2kEndpoint | None):
+    async def cancel(self, record: TransferRecord, endpoint: Up2kEndpoint | None):
         if record.state not in ("receiving", "paused"):
             return record.receipt
         if record.state == "receiving":
@@ -430,21 +310,25 @@ class WorkspaceUploadReceiver:
         if endpoint is not None:
             for index, progress in record.payload["transfer"]["progress"].items():
                 if progress.get("handle") and progress["missing"]:
-                    part, _ = self.part(record, int(index))
-                    # 最后一片可能已落盘但回执丢失；私有成品由 Workspace owner 收回。
-                    if native_io_path(part / PRIVATE_PART_NAME).is_file():
-                        await endpoint.unpost(self._wire_path(record.operation_id, part) + PRIVATE_WIRE_NAME)
+                    await endpoint.unpost(self.part(record, int(index)))
         return await run_sync_shielded(self._cancel, record)
 
-    def _cancel(self, record: FileOperationRecord, *, expired: bool = False):
+    def _cancel(self, record: TransferRecord, *, expired: bool = False):
         retry = record.payload["transfer"].get("retry_path") is not None
-        receipt = self.owner.store.update_receiving(
+        receipt = self._update_receiving(
             record, state="rejected" if retry else "cancelled", error_code="transfer_expired" if expired else None,
             error_detail="文件接收已过期" if expired else None,
             payload=self._with_transfer(record, sender=None, sender_actor=None, pause_requested=False),
         )
-        self.owner._cleanup(record)
+        self._cleanup(record)
         return receipt
+
+    def _cleanup(self, record: TransferRecord) -> None:
+        if isinstance(record, FileOperationRecord):
+            self.owner._cleanup(record)
+            return
+        remove_private_reception(self._incoming(record), self.owner.upload_owner_marker(record.operation_id))
+        self.owner.store.complete_attachment_transfer_cleanup(record.operation_id)
 
     async def collect_expired(self) -> None:
         for operation_id, actor in await run_sync_shielded(self.owner.store.expired_transfers):
@@ -452,6 +336,10 @@ class WorkspaceUploadReceiver:
                 record = self.get(operation_id, actor)
                 if record.state in ("receiving", "paused"):
                     await run_sync_shielded(self._cancel, record, expired=True)
+        for operation_id, actor in await run_sync_shielded(self.owner.store.attachment_transfer_cleanup_pending):
+            async with self.lock(operation_id):
+                record = self.owner.store.get_attachment_transfer(operation_id, actor)
+                await run_sync_shielded(self._cleanup, record)
 
     async def event_batch(self, after: int, changed: asyncio.Event):
         async with self._event_lock:
@@ -464,23 +352,24 @@ class WorkspaceUploadReceiver:
                     self._event_batches.popitem(last=False)
             return self._event_batches[after]
 
-    def _reset_part(self, record: FileOperationRecord, index: int, path: Path, descriptor: dict, detail: str | None) -> None:
+    def _reset_part(self, record: TransferRecord, index: int, part: UploadPart, detail: str | None) -> None:
         progress = record.payload["transfer"]["progress"]
-        reset = {"attempt": secrets.token_hex(8), "missing": list(dict.fromkeys(descriptor["hashes"]))}
+        reset = {"attempt": secrets.token_hex(8), "missing": list(dict.fromkeys(part.hashes))}
         # body 尚未交给发布队列，可以去掉上次完整校验后中断遗留的链接树。
-        body = native_io_path(self.owner._incoming_path(record) / "body")
-        if body.exists():
-            shutil.rmtree(body)
-            fsync_directory(body.parent)
+        if isinstance(record, FileOperationRecord):
+            body = native_io_path(self._incoming(record) / "body")
+            if body.exists():
+                shutil.rmtree(body)
+                fsync_directory(body.parent)
         changes = {"sender": None, "sender_actor": None} if detail else {}
-        self.owner.store.update_receiving(record, state="paused" if detail else "receiving", error_detail=detail,
+        self._update_receiving(record, state="paused" if detail else "receiving", error_detail=detail,
                                           payload=self._with_transfer(record, **changes, progress={**progress, str(index): reset}))
-        physical = native_io_path(path)
-        if physical.exists():
-            shutil.rmtree(physical)
-            fsync_directory(path.parent)
+        remove_private_part(part)
 
-    async def ready(self, record: FileOperationRecord, gateway_id: str, request_id: str):
+    async def ready(self, record: TransferRecord, gateway_id: str, request_id: str):
+        if isinstance(record, AttachmentTransferRecord):
+            await run_cleanup_shielded(lambda: self.attachment_transfers.deliver(record, gateway_id, request_id))
+            return self.owner.store.get_attachment_transfer(record.operation_id, record.actor).receipt
         try:
             return await run_sync_shielded(self._verify_and_queue, record, gateway_id, request_id)
         finally:
@@ -491,19 +380,17 @@ class WorkspaceUploadReceiver:
         incoming = self.owner._incoming_path(record)
         verified = {}
         for index, item in enumerate(record.payload["transfer"]["files"]):
-            progress = record.payload["transfer"]["progress"].get(str(index))
-            if progress is None or progress["missing"]:
-                raise WorkspaceFileOperationConflictError("已登记文件仍有未获确认的分片")
-            source, _descriptor = self.part(record, index)
+            self._part_progress(record, index).require_complete()
+            part = self.part(record, index)
             try:
-                verified[item["path"]] = verified_file(source / PRIVATE_WIRE_NAME, item)
+                proof = part.verify()
+                verified[item["path"]] = {"kind": "file", "size": proof.size, "hash": proof.sha256}
             except (UploadIntegrityError, FileNotFoundError) as error:
                 detail = "目标暂存无法通过完整性校验，请选择原文件重新续传"
-                self._reset_part(record, index, source, item, detail)
-                raise UploadIntegrityError(detail) from error
+                self._reset_part(record, index, part, detail)
+                raise WorkspaceFileOperationConflictError(detail) from error
         for index, item in enumerate(record.payload["transfer"]["files"]):
-            source, _descriptor = self.part(record, index)
-            physical = native_io_path(source / PRIVATE_WIRE_NAME)
+            physical = native_io_path(self.part(record, index).path)
             destination = native_io_path(safe_join(incoming / "body", *item["path"].split("/")))
             destination.parent.mkdir(parents=True, exist_ok=True)
             if not destination.exists():
@@ -540,10 +427,12 @@ class WorkspaceUploadReceiver:
                                       publication_gateway=gateway_id, publication_request_id=request_id)
         return self.owner.store.update_receiving(record, state="queued", payload={**payload, "entries": entries})
 
-    def authorize_publication(self, record: FileOperationRecord) -> None:
-        if not record.actor.startswith("federation:"):
+    def authorize_publication(self, record: TransferRecord) -> None:
+        self._authorize_publication(record.actor, record.payload["transfer"])
+
+    def _authorize_publication(self, actor: str, transfer: dict) -> None:
+        if not actor.startswith("federation:"):
             return
-        transfer = record.payload["transfer"]
         token = os.environ.get("BOXTEAM_RUNTIME_CONTROL_TOKEN")
         if not token:
             raise WorkspaceFileOperationConflictError("目标工作区缺少 Gateway 发布授权检查凭据")
@@ -552,7 +441,9 @@ class WorkspaceUploadReceiver:
                 or gateway.userinfo or gateway.path != "/" or gateway.query or gateway.fragment):
             raise WorkspaceFileOperationConflictError("文件发布核验要求 Gateway 的本机控制地址")
         params = {"workspace_id": self.owner.workspace_id, "gateway_id": transfer["publication_gateway"],
-                  "peer_gateway_id": record.actor.removeprefix("federation:")}
+                  "peer_gateway_id": actor.removeprefix("federation:")}
+        if "source_reference" in transfer:
+            params["require_source_read"] = "true"
         request_id = transfer["publication_request_id"]
         try:
             with httpx.Client(trust_env=False, timeout=5) as client:
@@ -560,6 +451,8 @@ class WorkspaceUploadReceiver:
                                       headers={"X-Local-Token": token, "X-Request-ID": request_id})
         except httpx.RequestError as error:
             raise WorkspaceFileOperationConflictError("无法核对目标 Gateway 的当前发布权限") from error
+        if response.status_code == 403:
+            raise WorkspaceTransferPublicationDeniedError("原目标 Gateway 已拒绝文件发布权限 (HTTP 403)")
         if response.status_code != 204:
             raise WorkspaceFileOperationConflictError(f"目标 Gateway 未确认当前发布权限 (HTTP {response.status_code})")
         if response.headers.get("X-Request-ID") != request_id:

@@ -11,7 +11,26 @@
   justify-content: flex-start;
   gap: 5px;
   padding: 0 6px;
+  border: 0;
+  border-radius: var(--bt-radius-small);
+  background: transparent;
   color: var(--bt-text-primary);
+  font: inherit;
+  font-size: var(--bt-font-size);
+  cursor: pointer;
+}
+
+.sessions-chat-config-toolbar :is(.composer-agent-button, .composer-model-pill):hover:not(:disabled, [aria-disabled="true"]) {
+  background: var(--bt-toolbar-hover-background);
+}
+
+.sessions-chat-config-toolbar :is(.composer-agent-button, .composer-model-pill)[aria-expanded="true"] {
+  background: var(--bt-toolbar-active-background);
+}
+
+.sessions-chat-config-toolbar :is(.composer-agent-button, .composer-model-pill):is(:disabled, [aria-disabled="true"]) {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .sessions-chat-config-toolbar :is(.composer-agent-button, .composer-model-pill):focus-visible {

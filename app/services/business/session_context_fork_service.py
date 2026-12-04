@@ -45,6 +45,7 @@ from app.core.session_catalog_store.creation_envelope import (
 )
 from app.core.session_control_store import ThreadCreationRecord
 from app.core.session_control_store.contracts import ThreadSelection
+from app.core.session_control_thread_catalog.search import read_thread_name_page
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.thread_creation import (
     ThreadCreationAbortedError,
@@ -110,6 +111,10 @@ from app.services.infrastructure.rollout_context.checkpoint.fork_source import (
 )
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
+)
+from app.services.infrastructure.rollout_context.fork.numbering import (
+    allocate_fork_title,
+    next_fork_number,
 )
 from app.services.infrastructure.rollout_context.fork.source_capture import (
     IncompleteForkSourceCaptureError,
@@ -235,6 +240,27 @@ class SessionContextForkService:
     def _creation_key(idempotency_key: str) -> str:
         return "fork-" + hashlib.sha256(idempotency_key.encode()).hexdigest()
 
+    def _source_labels(
+        self, session_id: str, thread_id: str, request: SessionForkRequest | None = None,
+    ) -> tuple[str, str, str]:
+        resolver = self._session_service.path_resolver
+        thread_node = resolver.resolve_thread_node(session_id, thread_id)
+        node = resolver.catalog_store.get_node(session_id)
+        with self._threads.for_owner_session(session_id, read_only=True) as owner, owner.control_store.read_transaction():
+            control = owner.control_store
+            selection = control.get_thread_selection(thread_id)
+            rows, _ = read_thread_name_page(
+                control.connection, after_thread_id=None, limit=1, scope="all",
+                only_thread_ids=(thread_id,), main_title=node.display_name,
+            )
+        source_title = rows[0].title or thread_id
+        if request is None:
+            return source_title, f"{source_title}-{next_fork_number(thread_node)}", selection.agent_id
+        default_title = allocate_fork_title(
+            thread_node, request.idempotency_key, source_title, reset=request.reset_fork_number,
+        )
+        return source_title, request.title or default_title, selection.agent_id
+
     async def source_point(
         self, *, session_id: str, thread_id: str | None = None,
         turn_id: str | None = None, item_id: str | None = None,
@@ -266,13 +292,15 @@ class SessionContextForkService:
                     scope="workspace", scope_id=session.workspace_id, kind=parent.kind,
                     tail_segments=(parent.node_id,),
                 )
+        async with self._session_service.session_read_admission(session_id):
+            source_title, title, source_agent_id = await run_sync_shielded(self._source_labels, session_id, thread_id)
         return SessionForkSourcePointDTO(
             source_uri=source_uri,
             source_view_id=point.source_view_id, source_view_revision=point.source_view_revision,
             anchor_item_id=point.anchor_item_id, child_container_uri=session.uri,
             main_container_uri=main_container_uri,
-            title=f"{session.title}（上下文分支）", goal_available=await self._goals.get(session_id) is not None,
-            source_agent_id=(await self._session_service.thread_selection(session_id, thread_id)).agent_id,
+            title=title, source_title=source_title, goal_available=await self._goals.get(session_id) is not None,
+            source_agent_id=source_agent_id,
             resources=list(resources), resource_mode=mode, resource_anchor_mode=point.anchor_mode,
             anchor_kind=anchor_kind, anchor_preview=anchor_preview,
             live_resources=[] if quick else [WorkspaceResourceDTO.from_owner(snapshot)
@@ -695,8 +723,6 @@ class SessionContextForkService:
             source_view_id=request.source_view_id, source_view_revision=request.source_view_revision,
             anchor_item_id=request.anchor_item_id, anchor_mode=request.anchor_mode,
         ) if request.item_selector is None else None
-        with self._threads.for_owner_session(source_session_id) as thread_owner:
-            selection = thread_owner.control_store.get_thread_selection(source_thread_id)
         goal_snapshot = None
         if request.goal is not None:
             goal = await self._goals.get(source_session_id)
@@ -710,6 +736,11 @@ class SessionContextForkService:
             {"persistent_task_definitions": self._task_service().fork_definitions(request.persistent_task_ids, source_uri)}
             if request.persistent_task_ids else {}
         )
+        # 来源先分配，远端握手重试也消费同一份回执。目标发布失败时允许留下空号。
+        async with self._session_service.session_write_admission(source_session_id):
+            source_title, display_title, source_agent_id = await run_sync_shielded(
+                self._source_labels, source_session_id, source_thread_id, request,
+            )
         return {
             "request": request.model_dump(mode="json"),
             "generation_origin": generation_origin.model_dump(mode="json") if generation_origin is not None else None,
@@ -723,9 +754,9 @@ class SessionContextForkService:
                 "capture_owner": "local",
             },
             "source_point": asdict(point) if point is not None else None,
-            "display_title": request.title or f"{session.title}（上下文分支）",
-            "source_agent_id": selection.agent_id, "goal_snapshot": goal_snapshot,
-            "source_title": session.title,
+            "display_title": display_title,
+            "source_agent_id": source_agent_id, "goal_snapshot": goal_snapshot,
+            "source_title": source_title,
             **task_definitions,
         }
 
@@ -1135,6 +1166,7 @@ class SessionContextForkService:
         pending_tasks = await self._copy_persistent_tasks(intent, key, target_thread_uri)
         return SessionForkResultDTO(
             session=session, thread_id=thread_id,
+            title=intent["display_title"],
             target_gateway_id=intent["target_gateway_id"],
             thread_uri=target_thread_uri,
             creation_kind=request.creation_kind, source_uri=intent["source_uri"],

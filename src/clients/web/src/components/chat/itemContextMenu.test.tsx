@@ -75,11 +75,11 @@ describe("Item 原生菜单接线", () => {
       const card = renderer.root.findByProps({ "data-chat-item-id": "call" });
       card.props.onContextMenu(menuEvent());
       expect(menu!.actions.map(action => action.id)).toEqual([
-        "copyItem", "copyArguments", "copyResult", "forkItemQuick", "forkItemChildSession", "forkItem",
+        "copyItem", "copyArguments", "copyResult", "forkItemChildThread", "forkItemChildSession", "forkItem",
       ]);
-      menu!.actions.find(action => action.id === "forkItemQuick")!.run();
+      menu!.actions.find(action => action.id === "forkItemChildThread")!.run();
       expect(fork).toHaveBeenCalledWith({ workspaceId: "gw_test", sessionId: value.sessionId,
-        threadId: "thread-tools", sourceViewId: "view-tools", sourceViewRevision: 17, itemId: "item-result", quickDestination: "sibling_session" });
+        threadId: "thread-tools", sourceViewId: "view-tools", sourceViewRevision: 17, itemId: "item-result", quickDestination: "child_thread" });
       menu!.actions.find(action => action.id === "forkItemChildSession")!.run();
       expect(fork).toHaveBeenCalledWith({ workspaceId: "gw_test", sessionId: value.sessionId,
         threadId: "thread-tools", sourceViewId: "view-tools", sourceViewRevision: 17, itemId: "item-result", quickDestination: "child_session" });

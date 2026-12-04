@@ -4,8 +4,8 @@ import { t } from "../../../../../shared/core/i18n/index.js";
 import React from "react";
 import type { AttachmentRef } from "../../../types/backend";
 import type { ConversationView } from "../../../types/frontend";
-import { fileToSelectedAttachment } from "../../../utils/media/mediaAttachments";
 import { copyItemAction, forkItemActions, useChatItemMenu } from "../itemContextMenu";
+import ChatTurnEditForm from "./ChatTurnEditForm";
 import MessageAttachments from "./MessageAttachments";
 import ProgressiveUserMessage from "./ProgressiveUserMessage";
 import type { ChatTurnActions } from "./useChatTurnActions";
@@ -33,7 +33,6 @@ export function ChatTurnUserSection({
   ) => Promise<string>;
   onOpenAttachment?: (sessionId: string, attachment: AttachmentRef) => void;
 }): React.ReactNode {
-  const editAttachmentInputRef = React.useRef<HTMLInputElement | null>(null);
   const userMessage = conversation.userMessage;
   const userMessageId = userMessage?.message_id ?? null;
   const [rawMessageContent, setRawMessageContent] = React.useState<string | null>(null);
@@ -124,7 +123,8 @@ export function ChatTurnUserSection({
   return (
     <div className={`chat-user-row${actions.isInternalDisplayMessage ? " is-internal" : ""}`}>
       <div
-        className={`chat-user-bubble${actions.editing ? " is-editing" : ""}${actions.isInternalDisplayMessage ? " is-internal" : ""}${canInspectRawMessage ? " is-inspectable" : ""}`}
+        className={actions.editing ? "chat-user-editor"
+          : `chat-user-bubble${actions.isInternalDisplayMessage ? " is-internal" : ""}${canInspectRawMessage ? " is-inspectable" : ""}`}
         {...nodeAttributes(nodeKey({kind:"turn",id:conversation.turnId ?? conversation.conversationId},"user"))}
         role="group"
         aria-label={canInspectRawMessage ? rawMessageAriaLabel : t("chat.itemMenu.user")}
@@ -132,103 +132,8 @@ export function ChatTurnUserSection({
         {...itemMenu}
       >
         {actions.editing ? (
-          <form
-            className="chat-request-edit-form"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void actions.executeReplay("edit_and_continue", actions.editContent.trim());
-            }}
-          >
-            <textarea
-              className="chat-request-edit-input"
-              value={actions.editContent}
-              aria-label={t("chat.turn.edit")}
-              autoFocus
-              disabled={actions.actionRunning}
-              onChange={(event) => actions.setEditContent(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") actions.cancelEditing();
-              }}
-            />
-            {actions.editAttachments.length > 0 ? (
-              <div className="chat-request-edit-attachments">
-                {actions.editAttachments.map((attachment) => (
-                  <span key={attachment.file_id} className="chat-request-edit-attachment">
-                    {attachment.name ?? attachment.file_id}
-                    <button
-                      type="button"
-                      disabled={actions.actionRunning}
-                      aria-label={t("chat.turn.removeAttachment", attachment.name ?? attachment.file_id)}
-                      onClick={() => actions.setEditAttachments((current) =>
-                        current.filter((item) => item.file_id !== attachment.file_id)
-                      )}
-                    >
-                      ×
-                    </button>
-                  </span>
-                ))}
-              </div>
-            ) : null}
-            {conversation.pending ? (
-              <>
-                <input
-                  ref={editAttachmentInputRef}
-                  type="file"
-                  multiple
-                  className="visually-hidden"
-                  onChange={(event) => {
-                    const files = Array.from(event.target.files ?? []);
-                    event.target.value = "";
-                    void Promise.all(
-                      files.map((file, index) =>
-                        fileToSelectedAttachment(
-                          file,
-                          actions.editAttachments.length + index,
-                        ),
-                      ),
-                    ).then((added) => {
-                      actions.setEditAttachments((current) => [...current, ...added]);
-                    }).catch(actions.reportActionError);
-                  }}
-                />
-                <button
-                  type="button"
-                  className="chat-request-edit-add-attachment"
-                  disabled={actions.actionRunning}
-                  onClick={() => editAttachmentInputRef.current?.click()}
-                >
-                  <span className="codicon codicon-attach" aria-hidden="true" />
-                  {t("chat.turn.attach")}
-                </button>
-              </>
-            ) : null}
-            {!summaryOnly && !conversation.pending && !actions.isInternalDisplayMessage ? (
-              <div className="chat-turn-action-warning">
-                {t("chat.turn.rewindWarning")}
-              </div>
-            ) : null}
-            <div className="chat-request-edit-actions">
-              <button
-                type="button"
-                disabled={actions.actionRunning}
-                onClick={actions.cancelEditing}
-              >
-                {t("chat.cancel")}
-              </button>
-              <button
-                type="submit"
-                className="primary"
-                disabled={
-                  actions.actionRunning
-                  || (!actions.editContent.trim() && actions.editAttachments.length === 0)
-                }
-              >
-                {actions.actionRunning
-                  ? t("chat.turn.saving")
-                  : t("chat.turn.continue")}
-              </button>
-            </div>
-          </form>
+          <ChatTurnEditForm key={userMessage.message_id} apiPort={apiPort}
+            workspaceId={workspaceId} message={userMessage} actions={actions} />
         ) : (
           <>
             {userMessage.content ? (

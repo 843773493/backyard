@@ -1108,7 +1108,9 @@ class ModelCallExecution:
             ApplyCompactionCandidateIntent(work.candidate, work.prepared.plan.active_view_id),
         )
         try:
-            self._compaction_runtime.note_adoption(MutationIntentOwner(self._session_id, self._thread_id), work.candidate)
+            owner = MutationIntentOwner(self._session_id, self._thread_id)
+            self._compaction_runtime.notify_progress(owner)
+            self._compaction_runtime.note_adoption(owner, work.candidate)
         except Exception as error:  # noqa: BLE001 — 观测故障不能否定原 owner 已提交的采用。
             report_failure(error, detail="压缩采用观测失败", diagnostic_logger=logger)
         messages = adopted.checkpoint["channel_values"]["messages"]

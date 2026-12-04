@@ -200,7 +200,7 @@ describe("Composer /new 命令", () => {
 });
 
 describe("Composer /compact 命令", () => {
-  test("成功后在编辑器中显示服务端返回的压缩状态", async () => {
+  test("手动压缩已受理时由实时状态栏展示进度", async () => {
     let runSlashCommand:
       | ((command: SlashCommandOption, args?: string) => void)
       | undefined;
@@ -271,7 +271,7 @@ describe("Composer /compact 命令", () => {
       await Promise.resolve();
     });
 
-    expect(notice).toBe("已安排上下文压缩，将在下一条消息发送前执行");
+    expect(notice).toBe("");
     renderer?.unmount();
   });
 });

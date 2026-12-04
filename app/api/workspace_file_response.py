@@ -18,12 +18,19 @@ from starlette.types import Message, Receive, Scope, Send
 from app.api.errors import forbidden_http_error, state_conflict_http_error
 from app.core.atomic_fs import native_io_path
 from app.core.exceptions import ForbiddenError
+from app.core.session_lifecycle_gate import SessionDeletionPendingError
+from app.services.infrastructure.file_transfers.content import (
+    UploadIntegrityError,
+)
+from app.services.infrastructure.file_transfers.reception import ReceptionConflictError
+from app.services.infrastructure.file_transfers.up2k import (
+    UploadUpstreamError,
+)
 from app.services.infrastructure.workspace_files.filesystem import (
     PreparedFileDownload,
     file_access,
     file_access_error_detail,
 )
-from app.services.infrastructure.workspace_files.receiving import UploadUpstreamError
 from app.services.infrastructure.workspace_files.store import (
     WorkspaceFileOperationConflictError,
 )
@@ -120,7 +127,7 @@ def file_operation_http_error(error: Exception) -> HTTPException:
         return HTTPException(status_code=404, detail=file_access_error_detail(error))
     if isinstance(error, FileExistsError):
         return HTTPException(status_code=409, detail=file_access_error_detail(error))
-    if isinstance(error, WorkspaceFileOperationConflictError):
+    if isinstance(error, (WorkspaceFileOperationConflictError, ReceptionConflictError, SessionDeletionPendingError, UploadIntegrityError)):
         return state_conflict_http_error(error)
     if isinstance(error, ForbiddenError):
         return forbidden_http_error(error)

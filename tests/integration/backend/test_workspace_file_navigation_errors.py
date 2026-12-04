@@ -26,8 +26,10 @@ from app.api.deps import get_text_mutations, get_workspace_service, verify_local
 from app.api.workspace_file_transfers import router as file_transfer_router
 from app.core import failures
 from app.core.trace_middleware import TraceMiddleware
+from app.core.workspace_upload_paths import upload_staging_root
 from app.main import workspace_http_exception_handler
 from app.services.infrastructure.config_service import ConfigService
+from app.services.infrastructure.file_transfers.up2k import wire_chunk_hash
 from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
 from app.services.infrastructure.workspace_files import filesystem, operations
 from app.services.infrastructure.workspace_files import paths as workspace_paths
@@ -36,10 +38,6 @@ from app.services.infrastructure.workspace_files.filesystem import (
 )
 from app.services.infrastructure.workspace_files.paths import (
     GatewayNativeDirectoryClient,
-)
-from app.services.infrastructure.workspace_files.receiving import (
-    upload_staging_root,
-    wire_chunk_hash,
 )
 from app.services.infrastructure.workspace_files.text_owner import (
     WorkspaceTextMutationOwner,

@@ -102,7 +102,7 @@ function mountComposer(state: AppState, actions: Actions, report: (message: stri
     );
     ref.current = snapshot;
     const value = useMemo<ComposerContextType>(
-      () => ({ ...actions, state: snapshot }),
+      () => ({ ...actions, state: snapshot, onPickModel: pick }),
       [snapshot],
     );
     return <ComposerContext.Provider value={value}>{children}</ComposerContext.Provider>;
@@ -111,7 +111,7 @@ function mountComposer(state: AppState, actions: Actions, report: (message: stri
     renderer = create(
       <ComposerDiagnosticsContext.Provider value={report}><WarmConfirmProvider>
         <Boundary>
-          <Composer onPickModel={pick} status={tasks ? { conversations: [], timeline: null, active: true, tasks } : undefined} />
+          <Composer status={tasks ? { conversations: [], timeline: null, active: true, tasks } : undefined} />
         </Boundary>
       </WarmConfirmProvider></ComposerDiagnosticsContext.Provider>,
     );
@@ -176,7 +176,7 @@ describe("Composer 切换类动作失败必须可见", () => {
       loaded: true, error: null, onAction: async () => {}, onManage() {},
     });
     expect(renderer.root.findAllByProps({ "data-status-section": "goal" })).toHaveLength(0);
-    expect(renderer.root.findByProps({ "data-status-section": "tasks" }).props["aria-label"]).toBe("持续任务 1");
+    expect(renderer.root.findByProps({ "data-status-section": "tasks" }).props["aria-label"]).toBe("任务");
     expect(renderer.root.findByProps({ "data-task-id": "goal_1" })).toBeDefined();
     expect(JSON.stringify(renderer.toJSON())).toContain("完成当前任务并验证结果");
     act(() => renderer.unmount());

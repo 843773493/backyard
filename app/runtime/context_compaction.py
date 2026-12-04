@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from threading import RLock
@@ -33,6 +33,7 @@ from app.domain.itemized.compaction import (
 )
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.mutation_intents import MutationIntentOwner
+from app.schemas.internal_v2.session import ThreadCompactionStatusDTO
 from app.services.business.session_service import SessionService
 from app.services.infrastructure.compaction_policy.models import (
     AdoptionObservation,
@@ -240,6 +241,7 @@ class AgentSummarizationCompactor:
                  policy_owner: CompactionPolicyOwner | None = None) -> None:
         self._config, self._saver, self._registry, self._sessions = config_service, saver, registry, sessions
         self._preparation_scopes: dict[MutationIntentOwner, _PreparationScope] = {}
+        self._foreground_waits: dict[MutationIntentOwner, str] = {}
         self._scope_lock = RLock()
         self.policy_owner = policy_owner
         from app.runtime.compaction_observation import CompactionObservationWriter
@@ -998,6 +1000,75 @@ class AgentSummarizationCompactor:
                 "configured_policy": configured_policy.model_dump(mode="json"),
                 "frozen_task_policy": frozen_task_policy, "candidate": candidate}
 
+    async def observe_progress(self, owner: MutationIntentOwner) -> AsyncIterator[ThreadCompactionStatusDTO]:
+        """先订阅原提交信号再读元数据，断线后直接恢复当前状态。"""
+        from app.services.orchestration.background_work.compaction import (
+            CompactionTaskHandler,
+        )
+
+        previous = None
+        async with aclosing(self._registry.changes(
+            owner.session_id, thread_id=owner.thread_id, kind=CompactionTaskHandler.kind,
+        )) as changes:
+            async for _ in changes:
+                async with self._sessions.session_read_admission(owner.session_id):
+                    progress = await run_sync_shielded(self._progress, owner)
+                # 重启后沿原 holder 结算，不自动重放遗留摘要。
+                if (previous is None and progress.status in {"scheduled", "generating"}
+                        and await self._registry.recover_derived_thread(owner.session_id, owner.thread_id)):
+                    async with self._sessions.session_read_admission(owner.session_id):
+                        progress = await run_sync_shielded(self._progress, owner)
+                if progress != previous:
+                    previous = progress
+                    yield progress
+
+    def notify_progress(self, owner: MutationIntentOwner) -> None:
+        from app.services.orchestration.background_work.compaction import (
+            CompactionTaskHandler,
+        )
+
+        try:
+            self._registry.notify_change(owner.session_id, owner.thread_id, CompactionTaskHandler.kind)
+        except Exception as error:  # noqa: BLE001 — 状态通知不能改写原请求的执行结果。
+            report_failure(error, detail="压缩状态通知失败")
+
+    def _progress(self, owner: MutationIntentOwner) -> ThreadCompactionStatusDTO:
+        progress = ThreadCompactionStatusDTO(session_id=owner.session_id, thread_id=owner.thread_id, status="idle")
+        with self._scope_lock:
+            waiting_task_id = self._foreground_waits.get(owner)
+        if waiting_task_id is not None:
+            handle = self._registry.get_handle(owner.session_id, waiting_task_id)
+            if handle is not None:
+                if handle.status == "pending":
+                    return ThreadCompactionStatusDTO(session_id=owner.session_id, thread_id=owner.thread_id,
+                                                     status="waiting", task_id=waiting_task_id)
+                if handle.status == "running":
+                    return ThreadCompactionStatusDTO(session_id=owner.session_id, thread_id=owner.thread_id,
+                                                     status="compressing", task_id=waiting_task_id)
+            # 前台异常由当前执行终态报告，重试期间也不重复报手动任务错误。
+            return progress
+        candidate = self._saver._storage.compactions.current_status(owner.session_id, owner.thread_id, manual_only=True)
+        if candidate is None or candidate["status"] == "applied" or candidate["reason"] == "superseded-by-successor":
+            return progress
+        task_id = cast(str, candidate["task_id"])
+        handle = self._registry.get_handle(owner.session_id, task_id)
+        if handle is None:
+            raise RuntimeError(f"compaction-task-unavailable: 手动候选缺少原后台任务 {task_id}")
+        error = None
+        if handle.status == "failed":
+            state = "failed"
+            error = str(handle.metadata.get("status_note") or candidate["reason"] or "摘要生成失败")
+        elif candidate["status"] == "ready":
+            state = "ready"
+        elif handle.status == "pending":
+            state = "scheduled"
+        elif handle.status == "running":
+            state = "generating"
+        else:
+            return progress
+        return ThreadCompactionStatusDTO(session_id=owner.session_id, thread_id=owner.thread_id,
+                                         task_id=task_id, status=state, error=error)
+
     def source_item_ids(self, owner: MutationIntentOwner, *, checkpoint_ns: str = "") -> tuple[str, ...]:
         """只冻结最新用户输入之前的闭合历史；工具配对仍由共同边界 owner 验证。"""
         with self._saver._context_reader.open_snapshot(owner.session_id, owner.thread_id, checkpoint_ns) as snapshot:
@@ -1014,6 +1085,7 @@ class AgentSummarizationCompactor:
             self._saver._storage.compactions.request_application, handle.session_id, handle.thread_id,
             handle.task_id, checkpoint_ns=namespace,
         )
+        self.notify_progress(MutationIntentOwner(handle.session_id, handle.thread_id))
         current = self._registry.get_handle(handle.session_id, handle.task_id)
         if current is None or current.status not in {*ACTIVE_BACKGROUND_TASK_STATUSES, "completed"}:
             raise RuntimeError(f"compaction-generation-failed: 手动请求未受理，task={handle.task_id}, "
@@ -1171,13 +1243,17 @@ class AgentSummarizationCompactor:
             CompactionTaskHandler,
         )
 
+        owner = MutationIntentOwner(handle.session_id, handle.thread_id)
         absolute = compaction_deadline(deadline)
         handle = await self._registry.promote_derived(handle.session_id, handle.task_id)
         ref, namespace, _first_deadline = CompactionTaskHandler.descriptor_input(handle.descriptor)
         value = await run_sync_shielded(self._saver._storage.compactions.read_task_input,
             handle.session_id, handle.thread_id, ref, checkpoint_ns=namespace)
         frozen = value.frozen
+        with self._scope_lock:
+            self._foreground_waits[owner] = handle.task_id
         try:
+            self.notify_progress(owner)
             while True:
                 result = await run_sync_shielded(self._saver._storage.compactions.read_result,
                     handle.session_id, handle.thread_id, frozen.candidate_id, checkpoint_ns=namespace)
@@ -1201,6 +1277,10 @@ class AgentSummarizationCompactor:
         except asyncio.CancelledError:
             await run_cleanup_shielded(lambda: self._registry.cancel(handle.session_id, handle.task_id))
             raise
+        finally:
+            with self._scope_lock:
+                self._foreground_waits.pop(owner, None)
+            self.notify_progress(owner)
 
     def _validate_retry(self, handle: BackgroundTaskHandle) -> None:
         from app.agents.summarization.generation import MAX_DERIVED_CALLS

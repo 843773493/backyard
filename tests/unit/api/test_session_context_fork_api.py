@@ -65,6 +65,7 @@ class _ForkService:
         )
         return SessionForkResultDTO(
             session=session, thread_id=TARGET_THREAD_ID,
+            title=session.title,
             target_gateway_id="gateway_test",
             thread_uri=thread_resource_uri(WORKSPACE_ID, session_id, TARGET_THREAD_ID),
             creation_kind=request.creation_kind, source_uri=request.source_uri,
@@ -79,7 +80,7 @@ class _ForkService:
             source_view_id="view-source", source_view_revision=4, anchor_item_id=None,
             child_container_uri=session_resource_uri(WORKSPACE_ID, SOURCE_SESSION_ID),
             main_container_uri=workspace_session_inventory_uri(WORKSPACE_ID),
-            title="完整历史分支", goal_available=False, source_agent_id="default", resources=[],
+            title="完整历史分支-1", source_title="完整历史分支", goal_available=False, source_agent_id="default", resources=[],
             resource_mode="full_rollout_copy", resource_anchor_mode="inclusive",
         )
 

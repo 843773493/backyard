@@ -15,7 +15,7 @@ import httpx
 import pytest
 
 from app.core.resource_uri import parse_resource_uri, resource_display_uri
-from app.services.infrastructure.workspace_files.receiving import wire_chunk_hash
+from app.services.infrastructure.file_transfers.up2k import wire_chunk_hash
 from tests.harness.python.run_context import TestRunContext
 from tests.support.api_helpers import create_session, with_message_run_operation_id
 from tests.support.communication.cases import (
@@ -192,6 +192,18 @@ async def test_agent_transfer_registers_same_file_owner_and_preserves_native_dow
     assert "url" not in handoff
 
     headers = {"X-BoxTeam-Workspace-Id": case.backend.workspace_id, "X-BoxTeam-Target-Gateway-Id": case.gateway_id}
+    history_path = f"/api/v1/sessions/{session_id}/history"
+    tail = await case.client.post(history_path, json={"direction": "tail"}, headers=headers)
+    tail.raise_for_status()
+    history = tail.json()["data"]
+    outline = await case.client.post(history_path, json={
+        "turn_ids": [history["items"][0]["turn_id"]], "include": ["activity_outline"],
+        **{key: history[key] for key in ("source_view_id", "source_view_revision")},
+    }, headers=headers)
+    outline.raise_for_status()
+    results = [part for part in outline.json()["data"]["items"][0]["response_items"] if part["kind"] == "tool_result"]
+    assert [json.loads(part["text"]) for part in results if part["text"]] == [handoff]
+
     async with asyncio.timeout(10):
         while True:
             result = await case.client.get(TRANSFER + "/" + receipt["operation_id"], headers=headers)

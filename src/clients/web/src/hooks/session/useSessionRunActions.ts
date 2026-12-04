@@ -419,7 +419,6 @@ export function useSessionRunActions({
     setState((prev) => ({
       ...prev,
       compactLoading: true,
-      status: "正在压缩上下文",
     }));
 
     try {
@@ -438,12 +437,10 @@ export function useSessionRunActions({
         next.lastCompactResult = result;
         // compactLoading/lastCompactResult 是全局单值，无论会话是否切走都要复位；
         // 但状态栏文案属于当前会话事实，会话已切走时不得写进新会话。
-        if (isCurrentSessionOwner(prev, session.session_id, currentSessionGatewayWorkspaceId)) {
-          next.status = result.status === "scheduled"
-            ? "已安排后台摘要，完整候选通过下一次模型请求的预算核验后采用"
-            : result.status === "compacted"
-              ? `已压缩上下文: ${result.summarized_message_count} 条`
-              : `上下文未压缩: ${result.message}`;
+        if (result.status !== "scheduled" && isCurrentSessionOwner(prev, session.session_id, currentSessionGatewayWorkspaceId)) {
+          next.status = result.status === "compacted"
+            ? `已压缩上下文: ${result.summarized_message_count} 条`
+            : `上下文未压缩: ${result.message}`;
         }
         appendFrontendEvent(
           next.eventQueuesBySession,
@@ -476,18 +473,7 @@ export function useSessionRunActions({
       }
       return result;
     } catch (error) {
-      const message = errorMessage(error);
-      setState((prev) => {
-        // compactLoading 必须复位；失败文案同样只在仍停留在发起会话时才写。
-        if (!isCurrentSessionOwner(prev, session.session_id, currentSessionGatewayWorkspaceId)) {
-          return { ...prev, compactLoading: false };
-        }
-        return {
-          ...prev,
-          compactLoading: false,
-          status: `上下文压缩失败: ${message}`,
-        };
-      });
+      setState(prev => ({ ...prev, compactLoading: false }));
       throw error;
     }
   }, [
@@ -507,7 +493,7 @@ export function useSessionRunActions({
     action: MessageReplayRequest["action"],
     displayContent: string,
     content?: string,
-    attachments: AttachmentRef[] = [],
+    attachments?: AttachmentRef[],
   ) => {
     const session = currentSession;
     if (!session) {
@@ -535,6 +521,9 @@ export function useSessionRunActions({
         {
           action,
           content: action === "edit_and_continue" ? content : undefined,
+          attachment_selection: action === "edit_and_continue" && attachments !== undefined
+            ? { attachments }
+            : undefined,
           acknowledge_context_only: true,
           selection_revision: threadSelection.revision,
         },
@@ -562,7 +551,7 @@ export function useSessionRunActions({
             thread_id: accepted.thread_id,
             role: "user",
             content: replacementContent,
-            attachments,
+            attachments: attachments ?? [],
             metadata: {
               source: "optimistic_replay",
               job_id: accepted.job_id,

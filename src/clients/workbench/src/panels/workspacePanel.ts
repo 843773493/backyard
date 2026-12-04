@@ -39,7 +39,7 @@ export class WorkspacePanel extends ViewPane {
   protected override renderBody(container: HTMLElement): void {
     super.renderBody(container);
     container.style.height = '100%';
-    this.surface = new WorkspacePanelSurface(container, this.editors, this.id, this.isBodyVisible(), this.notifications, this.commands, this.menus, this.themes.getColorTheme(), message => this.log.error(message));
+    this.surface = new WorkspacePanelSurface(container, this.editors, this.id, this.isBodyVisible(), this.notifications, this.commands, this.menus, this.hoverService, this.themes.getColorTheme(), message => this.log.error(message));
   }
   override focus(): void { super.focus(); this.surface?.focus(); }
   revealResource(owner: WorkspaceOwner, resourceId: string): void {

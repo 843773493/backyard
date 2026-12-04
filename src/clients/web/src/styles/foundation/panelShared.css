@@ -43,6 +43,9 @@
 .product-tooltip {
   padding: 4px 8px;
   max-width: min(280px, var(--anchored-overlay-available-width, 280px));
+  max-height: min(40dvh, var(--anchored-overlay-available-height, 40dvh));
+  overflow-y: auto;
+  white-space: pre-wrap;
   color: var(--bt-tooltip-foreground);
   background: var(--bt-tooltip-background);
   border: 1px solid var(--bt-popover-border, var(--bt-overlay-border));
@@ -51,6 +54,8 @@
   overflow-wrap: anywhere;
   pointer-events: auto;
 }
+
+[data-bt-tooltip-text]:focus-visible { outline: 1px solid var(--bt-focus-border); outline-offset: -1px; }
 
 .row-end-action {
   display: grid;

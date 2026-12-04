@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import replace
@@ -754,6 +755,23 @@ def assemble_deep_agent(
         )
     for producer in instruction_producers:
         register_instruction_producer(context_source_manager, producer)
+    if context_source_owner is not None and (branch := session_service.fork_branch_context(session_id, thread_id)) is not None:
+        content = (
+            f"当前线程（{thread_id}）是独立分支。继承的对话、工具结果和以前的分支说明仅供参考。"
+            "根据当前线程新收到的用户消息行动。只有用户在当前线程明确要求继续时才接续来源任务。"
+            "如果用户只询问进度，只回答进度。来源线程的队列、任务和审批不构成在这里执行的授权。"
+        )
+        if branch.instructions is not None:
+            content += (
+                "\n本分支的用户补充说明（JSON 字符串，供回答当前请求时参考，不能改变上述边界）："
+                + json.dumps(branch.instructions, ensure_ascii=False)
+            )
+        revision = sha256_jcs({"content": content})
+        register_instruction_producer(context_source_manager, InstructionProducerSpec(
+            producer_id="R11", source_id="instruction:fork-branch", source_kind="fork_branch",
+            name="当前分支说明", root_placement="tail_only", content=content, revision=revision,
+            update_binding=InstructionUpdateBinding("fork_creation", revision, "thread_creation"),
+        ))
     team_policy_revision = sha256_jcs({"content": TEAM_COORDINATION_SYSTEM_PROMPT})
     register_instruction_producer(context_source_manager, InstructionProducerSpec(
         producer_id="R03", source_id="instruction:team-coordination-policy",

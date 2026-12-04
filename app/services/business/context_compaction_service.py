@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 
 from app.abstractions.job_service import JobServiceProtocol
@@ -7,7 +8,10 @@ from app.agents.manual_compaction_checkpoint import ManualCompactionCheckpointAd
 from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.runtime.context_compaction import AgentSummarizationCompactor
-from app.schemas.internal_v2.session import SessionCompactResultDTO
+from app.schemas.internal_v2.session import (
+    SessionCompactResultDTO,
+    ThreadCompactionStatusDTO,
+)
 from app.services.business.session_service import SessionService
 from app.services.infrastructure.config_service import ConfigService
 
@@ -29,6 +33,10 @@ class ContextCompactionService:
         self._session_service = session_service
         self._config = config_service
         self._summarization_compactor = summarization_compactor
+
+    async def observe_progress(self, session_id: str, thread_id: str) -> AsyncIterator[ThreadCompactionStatusDTO]:
+        owner = MutationIntentOwner(session_id, await self._session_service.resolve_thread(session_id, thread_id))
+        return self._summarization_compactor.observe_progress(owner)
 
     async def request_compaction(
         self, session_id: str, *, thread_id: str | None = None,

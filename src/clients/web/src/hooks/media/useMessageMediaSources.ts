@@ -49,10 +49,10 @@ export function useMessageMediaSources(
     setErrors(new Map());
 
     items.forEach(async (item) => {
-      if (item.kind !== "image" || item.attachment.availability === "unavailable") {
+      if (item.kind === "file" || (variant === "thumbnail" && item.kind !== "image") || item.attachment.availability === "unavailable") {
         return;
       }
-      if (item.attachment.data_url?.startsWith("data:image/")) {
+      if ((variant === "thumbnail" || !item.attachment.file_id) && item.attachment.data_url?.startsWith("data:image/")) {
         const source = item.attachment.data_url;
         setSources((current) => new Map(current).set(item.id, source));
         return;

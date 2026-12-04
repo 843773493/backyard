@@ -24,6 +24,7 @@ from app.domain.itemized.mutation_intents import (
 )
 from app.domain.itemized.records import CanonicalItemRecord
 from app.domain.itemized.runtime import ProvenanceEdge
+from app.schemas.internal_v2.message_stream import TranscriptHistoryVersionDTO
 from app.schemas.internal_v2.turn import (
     TurnHistoryLoadRequest,
     TurnHistoryPageDTO,
@@ -401,6 +402,9 @@ class RolloutCheckpointSaver(
             policy=policy,
         )
         return latest, older_cursor, projection_epoch
+
+    def transcript_history_version(self, session_id: str, thread_id: str) -> TranscriptHistoryVersionDTO:
+        return self._history_reader.transcript_version(session_id, thread_id)
 
     def mark_turn_terminal_status(
         self,

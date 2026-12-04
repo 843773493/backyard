@@ -52,6 +52,7 @@ from app.api import messages as messages_api
 from app.api import session_turns as session_turns_api
 from app.api import sessions as sessions_api
 from app.api.deps import (
+    get_job_service,
     get_message_stream_store,
     get_session_orchestrator,
     get_session_service,
@@ -1048,11 +1049,13 @@ async def test_real_http_queued_child_turn_is_readable_and_fenced_from_active_ex
 @pytest.fixture
 async def cold_message_stream_client(runtime_case: RuntimeCase):
     """局部 HTTP Integration：仅鉴权/请求 ID 是替身，读取真实 Runner 的冷持久流。"""
-    store = MessageStreamStore(path_resolver=runtime_case.runner.container.session_service.path_resolver)
+    container = runtime_case.runner.container
+    store = MessageStreamStore(path_resolver=container.session_service.path_resolver)
     application = FastAPI()
     application.include_router(message_stream_api.router, prefix="/api/v1")
+    application.dependency_overrides[get_job_service] = lambda: container.job_service
     application.dependency_overrides[get_message_stream_store] = lambda: store
-    application.dependency_overrides[get_session_service] = lambda: runtime_case.runner.container.session_service
+    application.dependency_overrides[get_session_service] = lambda: container.session_service
     application.dependency_overrides[verify_local_token] = lambda: "local-test"
     application.dependency_overrides[get_request_id] = lambda: "request-message-owner"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://test") as client:
@@ -1091,11 +1094,12 @@ async def test_real_runner_message_v1_child_owner_matches_model_admission_and_re
                 "JOIN executions e ON e.session_id=m.session_id AND e.thread_id=m.thread_id "
                 "AND e.execution_id=m.execution_id WHERE m.model_call_id=?", (model_id,),
             ).fetchone() == (session_id, child, admission.execution_id, turn_id)
-    sse = await client.get(root, params=selector)
-    assert sse.status_code == 200, sse.text
-    replay = [json.loads(line.removeprefix("data: ")) for line in sse.text.splitlines() if line.startswith("data: ")]
+    stream = await client.get(root, params=selector)
+    assert stream.status_code == 200, stream.text
+    assert stream.headers["Content-Type"].startswith("application/x-ndjson")
+    replay = [frame["data"] for frame in map(json.loads, stream.text.splitlines()) if frame["type"] == "event"]
     assert replay and all(event["thread_id"] == child for event in replay)
-    assert sse.headers["X-Message-Stream-ID"] == frozen["turn_stream_id"]
+    assert stream.headers["X-Message-Stream-ID"] == frozen["turn_stream_id"]
     cursor = records[1]["event_seq"]
     resumed = await client.get(root + "/events", params={**selector, "after_seq": cursor})
     assert resumed.status_code == 200, resumed.text
@@ -1110,12 +1114,6 @@ async def test_real_runner_message_v1_child_owner_matches_model_admission_and_re
     for suffix in ("/snapshot", "/events"):
         omitted = await client.get(root + suffix)
         assert omitted.status_code == 404, omitted.text
-    availability = f"/api/v1/sessions/{session_id}/message-streams/availability"
-    implicit_main = await client.get(availability, params={"turn_ids": turn_id})
-    assert implicit_main.status_code == 200 and implicit_main.json()["data"] == {}
-    child_available = await client.get(availability, params={"turn_ids": turn_id, "thread_id": child})
-    assert child_available.status_code == 200
-    assert child_available.json()["data"] == {turn_id: frozen["turn_stream_id"]}
     assert len(case.compiled) == before
 
     main_admission = await _complete_job(case, session_id, main, timeout_seconds=20)
@@ -1145,7 +1143,7 @@ async def test_real_runner_message_v1_child_owner_matches_model_admission_and_re
     context.artifacts_dir.joinpath("message-v1-real-child-owner.json").write_text(json.dumps({
         "session_id": session_id, "thread_id": child, "execution_id": admission.execution_id,
         "turn_id": turn_id, "model_call_ids": sorted(model_ids), "snapshot": frozen,
-        "events": records, "sse_events": replay, "compiled_before_after": [before, len(case.compiled)],
+        "events": records, "stream_replay": replay, "compiled_before_after": [before, len(case.compiled)],
     }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 

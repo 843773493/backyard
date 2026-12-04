@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
   applyMessageStreamEvent as reduceMessageStreamEvent,
-  applyMessageStreamSnapshot,
   createMessageStreamState,
   messageStreamToResponseItems,
   type MessageStreamEvent,
@@ -431,25 +430,6 @@ describe("message stream reducer", () => {
     expect(stale.lastEventSeq).toBe(3);
     expect(stale).toBe(state);
     expect(stale.blocks[0]?.text).toBe("新内容");
-
-    const staleSnapshotEvent = event(2, "stream.snapshot", {
-      snapshot_seq: 2,
-      stream_status: "open",
-      agent_loop_status: "model_running",
-      current_attempt: 1,
-      resumable: true,
-    });
-    if (staleSnapshotEvent.type !== "stream.snapshot") {
-      throw new Error("测试快照事件类型不匹配");
-    }
-    const staleSnapshot = applyMessageStreamSnapshot(state, {
-      ...staleSnapshotEvent.payload,
-      session_id: state.sessionId,
-      thread_id: state.threadId,
-      turn_id: state.turnId,
-      turn_stream_id: state.turnStreamId,
-    });
-    expect(staleSnapshot).toBe(state);
   });
 
   test("stream.failed 和 stream.interrupted 都是明确终态", () => {

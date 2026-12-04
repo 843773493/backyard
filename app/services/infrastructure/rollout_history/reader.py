@@ -13,6 +13,7 @@ from app.core.history_loading import (
     HistoryLoadingConfig,
     default_history_loading_config,
 )
+from app.schemas.internal_v2.message_stream import TranscriptHistoryVersionDTO
 from app.schemas.internal_v2.turn import (
     ContextNoticeAnchorDTO,
     ContextNoticeBatchDTO,
@@ -35,6 +36,7 @@ from app.services.infrastructure.rollout_context.checkpoint.reader import (
 )
 from app.services.infrastructure.rollout_context.storage.primitives import (
     InternalExecutionHistoryEntry,
+    RolloutNotMaterializedError,
     RolloutReadSnapshot,
 )
 from app.services.infrastructure.rollout_context.storage.transaction import strict_text
@@ -91,6 +93,17 @@ class RolloutHistoryReader(HistoryPageReadMixin):
         self._context_reader = context_reader
         self._tool_outputs = tool_outputs
         self._snapshots = IndexedHistorySnapshots(context_reader)
+
+    def transcript_version(self, session_id: str, thread_id: str) -> TranscriptHistoryVersionDTO:
+        """只读原事务的版本，不加载视图链、Turn 或正文。"""
+        try:
+            with self._context_reader.open_snapshot(session_id, thread_id) as snapshot:
+                return TranscriptHistoryVersionDTO(
+                    projection_epoch=snapshot.projection_epoch,
+                    history_view_revision=snapshot.manifest.history_view_revision,
+                )
+        except RolloutNotMaterializedError:
+            return TranscriptHistoryVersionDTO(projection_epoch=1, history_view_revision=0)
 
     def search_messages(
         self, session_id: str, thread_id: str, request: TurnMessageSearchRequest,

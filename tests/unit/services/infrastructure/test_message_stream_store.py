@@ -5,6 +5,7 @@ import json
 import os
 import threading
 from collections.abc import Mapping
+from contextlib import aclosing
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,6 +20,10 @@ from app.abstractions.turn_terminal_status import ToolResultCompletion
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.core.session_control_store import SessionControlStore
+from app.schemas.internal_v2.message_stream import (
+    TranscriptHistoryVersionDTO,
+    TranscriptPositionDTO,
+)
 from app.services.infrastructure.message_stream_store import (
     MessageStreamCursorAheadError,
     MessageStreamCursorGoneError,
@@ -101,7 +106,6 @@ async def test_same_local_turn_streams_are_isolated_by_thread_on_warm_and_cold_r
     assert index == {"format_version": 2, "threads": {thread: {"same-turn": stream} for thread, stream in streams.items()}}
     for reader in (store, MessageStreamStore(path_resolver=resolver)):
         for thread, stream in streams.items():
-            assert await reader.existing_stream_ids(session_id=session_id, thread_id=thread, turn_ids=["same-turn", "absent"]) == {"same-turn": stream}
             writer = await reader.open_existing(session_id=session_id, thread_id=thread, turn_id="same-turn")
             assert writer.turn_stream_id == stream
             state = await reader.get_state(stream)
@@ -110,14 +114,13 @@ async def test_same_local_turn_streams_are_isolated_by_thread_on_warm_and_cold_r
                 await reader.open_existing(session_id=session_id, thread_id=thread, turn_id="same-turn",
                     turn_stream_id=streams[sibling_thread if thread == main else main])
     child_only = await store.open(session_id=session_id, thread_id=sibling_thread, turn_id="child-only")
-    assert await store.existing_stream_ids(session_id=session_id, thread_id=main, turn_ids=["child-only"]) == {}
     with pytest.raises(MessageStreamNotFoundError):
         await store.open_existing(session_id=session_id, thread_id=main, turn_id="child-only")
     assert child_only.thread_id == sibling_thread
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("operation", ["open", "open_existing", "existing_stream_ids"])
+@pytest.mark.parametrize("operation", ["open", "open_existing"])
 @pytest.mark.parametrize("thread", ["missing", None, "", "main"])
 async def test_stream_lookup_requires_explicit_canonical_thread_before_any_write(
     message_stream_store: MessageStreamStoreCase, operation: str, thread: str | None,
@@ -125,7 +128,7 @@ async def test_stream_lookup_requires_explicit_canonical_thread_before_any_write
     store, resolver, session_id = message_stream_store
     node = resolver.resolve_session_node(session_id)
     before = {path: path.read_bytes() for path in node.rglob("*") if path.is_file()}
-    arguments = {"session_id": session_id, "turn_ids" if operation == "existing_stream_ids" else "turn_id": ["turn"] if operation == "existing_stream_ids" else "turn"}
+    arguments = {"session_id": session_id, "turn_id": "turn"}
     if thread != "missing":
         arguments["thread_id"] = thread
     with pytest.raises((TypeError, ValueError), match="thread_id"):
@@ -518,6 +521,58 @@ async def test_compaction_settles_pending_snapshot_before_recovery(
 
 
 @pytest.mark.asyncio
+async def test_thread_observer_rechecks_transitions_during_initial_history_read(
+    message_stream_store: MessageStreamStoreCase,
+    sibling_thread: str,
+) -> None:
+    store, resolver, session_id = message_stream_store
+    thread_id = resolver.main_thread_id(session_id)
+    started, release_first = asyncio.Event(), asyncio.Event()
+    initial = TranscriptHistoryVersionDTO(projection_epoch=1, history_view_revision=0)
+    settled = TranscriptHistoryVersionDTO(projection_epoch=1, history_view_revision=1)
+    current = initial
+
+    async def read_version() -> TranscriptHistoryVersionDTO:
+        version = current
+        if not started.is_set():
+            started.set()
+            await release_first.wait()
+        return version
+
+    read = AsyncMock(side_effect=read_version)
+    async with asyncio.timeout(5), aclosing(store.thread_records(
+        session_id=session_id, thread_id=thread_id, turn_stream_id=None, after_seq=0,
+        read_history_version=read,
+    )) as records, aclosing(store.thread_records(
+        session_id=session_id, thread_id=thread_id, turn_stream_id=None, after_seq=0,
+        read_history_version=read,
+    )) as second_records:
+        async with asyncio.TaskGroup() as pending:
+            first_position = pending.create_task(anext(records))
+            await started.wait()
+            second_position = pending.create_task(anext(second_records))
+            await asyncio.sleep(0)
+            await store.open(session_id=session_id, thread_id=sibling_thread, turn_id="sibling")
+            read.assert_awaited_once()
+            first = await store.open(session_id=session_id, thread_id=thread_id, turn_id="settled-before-first-read")
+            await first.commit("stream.completed", {"status": "completed"})
+            current = settled
+            release_first.set()
+        expected = TranscriptPositionDTO(**settled.model_dump(), active_turn_stream_id=None)
+        assert first_position.result() == second_position.result() == expected
+        assert read.await_count == 2
+        next_stream = await store.open(session_id=session_id, thread_id=thread_id, turn_id="running")
+        assert await anext(records) == TranscriptPositionDTO(
+            **settled.model_dump(), active_turn_stream_id=next_stream.turn_stream_id,
+        )
+        opened = await anext(records)
+        assert isinstance(opened, dict) and opened["type"] == "stream.opened"
+        assert opened["turn_stream_id"] == next_stream.turn_stream_id
+    assert store._thread_observers == {}
+    assert store._subscriptions == {}
+
+
+@pytest.mark.asyncio
 async def test_oversized_stream_retains_tail_and_recovers_from_snapshot(
     message_stream_store: MessageStreamStoreCase,
     monkeypatch: pytest.MonkeyPatch,
@@ -554,6 +609,23 @@ async def test_oversized_stream_retains_tail_and_recovers_from_snapshot(
     snapshot = await store.snapshot_event(writer.turn_stream_id)
     assert snapshot["payload"]["snapshot_seq"] == 13
     assert snapshot["payload"]["blocks"][0]["text"].endswith("event-11")
+    version = TranscriptHistoryVersionDTO(projection_epoch=1, history_view_revision=0)
+    async with asyncio.timeout(5), aclosing(store.thread_records(
+        session_id=session_id, thread_id=writer.thread_id, turn_stream_id=writer.turn_stream_id, after_seq=1,
+        read_history_version=AsyncMock(return_value=version),
+    )) as records:
+        assert await anext(records) == TranscriptPositionDTO(
+            **version.model_dump(), active_turn_stream_id=writer.turn_stream_id,
+        )
+        recovered = await anext(records)
+        assert isinstance(recovered, dict)
+        assert recovered["type"] == "stream.snapshot"
+        assert (recovered["turn_stream_id"], recovered["event_seq"]) == (writer.turn_stream_id, 13)
+        assert recovered["payload"] == snapshot["payload"]
+        appended = await writer.commit("block.delta", {
+            "block_id": "block_1", "operation": "append", "text": "恢复后继续",
+        }, block_id="block_1")
+        assert await anext(records) == appended
 
     restarted = MessageStreamStore(path_resolver=resolver)
     restarted_writer = await restarted.open(thread_id=restarted._path_resolver.main_thread_id(session_id),
@@ -561,8 +633,8 @@ async def test_oversized_stream_retains_tail_and_recovers_from_snapshot(
         turn_id="job_stream_retention",
     )
     restarted_state = await restarted.get_state(restarted_writer.turn_stream_id)
-    assert restarted_state["snapshot_seq"] == 13
-    assert restarted_state["blocks"][0]["text"].endswith("event-11")
+    assert restarted_state["snapshot_seq"] == 14
+    assert restarted_state["blocks"][0]["text"].endswith("event-11恢复后继续")
 
 
 @pytest.mark.asyncio
@@ -734,47 +806,6 @@ async def test_completed_stream_rejects_unfinished_entities(
     )
     with pytest.raises(MessageStreamError, match="activities"):
         await activity_writer.commit("stream.completed", {"status": "completed"})
-
-
-@pytest.mark.asyncio
-async def test_existing_stream_ids_skip_legacy_turns_without_creating_streams(
-    message_stream_store: MessageStreamStoreCase,
-) -> None:
-    store, resolver, session_id = message_stream_store
-    writer = await store.open(thread_id=store._path_resolver.main_thread_id(session_id), session_id=session_id, turn_id="job_with_stream")
-
-    streams = await store.existing_stream_ids(
-        thread_id=store._path_resolver.main_thread_id(session_id), session_id=session_id,
-        turn_ids=["job_with_stream", "job_legacy"],
-    )
-
-    assert streams == {"job_with_stream": writer.turn_stream_id}
-    assert not (
-        resolver.resolve_session_node(session_id)
-        / "message_streams"
-        / "job_legacy.jsonl"
-    ).exists()
-
-
-@pytest.mark.asyncio
-async def test_existing_stream_ids_does_not_materialize_historical_snapshots(
-    message_stream_store: MessageStreamStoreCase,
-) -> None:
-    store, resolver, session_id = message_stream_store
-    writer = await store.open(thread_id=store._path_resolver.main_thread_id(session_id), session_id=session_id, turn_id="job_with_snapshot")
-    await writer.commit("stream.completed", {"status": "completed"})
-    if store._snapshot_tasks:
-        await asyncio.gather(*store._snapshot_tasks.values())
-
-    restarted = MessageStreamStore(path_resolver=resolver)
-    streams = await restarted.existing_stream_ids(
-        thread_id=restarted._path_resolver.main_thread_id(session_id), session_id=session_id,
-        turn_ids=["job_with_snapshot"],
-    )
-
-    assert streams == {"job_with_snapshot": writer.turn_stream_id}
-    assert restarted._states == {}
-    assert restarted._event_ids == {}
 
 
 @pytest.mark.asyncio

@@ -24,10 +24,11 @@ test("运行中派发新调用时读取标记元数据，不依赖 Turn revision
   } as unknown as AppState;
   const latest = { current: state };
   const load = mock(async (..._args: Parameters<ReturnType<typeof useSessionTurnHistory>["loadTurnDetails"]>) => {});
-  const refresh = mock(() => {}), setState = mock(() => {});
+  const setState = mock(() => {});
+  let settle!: ReturnType<typeof useSessionJobTurnLoader>;
   function Harness({ snapshot }: { snapshot: AppState }) {
-    useSessionJobTurnLoader({ state: snapshot, latestStateRef: latest, sessionCacheKey: scope,
-      loadTurnDetails: load, refreshTurnHistory: refresh, setState });
+    settle = useSessionJobTurnLoader({ state: snapshot, latestStateRef: latest, sessionCacheKey: scope,
+      loadTurnDetails: load, setState });
     return null;
   }
   let renderer!: ReturnType<typeof create>;
@@ -46,7 +47,8 @@ test("运行中派发新调用时读取标记元数据，不依赖 Turn revision
     expect(load.mock.calls[1]).toEqual([[turnId], `active-turn:${turnId}:call-second`, false, ["metadata", "user"]]);
     expect(load).toHaveBeenCalledTimes(2);
     expect(timeline.turnsById[turnId].revision).toBe(1);
-    expect(refresh).not.toHaveBeenCalled();
+    await settle("job-missed-while-offline");
+    expect(load).toHaveBeenCalledTimes(2);
     expect(setState).not.toHaveBeenCalled();
   } finally {
     act(() => renderer.unmount());

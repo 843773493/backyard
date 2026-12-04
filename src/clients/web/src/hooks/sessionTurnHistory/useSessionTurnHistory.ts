@@ -10,6 +10,7 @@ import type { SetAppState } from "../contentViewLoaderTypes";
 import type { TurnHistoryInclude } from "../../api/session/sessionTurnHistory";
 import { loadSessionHistory } from "../../api/session/sessionTurnHistory";
 import type { SessionTurnBootstrap } from "../../types/backend";
+import type { TranscriptHistoryVersion } from "../../api/stream/sessionMessageStream";
 import {
   dropTurn,
   applyTurnHistoryPage,
@@ -97,6 +98,38 @@ export function useSessionTurnHistory({
     () => () => requestScopeController.abort(),
     [requestScopeController],
   );
+  const reconcileTranscriptHistory = useCallback(async (position: TranscriptHistoryVersion) => {
+    const timeline = getCurrentTimeline();
+    if (apiPort === null || !sessionId || !sessionCacheKey || !timeline || requestScopeController.signal.aborted) return;
+    const epoch = decideTurnProjectionEpoch(timeline.projectionEpoch, position.projection_epoch);
+    if (epoch === "discard_older") return;
+    if (epoch === "refresh_bootstrap") {
+      refreshTurnHistory();
+      return;
+    }
+    if (position.history_view_revision <= (timeline.historyViewRevision ?? 0)) return;
+
+    const anchorTurnId = timeline.hasAfter
+      ? timeline.bodyWindowTurnIds?.at(-1) ?? timeline.orderedTurnIds.at(-1)
+      : timeline.orderedTurnIds.at(-1);
+    const page = await loadSessionHistory(apiPort, sessionId, anchorTurnId
+      ? { direction: "around", anchor_turn_id: anchorTurnId, before_turns: 0, after_turns: timeline.hasAfter ? 0 : 5 }
+      : { direction: "tail", turns: 5 },
+    workspaceId, requestScopeController.signal, threadId);
+    if (requestScopeController.signal.aborted) return;
+    setState(previous => {
+      const current = previous.turnTimelinesBySession.get(sessionCacheKey);
+      if (!current || current.generation !== timeline.generation || requestScopeController.signal.aborted) return previous;
+      const pageEpoch = decideTurnProjectionEpoch(current.projectionEpoch, page.projection_epoch);
+      if (pageEpoch === "refresh_bootstrap") {
+        return { ...previous, sessionHistoryReloadNonce: previous.sessionHistoryReloadNonce + 1 };
+      }
+      if (pageEpoch === "discard_older" || (page.source_view_revision ?? 0) < position.history_view_revision) return previous;
+      return { ...previous, turnTimelinesBySession: writeTurnTimelineCache(previous.turnTimelinesBySession, sessionCacheKey,
+        applyTurnHistoryPage(current, page, current.hasAfter ? "details" : anchorTurnId ? "after" : "around")) };
+    });
+  }, [apiPort, getCurrentTimeline, refreshTurnHistory, requestScopeController.signal, sessionCacheKey, sessionId,
+    setState, threadId, workspaceId]);
   const refreshExecution = useCallback(async (executionId: string) => {
     if (apiPort === null || !sessionId || !sessionCacheKey || requestScopeController.signal.aborted) return;
     const generation = generationRef.current;
@@ -261,6 +294,7 @@ export function useSessionTurnHistory({
   const loadMoreContext = useContextNoticeLoader({ apiPort, sessionId, threadId, workspaceId, sessionCacheKey,
     getCurrentTimeline, generationRef, requestSignal: requestScopeController.signal, setState, refreshTurnHistory });
   return {
+    reconcileTranscriptHistory,
     refreshExecution,
     retainTurnBodies,
     loadMoreContext,

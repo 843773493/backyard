@@ -33,6 +33,7 @@ from app.schemas.internal_v2.mcp import (
     McpServerListResponseDTO,
 )
 from app.schemas.internal_v2.message import ExecutionSteerReceiptDTO
+from app.schemas.internal_v2.message_stream import TranscriptPositionDTO
 from app.schemas.internal_v2.node_debug import NodeDebugStateDTO
 from app.schemas.internal_v2.pending_request import PendingRequestListDTO
 from app.schemas.internal_v2.persistent_task import (
@@ -73,6 +74,7 @@ SSE_EVENT_MODELS: dict[str, type[BaseModel]] = {
         McpConnectionOperationListResponseDTO,
         McpConnectionOperationResponseDTO,
         TraceEventDTO,
+        TranscriptPositionDTO,
         NavigationSnapshotDTO,
         WorkspaceResourceChangesDTO,
         UserQuestionSummaryDTO,

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { createSnapshotReadCoordinator, SnapshotReadSupersededError } from "../../../../shared/core/syncState";
 import { observeThreadExecution } from "../../api/jobs";
 import { queryExecutionSteer } from "../../api/session/sessionMessages";
@@ -21,7 +21,6 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
 }) {
   const reads = useRef(createSnapshotReadCoordinator());
   const owner = useMemo(() => ({}), [apiPort, currentSessionId, currentThreadId, currentWorkspaceId, currentSessionCacheKey]);
-  const [liveTurn, setLiveTurn] = useState<{ owner: object; turnId: string; executionId: string } | null>(null);
   const ownerRef = useRef(owner); ownerRef.current = owner;
   const receiver = useRef<{ owner: object; receive: (receipt: ExecutionSteerReceiptDTO) => Promise<void> } | null>(null);
   const receiveExecutionSteer = useCallback((receipt: ExecutionSteerReceiptDTO) => {
@@ -125,11 +124,6 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
         if (snapshot.steer_revision === undefined || snapshot.steer_revision < snapshotRevision) return;
         if (controller.signal.aborted || ownerRef.current !== owner) return;
         const nextTurnId = snapshot.turn_id, nextExecutionId = snapshot.execution_id;
-        // 执行控制可能先于消息流尾帧更新，保留订阅身份让消息流独立结清。
-        setLiveTurn(previous => nextTurnId && nextExecutionId
-          ? previous?.owner === owner && previous.turnId === nextTurnId && previous.executionId === nextExecutionId
-            ? previous : { owner, turnId: nextTurnId, executionId: nextExecutionId }
-          : previous?.owner === owner ? previous : null);
         const changed = snapshot.steer_revision > snapshotRevision;
         snapshotRevision = snapshot.steer_revision;
         activeTurnId = snapshot.turn_id;
@@ -192,5 +186,5 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
     });
     return () => { controller.abort(); reads.current.dispose(); if (receiver.current?.owner === owner) receiver.current = null; };
   }, [active, apiPort, currentSessionId, currentThreadId, currentWorkspaceId, currentSessionCacheKey, owner, setState, readState, refreshTurnInputs]);
-  return { confirmExecutionSnapshot, receiveExecutionSteer, liveTurn: liveTurn?.owner === owner ? liveTurn : null };
+  return { confirmExecutionSnapshot, receiveExecutionSteer };
 }

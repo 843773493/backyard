@@ -1,4 +1,4 @@
-"""SSE 控制帧与 HTTP 快照必须共用同一条公共投影。"""
+"""NDJSON 控制帧与 HTTP 快照必须共用同一条公共投影。"""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from app.api.deps import get_message_stream_store, get_session_service
+from app.api.deps import get_job_service, get_message_stream_store, get_session_service
 from app.api.message_stream import _event_frame
 from app.api.message_stream import router as message_stream_router
 from app.core.path_utils import get_session_path_resolver
@@ -48,6 +48,9 @@ def message_stream_api() -> tuple[FastAPI, MessageStreamStore, str, str]:
     api.add_middleware(TraceMiddleware)
     api.include_router(message_stream_router, prefix="/api/v1")
     api.dependency_overrides[get_message_stream_store] = lambda: store
+    api.dependency_overrides[get_job_service] = lambda: SimpleNamespace(
+        thread_control_snapshot=AsyncMock(return_value=SimpleNamespace(job_id=None)),
+    )
     api.dependency_overrides[get_session_service] = lambda: SimpleNamespace(
         resolve_main_thread=AsyncMock(side_effect=resolver.main_thread_id),
     )
@@ -62,21 +65,7 @@ def _headers(request_id: str) -> dict[str, str]:
 
 
 def _frames(body: str) -> list[dict[str, object]]:
-    frames: list[dict[str, object]] = []
-    for block in body.strip().split("\n\n"):
-        data_line = next(
-            (
-                line.removeprefix("data:")
-                for line in block.splitlines()
-                if line.startswith("data:")
-            ),
-            None,
-        )
-        if data_line is not None:
-            value = json.loads(data_line)
-            assert isinstance(value, dict)
-            frames.append(value)
-    return frames
+    return [frame["data"] for frame in map(json.loads, body.splitlines()) if frame["type"] == "event"]
 
 
 @pytest.mark.asyncio
@@ -150,7 +139,7 @@ async def test_snapshot_control_frame_matches_http_snapshot_payload(
     # 两条出口共用同一份公共投影：去掉 HTTP 信封替代字段后逐键一致。
     assert http_core == sse_payload
     assert control["event_seq"] == sse_payload["snapshot_seq"]
-    # 定位字段只保留在事件信封中，SSE payload 不得重复承载。
+    # 定位字段只保留在事件信封中，控制帧 payload 不得重复承载。
     assert all(field not in sse_payload for field in _IDENTITY_FIELDS)
     # 零值与空 repeated 必须在控制帧里显式存在。
     assert sse_payload["current_attempt"] == 2
@@ -261,13 +250,11 @@ async def test_non_snapshot_event_wire_format_is_unchanged(
             **envelope,
         }
         expected = message_stream_to_json(message_stream_to_proto(event))
-        frame = _event_frame(event)
-        data_line = next(
-            line.removeprefix("data:")
-            for line in frame.splitlines()
-            if line.startswith("data:")
-        )
-        actual = json.loads(data_line)
+        frame = json.loads(_event_frame(event))
+        assert frame["type"] == "event"
+        assert frame["event"] == event_type
+        assert frame["id"] == str(index)
+        actual = frame["data"]
 
         assert actual == expected, event_type
         # 非快照事件不得被公共投影补出快照专属的空数组或零值标量。

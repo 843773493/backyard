@@ -107,7 +107,7 @@ test("未曾观察 pending 的输入仍触发有界发现；单条回执乱序�
   await until(() => refreshes.includes("turn"));
   expect(state.sessionExecutionSyncError).toBeNull();
   expect(state.turnTimelinesBySession.get(key)?.turnsById.turn).toMatchObject({ final_response: "已展开正文" });
-  await until(() => controller.liveTurn?.turnId === "turn");
+  expect(state.pendingConversations.get(key)?.[0]).toMatchObject({ turnId: "turn", executionId: "execution" });
   await act(async () => publish("control", { ...running, steer_revision: 12 }));
   await until(() => refreshes.length === 2);
   await act(async () => {
@@ -119,6 +119,6 @@ test("未曾观察 pending 的输入仍触发有界发现；单条回执乱序�
   });
   await until(() => state.pendingQueueVersions.get(key)?.get("child") === 13);
   expect(state.sessionExecutionSyncError).toBeNull();
-  expect(controller.liveTurn?.turnId).toBe("turn");
+  expect(state.activeJobIdsBySession.has(key)).toBe(false);
   expect(refreshes).toEqual(["turn", "turn"]);
 });

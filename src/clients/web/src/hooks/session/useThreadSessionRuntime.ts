@@ -9,7 +9,7 @@ import type { GatewayWorkspace, Session, SessionTurnBootstrap, WebUiSettings } f
 import { AgentDirectory } from "../../state/agentDirectory";
 import { INITIAL_APP_STATE } from "../app/appStateSeed";
 import { cloneMaps } from "../../state/appStateMaps";
-import { getConversationsForSession, messageStreamTurnIdForSession } from "../../state/conversations";
+import { getConversationsForSession } from "../../state/conversations";
 import { useSessionTurnHistory } from "../sessionTurnHistory/useSessionTurnHistory";
 import { useSessionEventStream } from "../sessionEventStream/useSessionEventStream";
 import { useSessionMessageStream } from "./useSessionMessageStream";
@@ -150,9 +150,11 @@ export function useThreadSessionRuntime({ owner, seed, active, onSessionCreated,
     reloadNonce: state.sessionHistoryReloadNonce, setState,
   });
   const [streamReloadNonce, setStreamReloadNonce] = useState(0);
+  const hasHistory = useRef(false);
+  hasHistory.current ||= timeline?.phase === "ready" && timeline.projectionState === "ready";
   const loadTerminalJobTurn = useSessionJobTurnLoader({
     state, loadTurnDetails: history.loadTurnDetails, latestStateRef,
-    sessionCacheKey: scopeKey, refreshTurnHistory: history.refreshTurnHistory, setState,
+    sessionCacheKey: scopeKey, setState,
   });
   const goal = useSessionGoalController({
     active,
@@ -177,9 +179,8 @@ export function useThreadSessionRuntime({ owner, seed, active, onSessionCreated,
   });
   useSessionMessageStream({
     reloadNonce: streamReloadNonce,
-    apiPort: active ? 0 : null, sessionId: owner.sessionId, threadId: owner.threadId,
-    turnId: execution.liveTurn?.turnId ?? messageStreamTurnIdForSession(owner.sessionId, state, scopeKey),
-    executionId: execution.liveTurn?.executionId,
+    apiPort: active && hasHistory.current ? 0 : null, sessionId: owner.sessionId, threadId: owner.threadId,
+    reconcileHistory: history.reconcileTranscriptHistory,
     workspaceId: owner.workspaceKey, sessionCacheKey: scopeKey, setState,
   });
   const wasActive = useRef(active);

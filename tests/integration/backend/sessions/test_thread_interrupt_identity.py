@@ -30,10 +30,17 @@ from tests.integration.backend.sessions.test_thread_runtime_runner import (
     RuntimeCase,
     _child,
 )
+from tests.integration.backend.sessions.test_thread_runtime_runner import (
+    gateway_skill_publication as gateway_skill_publication,  # noqa: PLC0414
+)
+from tests.integration.backend.sessions.test_thread_runtime_runner import (
+    runner_case as runner_case,  # noqa: PLC0414
+)
+from tests.integration.backend.sessions.test_thread_runtime_runner import (
+    runtime_case as runtime_case,  # noqa: PLC0414
+)
 from tests.support.api_helpers import with_message_run_operation_id
 from tests.support.rollout.execution import _session
-
-pytest_plugins = ["tests.integration.backend.sessions.test_thread_runtime_runner"]
 
 
 @pytest.mark.parametrize("pending_messages", ["keep", "discard"])
@@ -280,9 +287,10 @@ async def test_main_interrupt_never_selects_child_and_explicit_child_is_isolated
                     await asyncio.sleep(0.02)
             for thread in (main, child):
                 assert SessionInterruptState.get(session_id, thread_id=thread).is_default()
-                stream_ids = await container.message_stream_store.existing_stream_ids(session_id=session_id, thread_id=thread, turn_ids=[accepted[thread]["turn_id"]])
-                stream_id = stream_ids[accepted[thread]["turn_id"]]
-                snapshot = await container.message_stream_store.get_state(stream_id)
+                writer = await container.message_stream_store.open_existing(
+                    session_id=session_id, thread_id=thread, turn_id=accepted[thread]["turn_id"],
+                )
+                snapshot = await container.message_stream_store.get_state(writer.turn_stream_id)
                 assert snapshot["stream_status"] == "interrupted"
                 assert len(snapshot["tool_executions"]) == 1
                 assert snapshot["tool_executions"][0]["outcome"] == "success"

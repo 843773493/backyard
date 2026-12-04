@@ -9,6 +9,7 @@ from app.core.phase_observer import observe_phase
 from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.hashing import canonical_json_bytes
 from app.schemas.internal_v2.common import JobStatus
+from app.schemas.internal_v2.message_stream import TranscriptHistoryVersionDTO
 from app.schemas.internal_v2.turn import (
     SessionTurnBootstrapDTO,
     TurnHistoryLoadRequest,
@@ -58,6 +59,10 @@ class SessionTurnHistoryService:
         self._session_service = session_service
         self._job_service = job_service
         self._trace_event_store = trace_event_store
+
+    async def transcript_version(self, session_id: str, thread_id: str) -> TranscriptHistoryVersionDTO:
+        async with self._session_service.session_read_admission(session_id):
+            return await run_sync_shielded(self._checkpointer.transcript_history_version, session_id, thread_id)
 
     async def bootstrap(
         self,

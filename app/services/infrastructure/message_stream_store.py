@@ -8,8 +8,16 @@ import os
 import sys
 import zlib
 from collections import deque
-from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
+from contextlib import aclosing
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -37,6 +45,10 @@ from app.domain.message_stream.projection import (
     apply_event,
     backfill_lifecycle_metadata,
     validate_event_payload,
+)
+from app.schemas.internal_v2.message_stream import (
+    TranscriptHistoryVersionDTO,
+    TranscriptPositionDTO,
 )
 
 logger = logging.getLogger(__name__)
@@ -122,6 +134,39 @@ class MessageStreamTerminalError(MessageStreamError):
     """终态消息流拒绝新的业务事件。"""
 
 
+class MessageStreamSubscriptionOverflowError(MessageStreamError):
+    """订阅消费速度低于原流的短期保留窗口。"""
+
+
+@dataclass(slots=True)
+class _ThreadObservation:
+    listeners: set[asyncio.Event] = field(default_factory=set)
+    generation: int = 0
+    history_read: asyncio.Task[TranscriptHistoryVersionDTO | None] | None = None
+
+    async def read_version(
+        self, read: Callable[[], Awaitable[TranscriptHistoryVersionDTO]],
+    ) -> TranscriptHistoryVersionDTO | None:
+        task = self.history_read
+        if task is None or task.done():
+            generation = self.generation
+
+            async def read_once() -> TranscriptHistoryVersionDTO | None:
+                version = await read()
+                return version if self.generation == generation else None
+
+            task = asyncio.create_task(read_once())
+            task.add_done_callback(self._finish_read)
+            self.history_read = task
+        return await asyncio.shield(task)
+
+    def _finish_read(self, task: asyncio.Task[TranscriptHistoryVersionDTO | None]) -> None:
+        if self.history_read is task:
+            self.history_read = None
+        if not task.cancelled():
+            task.exception()
+
+
 @dataclass(frozen=True, slots=True)
 class MessageStreamRecord:
     event: dict[str, Any]
@@ -147,7 +192,7 @@ class MessageStreamSubscription:
 
     async def get(self) -> dict[str, Any]:
         if self.closed and self.queue.empty():
-            raise MessageStreamError(
+            raise MessageStreamSubscriptionOverflowError(
                 f"消息流订阅已关闭: turn_stream_id={self.turn_stream_id}"
             )
         return await self.queue.get()
@@ -240,6 +285,8 @@ class MessageStreamStore:
         # 终态统一核算快照与幂等/重放共用的事件正文，只在发布新版本时计费。
         self._terminal_state_sizes: dict[str, tuple[dict[str, Any], int]] = {}
         self._subscriptions: dict[str, set[MessageStreamSubscription]] = {}
+        self._active_thread_streams: dict[tuple[str, str], str] = {}
+        self._thread_observers: dict[tuple[str, str], _ThreadObservation] = {}
         self._event_ids: dict[str, dict[str, dict[str, Any]]] = {}
         self._event_ids_loaded: set[str] = set()
         # 仅索引仍在保留窗口内的事件，正文与幂等缓存共享；归档幂等事实不能用于续播。
@@ -1198,6 +1245,7 @@ class MessageStreamStore:
                 await writer.commit("stream.opened", opened)
                 index.setdefault(thread_id, {})[turn_id] = resolved_stream_id
                 self._write_index(session_id, index)
+                self._set_active_thread_stream(session_id, thread_id, resolved_stream_id)
                 return writer
         state = await self._load_state(session_id, resolved_stream_id)
         if (state["session_id"], state["thread_id"], state["turn_id"]) != (session_id, thread_id, turn_id):
@@ -1206,6 +1254,8 @@ class MessageStreamStore:
                 "turn_stream_id="
                 f"{resolved_stream_id} session_id={session_id} turn_id={turn_id}"
             )
+        if not self._is_terminal_snapshot(state):
+            self._set_active_thread_stream(session_id, thread_id, resolved_stream_id)
         return MessageStreamWriter(
             self,
             session_id=session_id,
@@ -1279,29 +1329,6 @@ class MessageStreamStore:
             turn_id=turn_id, execution_id=admission.execution_id,
         )
         await stream.close_from_execution(owner, admission)
-
-    async def existing_stream_ids(
-        self,
-        *,
-        session_id: str,
-        thread_id: str,
-        turn_ids: list[str],
-    ) -> dict[str, str]:
-        """返回已持久化的 TurnStream，不为缺少 message.v1 的历史创建空流。"""
-        validate_thread_id(thread_id)
-        self._path_resolver.resolve_thread_node(session_id, thread_id)
-        async with self._index_lock_for(session_id):
-            index = self._read_index(session_id)
-        result: dict[str, str] = {}
-        for turn_id in turn_ids:
-            turn_stream_id = index.get(thread_id, {}).get(turn_id)
-            if turn_stream_id is None:
-                continue
-            # availability 只回答“索引指向的持久化流是否存在”，不能为了四个
-            # 布尔式结果把完整 snapshot、事件 ID 和正文加载进进程缓存。
-            if self._stream_path(session_id, turn_stream_id).is_file():
-                result[turn_id] = turn_stream_id
-        return result
 
     async def get_event(self, turn_stream_id: str, event_id: str) -> dict[str, Any] | None:
         """沿原消息流幂等事实查已提交事件，不产生新的事件或副作用。"""
@@ -1573,6 +1600,10 @@ class MessageStreamStore:
         self._event_ids_loaded.add(turn_stream_id)
         self._replay_events.setdefault(turn_stream_id, {})[next_seq] = event
         self._touch_cached_state(turn_stream_id, next_state, size_bytes=size_bytes)
+        if self._is_terminal_event(event):
+            thread_key = (session_id, str(state["thread_id"]))
+            if self._active_thread_streams.get(thread_key) == turn_stream_id:
+                self._set_active_thread_stream(*thread_key, None)
         subscribers = self._subscriptions.get(turn_stream_id, set())
         overflowed: list[MessageStreamSubscription] = []
         for subscription in tuple(subscribers):
@@ -1994,6 +2025,67 @@ class MessageStreamStore:
             subscribers.discard(subscription)
             if not subscribers:
                 del self._subscriptions[subscription.turn_stream_id]
+
+    def _set_active_thread_stream(self, session_id: str, thread_id: str, stream_id: str | None) -> None:
+        key = (session_id, thread_id)
+        if self._active_thread_streams.get(key) == stream_id:
+            return
+        if stream_id is None:
+            del self._active_thread_streams[key]
+        else:
+            self._active_thread_streams[key] = stream_id
+        if observation := self._thread_observers.get(key):
+            observation.generation += 1
+            for observer in observation.listeners:
+                observer.set()
+
+    async def thread_records(
+        self, *, session_id: str, thread_id: str, turn_stream_id: str | None, after_seq: int,
+        read_history_version: Callable[[], Awaitable[TranscriptHistoryVersionDTO]],
+    ) -> AsyncIterator[dict[str, Any] | TranscriptPositionDTO]:
+        """切换流时交付 Thread 历史版本，再交付所选流的记录。"""
+        key = (session_id, thread_id)
+        changed = asyncio.Event()
+        observation = self._thread_observers.setdefault(key, _ThreadObservation())
+        observation.listeners.add(changed)
+        previous_position: TranscriptPositionDTO | None = None
+        try:
+            while True:
+                changed.clear()
+                current = self._active_thread_streams.get(key)
+                version = await observation.read_version(read_history_version)
+                if version is None or changed.is_set():
+                    continue
+                position = TranscriptPositionDTO(
+                    projection_epoch=version.projection_epoch, history_view_revision=version.history_view_revision,
+                    active_turn_stream_id=current,
+                )
+                if position != previous_position:
+                    previous_position = position
+                    yield position
+                # 版本读取和投递都可能与开始或结算交错。
+                if changed.is_set():
+                    continue
+                if current is None:
+                    await changed.wait()
+                    continue
+                if current != turn_stream_id:
+                    turn_stream_id, after_seq = current, 0
+                try:
+                    async with aclosing(self.stream_records(
+                        session_id=session_id, turn_stream_id=current, after_seq=after_seq,
+                    )) as records:
+                        async for event in records:
+                            after_seq = int(event["event_seq"])
+                            yield event
+                except MessageStreamSubscriptionOverflowError:
+                    snapshot, _ = await self._recovery_snapshot(current)
+                    after_seq = int(snapshot["event_seq"])
+                    yield snapshot
+        finally:
+            observation.listeners.remove(changed)
+            if not observation.listeners:
+                del self._thread_observers[key]
 
     async def stream_records(
         self,

@@ -1,4 +1,4 @@
-"""SSE 控制帧与 HTTP 快照必须逐键同形，零值与空 repeated 不得被 proto3 省略。
+"""NDJSON 控制帧与 HTTP 快照必须逐键同形，零值与空 repeated 不得被 proto3 省略。
 
 本用例只覆盖 f1010dc4 收敛出的公共投影出口在边界 state 下不产生第二份形状，
 与 test_message_stream_snapshot_projection.py 的端到端订阅用例互补。
@@ -16,7 +16,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from app.api.deps import get_message_stream_store, get_session_service
+from app.api.deps import get_job_service, get_message_stream_store, get_session_service
 from app.api.message_stream import _public_event_json, _public_snapshot
 from app.api.message_stream import router as message_stream_router
 from app.core.path_utils import get_session_path_resolver
@@ -57,6 +57,9 @@ def message_stream_api() -> tuple[FastAPI, MessageStreamStore, str, str]:
     api.add_middleware(TraceMiddleware)
     api.include_router(message_stream_router, prefix="/api/v1")
     api.dependency_overrides[get_message_stream_store] = lambda: store
+    api.dependency_overrides[get_job_service] = lambda: SimpleNamespace(
+        thread_control_snapshot=AsyncMock(return_value=SimpleNamespace(job_id=None)),
+    )
     api.dependency_overrides[get_session_service] = lambda: SimpleNamespace(
         resolve_main_thread=AsyncMock(side_effect=resolver.main_thread_id),
     )
@@ -259,7 +262,7 @@ async def test_recovery_control_frame_matches_http_snapshot(
     message_stream_api: tuple[FastAPI, MessageStreamStore, str, str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """真实 store 触发游标丢失恢复帧，抓取真正发往 SSE 的帧原文并比对。"""
+    """经有限读取入口触发游标丢失，核对原 NDJSON 快照帧。"""
     api, store, session_id, turn_id = message_stream_api
     # 收紧保留上限：游标早于保留范围，订阅必须改推 stream.snapshot 控制帧。
     monkeypatch.setattr(store_module, "MESSAGE_STREAM_MAX_BYTES", 1_000)
@@ -307,11 +310,8 @@ async def test_recovery_control_frame_matches_http_snapshot(
     assert stream_response.status_code == 200
     assert snapshot_response.status_code == 200
     control = next(
-        json.loads(line.removeprefix("data:"))
-        for frame in stream_response.text.strip().split("\n\n")
-        if "event: stream.snapshot" in frame
-        for line in frame.splitlines()
-        if line.startswith("data:")
+        frame["data"] for frame in map(json.loads, stream_response.text.splitlines())
+        if frame.get("event") == "stream.snapshot"
     )
     sse_payload = control["payload"]
     assert isinstance(sse_payload, dict)

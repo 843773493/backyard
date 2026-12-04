@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Mapping
 from contextlib import aclosing
+from functools import partial
 from typing import Annotated
 
 from boxteam_plugin_sdk.http import get_request_id
@@ -16,6 +17,7 @@ from app.api.deps import (
     get_job_service,
     get_message_stream_store,
     get_session_service,
+    get_session_turn_history_service,
     verify_local_token,
 )
 from app.api.errors import not_found_http_error
@@ -32,8 +34,13 @@ from app.protocol.codecs.message_stream import (
 )
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
 from app.schemas.internal_v2.common import APIResponse
-from app.schemas.internal_v2.message_stream import MessageStreamSnapshotDTO
+from app.schemas.internal_v2.message_stream import (
+    MessageStreamSnapshotDTO,
+    TranscriptPositionDTO,
+)
+from app.schemas.internal_v2.sse import event_responses
 from app.services.business.session_service import SessionService
+from app.services.business.session_turn_history import SessionTurnHistoryService
 from app.services.infrastructure.message_stream_store import (
     MessageStreamCursorAheadError,
     MessageStreamCursorGoneError,
@@ -156,7 +163,7 @@ def _public_snapshot(
 
 
 async def _stream_message_events(
-    records: AsyncIterator[MessageStreamEventRecord],
+    records: AsyncIterator[MessageStreamEventRecord | TranscriptPositionDTO],
     *,
     request: Request,
     heartbeat_interval_seconds: float = EVENT_HEARTBEAT_INTERVAL_SECONDS,
@@ -174,36 +181,46 @@ async def _stream_message_events(
             if isinstance(item, str):
                 yield item
                 continue
+            if isinstance(item, TranscriptPositionDTO):
+                yield encode_event("transcript.history_version", item)
+                continue
             # 恢复快照包含整轮正文，严格协议投影不能占住事件循环。
             if item.get("type") == "stream.snapshot":
                 yield await asyncio.to_thread(_event_frame, item)
             else:
                 yield _event_frame(item)
 
-
 @router.get(
-    "/{session_id}/message-streams/availability",
-    response_model=APIResponse[dict[str, str]],
-    summary="查询 Turn 已持久化的消息流",
+    "/{session_id}/threads/{thread_id}/transcript/events",
+    response_class=StreamingResponse,
+    responses=event_responses("Thread 正文和索引版本", {"transcript.history_version": TranscriptPositionDTO}),
 )
-async def get_message_stream_availability(
+async def thread_transcript_events(
     session_id: CanonicalSessionId,
-    turn_ids: list[str] = Query(min_length=1, max_length=4),  # noqa: B008
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    thread_id: str = Depends(_message_stream_thread),
-    store: MessageStreamStore = Depends(get_message_stream_store),  # noqa: B008
-):
+    thread_id: CanonicalThreadId,
+    request: Request,
+    _: Annotated[str, Depends(verify_local_token)],
+    service: Annotated[SessionService, Depends(get_session_service)],
+    history: Annotated[SessionTurnHistoryService, Depends(get_session_turn_history_service)],
+    store: Annotated[MessageStreamStore, Depends(get_message_stream_store)],
+    turn_stream_id: Annotated[str | None, Query(max_length=64)] = None,
+    after_seq: Annotated[int, Query(ge=0)] = 0,
+) -> StreamingResponse:
     try:
-        streams = await store.existing_stream_ids(
-            session_id=session_id,
-            thread_id=thread_id,
-            turn_ids=list(dict.fromkeys(turn_ids)),
-        )
+        await service.resolve_thread(session_id, thread_id)
     except (KeyError, NotFoundError) as error:
-        # 存储层先按 session_id 解析物理目录，会话缺失时抛 KeyError。
         raise not_found_http_error(error) from error
-    return APIResponse(data=streams, request_id=request_id)
+    if after_seq and not turn_stream_id:
+        raise HTTPException(400, detail="Thread 正文续点需要 turn_stream_id")
+
+    return StreamingResponse(
+        _stream_message_events(store.thread_records(
+            session_id=session_id, thread_id=thread_id, turn_stream_id=turn_stream_id, after_seq=after_seq,
+            read_history_version=partial(history.transcript_version, session_id, thread_id),
+        ), request=request),
+        media_type="application/x-ndjson",
+        headers=EVENT_NO_CACHE_HEADERS,
+    )
 
 
 @router.get(

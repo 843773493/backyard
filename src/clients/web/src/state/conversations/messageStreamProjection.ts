@@ -1,5 +1,5 @@
 import type { TurnResponseItem } from "../../types/backend";
-import type { AppState, ConversationView } from "../../types/frontend";
+import type { ConversationView } from "../../types/frontend";
 import {
   messageStreamToResponseItems,
   messageStreamActivityItems,
@@ -32,18 +32,7 @@ function messageStreamActivityStats(
   };
 }
 
-function compareMessageStreamCandidates(
-  left: MessageStreamState,
-  right: MessageStreamState,
-): number {
-  return Number(isTerminalStatus(right.streamStatus))
-    - Number(isTerminalStatus(left.streamStatus))
-    || right.lastEventSeq - left.lastEventSeq
-    || Number(right.connectionStatus === "terminal")
-      - Number(left.connectionStatus === "terminal");
-}
-
-function preferredStreamsBySession(
+function streamsForSession(
   streams: Map<string, MessageStreamState>,
   sessionCacheKey: string,
   executionIds?: ReadonlyMap<string, string>,
@@ -63,10 +52,8 @@ function preferredStreamsBySession(
       byTurn = new Map();
       byThread.set(candidate.threadId, byTurn);
     }
-    const current = byTurn.get(candidate.turnId);
-    if (!current || compareMessageStreamCandidates(candidate, current) < 0) {
-      byTurn.set(candidate.turnId, candidate);
-    }
+    // 消息流缓存已按 Thread／Turn 保留最新一条流，序号只用于该流内部。
+    byTurn.set(candidate.turnId, candidate);
   }
   return bySession;
 }
@@ -80,7 +67,7 @@ export function applyMessageStreamProjection(
   for (const conversation of conversations) {
     if (conversation.turnId && conversation.executionId) executionIds.set(conversation.turnId, conversation.executionId);
   }
-  const streamsBySession = preferredStreamsBySession(streams, sessionCacheKey, executionIds);
+  const streamsBySession = streamsForSession(streams, sessionCacheKey, executionIds);
   return conversations.map((conversation) => {
     if (conversation.threadId === undefined || conversation.turnId === undefined) {
       return conversation;
@@ -167,73 +154,4 @@ export function applyMessageStreamProjection(
       },
     };
   });
-}
-
-/**
- * 返回当前会话仍需消费的消息流 Turn。
- *
- * Job/Trace 终态可能先于 message.v1 的最后几帧到达。此时业务层会清除
- * activeJobIdsBySession，但消息流仍是当前 live 会话的展示来源，不能因为
- * Job 已结束就立刻卸载 SSE。
- */
-export function messageStreamTurnIdForSession(
-  sessionId: string,
-  state: AppState,
-  sessionCacheKey: string = sessionId,
-): string | null {
-  const activeJobId = state.activeJobIdsBySession.get(sessionCacheKey);
-  const pending = state.pendingConversations.get(sessionCacheKey) ?? [];
-  const timeline = state.turnTimelinesBySession?.get(sessionCacheKey);
-  if (activeJobId) {
-    const activePending = pending.find((conversation) => conversation.jobId === activeJobId
-      && conversation.threadId === (timeline?.threadId ?? state.currentSession?.thread_id));
-    if (activePending?.turnId) return activePending.turnId;
-    if (timeline) {
-      for (const turnKey in timeline.turnsById) {
-        if (!Object.prototype.hasOwnProperty.call(timeline.turnsById, turnKey)) continue;
-        const turn = timeline.turnsById[turnKey];
-        if (turn.job_id === activeJobId) return turn.turn_id;
-      }
-    }
-    return null;
-  }
-
-  const pendingTurnsByThread = new Map<string, Set<string>>();
-  for (const conversation of pending) {
-    if (conversation.threadId === undefined || conversation.turnId === undefined) continue;
-    if (timeline?.threadId && conversation.threadId !== timeline.threadId) continue;
-    let turnIds = pendingTurnsByThread.get(conversation.threadId);
-    if (!turnIds) {
-      turnIds = new Set();
-      pendingTurnsByThread.set(conversation.threadId, turnIds);
-    }
-    turnIds.add(conversation.turnId);
-  }
-
-  const streamsByThread = preferredStreamsBySession(
-    state.messageStreamsByTurnStream ?? new Map(), sessionCacheKey,
-  ).get(sessionId);
-  // 队列可以先退休；已确认的最新未结束 Turn 仍需消费消息流尾帧。
-  // 不跨 Turn 比较事件序号，避免旧回合的高序号 open 镜像抢走当前订阅。
-  const latestTurnId = timeline?.orderedTurnIds.at(-1);
-  const latestTurn = latestTurnId ? timeline?.turnsById[latestTurnId] : undefined;
-  if (timeline?.threadId && timeline.scopeKey === sessionCacheKey
-    && !timeline.restoredFromCache
-    && !timeline.hasAfter && latestTurn?.session_id === sessionId) {
-    // 历史已接管终态且 live 镜像退休后，不再消费旧 open 流。
-    if (TERMINAL_TURN_STATUSES.has(latestTurn.status)
-      && !pendingTurnsByThread.get(timeline.threadId)?.has(latestTurn.turn_id)) return null;
-    const stream = streamsByThread?.get(timeline.threadId)?.get(latestTurn.turn_id);
-    return stream && !isTerminalStatus(stream.streamStatus) ? stream.turnId : null;
-  }
-
-  let candidate: MessageStreamState | undefined;
-  for (const [threadId, streams] of streamsByThread ?? []) {
-    for (const stream of streams.values()) {
-      if (!pendingTurnsByThread.get(threadId)?.has(stream.turnId)
-        || isTerminalStatus(stream.streamStatus)) continue;
-      if (!candidate || stream.lastEventSeq > candidate.lastEventSeq) candidate = stream;
-    }
-  }
-  return candidate?.turnId ?? null;
 }

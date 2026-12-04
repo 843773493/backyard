@@ -1,9 +1,5 @@
 // 快照 hydration：把后端权威 snapshot 反序列化为完整消息流状态，并重放已缓冲的乱序事件。
-import type {
-  MessageStreamSnapshot,
-  MessageStreamSnapshotResponse,
-} from "../../api/stream/messageStreamSnapshot";
-import { drainPendingEvents } from "./eventReducer";
+import type { MessageStreamSnapshot } from "../../api/stream/messageStreamSnapshot";
 import {
   MESSAGE_STREAM_BLOCK_TEXT_MAX_CHARS,
   MESSAGE_STREAM_TOOL_TEXT_MAX_CHARS,
@@ -26,6 +22,7 @@ import type {
   MessageStreamActiveState,
   MessageStreamActivity,
   MessageStreamBlock,
+  MessageStreamEvent,
   MessageStreamLifecycle,
   MessageStreamState,
   MessageStreamToolExecution,
@@ -39,45 +36,10 @@ type SnapshotActivity = MessageStreamSnapshot["activities"][number];
 
 type SnapshotActiveState = NonNullable<MessageStreamSnapshot["active_state"]>;
 
-export function applyMessageStreamSnapshot(
-  current: MessageStreamState,
-  snapshot: MessageStreamSnapshotResponse,
-): MessageStreamState {
-  if (current.sessionId !== snapshot.session_id || current.turnId !== snapshot.turn_id
-    || current.threadId !== snapshot.thread_id) {
-    return {
-      ...current,
-      connectionStatus: "gap",
-      protocolError: "消息流快照关联键与当前 Turn 不一致",
-    };
-  }
-  if (current.workspaceId && snapshot.workspace_id && current.workspaceId !== snapshot.workspace_id) {
-    return {
-      ...current,
-      connectionStatus: "gap",
-      protocolError: "消息流快照 workspace_id 与当前工作区不一致",
-    };
-  }
-  if (current.turnStreamId && current.turnStreamId !== snapshot.turn_stream_id) {
-    return {
-      ...current,
-      connectionStatus: "gap",
-      protocolError: "消息流快照 turn_stream_id 在同一 Turn 内发生变化",
-    };
-  }
-  if (snapshot.snapshot_seq < current.lastEventSeq) return current;
-  return drainPendingEvents(applySnapshotState(current, snapshot, snapshot));
-}
-
-type MessageStreamSnapshotIdentity = Pick<
-  MessageStreamSnapshotResponse,
-  "session_id" | "thread_id" | "turn_id" | "turn_stream_id" | "workspace_id"
->;
-
 export function applySnapshotState(
   current: MessageStreamState,
   snapshot: MessageStreamSnapshot,
-  identity: MessageStreamSnapshotIdentity,
+  identity: Pick<MessageStreamEvent, "turn_stream_id" | "workspace_id">,
 ): MessageStreamState {
   const next = createMessageStreamState(current.sessionId, current.turnId, identity.turn_stream_id, current.sessionCacheKey, current.threadId);
   next.executionId = snapshot.execution_id;

@@ -3,12 +3,24 @@ useRealtimeSocket();
 import { afterEach, describe, expect, jest, test } from "bun:test";
 
 import { REALTIME_IDLE_TIMEOUT_MS } from "./realtimeIdleTimeout";
-import { getSessionMessageStreamSnapshot, streamSessionMessageEvents } from "./sessionMessageStream";
+import { streamThreadTranscript } from "./sessionMessageStream";
 import { RealtimeConnectionExhaustedError } from "./realtime";
+
+const subscriptions: AbortController[] = [];
+function subscribe(port: number, sessionId: string, threadId: string,
+  options: Partial<Parameters<typeof streamThreadTranscript>[2]> = {}) {
+  const controller = new AbortController();
+  subscriptions.push(controller);
+  return streamThreadTranscript(port, { sessionId, threadId, workspaceId: null }, {
+    signal: controller.signal, cursor: () => null, onHistoryVersion: () => {}, onEvent: () => {},
+    onDisconnected: () => {}, ...options,
+  });
+}
 
 const originalFetch = globalThis.fetch;
 
 afterEach(() => {
+  for (const controller of subscriptions.splice(0)) controller.abort();
   jest.useRealTimers();
   globalThis.fetch = originalFetch;
 });
@@ -72,8 +84,8 @@ function messageBlock(frameId: string, eventSeq: number): string {
   return JSON.stringify({ type: "event", event: "stream.opened", id: String(frameId), data: messageEvent(eventSeq) }) + "\n";
 }
 
-describe("Turn 消息流空闲超时", () => {
-  test("首次 SSE 已携权威 thread，首帧为 sibling 时不能反填请求 owner", async () => {
+describe("Thread 正文订阅", () => {
+  test("按 Thread 订阅并拒绝 sibling 的正文", async () => {
     const port = 49_881;
     const threadId = "thr_00000000400070008000000000000003";
     const requests: string[] = [];
@@ -86,34 +98,12 @@ describe("Turn 消息流空闲超时", () => {
       return streamResponse([messageBlock("1", 1)]);
     }, { preconnect: originalFetch.preconnect });
     const events: unknown[] = [];
-    await expect(streamSessionMessageEvents(port, "ses_message_test", "turn_message_test", {
-      threadId, onEvent: (event) => events.push(event),
-    })).rejects.toThrow("owner 与冻结请求不一致");
+    await expect(subscribe(port, "ses_message_test", threadId, {
+      onEvent: (event) => events.push(event),
+    })).rejects.toThrow("Thread 正文事件归属或序号与信封不一致");
     expect(requests).toHaveLength(1);
-    expect(new URL(requests[0]!, "http://localhost").searchParams.get("thread_id")).toBe(threadId);
+    expect(new URL(requests[0]!, "http://localhost").pathname).toContain(`/threads/${threadId}/transcript/events`);
     expect(events).toEqual([]);
-  });
-
-  test("首个快照请求也冻结 thread，响应 sibling owner 明确拒绝", async () => {
-    const threadId = "thr_requested";
-    const requests: string[] = [];
-    globalThis.fetch = Object.assign(async (input: RequestInfo | URL): Promise<Response> => {
-      const url = String(input);
-      if (url.includes("/auth/local-credential")) {
-        return Response.json({ data: { token: "thread-snapshot" }, request_id: "req_thread" });
-      }
-      requests.push(url);
-      return Response.json({ request_id: "req_snapshot", data: {
-        session_id: "ses_message_test", thread_id: "thr_sibling", turn_id: "turn_message_test",
-        turn_stream_id: "stream_message_test", snapshot_seq: 1, stream_status: "open",
-        agent_loop_status: "running", current_attempt: 1, resumable: true,
-        blocks: [], tool_executions: [], tool_calls: [], model_calls: [], activities: [], resource_refs: [],
-      }});
-    }, { preconnect: originalFetch.preconnect });
-    await expect(getSessionMessageStreamSnapshot(49_882, "ses_message_test", "turn_message_test", { threadId }))
-      .rejects.toThrow("owner 与请求不一致");
-    expect(requests).toHaveLength(1);
-    expect(new URL(requests[0]!, "http://localhost").searchParams.get("thread_id")).toBe(threadId);
   });
 
   test("阈值必须严格大于服务端 15s 心跳间隔", () => {
@@ -134,7 +124,7 @@ describe("Turn 消息流空闲超时", () => {
       sseInit(),
     ));
     jest.useFakeTimers();
-    const pending = streamSessionMessageEvents(port, "ses_idle", "turn_idle", { threadId: "thr_00000000400070008000000000000002",});
+    const pending = subscribe(port, "ses_idle", "thr_00000000400070008000000000000002", {});
     // 不 await 这个 promise：若超时丢失它会永不 settle，await 会让用例挂死而
     // 不是给出清晰的红色断言。改为轮询其终态，把「挂起」本身变成失败。
     // 用对象承载终态：直接断言裸变量会被 bun 的 toBeNull 断言签名收窄类型。
@@ -193,11 +183,7 @@ describe("Turn 消息流空闲超时", () => {
       sseInit(),
     ));
     jest.useFakeTimers();
-    let activityCount = 0;
-    const pending = streamSessionMessageEvents(port, "ses_hb", "turn_hb", { threadId: "thr_00000000400070008000000000000002",
-      onActivity: () => {
-        activityCount += 1;
-      },
+    const pending = subscribe(port, "ses_hb", "thr_00000000400070008000000000000002", {
     });
     pending.catch(() => undefined);
     await flushMicrotasks();
@@ -216,7 +202,6 @@ describe("Turn 消息流空闲超时", () => {
     });
     await flushMicrotasks();
     expect(failed).toBe(false);
-    expect(activityCount).toBe(1);
   });
 
   test("服务端按 15s 心跳保持的健康空闲流不会被误判断开", async () => {
@@ -235,12 +220,8 @@ describe("Turn 消息流空闲超时", () => {
       sseInit(),
     ));
     jest.useFakeTimers();
-    let activityCount = 0;
     const received: unknown[] = [];
-    const pending = streamSessionMessageEvents(port, "ses_live", "turn_live", { threadId: "thr_00000000400070008000000000000002",
-      onActivity: () => {
-        activityCount += 1;
-      },
+    const pending = subscribe(port, "ses_live", "thr_00000000400070008000000000000002", {
       onEvent: (event) => {
         received.push(event);
       },
@@ -259,20 +240,19 @@ describe("Turn 消息流空闲超时", () => {
     });
     await flushMicrotasks();
     expect(failed).toBe(false);
-    expect(activityCount).toBeGreaterThanOrEqual(8);
     expect(received).toEqual([]);
     if (heartbeatTimer !== null) clearInterval(heartbeatTimer);
   });
 });
 
-describe("Turn 消息流 SSE 序号校验", () => {
+describe("Thread 正文信封序号校验", () => {
   test("接受服务端生成的非负安全整数 id", async () => {
     const port = 49_876;
     const received: number[] = [];
     installStreamBackend(port, () => streamResponse([messageBlock("1", 1)]));
 
     const controller = new AbortController();
-    await streamSessionMessageEvents(port, "ses_message_test", "turn_message_test", { threadId: "thr_00000000400070008000000000000002",
+    await subscribe(port, "ses_message_test", "thr_00000000400070008000000000000002", {
       signal: controller.signal,
       onEvent: (event) => {
         received.push(event.event_seq);
@@ -288,8 +268,8 @@ describe("Turn 消息流 SSE 序号校验", () => {
     installStreamBackend(port, () => streamResponse([messageBlock("not-a-seq", 1)]));
 
     await expect(
-      streamSessionMessageEvents(port, "ses_message_test", "turn_message_test", { threadId: "thr_00000000400070008000000000000002" }),
-    ).rejects.toThrow("消息事件流 id 必须是非负整数");
+      subscribe(port, "ses_message_test", "thr_00000000400070008000000000000002", { }),
+    ).rejects.toThrow("序号与信封不一致");
   });
 
   test("拒绝负数 id", async () => {
@@ -297,8 +277,8 @@ describe("Turn 消息流 SSE 序号校验", () => {
     installStreamBackend(port, () => streamResponse([messageBlock("-1", 1)]));
 
     await expect(
-      streamSessionMessageEvents(port, "ses_message_test", "turn_message_test", { threadId: "thr_00000000400070008000000000000002" }),
-    ).rejects.toThrow("消息事件流 id 必须是非负整数");
+      subscribe(port, "ses_message_test", "thr_00000000400070008000000000000002", { }),
+    ).rejects.toThrow("序号与信封不一致");
   });
 
   test("拒绝与 event_seq 不一致的 id", async () => {
@@ -306,19 +286,7 @@ describe("Turn 消息流 SSE 序号校验", () => {
     installStreamBackend(port, () => streamResponse([messageBlock("2", 1)]));
 
     await expect(
-      streamSessionMessageEvents(port, "ses_message_test", "turn_message_test", { threadId: "thr_00000000400070008000000000000002" }),
-    ).rejects.toThrow("消息事件流 id 与 event_seq 不一致");
-  });
-
-  test("拒绝同一连接内重复的 event_seq", async () => {
-    const port = 49_875;
-    installStreamBackend(
-      port,
-      () => streamResponse([messageBlock("1", 1), messageBlock("1", 1)]),
-    );
-
-    await expect(
-      streamSessionMessageEvents(port, "ses_message_test", "turn_message_test", { threadId: "thr_00000000400070008000000000000002" }),
-    ).rejects.toThrow("消息事件流重复 event_seq: 1");
+      subscribe(port, "ses_message_test", "thr_00000000400070008000000000000002", { }),
+    ).rejects.toThrow("序号与信封不一致");
   });
 });

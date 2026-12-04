@@ -11,7 +11,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from app.api.deps import get_message_stream_store, get_session_service
+from app.api.deps import get_job_service, get_message_stream_store, get_session_service
 from app.api.message_stream import router as message_stream_router
 from app.core.path_utils import get_session_path_resolver
 from app.core.trace_middleware import TraceMiddleware
@@ -38,6 +38,9 @@ def message_stream_api() -> tuple[FastAPI, MessageStreamStore, str, str]:
     api.add_middleware(TraceMiddleware)
     api.include_router(message_stream_router, prefix="/api/v1")
     api.dependency_overrides[get_message_stream_store] = lambda: store
+    api.dependency_overrides[get_job_service] = lambda: SimpleNamespace(
+        thread_control_snapshot=AsyncMock(return_value=SimpleNamespace(job_id=None)),
+    )
     api.dependency_overrides[get_session_service] = lambda: SimpleNamespace(
         resolve_main_thread=AsyncMock(side_effect=resolver.main_thread_id),
     )
@@ -54,22 +57,8 @@ def _headers(request_id: str = "req_message_stream_api") -> dict[str, str]:
     }
 
 
-def _sse_events(body: str) -> list[dict[str, object]]:
-    events: list[dict[str, object]] = []
-    for frame in body.strip().split("\n\n"):
-        data_line = next(
-            (
-                line.removeprefix("data:")
-                for line in frame.splitlines()
-                if line.startswith("data:")
-            ),
-            None,
-        )
-        if data_line is not None:
-            value = json.loads(data_line)
-            assert isinstance(value, dict)
-            events.append(value)
-    return events
+def _ndjson_events(body: str) -> list[dict[str, object]]:
+    return [frame["data"] for frame in map(json.loads, body.splitlines()) if frame["type"] == "event"]
 
 
 @pytest.mark.asyncio
@@ -93,8 +82,7 @@ async def test_message_stream_requires_auth_before_resolving_session_thread() ->
     api.include_router(message_stream_router, prefix="/api/v1")
     api.dependency_overrides[get_session_service] = provide_session_service
     paths = (
-        f"/api/v1/sessions/{session_id}/message-streams/availability?turn_ids=turn_missing",
-        f"/api/v1/sessions/{session_id}/message-streams/availability?turn_ids=turn_missing&thread_id={thread_id}",
+        f"/api/v1/sessions/{session_id}/threads/{thread_id}/transcript/events",
         f"/api/v1/sessions/{session_id}/turns/turn_missing/message-stream",
         f"/api/v1/sessions/{session_id}/turns/turn_missing/message-stream?thread_id={thread_id}",
         f"/api/v1/sessions/{session_id}/turns/turn_missing/message-stream/snapshot",
@@ -109,14 +97,14 @@ async def test_message_stream_requires_auth_before_resolving_session_thread() ->
     ) as client:
         responses = [await client.get(path) for path in paths]
 
-    assert [response.status_code for response in responses] == [401] * 8
+    assert [response.status_code for response in responses] == [401] * len(paths)
     assert session_service_calls == 0
     session_service.resolve_main_thread.assert_not_called()
     session_service.resolve_thread.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_message_stream_sse_replay_and_terminal_close(
+async def test_message_stream_ndjson_replay_and_terminal_close(
     message_stream_api: tuple[FastAPI, MessageStreamStore, str, str],
 ) -> None:
     api, store, session_id, turn_id = message_stream_api
@@ -162,7 +150,7 @@ async def test_message_stream_sse_replay_and_terminal_close(
     assert response.headers["x-request-id"] == "req_sse_replay"
     assert response.headers["x-message-stream-id"] == writer.turn_stream_id
     assert response.headers["x-accel-buffering"] == "no"
-    events = _sse_events(response.text)
+    events = _ndjson_events(response.text)
     assert [event["event_seq"] for event in events] == [1, 2, 3, 4, 5]
     assert events[-1]["type"] == "stream.completed"
 
@@ -249,7 +237,7 @@ async def test_message_stream_snapshot_replaces_state_and_preserves_request_id(
     assert snapshot["stream_status"] == "failed"
     assert snapshot["failure"]["code"] == "execution_lost"
     assert snapshot["blocks"][0]["text"] == "当前答案"
-    assert "model_call_id" not in snapshot["blocks"][0]
+    assert snapshot["blocks"][0]["model_call_id"] == "model_1"
     assert snapshot["model_calls"][0]["outcome"] == "upstream_error"
     assert "error_code" not in snapshot["model_calls"][0]
     assert "message" not in snapshot["model_calls"][0]
@@ -329,29 +317,6 @@ async def test_active_snapshot_projects_model_failure_without_500(
     assert snapshot["failure"]["message"].startswith("运行时 scope 已取消")
     assert "model_call_id" not in snapshot["failure"]
     assert snapshot["model_calls"][0]["outcome"] == "upstream_error"
-
-
-@pytest.mark.asyncio
-async def test_message_stream_availability_does_not_create_missing_streams(
-    message_stream_api: tuple[FastAPI, MessageStreamStore, str, str],
-) -> None:
-    api, store, session_id, turn_id = message_stream_api
-    writer = await store.open(thread_id=store._path_resolver.main_thread_id(session_id), session_id=session_id, turn_id=turn_id)
-
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=api),
-        base_url="http://testserver",
-    ) as client:
-        response = await client.get(
-            f"/api/v1/sessions/{session_id}/message-streams/availability",
-            params=[("turn_ids", turn_id), ("turn_ids", "job_without_stream")],
-            headers=_headers("req_availability"),
-        )
-
-    assert response.status_code == 200
-    body = response.json()
-    assert body["request_id"] == "req_availability"
-    assert body["data"] == {turn_id: writer.turn_stream_id}
 
 
 @pytest.mark.asyncio

@@ -299,6 +299,10 @@ def test_rejects_invalid_auth_and_unregistered_write(realtime_client):
         socket.send_json({'type': 'subscribe', 'subscription_id': 1, 'path': '/api/v1/sessions', 'method': 'POST'})
         error = socket.receive_json()
         assert error['type'] == 'error' and error['subscription_id'] == 1
+        socket.send_json({'type': 'subscribe', 'subscription_id': 2,
+                          'path': '/api/v1/sessions/ses_example/turns/turn_example/message-stream', 'method': 'GET'})
+        error = socket.receive_json()
+        assert error['type'] == 'error' and error['subscription_id'] == 2
         assert calls == []
 
 
@@ -307,6 +311,7 @@ def test_rejects_invalid_auth_and_unregistered_write(realtime_client):
     "/api/v1/debug/node/events", "/api/v1/sessions/ses_example/child-threads/events",
     "/api/v1/sessions/ses_example/resources/events",
     "/api/v1/sessions/ses_example/threads/thr_example/history/events",
+    "/api/v1/sessions/ses_example/threads/thr_example/transcript/events",
     "/api/gateway/config/events/stream", "/api/gateway/diagnostics/logs/stream",
 ])
 def test_registered_business_observation_paths(path):

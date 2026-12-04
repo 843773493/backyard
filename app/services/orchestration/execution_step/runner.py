@@ -489,6 +489,17 @@ class StepRunner:
             admission = accepted_input.admission
             next_input_messages = [accepted_input.message]
             validate_admission(admission)
+            queue_record = await asyncio.to_thread(checkpointer.execution_queue_record, session_id, thread_id, job_id)
+            if turn_id is not None:
+                stream_open_task = asyncio.create_task(self.ports.message_stream_store.open(
+                    session_id=session_id,
+                    thread_id=admission.thread_id,
+                    turn_id=turn_id,
+                    job_id=job_id,
+                    execution_id=admission.execution_id,
+                    started_at=queue_record.turn_started_at,
+                ))
+                message_stream_writer = await asyncio.shield(stream_open_task)
             if internal_history_id is not None:
                 await publish_history_changed()
             graph_binding = DEEP_AGENT_GRAPH_BINDING
@@ -497,7 +508,6 @@ class StepRunner:
                 graph_binding, recovery_shape = checkpoint_graph_recovery(
                     await checkpointer.aget_tuple(config), admission,
                 )
-            queue_record = await asyncio.to_thread(checkpointer.execution_queue_record, session_id, thread_id, job_id)
             plan_binding = None
             if (queue_record.claim_generation > 1 or resume_checkpoint_id is not None
                     or (admission.turn_id is not None and queue_record.cursor.commit_kind == "execution_admission")):
@@ -556,16 +566,6 @@ class StepRunner:
                 clear_active_tools=True,
             )
 
-            if turn_id is not None:
-                stream_open_task = asyncio.create_task(self.ports.message_stream_store.open(
-                    session_id=session_id,
-                    thread_id=admission.thread_id,
-                    turn_id=turn_id,
-                    job_id=job_id,
-                    execution_id=admission.execution_id,
-                    started_at=queue_record.turn_started_at,
-                ))
-                message_stream_writer = await asyncio.shield(stream_open_task)
             message_stream_trace_observer = MessageStreamTraceObserver(
                 event_publisher.publish
             )

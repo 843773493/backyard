@@ -27,14 +27,12 @@ export function useSessionJobTurnLoader({
   loadTurnDetails,
   latestStateRef,
   sessionCacheKey,
-  refreshTurnHistory,
   setState,
 }: {
   state: AppState;
   loadTurnDetails: ReturnType<typeof useSessionTurnHistory>["loadTurnDetails"];
   latestStateRef: MutableRefObject<AppState>;
   sessionCacheKey: string | null;
-  refreshTurnHistory: () => void;
   setState: SetAppState;
 }) {
   const activeJobId = sessionCacheKey
@@ -84,12 +82,10 @@ export function useSessionJobTurnLoader({
           }
         }
       }
-      if (!turnId) {
-        refreshTurnHistory();
-        return;
-      }
+      // 断线错过的 Turn 由正文订阅按历史版本和当前窗口补读。
+      if (!turnId) return;
       await loadTurnDetails([turnId], `terminal-turn:${turnId}`, true);
     },
-    [loadTurnDetails, latestStateRef, sessionCacheKey, refreshTurnHistory],
+    [loadTurnDetails, latestStateRef, sessionCacheKey],
   );
 }

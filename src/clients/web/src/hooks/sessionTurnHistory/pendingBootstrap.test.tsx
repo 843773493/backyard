@@ -55,7 +55,7 @@ describe("useSessionTurnHistory pending bootstrap", () => {
       const latest = React.useRef(value);
       latest.current = value;
       useSessionJobTurnLoader({ state: value, loadTurnDetails: load, latestStateRef: latest,
-        sessionCacheKey: SCOPE_KEY, refreshTurnHistory: setState, setState });
+        sessionCacheKey: SCOPE_KEY, setState });
       return null;
     }
     let renderer!: ReactTestRenderer;
@@ -173,8 +173,7 @@ describe("useSessionTurnHistory pending bootstrap", () => {
           workspaceId: WORKSPACE_KEY, sessionCacheKey: SCOPE_KEY, getCurrentTimeline,
           reloadNonce: state.sessionHistoryReloadNonce, setState });
         useSessionJobTurnLoader({ state, loadTurnDetails: history.loadTurnDetails,
-          latestStateRef: latest, sessionCacheKey: SCOPE_KEY,
-          refreshTurnHistory: history.refreshTurnHistory, setState });
+          latestStateRef: latest, sessionCacheKey: SCOPE_KEY, setState });
         const conversation = getConversationsForSession(SESSION_ID, state, SCOPE_KEY)[0];
         if (order === "completed_metadata_expand" && conversation?.displayMode === "history") {
           return <TurnActivitySummary conversation={conversation} groups={[]} showRawDetails={false}
@@ -359,8 +358,7 @@ describe("useSessionTurnHistory pending bootstrap", () => {
         workspaceId: state.currentSessionWorkspaceId, sessionCacheKey: scopeKey, getCurrentTimeline,
         reloadNonce: state.sessionHistoryReloadNonce, setState: setHistoryState });
       useSessionJobTurnLoader({ state, loadTurnDetails: history.loadTurnDetails,
-        latestStateRef: latest, sessionCacheKey: scopeKey,
-        refreshTurnHistory: history.refreshTurnHistory, setState: setHistoryState });
+        latestStateRef: latest, sessionCacheKey: scopeKey, setState: setHistoryState });
       return null;
     }
     let renderer!: ReactTestRenderer;

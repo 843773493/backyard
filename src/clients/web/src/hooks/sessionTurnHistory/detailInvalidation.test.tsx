@@ -129,14 +129,6 @@ describe("useSessionTurnHistory detail invalidation", () => {
             },
           });
         }
-        if (path.endsWith("/message-streams/availability")) {
-          return Response.json({
-            code: 0,
-            message: "ok",
-            request_id: "req_availability_dirty",
-            data: {},
-          });
-        }
         throw new Error(`测试收到未预期请求: ${path}`);
       },
       { preconnect: originalFetch.preconnect },
@@ -226,14 +218,6 @@ describe("useSessionTurnHistory detail invalidation", () => {
             message: "ok",
             request_id: "req_details_future",
             data: { thread_id: THREAD_ID, ...HISTORY_SOURCE_BINDING, items: [turnDetail(2)], projection_epoch: 2 },
-          });
-        }
-        if (path.endsWith("/message-streams/availability")) {
-          return Response.json({
-            code: 0,
-            message: "ok",
-            request_id: "req_availability_future",
-            data: {},
           });
         }
         throw new Error(`测试收到未预期请求: ${path}`);

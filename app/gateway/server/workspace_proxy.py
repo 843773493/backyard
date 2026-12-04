@@ -55,7 +55,7 @@ from app.gateway.federation.policy import (
     require_federation_capability,
 )
 from app.gateway.protocol.proxy import (
-    is_realtime_subscription_path,
+    is_proxied_event_stream_path,
     proxy_target_to_proto,
 )
 from app.gateway.protocol.realtime import (
@@ -130,7 +130,6 @@ PROXY_ONLY_DROPPED_HEADERS = GATEWAY_PROXY_DROPPED_HEADERS | {
     COPY_PARTY_URL_HEADER,
     COPY_PARTY_PASSWORD_HEADER,
 }
-MESSAGE_STREAM_AVAILABILITY_RETRY_DELAYS_SECONDS = (0.05,)
 WORKSPACE_RUNTIME_READY_WAIT_SECONDS = 120.0
 DOWNLOAD_PATH = "workspace/files/download"
 
@@ -166,7 +165,7 @@ def _http_client(request: Request, *, streaming: bool = False) -> httpx.AsyncCli
 def _is_streaming_workspace_path(path: str) -> bool:
     """判断工作区 API 是否会返回常驻事件或有限请求流。"""
     path = "/api/v1/" + path.lstrip("/")
-    return any(is_realtime_subscription_path(method, path) for method in ("GET", "POST"))
+    return any(is_proxied_event_stream_path(method, path) for method in ("GET", "POST"))
 
 
 def _workspace_path_segments(path: str) -> list[str]:
@@ -178,15 +177,6 @@ def _workspace_path_segments(path: str) -> list[str]:
     if len(segments) >= 3 and segments[0] == "workspaces":
         segments = segments[2:]
     return segments
-
-
-def _is_retryable_message_stream_availability(
-    method: str,
-    path: str,
-) -> bool:
-    return method in {"GET", "HEAD"} and path.endswith(
-        "/message-streams/availability"
-    )
 
 
 def _navigation_actor(auth: GatewayAuthContext | None) -> str | None:
@@ -493,7 +483,7 @@ async def _proxy_workspace_request(
     large_transfer_request = upload_chunk or (
         file_transfer and request.method == "POST" and len(segments) == 5 and segments[4] == "complete"
     )
-    realtime_route = is_realtime_subscription_path(request.method, "/api/v1/" + path.lstrip("/"))
+    event_stream_route = is_proxied_event_stream_path(request.method, "/api/v1/" + path.lstrip("/"))
     upstream_timeout = UPLOAD_LONG_REQUEST_SECONDS if large_transfer_request else UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS
     client = _http_client(
         request,
@@ -521,11 +511,6 @@ async def _proxy_workspace_request(
             and segments[2] == "threads" and segments[4] == "archival")
         else None
     )
-    retry_availability = _is_retryable_message_stream_availability(
-        request.method,
-        path,
-    )
-    retry_delays = MESSAGE_STREAM_AVAILABILITY_RETRY_DELAYS_SECONDS if retry_availability else ()
     catalog_read = request.method == "GET" and (
         segments in (["session-catalog", "children"], ["session-catalog", "roots"], ["session-catalog", "export"])
         or len(segments) == 3 and segments[:2] == ["session-catalog", "breadcrumb"]
@@ -580,175 +565,146 @@ async def _proxy_workspace_request(
         )
 
     try:
-        for attempt in range(len(retry_delays) + 1):
-            if attempt > 0:
-                release_route_reference()
-                await asyncio.sleep(retry_delays[attempt - 1])
-                target = registry.resolve(route_workspace_id)
-                if target.connection_kind == "local":
-                    await _wait_for_workspace_runtime(request, target)
-                    target = registry.resolve(route_workspace_id)
-                route_workspace_id = target.key
-                route_lease = registry.acquire_route_reference(
-                    route_workspace_id,
-                    streaming=False, gateway_connection_id=connection_id,
-                )
-                reference_streaming = False
-                route_reference_released = False
-            if target.connection_kind == "remote_gateway":
-                if route_lease.remote is None:
-                    raise HTTPException(503, "远端 Gateway 工作区隧道未连接")
-                try:
-                    target_url = build_upstream_url(
-                        route_lease.remote.base_url,
-                        ("api", "v1"),
-                        path,
-                    )
-                except ValueError as error:
-                    raise HTTPException(
-                        status_code=400,
-                        detail=str(error),
-                    ) from error
-            else:
-                try:
-                    backend_url = registry.resolve_service_url(
-                        target.key,
-                        "workspace_api",
-                    )
-                except LookupError as error:
-                    raise HTTPException(
-                        status_code=503,
-                        detail=(
-                            "工作区后端正在启动或尚未连接，请稍后重试: "
-                            f"workspace_id={target.workspace_id}"
-                        ),
-                    ) from error
-                try:
-                    target_url = build_upstream_url(
-                        backend_url,
-                        ("api", "v1"),
-                        path,
-                    )
-                except ValueError as error:
-                    raise HTTPException(
-                        status_code=400,
-                        detail=str(error),
-                    ) from error
-            # 联邦凭据缺失/过期在这里响亮失败；此处抛错也必须归还上面持有的引用。
-            target_gateway_id = workspace_owner(target).gateway_id
-            if requested_gateway_id is not None and requested_gateway_id != target_gateway_id:
-                raise HTTPException(status_code=400, detail="目标 Gateway 与选定工作区归属不一致")
-            headers = _proxy_headers(
-                request,
-                target,
-                gateway_id=local_gateway_id,
-                include_credentials=include_credentials,
-                navigation_actor=navigation_actor,
-                target_gateway_id=target_gateway_id,
-            )
-            if configuration_request and target.connection_kind == "local":
-                assert auth is not None  # 配置准入已在取得路由前核验。
-                headers["X-BoxTeam-Service-Plugin-Runtime-Manage"] = (
-                    "true" if federation_capability_allowed(request, auth, "service_plugin_runtime_manage") else "false"
-                )
-            if file_transfer and target.connection_kind == "local":
-                _set_authoritative_header(headers, "X-Local-Token", get_gateway_local_token())
-                headers = {name: value for name, value in headers.items()
-                           if name.lower() not in {"origin", "sec-fetch-site"}}
-            if file_transfer and target.connection_kind == "local" and request.method == "POST":
-                processes: WorkspaceUploadProcesses = request.app.state.workspace_upload_processes
-                endpoint = None
-                if len(segments) == 7 and segments[4] == "parts" and segments[6] in {"handshake", "chunk"}:
-                    if target.root_path is None:
-                        raise HTTPException(503, "工作区没有可用的本机上传卷")
-                    try:
-                        endpoint = await processes.endpoint(target.workspace_id, Path(target.root_path))
-                    except (OSError, RuntimeError, TimeoutError) as error:
-                        logger.exception("私有文件接收服务未就绪: workspace_id=%s", target.workspace_id)
-                        raise HTTPException(503, "目标 Gateway 的私有文件接收服务不可用") from error
-                elif len(segments) == 5 and segments[4] == "cancel":
-                    endpoint = await processes.running_endpoint(target.workspace_id)
-                if endpoint is not None:
-                    headers[COPY_PARTY_URL_HEADER], headers[COPY_PARTY_PASSWORD_HEADER] = endpoint
-            if request_body is not None:
-                # typed 请求已由路由 owner 重写，长度必须属于重写后的 UTF-8 字节。
-                _set_authoritative_header(headers, "Content-Length", str(len(request_body)))
-            if realtime_route:
-                _set_authoritative_header(headers, "Accept-Encoding", "identity")
-            if navigation_deadline_at is not None:
-                from app.services.infrastructure.resource_platform.sources.resource_navigation import (
-                    NAVIGATION_DEADLINE_HEADER,
-                )
-                _set_authoritative_header(headers, NAVIGATION_DEADLINE_HEADER, str(navigation_deadline_at))
-            forwarded = client.build_request(
-                request.method,
-                target_url,
-                params=request.query_params.multi_items() if query_override is None else query_override,
-                content=request_content,
-                headers=headers,
-            )
-            # 等待运行时之后再核写入准入；不能借旧策略继续提交。
-            if configuration_request:
-                assert auth is not None
-                require_federation_capability(request, auth, "configuration_read")
-                if request.method not in {"GET", "HEAD", "OPTIONS"}:
-                    require_federation_capability(request, auth, "configuration_write")
-            if file_transfer:
-                require_transfer_access()
+        if target.connection_kind == "remote_gateway":
+            if route_lease.remote is None:
+                raise HTTPException(503, "远端 Gateway 工作区隧道未连接")
             try:
-                request.state.proxy_request = True
-                response = await send_upstream_request(client, forwarded, response_headers_timeout_seconds=upstream_timeout)
-                if upload_chunk and auth is not None and auth.kind == "federation":
-                    require_federation_capability(request, auth, "file_write")
-                if retry_availability:
-                    # availability 是小型 JSON。提前消费响应体，才能在连接于响应头
-                    # 之后断开时仍在 Gateway 内重试，而不是把网络错误暴露给浏览器。
-                    await response.aread()
-                break
-            except httpx.RequestError as error:
-                if response is not None:
-                    await response.aclose()
-                    response = None
-                if retry_availability and attempt < len(retry_delays):
-                    continue
-                logger.exception(
-                    "Gateway 工作区上游请求失败: request_id=%s, workspace_id=%s, "
-                    "method=%s, stage=upstream_request, error=%s",
-                    get_request_id(request), target.workspace_id,
-                    request.method, type(error).__name__,
+                target_url = build_upstream_url(
+                    route_lease.remote.base_url,
+                    ("api", "v1"),
+                    path,
                 )
+            except ValueError as error:
                 raise HTTPException(
-                    status_code=502,
+                    status_code=400,
+                    detail=str(error),
+                ) from error
+        else:
+            try:
+                backend_url = registry.resolve_service_url(
+                    target.key,
+                    "workspace_api",
+                )
+            except LookupError as error:
+                raise HTTPException(
+                    status_code=503,
                     detail=(
-                        f"无法连接工作区后端: workspace_id={target.workspace_id}, "
-                        f"error_type={type(error).__name__}；请查看 Gateway 服务日志"
+                        "工作区后端正在启动或尚未连接，请稍后重试: "
+                        f"workspace_id={target.workspace_id}"
                     ),
                 ) from error
-            except TimeoutError as error:
-                if retry_availability and attempt < len(retry_delays):
-                    continue
-                logger.exception(
-                    "Gateway 工作区上游响应头等待超时: request_id=%s, workspace_id=%s, "
-                    "method=%s, stage=upstream_headers, timeout_seconds=%s",
-                    get_request_id(request), target.workspace_id,
-                    request.method, upstream_timeout,
+            try:
+                target_url = build_upstream_url(
+                    backend_url,
+                    ("api", "v1"),
+                    path,
                 )
+            except ValueError as error:
                 raise HTTPException(
-                    status_code=504,
-                    detail=(
-                        "工作区后端在有限等待时间内未返回响应头: "
-                        f"{target_url}, "
-                        f"timeout_seconds={upstream_timeout:g}"
-                    ),
+                    status_code=400,
+                    detail=str(error),
                 ) from error
-        if response is None:
+        # 联邦凭据缺失/过期在这里响亮失败；此处抛错也必须归还上面持有的引用。
+        target_gateway_id = workspace_owner(target).gateway_id
+        if requested_gateway_id is not None and requested_gateway_id != target_gateway_id:
+            raise HTTPException(status_code=400, detail="目标 Gateway 与选定工作区归属不一致")
+        headers = _proxy_headers(
+            request,
+            target,
+            gateway_id=local_gateway_id,
+            include_credentials=include_credentials,
+            navigation_actor=navigation_actor,
+            target_gateway_id=target_gateway_id,
+        )
+        if configuration_request and target.connection_kind == "local":
+            assert auth is not None  # 配置准入已在取得路由前核验。
+            headers["X-BoxTeam-Service-Plugin-Runtime-Manage"] = (
+                "true" if federation_capability_allowed(request, auth, "service_plugin_runtime_manage") else "false"
+            )
+        if file_transfer and target.connection_kind == "local":
+            _set_authoritative_header(headers, "X-Local-Token", get_gateway_local_token())
+            headers = {name: value for name, value in headers.items()
+                       if name.lower() not in {"origin", "sec-fetch-site"}}
+        if file_transfer and target.connection_kind == "local" and request.method == "POST":
+            processes: WorkspaceUploadProcesses = request.app.state.workspace_upload_processes
+            endpoint = None
+            if len(segments) == 7 and segments[4] == "parts" and segments[6] in {"handshake", "chunk"}:
+                if target.root_path is None:
+                    raise HTTPException(503, "工作区没有可用的本机上传卷")
+                try:
+                    endpoint = await processes.endpoint(target.workspace_id, Path(target.root_path))
+                except (OSError, RuntimeError, TimeoutError) as error:
+                    logger.exception("私有文件接收服务未就绪: workspace_id=%s", target.workspace_id)
+                    raise HTTPException(503, "目标 Gateway 的私有文件接收服务不可用") from error
+            elif len(segments) == 5 and segments[4] == "cancel":
+                endpoint = await processes.running_endpoint(target.workspace_id)
+            if endpoint is not None:
+                headers[COPY_PARTY_URL_HEADER], headers[COPY_PARTY_PASSWORD_HEADER] = endpoint
+        if request_body is not None:
+            # typed 请求已由路由 owner 重写，长度必须属于重写后的 UTF-8 字节。
+            _set_authoritative_header(headers, "Content-Length", str(len(request_body)))
+        if event_stream_route:
+            _set_authoritative_header(headers, "Accept-Encoding", "identity")
+        if navigation_deadline_at is not None:
+            from app.services.infrastructure.resource_platform.sources.resource_navigation import (
+                NAVIGATION_DEADLINE_HEADER,
+            )
+            _set_authoritative_header(headers, NAVIGATION_DEADLINE_HEADER, str(navigation_deadline_at))
+        forwarded = client.build_request(
+            request.method,
+            target_url,
+            params=request.query_params.multi_items() if query_override is None else query_override,
+            content=request_content,
+            headers=headers,
+        )
+        # 等待运行时之后再核写入准入；不能借旧策略继续提交。
+        if configuration_request:
+            assert auth is not None
+            require_federation_capability(request, auth, "configuration_read")
+            if request.method not in {"GET", "HEAD", "OPTIONS"}:
+                require_federation_capability(request, auth, "configuration_write")
+        if file_transfer:
+            require_transfer_access()
+        try:
+            request.state.proxy_request = True
+            response = await send_upstream_request(client, forwarded, response_headers_timeout_seconds=upstream_timeout)
+            if upload_chunk and auth is not None and auth.kind == "federation":
+                require_federation_capability(request, auth, "file_write")
+        except httpx.RequestError as error:
+            if response is not None:
+                await response.aclose()
+                response = None
+            logger.exception(
+                "Gateway 工作区上游请求失败: request_id=%s, workspace_id=%s, "
+                "method=%s, stage=upstream_request, error=%s",
+                get_request_id(request), target.workspace_id,
+                request.method, type(error).__name__,
+            )
             raise HTTPException(
                 status_code=502,
-                detail=f"工作区 availability 请求未获得响应: {target_url}",
+                detail=(
+                    f"无法连接工作区后端: workspace_id={target.workspace_id}, "
+                    f"error_type={type(error).__name__}；请查看 Gateway 服务日志"
+                ),
+            ) from error
+        except TimeoutError as error:
+            logger.exception(
+                "Gateway 工作区上游响应头等待超时: request_id=%s, workspace_id=%s, "
+                "method=%s, stage=upstream_headers, timeout_seconds=%s",
+                get_request_id(request), target.workspace_id,
+                request.method, upstream_timeout,
             )
+            raise HTTPException(
+                status_code=504,
+                detail=(
+                    "工作区后端在有限等待时间内未返回响应头: "
+                    f"{target_url}, "
+                    f"timeout_seconds={upstream_timeout:g}"
+                ),
+            ) from error
         media_type = response.headers.get("content-type")
         event_stream = bool(media_type and media_type.split(";", 1)[0] in {"text/event-stream", "application/x-ndjson"})
-        if realtime_route:
+        if event_stream_route:
             checked = await budgeted_realtime_response(response)
             if not checked.is_success:
                 return Response(content=checked.content, status_code=checked.status_code,
@@ -798,16 +754,6 @@ async def _proxy_workspace_request(
                 headers=headers,
                 invalidation=partial(_stream_invalidation, request, route_lease, can_disclose) if ndjson else None,
                 close=partial(close_upstream_response, response, (), release_route_reference),
-            )
-        if retry_availability:
-            body = response.content
-            headers = _response_headers(response)
-            await response.aclose()
-            return Response(
-                content=body,
-                status_code=response.status_code,
-                headers=headers,
-                media_type=media_type,
             )
         headers = _response_headers(response)
         # 非事件类的流式响应体仍持有这份引用，直到 body 真正结束才由 on_close 归还。

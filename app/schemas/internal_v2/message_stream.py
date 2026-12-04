@@ -42,6 +42,13 @@ ActivityOutcome = Literal[
 class _MessageStreamDTO(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+class TranscriptHistoryVersionDTO(_MessageStreamDTO):
+    projection_epoch: int = Field(ge=1)
+    history_view_revision: int = Field(ge=0)
+
+class TranscriptPositionDTO(TranscriptHistoryVersionDTO):
+    active_turn_stream_id: str | None
+
 
 class MessageStreamFailureDTO(_MessageStreamDTO):
     code: str = Field(min_length=1)

@@ -1,3 +1,4 @@
+import type { SetAppState } from "../contentViewLoaderTypes";
 import { afterEach, describe, expect, test } from "bun:test";
 import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
@@ -544,10 +545,14 @@ describe("useSessionTurnHistory partial bootstrap", () => {
       }
       throw new Error(`回访缓存测试收到未预期请求: ${path}`);
     }, { preconnect: originalFetch.preconnect });
+    const readTimeline = () => currentState.turnTimelinesBySession.get(currentScopeKey) ?? null;
+    const updateState: SetAppState = update => {
+      currentState = typeof update === "function" ? update(currentState) : update;
+    };
     function Harness({ scopeKey, workspaceId }: { scopeKey: string; workspaceId: string }): React.ReactNode {
       history = useSessionTurnHistory({ apiPort, sessionId: SESSION_ID, workspaceId, sessionCacheKey: scopeKey,
-        getCurrentTimeline: () => currentState.turnTimelinesBySession.get(currentScopeKey) ?? null,
-        reloadNonce: 0, setState: (update) => { currentState = typeof update === "function" ? update(currentState) : update; } });
+        getCurrentTimeline: readTimeline,
+        reloadNonce: 0, setState: updateState });
       return null;
     }
     let renderer!: ReactTestRenderer;
@@ -656,15 +661,6 @@ describe("useSessionTurnHistory partial bootstrap", () => {
               items: [turnDetail(detailRequestNumber)],
               projection_epoch: detailRequestNumber,
             },
-          });
-        }
-        if (path.endsWith("/message-streams/availability")) {
-          messageStreamAvailabilityCalls += 1;
-          return Response.json({
-            code: 0,
-            message: "ok",
-            request_id: "req_availability",
-            data: {},
           });
         }
         throw new Error(`测试收到未预期请求: ${path}`);

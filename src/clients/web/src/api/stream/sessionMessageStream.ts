@@ -1,176 +1,61 @@
-import { consumeRealtimeSubscription } from './realtime';
-import {  defineRealtimeEvent } from "../../../../../shared/realtime.js";
-import { REALTIME_IDLE_TIMEOUT_MS } from "./realtimeIdleTimeout";
-import {
-  HttpRequestError,
-  requestJson,
-  unwrapApiData,
-  workspaceHeader,
-} from "../http";
-import type {
-  MessageStreamEvent,
-  MessageStreamEventType,
-} from "../../state/messageStream/index";
-// 复用消息流原语中心的值归一实现，不再在 api 层维护第二份 stringValue。
+import { defineRealtimeEvent } from "../../../../../shared/realtime.js";
+import { validateTranscriptPositionDTO } from "../../../../../shared/sseRuntimeValidators.js";
+import { workspaceHeader } from "../http";
+import type { MessageStreamEvent, MessageStreamEventType } from "../../state/messageStream/index";
 import { stringValue } from "../../state/messageStream/state";
-import type { APIResponse } from "../../types/backend";
 import { isRecord } from "../../utils/jsonDisplay";
-import {
-  validateMessageStreamSnapshot,
-  validateMessageStreamSnapshotPayload,
-  type MessageStreamSnapshotResponse,
-} from "./messageStreamSnapshot";
+import { validateMessageStreamSnapshotPayload } from "./messageStreamSnapshot";
+import { consumeRealtimeSubscription } from "./realtime";
 
-export type { MessageStreamSnapshotResponse } from "./messageStreamSnapshot";
+export type TranscriptHistoryVersion = {
+  projection_epoch: number;
+  history_view_revision: number;
+  active_turn_stream_id: string | null;
+};
 
-export class MessageStreamCursorGoneError extends Error {
-  readonly status = 410;
-
-  constructor(readonly afterSeq: number) {
-    super(`消息流 event_seq 游标已失效: ${afterSeq}`);
-    this.name = "MessageStreamCursorGoneError";
-  }
-}
-
-export async function getSessionMessageStreamSnapshot(
+export async function streamThreadTranscript(
   port: number,
-  sessionId: string,
-  turnId: string,
+  owner: { workspaceId: string | null; sessionId: string; threadId: string },
   options: {
-    workspaceId?: string | null;
-    threadId: string;
-    turnStreamId?: string | null;
-    executionId?: string | null;
-    signal?: AbortSignal;
-  },
-): Promise<MessageStreamSnapshotResponse> {
-  const targetThreadId = options.threadId;
-  if (!targetThreadId) throw new Error("消息流请求缺少权威 thread owner");
-  const params = new URLSearchParams();
-  params.set("thread_id", targetThreadId);
-  if (options.executionId) params.set("execution_id", options.executionId);
-  if (options.turnStreamId) params.set("turn_stream_id", options.turnStreamId);
-  try {
-    const response = await requestJson<APIResponse<MessageStreamSnapshotResponse>>(
-      port,
-      `/api/v1/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/message-stream/snapshot?${params.toString()}`,
-      {
-        headers: workspaceHeader(options.workspaceId),
-        signal: options.signal,
-      },
-    );
-    const snapshot = validateMessageStreamSnapshot(unwrapApiData(response));
-    if (snapshot.session_id !== sessionId || snapshot.turn_id !== turnId
-      || snapshot.thread_id !== targetThreadId
-      || (options.turnStreamId && snapshot.turn_stream_id !== options.turnStreamId)
-      || (options.executionId && snapshot.execution_id !== options.executionId)) {
-      throw new Error("消息流快照 owner 与请求不一致");
-    }
-    return snapshot;
-  } catch (error) {
-    if (error instanceof HttpRequestError && error.status === 410) {
-      throw new MessageStreamCursorGoneError(0);
-    }
-    throw error;
-  }
-}
-
-export async function streamSessionMessageEvents(
-  port: number,
-  sessionId: string,
-  turnId: string,
-  options: {
-    workspaceId?: string | null;
-    threadId: string;
-    turnStreamId?: string | null;
-    executionId?: string | null;
-    afterSeq?: number;
-    onEvent?: (event: MessageStreamEvent) => void;
-    onActivity?: () => void;
-    onConnected?: (turnStreamId: string | null) => void;
-    onDisconnected?: (error: unknown) => void;
-    signal?: AbortSignal;
+    signal: AbortSignal;
+    cursor: () => { turnStreamId: string; afterSeq: number } | null;
+    onHistoryVersion: (version: TranscriptHistoryVersion) => void;
+    onEvent: (event: MessageStreamEvent) => void;
+    onDisconnected: (error: unknown) => void;
   },
 ): Promise<void> {
-  const targetThreadId = options.threadId;
-  if (!targetThreadId) throw new Error("消息流请求缺少权威 thread owner");
-  const deliveredEventSeqs = new Set<number>();
-  let frozenStreamId = options.turnStreamId;
-  let afterSeq = options.afterSeq;
-  let completed = false;
-  try {
-    await consumeRealtimeSubscription(port, () => {
-      const params = new URLSearchParams({ thread_id: targetThreadId });
-      if (options.executionId) params.set("execution_id", options.executionId);
-      if (frozenStreamId) params.set("turn_stream_id", frozenStreamId);
-      if (afterSeq !== undefined) params.set("after_seq", String(afterSeq));
-      return { path: `/api/v1/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/message-stream?${params}`,
-        headers: workspaceHeader(options.workspaceId) };
-    }, {
-      allowEnd: () => completed,
-      onConnected: headers => {
-        const streamId = headers.get("X-Message-Stream-ID");
-        if (!streamId || (frozenStreamId && frozenStreamId !== streamId)) {
-          throw new Error("消息流响应 stream owner 与请求不一致");
+  await consumeRealtimeSubscription(port, () => {
+    const cursor = options.cursor();
+    const path = `/api/v1/sessions/${encodeURIComponent(owner.sessionId)}/threads/${encodeURIComponent(owner.threadId)}/transcript/events`;
+    const query = cursor ? new URLSearchParams({
+      turn_stream_id: cursor.turnStreamId, after_seq: String(cursor.afterSeq),
+    }) : null;
+    return { path: query ? `${path}?${query}` : path, headers: workspaceHeader(owner.workspaceId) };
+  }, {
+    signal: options.signal,
+    onDisconnected: options.onDisconnected,
+    yieldBetweenEvents: true,
+    events: {
+      "transcript.history_version": defineRealtimeEvent(data => {
+        if (!validateTranscriptPositionDTO(data)) {
+          throw new Error("Thread 正文历史版本无效");
         }
-        frozenStreamId = streamId;
-        options.onConnected?.(streamId);
-      },
-      signal: options.signal,
-      onDisconnected: options.onDisconnected,
-      // 当前订阅每15s收到结构化心跳，其他订阅的活动不能掩盖本流停滞。
-      idleTimeoutMs: REALTIME_IDLE_TIMEOUT_MS,
-      onActivity: options.onActivity,
-      yieldBetweenEvents: true,
-      events: {
-        "*": defineRealtimeEvent(
-          (data, frame) => {
-            if (!frame.id) throw new Error("消息事件流缺少 event_seq id");
-            const event = validateMessageStreamEvent(data);
-            if (event.session_id !== sessionId || event.turn_id !== turnId
-              || event.thread_id !== targetThreadId
-              || (frozenStreamId && event.turn_stream_id !== frozenStreamId)
-              || (options.executionId && event.execution_id !== options.executionId)) {
-              throw new Error("消息流事件 owner 与冻结请求不一致");
-            }
-            frozenStreamId = event.turn_stream_id;
-            const frameEventSeq = Number(frame.id);
-            if (!Number.isSafeInteger(frameEventSeq) || frameEventSeq < 0) {
-              throw new Error(`消息事件流 id 必须是非负整数: ${frame.id}`);
-            }
-            if (frameEventSeq !== event.event_seq) {
-              throw new Error(
-                `消息事件流 id 与 event_seq 不一致: id=${frame.id} event_seq=${event.event_seq}`,
-              );
-            }
-            if (deliveredEventSeqs.has(frameEventSeq)) {
-              throw new Error(`消息事件流重复 event_seq: ${frameEventSeq}`);
-            }
-            deliveredEventSeqs.add(frameEventSeq);
-            return event;
-          },
-          (event) => {
-            options.onEvent?.(event);
-            afterSeq = event.event_seq;
-            completed ||= isTerminalMessageStreamEvent(event);
-          },
-        ),
-      },
-    });
-  } catch (error) {
-    if (error instanceof HttpRequestError && error.status === 410) throw new MessageStreamCursorGoneError(afterSeq ?? 0);
-    throw error;
-  }
-}
-
-function isTerminalMessageStreamEvent(event: MessageStreamEvent): boolean {
-  if (event.type === "stream.completed" || event.type === "stream.interrupted" || event.type === "stream.failed") {
-    return true;
-  }
-  if (event.type !== "stream.snapshot") return false;
-  return event.payload.stream_status === "completed"
-    || event.payload.stream_status === "interrupted"
-    || event.payload.stream_status === "failed";
+        const position = data as TranscriptHistoryVersion;
+        if (!Number.isSafeInteger(position.projection_epoch) || !Number.isSafeInteger(position.history_view_revision)) {
+          throw new Error("Thread 正文历史版本越界");
+        }
+        return position;
+      }, options.onHistoryVersion),
+      "*": defineRealtimeEvent((data, frame) => {
+        const event = validateMessageStreamEvent(data);
+        if (event.session_id !== owner.sessionId || event.thread_id !== owner.threadId
+          || frame.event !== event.type || frame.id !== String(event.event_seq)) {
+          throw new Error("Thread 正文事件归属或序号与信封不一致");
+        }
+        return event;
+      }, options.onEvent),
+    },
+  });
 }
 
 function validateMessageStreamEvent(value: unknown): MessageStreamEvent {
@@ -185,7 +70,7 @@ function validateMessageStreamEvent(value: unknown): MessageStreamEvent {
   if (!eventId || !sessionId || !threadId || !turnId || !streamId || !type || !isMessageStreamEventType(type)) {
     throw new Error("消息流事件缺少合法的信封字段");
   }
-  if (typeof eventSeq !== "number" || !Number.isInteger(eventSeq) || eventSeq < 0) {
+  if (typeof eventSeq !== "number" || !Number.isSafeInteger(eventSeq) || eventSeq < 0) {
     throw new Error("消息流 event_seq 必须是非负整数");
   }
   if (!isRecord(value.payload)) throw new Error("消息流 payload 必须是对象");
@@ -215,6 +100,7 @@ function validateMessageStreamEvent(value: unknown): MessageStreamEvent {
   }
   const envelope = {
     event_id: eventId,
+    job_id: stringValue(value.job_id) ?? undefined,
     execution_id: stringValue(value.execution_id) ?? undefined,
     session_id: sessionId,
     thread_id: threadId,

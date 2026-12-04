@@ -22,12 +22,19 @@ class GatewayDirectoryEntryDTO(BaseModel):
     path: DirectoryUri = Field(description="目标 Gateway 的原生目录资源 URI")
 
 
+class GatewayMissingDirectoryDTO(BaseModel):
+    path: DirectoryUri
+    display_path: str
+
+
 class GatewayDirectoryListDTO(BaseModel):
     name: str
-    path: DirectoryUri = Field(description="当前目录 URI；原生路径只作为管理请求输入")
+    path: DirectoryUri = Field(description="当前可浏览目录的 URI")
     parent_path: DirectoryUri | None = None
     home_path: DirectoryUri
     entries: list[GatewayDirectoryEntryDTO] = Field(default_factory=list)
     volumes: list[GatewayDirectoryEntryDTO] = Field(default_factory=list)
     truncated: bool = False
     limit: int
+    display_path: str | None = Field(default=None, description="工作区选择地址栏使用的可编辑地址")
+    missing: GatewayMissingDirectoryDTO | None = Field(default=None, description="尚不存在的工作区选择目标")

@@ -53,6 +53,7 @@ from app.agents.providers.openai_response_history import (
     _without_server_state,
 )
 from app.agents.providers.request_parameters import merge_request_parameters
+from app.agents.providers.stream_normalization import message_chunk_has_semantic_delta
 from app.agents.providers.wire_finalize import (
     WIRE_EXCLUDED_KEYS,
     finalize_responses_body,
@@ -734,7 +735,7 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
             if generation_chunk is None:
                 continue
             if (
-                self._message_chunk_has_semantic_delta(generation_chunk.message)
+                message_chunk_has_semantic_delta(generation_chunk.message)
                 and delta_sink is not None
             ):
                 raise RuntimeError(
@@ -869,7 +870,7 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
                 if generation_chunk is None:
                     continue
                 if (
-                    self._message_chunk_has_semantic_delta(generation_chunk.message)
+                    message_chunk_has_semantic_delta(generation_chunk.message)
                     and delta_sink is not None
                 ):
                     if model_call_id is None:

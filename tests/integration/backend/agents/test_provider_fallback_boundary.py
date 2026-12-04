@@ -20,6 +20,7 @@ import httpx
 import pytest
 
 from app import main
+from app.agents import model_retry_policy
 from app.api.message_stream import _public_event_json
 from app.core.path_utils import get_session_path_resolver
 from app.core.workspace_identity import load_or_create_workspace_id
@@ -41,6 +42,7 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     _managed_gateway_skill_source,
 )
 from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.api_waiters import wait_for_job_done
 from tests.support.http_server import running_http_server
 from tests.support.model_stream.workspace import prepare_source_workspace
 from tests.support.ports import integration_ports_for_file
@@ -291,7 +293,7 @@ async def test_product_fallback_switches_to_target_model_proxy(
     [
         (False, (429, "insufficient_quota", None), ["responses", "chat/completions"] * 2, "completed"),
         (False, (429, "rate_limit_exceeded", None), ["responses", "chat/completions", "chat/completions"], "completed"),
-        ("no_backup", (503, "server_error", "1800"), ["responses"], "failed"),
+        ("no_backup", (503, "server_error", "5"), ["responses", "responses"], "failed"),
         (False, "partial_text", ["responses", "chat/completions"], "failed"),
     ],
     indirect=["fallback_backend"],
@@ -307,6 +309,7 @@ async def test_product_uses_shared_cooldown_across_sessions(
     client, _workspace, _context, state, _ = fallback_backend
     headers_read = []
     original_clock = provider_errors.monotonic
+    waits_for_retry_after = isinstance(primary_failure, tuple) and primary_failure[2] is not None
 
     def capture_header_time() -> float:
         received = original_clock()
@@ -318,6 +321,8 @@ async def test_product_uses_shared_cooldown_across_sessions(
     else:
         state.responses_http_error = primary_failure
         monkeypatch.setattr(provider_errors, "monotonic", capture_header_time)
+        if waits_for_retry_after:
+            monkeypatch.setattr(model_retry_policy, "_FAST", (1,))
 
     for session_ordinal in range(2):
         session = await create_session(client, f"共享候选冷却 {session_ordinal}")
@@ -327,6 +332,14 @@ async def test_product_uses_shared_cooldown_across_sessions(
         }))
         assert sent.status_code == 200, sent.text
         accepted = sent.json()["data"]
+        if waits_for_retry_after and session_ordinal:
+            response = await client.get(f"/api/v1/sessions/{session}/pending-requests")
+            assert response.status_code == 200, response.text
+            pending = response.json()["data"]
+            assert pending["active_job_id"] is None
+            request, = pending["requests"]
+            assert (request["job_id"], request["waiting_reason"]) == (accepted["job_id"], "等待模型恢复")
+            assert len(state.requests) == 1
         async with asyncio.timeout(30):
             while True:
                 response = await client.get(f"/api/v1/jobs/{accepted['job_id']}")
@@ -335,7 +348,10 @@ async def test_product_uses_shared_cooldown_across_sessions(
                 if job["status"] in {"completed", "failed", "cancelled", "timed_out", "execution_lost"}:
                     break
                 await asyncio.sleep(0.05)
-        assert job["status"] == ("completed" if primary_failure == "partial_text" and session_ordinal else expected_status), job
+        if session_ordinal and (primary_failure == "partial_text" or waits_for_retry_after):
+            assert job["status"] == "completed", job
+        else:
+            assert job["status"] == expected_status, job
         if primary_failure == "partial_text" and session_ordinal == 0:
             assert [request["path"] for request in state.requests] == ["/v1/responses"]
             response = await client.get(
@@ -344,10 +360,53 @@ async def test_product_uses_shared_cooldown_across_sessions(
             )
             assert response.status_code == 200, response.text
             assert state.response_text in response.text
-        if expected_paths == ["responses"]:
+        if waits_for_retry_after and session_ordinal == 0:
             received, = headers_read
             notice = re.search(r"约 (\d+) 秒后可重试", job["error_message"])
-            assert notice and 0 < ceil(received + 1800 - monotonic()) <= int(notice[1]) <= 1800, job
-            assert ("native contract injected HTTP failure" if session_ordinal == 0 else "模型候选暂不可用") in job["error_message"], job
+            assert notice and 0 < ceil(received + 5 - monotonic()) <= int(notice[1]) <= 5, job
+            assert "native contract injected HTTP failure" in job["error_message"], job
+            state.responses_http_error = None
 
     assert [request["path"] for request in state.requests] == [f"/v1/{path}" for path in expected_paths]
+
+
+async def test_model_stream_silence_preserves_partial_text_and_releases_queue(
+    fallback_backend: tuple[httpx.AsyncClient, Path, TestRunContext, NativeHTTPState, tuple[list[str], ...]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _workspace, _context, state, _ = fallback_backend
+    monkeypatch.setattr(
+        "app.services.orchestration.event_stream.reader.DEFAULT_MODEL_IDLE_TIMEOUT_SECONDS", 2.0,
+    )
+    state.response_text = "可保留的模型正文"
+    state.responses_failure = "silent_text"
+    session = await create_session(client, "真实 SSE 静默时释放队首")
+
+    async def send(text: str) -> dict:
+        response = await client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
+            "message": {"content": text},
+            "run": {"mode": "single_agent", "agent_id": "default"},
+        }))
+        return response.raise_for_status().json()["data"]
+
+    first = await send("输出第一段后保持连接静默")
+    assert await asyncio.to_thread(state.silent_stream_started.wait, 12)
+    state.responses_failure = None
+    state.response_text = "后续消息完成"
+    successor = await send("请继续下一条")
+    await wait_for_job_done(client, successor["job_id"], max_attempts=12)
+
+    response = await client.get(
+        f"/api/v1/sessions/{session}/turns/{first['turn_id']}/message-stream/events",
+        params={"thread_id": first["thread_id"]},
+    )
+    assert response.status_code == 200, response.text
+    assert "可保留的模型正文" in response.text
+    snapshot = await client.get(
+        f"/api/v1/sessions/{session}/turns/{first['turn_id']}/message-stream/snapshot",
+        params={"thread_id": first["thread_id"]},
+    )
+    terminal = snapshot.raise_for_status().json()["data"]
+    assert terminal["stream_status"] == "failed"
+    assert terminal["failure"]["code"] == "model_idle_timeout"
+    assert [request["path"] for request in state.requests] == ["/v1/responses", "/v1/responses"]

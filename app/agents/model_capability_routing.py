@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -226,20 +228,27 @@ async def route_model_candidates(
     candidates: Sequence[ProviderModelCandidate],
     attempt: Callable[[ProviderModelCandidate, bool], Awaitable[_T]],
     failure: Callable[[dict[str, Any]], Awaitable[None]],
+    *,
+    wait_for_cooldown: bool = False,
 ) -> _T:
     """正式与派生共用候选路由，实际发送 owner 在接纳后提交。"""
-    route = _CandidateRoute(candidates)
-    for index, candidate in enumerate(candidates):
-        control: ModelAttempt | None = None
-        try:
-            with route.attempt(index, candidate) as control:
-                return await attempt(candidate, index == len(candidates) - 1)
-        except Exception as error:
-            if payload := route.failure(candidate, error):
-                await failure(payload)
-            if control is not None and control.visible_text:
-                raise
-    raise route.exhausted()
+    while True:
+        route = _CandidateRoute(candidates)
+        for index, candidate in enumerate(candidates):
+            control: ModelAttempt | None = None
+            try:
+                with route.attempt(index, candidate) as control:
+                    return await attempt(candidate, index == len(candidates) - 1)
+            except Exception as error:
+                if payload := route.failure(candidate, error):
+                    await failure(payload)
+                if control is not None and control.visible_text:
+                    raise
+        exhausted = route.exhausted()
+        if not wait_for_cooldown or not isinstance(exhausted, ModelCandidateDeferred):
+            raise exhausted
+        # 队首预检后候选可能刚进入冷却；只等这一未发出的模型请求，不重跑 Tool 或 Turn。
+        await asyncio.sleep(exhausted.retry_delay(time.monotonic()))
 
 
 class CapabilityRoutingMiddleware(AgentMiddleware[Any, Any, Any]):
@@ -283,7 +292,7 @@ class CapabilityRoutingMiddleware(AgentMiddleware[Any, Any, Any]):
         async def failure(payload: dict[str, Any]) -> None:
             await adispatch_custom_event(MODEL_FAILED_CUSTOM_EVENT, payload)
 
-        return await route_model_candidates(self._candidates, attempt, failure)
+        return await route_model_candidates(self._candidates, attempt, failure, wait_for_cooldown=True)
 
 
 def build_provider_model_candidate(

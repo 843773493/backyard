@@ -1,6 +1,5 @@
 import type { WorkspaceFileStreamBatch } from "../../types/backend";
-import { defineRealtimeEvent } from "../../../../../shared/realtime.js";
-import { REALTIME_IDLE_TIMEOUT_MS } from "./realtimeIdleTimeout";
+import { defineRealtimeEvent, REALTIME_IDLE_TIMEOUT_MS } from "../../../../../shared/realtime.js";
 import {
   validateSseError,
   validateWorkspaceFileChangeBatch,

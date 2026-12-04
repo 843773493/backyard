@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -33,13 +33,8 @@ class Tunnel:
     processes: list[tuple[ManagedProcess, Path]] = field(default_factory=list)
     server: asyncio.Server | None = None
     clients: set[asyncio.Task[None]] = field(default_factory=set)
-    monitor: asyncio.Task[None] | None = None
 
     async def close(self) -> None:
-        if self.monitor is not None and self.monitor is not asyncio.current_task():
-            self.monitor.cancel()
-            await asyncio.gather(self.monitor, return_exceptions=True)
-            self.monitor = None
         if self.server is not None:
             self.server.close()
             await self.server.wait_closed()
@@ -59,14 +54,13 @@ class Tunnel:
         if errors:
             raise ExceptionGroup("端口转发进程回收失败", errors)
 
-    async def watch(self, on_exit: Callable[[Exception], Awaitable[None]]) -> None:
+    async def wait_for_exit(self) -> RuntimeError:
         while True:
             for process, path in self.processes:
                 code = process.process.poll()
                 if code is not None:
-                    logger.error("端口转发 SSH 退出: code=%s log=%s tail=%s", code, path, log_tail(path))
-                    await on_exit(RuntimeError(f"SSH 进程退出，returncode={code}"))
-                    return
+                    logger.error("端口转发 SSH 退出: code=%s log=%s", code, path)
+                    return RuntimeError(f"SSH 进程退出，returncode={code}")
             await asyncio.sleep(1)
 
 

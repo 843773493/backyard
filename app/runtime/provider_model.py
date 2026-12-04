@@ -138,13 +138,7 @@ def build_model_from_provider(
             prompt_cache_key=prompt_cache_key,
             invocation_purpose=invocation_purpose,
         )
-    proxy = provider.get("proxy_routes")
-    auth_proxy = provider.get("auth_proxy_routes")
-    model.cooldown_identity = sha256(json.dumps((
-        provider["provider_id"], provider["model_id"], provider["model"], provider.get("endpoint"),
-        provider["custom_llm_provider"], api_mode.protocol, provider.get("api_key"), authentication,
-        proxy.revision if proxy is not None else None, auth_proxy.revision if auth_proxy is not None else None,
-    )).encode()).hexdigest()
+    model.cooldown_identity = provider_cooldown_identity(provider, api_mode, authentication)
     source_gateway = gateway_id or get_current_gateway_id()
     if source_gateway and authentication and provider.get("endpoint"):
         endpoint = httpx.URL(provider["endpoint"])
@@ -171,6 +165,18 @@ def build_model_from_provider(
     endpoint = compaction_endpoint(provider, invocation_purpose=invocation_purpose)
     model.compaction_endpoint = None if endpoint is None else endpoint.model_dump(exclude_none=True)
     return model
+
+
+def provider_cooldown_identity(
+    provider: Mapping[str, Any], api_mode: ProviderApiMode, authentication: str | None,
+) -> str:
+    proxy = provider.get("proxy_routes")
+    auth_proxy = provider.get("auth_proxy_routes")
+    return sha256(json.dumps((
+        provider["provider_id"], provider["model_id"], provider["model"], provider.get("endpoint"),
+        provider["custom_llm_provider"], api_mode.protocol, provider.get("api_key"), authentication,
+        proxy.revision if proxy is not None else None, auth_proxy.revision if auth_proxy is not None else None,
+    )).encode()).hexdigest()
 
 
 def compaction_endpoint(provider: Mapping[str, Any], *, invocation_purpose: str = "agent") -> EndpointIdentity | None:

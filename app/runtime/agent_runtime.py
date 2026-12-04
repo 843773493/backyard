@@ -1,11 +1,18 @@
 from __future__ import annotations
 
+import asyncio
+import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from boxteam_plugin_sdk.request_context import (
+    reset_current_request_id,
+    set_current_request_id,
+)
+from httpx import HTTPError
 
 from app.abstractions.communication import SessionCommunicationProtocol
 from app.abstractions.job_event_bus import JobEventBusProtocol
@@ -18,6 +25,8 @@ from app.abstractions.session_messages import SessionMessageOrchestratorProtocol
 from app.abstractions.session_subagent import SessionSubagentProtocol
 from app.abstractions.team import TeamCoordinationProtocol
 from app.abstractions.tool_selection import ToolSelectionReader
+from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
+from app.domain.itemized.execution_queue import ExecutionQueueInput
 from app.services.business.browser_resources.owner import BrowserResourceOwner
 from app.services.business.terminal_resources.owner import TerminalResourceOwner
 from app.services.infrastructure.config_service import ConfigService
@@ -70,6 +79,7 @@ if TYPE_CHECKING:
 
 
 AGENT_GRAPH_RECURSION_LIMIT = 9999
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,6 +123,52 @@ def build_model_plan_candidates(
             provider=provider, model=model, cooldown=config_service.model_cooldowns.for_identity(model.cooldown_identity),
         ))
     return tuple(candidates)
+
+
+async def queued_model_retry_delay(
+    config_service: ConfigService, queued: ExecutionQueueInput,
+) -> float | None:
+    """队首预检只读取现有冷却事实；完全可用的工作区不额外解析凭据。"""
+    cooldowns = config_service.model_cooldowns
+    if not cooldowns.has_deferred_candidates():
+        return None
+
+    from app.runtime.provider_model import (
+        provider_cooldown_identity,
+        validate_provider_configuration,
+    )
+
+    request_token = set_current_request_id(queued.request_id)
+    gateway_token = set_current_gateway_id(queued.gateway_id)
+    try:
+        with config_service.use_snapshot(config_service.get_snapshot()):
+            recipes = config_service.get_agent_runtime_config(queued.agent_id, queued.model_plan_id)["models"]
+            credentials = await config_service.prepare_llm_credentials(recipes)
+            with config_service.use_llm_credentials(credentials):
+                providers = [config_service.expand_llm_model(recipe) for recipe in recipes]
+        identities = []
+        for provider in providers:
+            api_mode, _ = validate_provider_configuration(provider)
+            authentication = provider.get("credential_source")
+            if provider["custom_llm_provider"] == "chatgpt":
+                from app.runtime.chatgpt_auth import (
+                    configure_litellm_chatgpt_auth_directory,
+                    ensure_chatgpt_oauth_ready,
+                )
+
+                account_id = await asyncio.to_thread(
+                    lambda: ensure_chatgpt_oauth_ready(configure_litellm_chatgpt_auth_directory())
+                )
+                authentication = f"oauth:chatgpt:{account_id}" if account_id else None
+            identities.append(provider_cooldown_identity(provider, api_mode, authentication))
+    except (KeyError, ValueError, TypeError, RuntimeError, OSError, HTTPError):
+        # 凭据和配置故障的公开错误仍由正式模型装配结算。
+        logger.debug("队首无法判定模型冷却: agent_id=%s model_plan_id=%s", queued.agent_id, queued.model_plan_id)
+        return None
+    finally:
+        reset_current_gateway_id(gateway_token)
+        reset_current_request_id(request_token)
+    return cooldowns.plan_retry_delay(identities)
 
 
 def prepare_agent_model(

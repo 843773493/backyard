@@ -5,6 +5,8 @@ import logging
 from dataclasses import dataclass
 from pathlib import Path
 
+from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+
 from app.core.identifier import create_prefixed_id
 from app.gateway.control.storage import atomic_write_json, read_json_object
 from app.gateway.registry import GatewayWorkspaceRegistry
@@ -21,6 +23,8 @@ from .tunnels import ProcessStarter, Tunnel, start_tunnel
 
 logger = logging.getLogger(__name__)
 _SCHEMA_VERSION = 3
+_RETRY_DELAYS = (5, 10, 20, 30, 60)
+_STABLE_CONNECTION_SECONDS = 60
 
 
 def port_forward_failure(error: Exception, *, stage: str) -> str:
@@ -41,6 +45,7 @@ class Runtime:
     tunnel: Tunnel
     status: PortForwardStatus = "stopped"
     error: str | None = None
+    supervisor: asyncio.Task[None] | None = None
 
 
 class PortForwardManager:
@@ -233,39 +238,71 @@ class PortForwardManager:
         runtime = Runtime(Tunnel(), status="starting")
         self._runtimes[definition.forward_id] = runtime
         try:
+            supervise = await self._try_start(definition, runtime)
+        except asyncio.CancelledError:
+            await self._stop(definition.forward_id)
+            raise
+        if supervise:
+            runtime.supervisor = asyncio.create_task(self._supervise(definition, runtime))
+
+    async def _try_start(self, definition: Definition, runtime: Runtime) -> bool:
+        """返回是否需要继续监视或重试 SSH；失败时先结清本轮已有的隧道。"""
+        uses_ssh = False
+        try:
             listener = await asyncio.to_thread(resolve_host, self._registry, definition.listener.host_id)
             destination = await asyncio.to_thread(resolve_host, self._registry, definition.destination.host_id)
+            uses_ssh = listener is not None or destination is not None
             await start_tunnel(runtime.tunnel, definition, listener_host=listener, destination_host=destination,
                                log_dir=self._log_dir, forward_id=definition.forward_id,
                                process_starter=self._process_starter)
-        except BaseException as error:
-            await runtime.tunnel.close()
-            if not isinstance(error, Exception):
-                raise
+        except Exception as error:
             logger.exception("端口转发启动失败: forward_id=%s", definition.forward_id)
             runtime.status = "error"
             runtime.error = port_forward_failure(error, stage="start")
-        else:
-            runtime.status = "active"
-            if runtime.tunnel.processes:
-                runtime.tunnel.monitor = asyncio.create_task(runtime.tunnel.watch(
-                    lambda error: self._process_exited(definition.forward_id, runtime, error),
-                ))
-
-    async def _process_exited(self, forward_id: str, runtime: Runtime, error: Exception) -> None:
-        # watcher 不等待管理锁，防止显式停止正在持锁等待 watcher 时互相等待。
-        runtime.status = "error"
-        runtime.error = port_forward_failure(error, stage="process_exit")
-        try:
             await runtime.tunnel.close()
-        except Exception:
-            logger.exception("回收已退出转发的其它隧道失败: forward_id=%s", forward_id)
-            raise
+            return uses_ssh and isinstance(error, (OSError, RuntimeError))
+        runtime.status = "active"
+        runtime.error = None
+        return uses_ssh
+
+    async def _supervise(self, definition: Definition, runtime: Runtime) -> None:
+        # 管理操作先取消并等待这个任务，再关闭或替换隧道；后台任务不获取管理锁。
+        clock = asyncio.get_running_loop()
+        delays = iter(_RETRY_DELAYS)
+        try:
+            while True:
+                if runtime.status == "active":
+                    connected_at = clock.time()
+                    error = await runtime.tunnel.wait_for_exit()
+                    if clock.time() - connected_at >= _STABLE_CONNECTION_SECONDS:
+                        delays = iter(_RETRY_DELAYS)
+                    runtime.status = "error"
+                    runtime.error = port_forward_failure(error, stage="process_exit")
+                    await runtime.tunnel.close()
+                delay = next(delays, None)
+                if delay is None:
+                    logger.warning("端口转发已用完自动恢复次数: forward_id=%s", definition.forward_id)
+                    return
+                await asyncio.sleep(delay)
+                if not await self._try_start(definition, runtime):
+                    return
+        except Exception as error:
+            logger.exception("端口转发自动恢复失败: forward_id=%s", definition.forward_id)
+            runtime.status = "error"
+            runtime.error = port_forward_failure(error, stage="recovery")
 
     async def _stop(self, forward_id: str) -> None:
         runtime = self._runtimes.setdefault(forward_id, Runtime(Tunnel()))
-        try:
+
+        async def stop() -> None:
+            if runtime.supervisor is not None:
+                runtime.supervisor.cancel()
+                await asyncio.gather(runtime.supervisor, return_exceptions=True)
+                runtime.supervisor = None
             await runtime.tunnel.close()
+
+        try:
+            await run_cleanup_shielded(stop)
         except Exception as error:
             runtime.status = "error"
             runtime.error = port_forward_failure(error, stage="stop")

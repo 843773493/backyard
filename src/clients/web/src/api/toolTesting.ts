@@ -10,8 +10,7 @@ import {
   requestGatewayResponse, requestJson, unwrapApiData,
 } from "./http";
 import { consumeSseResponse, decodeJsonSseData, defineSseEvent, SseProtocolError } from "../sse/sseClient";
-import { isTemporaryRealtimeStatus, RealtimeDisconnectedError, runWithRealtimeReconnect } from "../../../../shared/realtime.js";
-import { REALTIME_IDLE_TIMEOUT_MS } from "./stream/realtimeIdleTimeout";
+import { isTemporaryRealtimeStatus, REALTIME_IDLE_TIMEOUT_MS, RealtimeDisconnectedError, runWithRealtimeReconnect } from "../../../../shared/realtime.js";
 import type { GatewayWorkspaceRequestTarget } from "./workspaceIdentity";
 
 export async function getToolCatalog(

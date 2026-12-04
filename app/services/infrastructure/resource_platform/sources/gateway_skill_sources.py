@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import errno
 import hashlib
 import logging
 import time
@@ -65,7 +64,8 @@ logger = logging.getLogger(__name__)
 def _connection_refused(error: BaseException) -> bool:
     cause: BaseException | None = error
     while cause is not None:
-        if isinstance(cause, OSError) and cause.errno == errno.ECONNREFUSED:
+        # Windows Proactor 的拒绝连接可携带 errno=EINVAL 和 winerror=1225。
+        if isinstance(cause, ConnectionRefusedError):
             return True
         cause = cause.__cause__ or cause.__context__
     return False

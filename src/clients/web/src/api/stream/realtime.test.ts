@@ -5,6 +5,7 @@ import { HttpRequestError } from '../http';
 import {
   consumeRealtimeEvents,
   defineRealtimeEvent,
+  REALTIME_IDLE_TIMEOUT_MS,
   RealtimeDisconnectedError,
   RealtimeTransportError,
   runWithRealtimeReconnect,
@@ -95,6 +96,27 @@ test('重连重新读取已消费游标，不重放历史且仍只共享一个�
   await until(() => after === 2);
   expect(RealtimeTestSocket.sockets[1]!.commands.find(c => c.type === 'subscribe')!.path).toBe('/events?after=1');
   controller.abort(); await pending;
+});
+
+test('半开连接会关闭底层 WS 并结束所有订阅，即使有订阅未设置读超时', async () => {
+  jest.useFakeTimers();
+  backend(() => new Response(new ReadableStream()));
+  const url = 'ws://127.0.0.1:49963/api/gateway/realtime';
+  const [first, second] = await Promise.all(['/first', '/second'].map(path =>
+    openRealtimeSubscription(url, 'token', { path })));
+  const firstRead = consumeRealtimeEvents(first!, { events: {} }).catch(error => error);
+  const secondRead = consumeRealtimeEvents(second!, { events: {} }).catch(error => error);
+  const socket = RealtimeTestSocket.sockets[0]!;
+  jest.advanceTimersByTime(REALTIME_IDLE_TIMEOUT_MS - 1);
+  expect(socket.readyState).toBe(1);
+  jest.advanceTimersByTime(1);
+  expect(socket.readyState).toBe(3);
+  for (const [path, result] of [['/first', firstRead], ['/second', secondRead]] as const) {
+    expect(await result).toMatchObject({ path, stableWindowEligible: false });
+  }
+  const replacement = await openRealtimeSubscription(url, 'token', { path: '/resume' });
+  expect(RealtimeTestSocket.sockets).toHaveLength(2);
+  await replacement.events.cancel();
 });
 
 test('终端迟到视图共享一个逻辑订阅，增减视图不重建源', async () => {

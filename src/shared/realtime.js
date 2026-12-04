@@ -1,5 +1,8 @@
 import { readStreamChunk } from "./streamReader.js";
 
+/** 容忍三个 15 秒的实时心跳周期。 */
+export const REALTIME_IDLE_TIMEOUT_MS = 45_000;
+
 export class RealtimeProtocolError extends Error {}
 export function defineRealtimeEvent(decode, handle) { return { decode, handle }; }
 
@@ -71,6 +74,8 @@ class RealtimeChannel {
   resolveReady;
   rejectReady;
   closed = false;
+  idleTimer;
+  lastFrameAt = 0;
   constructor(url, credential) {
     this.url = url;
     this.credential = credential;
@@ -89,6 +94,7 @@ class RealtimeChannel {
     socket.onopen = () => this.send({ type: "auth", token, headers: {} });
     socket.onmessage = (event) => {
       try {
+        this.lastFrameAt = performance.now();
         this.receive(event.data);
       } catch (error) {
         this.fail(error);
@@ -105,6 +111,18 @@ class RealtimeChannel {
     if (this.socket?.readyState === WebSocket.OPEN)
       this.socket.send(JSON.stringify(frame));
   }
+  checkConnectionIdle = () => {
+    const remaining = REALTIME_IDLE_TIMEOUT_MS - (performance.now() - this.lastFrameAt);
+    if (remaining > 0) {
+      this.idleTimer = setTimeout(this.checkConnectionIdle, remaining);
+      return;
+    }
+    this.fail(new RealtimeDisconnectedError(
+      `Gateway 实时连接超过 ${REALTIME_IDLE_TIMEOUT_MS}ms 未收到任何帧`,
+      { stableWindowEligible: false },
+    ));
+  };
+
   receive(raw) {
     if (typeof raw !== "string")
       throw new RealtimeProtocolError("实时帧必须为 JSON 文本");
@@ -151,10 +169,13 @@ class RealtimeChannel {
         const events = pending.events;
         if (!events) throw new RealtimeProtocolError("实时订阅重复返回响应头");
         const headers = new Headers(frame.headers);
+        const ok = frame.status >= 200 && frame.status < 300;
         pending.events = undefined;
+        if (ok && this.idleTimer === undefined) {
+          this.idleTimer = setTimeout(this.checkConnectionIdle, REALTIME_IDLE_TIMEOUT_MS);
+        }
         pending.resolve(
-          { events, status: frame.status, ok: frame.status >= 200 && frame.status < 300,
-            headers, errorBody: frame.error_body },
+          { events, status: frame.status, ok, headers, errorBody: frame.error_body },
         );
       } else if (frame.type === "end") {
         if (pending.events) throw new RealtimeProtocolError("实时订阅在响应头之前结束");
@@ -280,6 +301,7 @@ class RealtimeChannel {
   }
   close() {
     this.closed = true;
+    clearTimeout(this.idleTimer);
     if (channels.get(this.url) === this) channels.delete(this.url);
     this.socket?.close();
   }

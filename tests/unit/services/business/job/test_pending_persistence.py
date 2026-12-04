@@ -458,6 +458,119 @@ async def test_closed_admission_allows_existing_pending_restore_but_rejects_new_
 
 
 @pytest.mark.asyncio
+async def test_queue_cooldown_expiring_during_drain_resumes_original_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session_bundle_factory,
+    request_factory, store_factory, pending_input_owner, session_lifecycle_guard,
+) -> None:
+    session_id = "ses_019c018e721e70b38f769ca61010e13a"
+    sessions_dir = tmp_path / "sessions"
+    session_bundle_factory(sessions_dir, session_id)
+    request_factory(session_id, job_id="job_restore", message_id="msg_restore", sequence=1)
+    service = _service(sessions_dir, session_lifecycle_guard, pending_input_owner)
+    started_jobs: list[str] = []
+    _prevent_background_execution(service, monkeypatch, started_jobs)
+    attempts: list[str] = []
+
+    async def retry_delay(queued: ExecutionQueueInput) -> float | None:
+        attempts.append(queued.message_id)
+        return 0.15 if len(attempts) == 1 else None
+
+    monkeypatch.setattr(service, "_model_retry_delay", retry_delay)
+    await service.start_restored_executions()
+    pending = await service.list_pending(session_id)
+    assert pending.active_job_id is None
+    assert [request.waiting_reason for request in pending.requests] == ["等待模型恢复"]
+
+    service.close_admission()
+    await asyncio.sleep(0.2)
+    assert started_jobs == []
+    assert [record.cursor.admission.job_id for record in (await store_factory(sessions_dir).load(session_id)).records] == ["job_restore"]
+
+    service.open_admission()
+    async with asyncio.timeout(3):
+        while not started_jobs:
+            await asyncio.sleep(0.01)
+    assert started_jobs == ["job_restore"]
+    assert attempts == ["msg_restore", "msg_restore"]
+
+
+@pytest.mark.asyncio
+async def test_removing_head_during_model_cooldown_check_rechecks_next_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session_bundle_factory,
+    request_factory, pending_input_owner, session_lifecycle_guard, empty_workspace_scope,
+) -> None:
+    session_id = "ses_019c018e721e70b38f769ca61010e13a"
+    sessions_dir = tmp_path / "sessions"
+    session_bundle_factory(sessions_dir, session_id)
+    request_factory(session_id, job_id="job_first", message_id="msg_first", sequence=1)
+    request_factory(session_id, job_id="job_next", message_id="msg_next", sequence=2)
+    service = _service(sessions_dir, session_lifecycle_guard, pending_input_owner)
+    started_jobs: list[str] = []
+    _prevent_background_execution(service, monkeypatch, started_jobs)
+    checking_first = asyncio.Event()
+    finish_check = asyncio.Event()
+
+    async def retry_delay(queued: ExecutionQueueInput) -> float | None:
+        if queued.message_id == "msg_first":
+            checking_first.set()
+            await finish_check.wait()
+            return None
+        return 30
+
+    monkeypatch.setattr(service, "_model_retry_delay", retry_delay)
+    async with asyncio.timeout(3), asyncio.TaskGroup() as tasks:
+        tasks.create_task(service.start_restored_executions())
+        await checking_first.wait()
+        removed = tasks.create_task(service.remove_pending(session_id, "msg_first"))
+        while any(item.job_id == "job_first" for item in (await service.list_pending(session_id)).requests):
+            await asyncio.sleep(0.01)
+        finish_check.set()
+    snapshot = removed.result()
+    assert started_jobs == []
+    assert snapshot.active_job_id is None
+    assert [(item.job_id, item.waiting_reason) for item in snapshot.requests] == [("job_next", "等待模型恢复")]
+    await service.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_preserves_unstarted_fifo_for_next_backend(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session_bundle_factory,
+    request_factory, store_factory, pending_input_owner, session_lifecycle_guard, empty_workspace_scope,
+) -> None:
+    session_id = "ses_019c018e721e70b38f769ca61010e13a"
+    sessions_dir = tmp_path / "sessions"
+    session_bundle_factory(sessions_dir, session_id)
+    for sequence in range(1, 4):
+        request_factory(session_id, job_id=f"job_{sequence}", message_id=f"msg_{sequence}", sequence=sequence)
+    service = _service(sessions_dir, session_lifecycle_guard, pending_input_owner)
+    started = asyncio.Event()
+
+    async def hold_active_job(_job):
+        started.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(service._job_executor, "run", hold_active_job)
+    await service.start_restored_executions()
+    await asyncio.wait_for(started.wait(), timeout=3)
+    await service.shutdown()
+    assert (await service.get("job_1")).status == JobStatus.cancelled
+    remaining = await store_factory(sessions_dir).load(session_id)
+    assert [(record.cursor.admission.job_id, record.phase) for record in remaining.records] == [
+        ("job_2", "queued"), ("job_3", "queued"),
+    ]
+
+    restored = _service(sessions_dir, session_lifecycle_guard, pending_input_owner)
+    started_jobs: list[str] = []
+    _prevent_background_execution(restored, monkeypatch, started_jobs)
+    await restored.start_restored_executions()
+    snapshot = await restored.list_pending(session_id)
+    assert started_jobs == ["job_2"]
+    assert snapshot.active_job_id == "job_2"
+    assert [request.job_id for request in snapshot.requests] == ["job_3"]
+    await restored._jobs["job_2"].queue_claim.close()
+
+
+@pytest.mark.asyncio
 async def test_restore_and_new_send_keep_one_session_fifo_order(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

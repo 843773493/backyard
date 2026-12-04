@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import math
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 from threading import Lock
@@ -43,6 +43,9 @@ class ModelCandidateDeferred(RuntimeError):
         self.retry_at = retry_at
         reason = "恢复探测进行中" if retry_at is None else retry_notice(retry_at)
         super().__init__(f"模型候选暂不可用：{reason}")
+
+    def retry_delay(self, now: float) -> float:
+        return 1.0 if self.retry_at is None else max(0.01, self.retry_at - now)
 
 
 class ModelCooldown:
@@ -114,6 +117,21 @@ class ModelCooldowns:
             if cooldown is None:
                 cooldown = self._models[identity] = ModelCooldown(self._clock)
             return cooldown
+
+    def has_deferred_candidates(self) -> bool:
+        with self._lock:
+            return any(cooldown.deferred() is not None for cooldown in self._models.values())
+
+    def plan_retry_delay(self, identities: Sequence[str]) -> float | None:
+        """所有候选均在冷却或恢复探测时，返回下次应重新读取的时间间隔。"""
+        with self._lock:
+            deferred = [
+                cooldown.deferred() if (cooldown := self._models.get(identity)) is not None else None
+                for identity in identities
+            ]
+        if not deferred or any(item is None for item in deferred):
+            return None
+        return min(item.retry_delay(self._clock()) for item in deferred if item is not None)
 
 
 @dataclass(slots=True)

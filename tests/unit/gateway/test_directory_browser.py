@@ -9,8 +9,14 @@ from fastapi import FastAPI, HTTPException, Request
 
 from app.core.resource_uri import parse_resource_uri, resource_display_uri
 from app.core.trace_middleware import TraceMiddleware
-from app.gateway.auth import verify_federation_token, verify_gateway_token
+from app.gateway.auth import (
+    GatewayAuthContext,
+    verify_federation_token,
+    verify_gateway_token,
+)
 from app.gateway.control.gateway_state import GatewayStateStore
+from app.gateway.federation.policy import FederationPolicyStore
+from app.gateway.federation.ports import principal_ref_for_gateway
 from app.gateway.managed_workspaces import create_direct_managed_workspace
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.routes import _shared, federation, workspaces_lifecycle
@@ -22,6 +28,8 @@ from app.gateway.routes._shared import (
 )
 from app.gateway.routes.workspaces_lifecycle import list_local_directories
 from app.schemas.gateway.directory import GatewayDirectoryListDTO
+
+_DIRECTORY_PEER_ID = "gateway_00000000000070008000000000000002"
 
 
 @pytest.fixture
@@ -61,7 +69,10 @@ def directory_http_app(gateway_directory_request: Request, tmp_path: Path):
     app.include_router(workspaces_lifecycle.router)
     app.include_router(federation.router)
     app.dependency_overrides[verify_gateway_token] = lambda: "local-token"
-    app.dependency_overrides[verify_federation_token] = lambda: "federation-token"
+    app.dependency_overrides[verify_federation_token] = lambda: GatewayAuthContext(
+        kind="federation", peer_gateway_id=_DIRECTORY_PEER_ID,
+    )
+    app.state.federation_policy_store = FederationPolicyStore()
     registry = GatewayWorkspaceRegistry(storage_path=tmp_path / "workspaces.json")
     app.dependency_overrides[get_registry] = lambda: registry
     return app
@@ -200,6 +211,44 @@ async def test_directory_browser_returns_system_root_and_filters_hidden_before_l
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["local-directories", "federation/directories"])
+async def test_workspace_picker_resolves_missing_address_without_creating_it(
+    directory_http_app: FastAPI, gateway_directory_request: Request, directory_root: Path, endpoint: str,
+) -> None:
+    target = directory_root / "alpha" / "新目录 %" / "work"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=directory_http_app), base_url="http://gateway") as client:
+        url = f"/api/gateway/{endpoint}"
+        params = {"path": str(target), "workspace_add": "true"}
+        if endpoint == "federation/directories":
+            denied = await client.get(url, params=params)
+            assert denied.status_code == 403
+            assert str(directory_root) not in denied.text
+            directory_http_app.state.federation_policy_store.publish({
+                "rules": [{
+                    "capability": "managed_workspace_admin",
+                    "effect": "allow",
+                    "principal_ref": principal_ref_for_gateway(_DIRECTORY_PEER_ID),
+                }],
+            })
+        response = await client.get(url, params=params)
+        assert response.status_code == 200, response.text
+        data = response.json()["data"]
+        assert data["display_path"] == str(target.parent.parent)
+        assert data["missing"]["display_path"] == str(target)
+        assert resolve_management_directory(gateway_directory_request, data["path"]) == target.parent.parent
+        assert resolve_management_directory(gateway_directory_request, data["missing"]["path"]) == target
+        assert not target.parent.exists()
+
+        ordinary = await client.get(url, params={"path": str(target)})
+        assert ordinary.status_code == 400
+        file = directory_root / "README.md"
+        for path in (file, file / "child"):
+            denied = await client.get(url, params={"path": str(path), "workspace_add": "true"})
+            assert denied.status_code == 400
+            assert str(directory_root) not in denied.text
+
+
+@pytest.mark.asyncio
 @pytest.mark.skipif(os.name == "nt", reason="POSIX 原生路径允许冒号")
 @pytest.mark.parametrize("absolute", [False, True])
 async def test_native_colon_directory_selection_uses_selected_gateway(
@@ -274,14 +323,14 @@ async def test_remote_gateway_directory_browser_delegates_to_federation_api(
     response = await list_local_directories(
         request=gateway_directory_request, path=r"C:\projects", base_path=uri, limit=25,
         gateway_connection_id="rgw_remote", _="local-token", request_id="req_remote_directory",
-        show_hidden=False, filesystem_root=True,
+        show_hidden=False, filesystem_root=True, workspace_add=True,
         registry=FakeRegistry(),  # type: ignore[arg-type]
     )
     assert response.data == GatewayDirectoryListDTO.model_validate(data)
     assert request_remote.await_args.kwargs["path"].startswith("/api/gateway/federation/directories?")
     assert parse_qs(urlsplit(request_remote.await_args.kwargs["path"]).query) == {
         "path": [r"C:\projects"], "base_path": [uri], "limit": ["25"],
-        "filesystem_root": ["true"], "show_hidden": ["false"],
+        "filesystem_root": ["true"], "show_hidden": ["false"], "workspace_add": ["true"],
     }
     assert request_remote.await_args.kwargs["request_id"] == "req_remote_directory"
 

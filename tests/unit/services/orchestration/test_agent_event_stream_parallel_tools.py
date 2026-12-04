@@ -416,7 +416,7 @@ async def test_active_model_events_refresh_idle_watchdog_for_long_response(
 
 
 @pytest.mark.asyncio
-async def test_default_model_wait_after_start_uses_job_budget_not_idle_watchdog(
+async def test_model_first_response_wait_is_independent_of_agent_startup(
     workspace_root: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1649,7 +1649,7 @@ async def test_agent_stream_reports_model_and_tool_progress(
         progress_reporter=progress.append,
     )
 
-    assert progress == ["model", "tool:read_file", "tool:read_file"]
+    assert progress == ["model_request_started", "model", "tool:read_file", "tool:read_file"]
 
 
 @pytest.mark.asyncio

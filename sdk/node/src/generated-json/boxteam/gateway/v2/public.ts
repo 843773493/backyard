@@ -587,6 +587,11 @@ export interface GatewayDirectoryEntryDTO {
   path: string;
 }
 
+export interface GatewayMissingDirectoryDTO {
+  path: string;
+  display_path: string;
+}
+
 export interface GatewayDirectoryListDTO {
   path: string;
   parent_path?: string | undefined;
@@ -596,6 +601,8 @@ export interface GatewayDirectoryListDTO {
   limit: number;
   name: string;
   volumes: GatewayDirectoryEntryDTO[];
+  display_path?: string | undefined;
+  missing?: GatewayMissingDirectoryDTO | undefined;
 }
 
 export interface WorkspaceIdentityMappingDTO {
@@ -4908,6 +4915,40 @@ export const GatewayDirectoryEntryDTO: MessageFns<GatewayDirectoryEntryDTO> = {
   },
 };
 
+function createBaseGatewayMissingDirectoryDTO(): GatewayMissingDirectoryDTO {
+  return { path: "", display_path: "" };
+}
+
+export const GatewayMissingDirectoryDTO: MessageFns<GatewayMissingDirectoryDTO> = {
+  fromJSON(object: any): GatewayMissingDirectoryDTO {
+    return {
+      path: isSet(object.path) ? globalThis.String(object.path) : "",
+      display_path: isSet(object.display_path) ? globalThis.String(object.display_path) : "",
+    };
+  },
+
+  toJSON(message: GatewayMissingDirectoryDTO): unknown {
+    const obj: any = {};
+    if (message.path !== "") {
+      obj.path = message.path;
+    }
+    if (message.display_path !== "") {
+      obj.display_path = message.display_path;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<GatewayMissingDirectoryDTO>, I>>(base?: I): GatewayMissingDirectoryDTO {
+    return GatewayMissingDirectoryDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<GatewayMissingDirectoryDTO>, I>>(object: I): GatewayMissingDirectoryDTO {
+    const message = createBaseGatewayMissingDirectoryDTO();
+    message.path = object.path ?? "";
+    message.display_path = object.display_path ?? "";
+    return message;
+  },
+};
+
 function createBaseGatewayDirectoryListDTO(): GatewayDirectoryListDTO {
   return {
     path: "",
@@ -4918,6 +4959,8 @@ function createBaseGatewayDirectoryListDTO(): GatewayDirectoryListDTO {
     limit: 0,
     name: "",
     volumes: [],
+    display_path: undefined,
+    missing: undefined,
   };
 }
 
@@ -4936,6 +4979,8 @@ export const GatewayDirectoryListDTO: MessageFns<GatewayDirectoryListDTO> = {
       volumes: globalThis.Array.isArray(object?.volumes)
         ? object.volumes.map((e: any) => GatewayDirectoryEntryDTO.fromJSON(e))
         : [],
+      display_path: isSet(object.display_path) ? globalThis.String(object.display_path) : undefined,
+      missing: isSet(object.missing) ? GatewayMissingDirectoryDTO.fromJSON(object.missing) : undefined,
     };
   },
 
@@ -4965,6 +5010,12 @@ export const GatewayDirectoryListDTO: MessageFns<GatewayDirectoryListDTO> = {
     if (message.volumes?.length) {
       obj.volumes = message.volumes.map((e) => GatewayDirectoryEntryDTO.toJSON(e));
     }
+    if (message.display_path !== undefined) {
+      obj.display_path = message.display_path;
+    }
+    if (message.missing !== undefined) {
+      obj.missing = GatewayMissingDirectoryDTO.toJSON(message.missing);
+    }
     return obj;
   },
 
@@ -4981,6 +5032,10 @@ export const GatewayDirectoryListDTO: MessageFns<GatewayDirectoryListDTO> = {
     message.limit = object.limit ?? 0;
     message.name = object.name ?? "";
     message.volumes = object.volumes?.map((e) => GatewayDirectoryEntryDTO.fromPartial(e)) || [];
+    message.display_path = object.display_path ?? undefined;
+    message.missing = (object.missing !== undefined && object.missing !== null)
+      ? GatewayMissingDirectoryDTO.fromPartial(object.missing)
+      : undefined;
     return message;
   },
 };

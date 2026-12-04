@@ -2,7 +2,7 @@ import { useRealtimeSocket } from "../../../../../../tests/harness/js/realtime-s
 useRealtimeSocket();
 import { afterEach, describe, expect, jest, test } from "bun:test";
 
-import { REALTIME_IDLE_TIMEOUT_MS } from "./realtimeIdleTimeout";
+import { REALTIME_IDLE_TIMEOUT_MS } from "../../../../../shared/realtime.js";
 import { streamThreadTranscript } from "./sessionMessageStream";
 import { RealtimeConnectionExhaustedError } from "./realtime";
 
@@ -163,7 +163,7 @@ describe("Thread 正文订阅", () => {
     expect(settled.failure).toMatchObject({
       cause: {
         cause: expect.objectContaining({
-          message: expect.stringContaining("未收到任何数据"),
+          message: expect.stringContaining("未收到任何帧"),
         }),
       },
     });

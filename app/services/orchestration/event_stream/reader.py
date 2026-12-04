@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from langgraph.types import Command, StateSnapshot
 
 from app.agents.model_capability_routing import MODEL_FAILED_CUSTOM_EVENT
+from app.agents.providers.stream_normalization import message_chunk_has_semantic_delta
 from app.core.execution_pause import ExecutionPause, current_execution_pause
 from app.core.turn_execution_scope import CancellationSignal, ScopeCancelledError
 from app.services.orchestration.event_stream.contracts import (
@@ -20,8 +21,9 @@ from app.services.orchestration.event_stream.model_events import is_chat_model_r
 
 if TYPE_CHECKING:
     from app.services.orchestration.message_stream.runtime import MessageStreamRuntime
-# 仅限制首次可观察进展；模型 idle watchdog 只在调用方显式配置时启用。
+
 DEFAULT_INITIAL_EVENT_TIMEOUT_SECONDS = 180.0
+DEFAULT_MODEL_IDLE_TIMEOUT_SECONDS = 60.0
 DEFAULT_TOOL_DISPATCH_TIMEOUT_SECONDS = 30.0
 
 
@@ -69,7 +71,7 @@ def resolve_event_timeouts(
 ) -> tuple[float | None, float, float]:
     """解析事件流的启动、模型空闲和工具分派超时。"""
     if model_timeout_seconds is None:
-        idle_model_timeout_seconds = None
+        idle_model_timeout_seconds = DEFAULT_MODEL_IDLE_TIMEOUT_SECONDS
         initial_event_timeout_seconds = DEFAULT_INITIAL_EVENT_TIMEOUT_SECONDS
     else:
         if isinstance(model_timeout_seconds, bool) or model_timeout_seconds <= 0:
@@ -119,6 +121,7 @@ async def iter_agent_events(
     timeout_triggered = False
     first_progress_deadline: float | None = pause.clock() + initial_event_timeout_seconds
     model_deadline: float | None = None
+    model_wait_seconds = initial_event_timeout_seconds
     model_active = False
     tool_dispatch_deadline: float | None = None
     previous_pending_tool_call_ids: frozenset[str] = frozenset()
@@ -137,9 +140,7 @@ async def iter_agent_events(
         timeout_seconds = (
             effective_tool_dispatch_timeout_seconds
             if code == "tool_dispatch_timeout"
-            else idle_model_timeout_seconds
-            if idle_model_timeout_seconds is not None
-            else initial_event_timeout_seconds
+            else model_wait_seconds if code == "model_idle_timeout" else initial_event_timeout_seconds
         )
         raise AgentEventStreamTimeoutError(
             f"Agent 事件流等待{phase}超过 {timeout_seconds:.0f} 秒: "
@@ -171,7 +172,7 @@ async def iter_agent_events(
                 tool_dispatch_deadline = None
             previous_pending_tool_call_ids = pending_tool_call_ids
             deadlines = [
-                (model_deadline, "模型响应", "agent_event_timeout"),
+                (model_deadline, "模型响应", "model_idle_timeout"),
                 (
                     tool_dispatch_deadline,
                     "工具调用分派",
@@ -249,10 +250,13 @@ async def iter_agent_events(
                 return
             consumption_started = pause.clock()
             yield event
+            consumption_time = pause.clock() - consumption_started
+            if model_deadline is not None:
+                model_deadline += consumption_time
             if tool_dispatch_deadline is not None:
                 # 分派 watchdog 只累计事件源等待；processor 正在提交/发布
                 # 已到达事件时，不能把其处理耗时算作工具未分派的空闲。
-                tool_dispatch_deadline += pause.clock() - consumption_started
+                tool_dispatch_deadline += consumption_time
             if _is_progress_event(event):
                 first_progress_deadline = None
             elif first_progress_deadline is not None and _is_agent_lifecycle_event(
@@ -264,18 +268,27 @@ async def iter_agent_events(
                 first_progress_deadline = pause.clock() + initial_event_timeout_seconds
             if _is_model_start_event(event):
                 model_active = True
+                # 首段与普通非流式请求可有较长静默；收到首段之后才缩短读流空闲期限。
+                model_wait_seconds = max(initial_event_timeout_seconds, idle_model_timeout_seconds or 0.0)
                 model_deadline = (
-                    pause.clock() + idle_model_timeout_seconds
+                    pause.clock() + model_wait_seconds
                     if idle_model_timeout_seconds is not None
                     else None
                 )
             elif _is_model_end_event(event):
                 model_active = False
                 model_deadline = None
-            elif model_deadline is not None:
-                # 这是模型空闲 watchdog，而不是从模型开始事件起算的固定
-                # 响应总预算。活跃的长推理/流式响应不应被 60 秒硬切。
-                model_deadline = pause.clock() + idle_model_timeout_seconds
+            elif (
+                model_active
+                and idle_model_timeout_seconds is not None
+                and event.get("event") == "on_chat_model_stream"
+                and isinstance(name := event.get("name"), str)
+                and is_chat_model_run_name(name)
+            ):
+                chunk = event.get("data", {}).get("chunk")
+                if message_chunk_has_semantic_delta(getattr(chunk, "message", chunk)):
+                    model_wait_seconds = idle_model_timeout_seconds
+                    model_deadline = pause.clock() + model_wait_seconds
     except ScopeCancelledError as error:
         if cancellation_signal is None or not cancellation_signal.is_cancelled:
             raise

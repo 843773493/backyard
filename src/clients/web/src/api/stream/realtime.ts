@@ -1,5 +1,4 @@
-import { consumeRealtimeEvents, type ConsumeRealtimeEventsOptions, type RealtimeSubscription } from "../../../../../shared/realtime.js";
-import { REALTIME_IDLE_TIMEOUT_MS } from "./realtimeIdleTimeout";
+import { consumeRealtimeEvents, REALTIME_IDLE_TIMEOUT_MS, type ConsumeRealtimeEventsOptions, type RealtimeSubscription } from "../../../../../shared/realtime.js";
 import {
   getApiBaseUrl,
   getGatewayToken,

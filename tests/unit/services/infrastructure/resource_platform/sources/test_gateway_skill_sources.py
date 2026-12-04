@@ -603,7 +603,7 @@ async def test_observer_uses_empty_context_and_gateway_generated_request_ids(
     assert accepted.available
 
 
-@pytest.mark.parametrize("failure", ["cause", "context", "connect-timeout"])
+@pytest.mark.parametrize("failure", ["cause", "context", "windows-proactor", "connect-timeout"])
 async def test_initial_binding_waits_only_for_gateway_connection(
     source_case, request_identity: str, failure: str,
 ):
@@ -616,6 +616,10 @@ async def test_initial_binding_waits_only_for_gateway_connection(
         if len(attempts) == 1:
             if failure == "connect-timeout":
                 raise httpx.ConnectTimeout("Gateway 连接建立超时", request=request)
+            if failure == "windows-proactor":
+                raise httpx.ConnectError("Gateway 尚未监听", request=request) from ConnectionRefusedError(
+                    errno.EINVAL, "远程计算机拒绝网络连接", None, 1225,
+                )
             try:
                 raise ConnectionRefusedError(errno.ECONNREFUSED, "Gateway 尚未监听")
             except ConnectionRefusedError as refused:

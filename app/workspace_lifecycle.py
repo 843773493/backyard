@@ -123,9 +123,7 @@ async def _retry_pending_fork_exports_periodically(container: AppContainer) -> N
 async def _drain_workspace_jobs(container: AppContainer) -> None:
     container.persistent_task_runtime.close_admission()
     await container.persistent_task_runtime.drain_actions()
-    container.job_service.close_admission()
-    await container.job_service.drain_preparations()
-    await container.job_service.force_interrupt_active(reason="工作区后端正在关闭")
+    await container.job_service.shutdown()
 
 
 class WorkspaceLifespan:

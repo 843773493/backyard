@@ -583,6 +583,11 @@ message GatewayDirectoryEntryDTO {
   string path = 2;
 }
 
+message GatewayMissingDirectoryDTO {
+  string path = 1;
+  string display_path = 2;
+}
+
 message GatewayDirectoryListDTO {
   string path = 1;
   optional string parent_path = 2;
@@ -592,6 +597,8 @@ message GatewayDirectoryListDTO {
   int64 limit = 6;
   string name = 7;
   repeated GatewayDirectoryEntryDTO volumes = 8;
+  optional string display_path = 9;
+  optional GatewayMissingDirectoryDTO missing = 10;
 }
 
 message WorkspaceIdentityMappingDTO {

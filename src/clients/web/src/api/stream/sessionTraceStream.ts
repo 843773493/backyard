@@ -4,8 +4,7 @@ import type {
   SessionStreamEvent,
   TraceEvent,
 } from "../../types/backend";
-import {  defineRealtimeEvent, RealtimeProtocolError } from "../../../../../shared/realtime.js";
-import { REALTIME_IDLE_TIMEOUT_MS } from "./realtimeIdleTimeout";
+import { defineRealtimeEvent, REALTIME_IDLE_TIMEOUT_MS, RealtimeProtocolError } from "../../../../../shared/realtime.js";
 import { validateTraceEvent } from "../../sse/sseRuntimeSchemas";
 import { goalStreamMutation } from "../../protocol/sessionGoal";
 import {

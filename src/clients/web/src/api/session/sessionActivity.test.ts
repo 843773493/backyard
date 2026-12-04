@@ -1,7 +1,7 @@
 import { useRealtimeSocket } from "../../../../../../tests/harness/js/realtime-socket";
 useRealtimeSocket();
 import { afterEach, describe, expect, jest, test } from "bun:test";
-import { REALTIME_IDLE_TIMEOUT_MS } from "../stream/realtimeIdleTimeout";
+import { REALTIME_IDLE_TIMEOUT_MS } from "../../../../../shared/realtime.js";
 import { RealtimeConnectionExhaustedError } from "../stream/realtime";
 import {
   listSessionActivity,
@@ -160,7 +160,7 @@ describe("Workspace 会话活动流空闲超时", () => {
     expect(settled.failure).toMatchObject({
       cause: {
         cause: expect.objectContaining({
-          message: expect.stringContaining("未收到任何数据"),
+          message: expect.stringContaining("未收到任何帧"),
         }),
       },
     });

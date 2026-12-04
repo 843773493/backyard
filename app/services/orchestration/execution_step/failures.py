@@ -224,7 +224,7 @@ async def handle_step_failure(
             code=failure_code,
             message=failure_message,
         )
-    if failure_code == "execution_error":
+    if failure_code in {"execution_error", "model_idle_timeout"}:
         await asyncio.to_thread(
             checkpointer.converge_execution,
             session_id,

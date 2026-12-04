@@ -1,7 +1,7 @@
 import { stripCommandMarkerLines } from "@boxteam/plugin-sdk/terminal-command-markers";
 import { installTerminalUserActions } from "./terminalUserActions.js";
 import { TerminalConnection } from "./terminalConnection.js";
-import { openRealtimeSubscription, consumeRealtimeEvents, defineRealtimeEvent, runWithRealtimeReconnect, RealtimeDisconnectedError, RealtimeTransportError } from "./shared/realtime.js";
+import { openRealtimeSubscription, consumeRealtimeEvents, defineRealtimeEvent, runWithRealtimeReconnect, REALTIME_IDLE_TIMEOUT_MS, RealtimeDisconnectedError, RealtimeTransportError } from "./shared/realtime.js";
 import { validateResourceChanges } from "./shared/sseRuntime.js";
 import { receiveResourceAppearance } from "./shared/resourceAppearance.js";
 
@@ -380,7 +380,7 @@ async function startStatusObservation() {
       }
       markEstablished();
       await consumeRealtimeEvents(response, {
-        signal: controller.signal, idleTimeoutMs: 45_000,
+        signal: controller.signal, idleTimeoutMs: REALTIME_IDLE_TIMEOUT_MS,
         events: { resources_changed: defineRealtimeEvent(value => value, value => {
           const resourceIds = validateResourceChanges(value);
           if (resourceIds === null || resourceIds.includes(terminalId)) {

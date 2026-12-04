@@ -241,12 +241,14 @@ class NativeHTTPState:
     call_tool: bool = False
     response_text: str = "native-http-result"
     response_status: int = 200
-    responses_failure: Literal["http", "stream", "partial_tool", "partial_text"] | None = None
+    responses_failure: Literal["http", "stream", "partial_tool", "partial_text", "silent_text"] | None = None
     responses_http_error: tuple[int, str, str | None] | None = None
     output_tool_name: str | None = None
     reasoning_item: dict[str, object] | None = None
     request_ready: Event = field(default_factory=Event)
     release_response: Event = field(default_factory=Event)
+    silent_stream_started: Event = field(default_factory=Event)
+    release_silent_stream: Event = field(default_factory=Event)
 
     def record(self, path: str, authorization: str, body: object) -> int:
         with self.lock:
@@ -385,7 +387,7 @@ def native_http_server(
                     reasoning_item=state.reasoning_item if ordinal == 1 else None,
                 )
                 protocol = "openai_responses_sse"
-                if state.responses_failure in {"stream", "partial_tool", "partial_text"}:
+                if state.responses_failure in {"stream", "partial_tool", "partial_text", "silent_text"}:
                     prefix = frames[:1]
                     if state.responses_failure == "partial_tool":
                         # 参数已发出但尚未 done 时失败，不能在备用请求中偷放未闭合调用。
@@ -395,10 +397,10 @@ def native_http_server(
                         prefix = (*frames[:2], replace(delta, payload={
                             **delta.payload, "delta": delta.payload["delta"][:-1],
                         }))
-                    elif state.responses_failure == "partial_text":
+                    elif state.responses_failure in {"partial_text", "silent_text"}:
                         delta = next(i for i, frame in enumerate(frames) if frame.event == "response.output_text.delta")
                         prefix = frames[:delta + 1]
-                    frames = (*prefix, data_frame({
+                    frames = prefix if state.responses_failure == "silent_text" else (*prefix, data_frame({
                         "type": "error", "code": "server_error", "message": "native contract in-stream failure",
                         "param": None,
                     }, event="error"))
@@ -410,7 +412,8 @@ def native_http_server(
                 )
                 protocol = "openai_chat_sse"
             codec = get_protocol_codec(protocol)
-            if self.path == "/v1/responses" and state.responses_failure in {"stream", "partial_tool", "partial_text"}:
+            silent = self.path == "/v1/responses" and state.responses_failure == "silent_text"
+            if self.path == "/v1/responses" and state.responses_failure in {"stream", "partial_tool", "partial_text", "silent_text"}:
                 for frame in frames:
                     codec.validate_frame(frame, label="native HTTP failing response")
             else:
@@ -421,15 +424,21 @@ def native_http_server(
             )
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
-            self.send_header("Content-Length", str(len(response)))
+            if not silent:
+                self.send_header("Content-Length", str(len(response)))
             self.end_headers()
             self.wfile.write(response)
+            if silent:
+                self.wfile.flush()
+                state.silent_stream_started.set()
+                state.release_silent_stream.wait(timeout=20)
 
     with running_http_server(ThreadingHTTPServer(("127.0.0.1", 0), Handler)) as server:
         try:
             yield state, f"http://127.0.0.1:{server.server_port}/v1"
         finally:
             state.release_response.set()
+            state.release_silent_stream.set()
 
 
 def create_dispatch_agent(model, *, execution: ModelCallExecution, **options):

@@ -36,7 +36,10 @@ from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.core.session_lifecycle_gate import SessionLifecycleGate
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.gateway.auth import get_gateway_local_token
-from app.runtime.agent_runtime import AgentRuntimeDependencyProvider
+from app.runtime.agent_runtime import (
+    AgentRuntimeDependencyProvider,
+    queued_model_retry_delay,
+)
 from app.runtime.context_compaction import AgentSummarizationCompactor
 from app.runtime.derived_tools import build_derived_tools
 from app.runtime.runtime_ports import DEFAULT_RUNTIME_CLOCK_PORTS, RuntimeClockPorts
@@ -1040,6 +1043,7 @@ def _build_app_container(
         publish_interrupt_terminal=message_stream_store.publish_interrupt_terminal,
         input_owner=message_service,
         dispatch_guard=partial(pending_task_dispatch_reason, store=persistent_task_store),
+        model_retry_delay=partial(queued_model_retry_delay, config_service),
     )
     session_service.bind_job_service(job_service)
     session_catalog_service.bind_job_service(job_service)

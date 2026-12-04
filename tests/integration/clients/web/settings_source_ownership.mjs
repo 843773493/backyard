@@ -28,9 +28,9 @@ try {
   const ownerB = { gatewayId: input.gatewayB, workspaceId: input.workspaceId, connectionId: input.connectionId };
   const selectTarget = async (page, name) => {
     await page.locator('.settings-editor:visible').getByRole('button', { name: /^运行目标 · / }).click();
-    const quick = page.locator('.quick-input-widget');
-    await quick.getByText(name, { exact: true }).click();
-    await expect(quick).toBeHidden();
+    const menu = page.locator('.monaco-menu-container:visible');
+    await menu.getByRole('menuitemcheckbox', { name, exact: true }).click({ delay: 150 });
+    await expect(menu).toBeHidden();
   };
   const text = page => page.locator('.editor-instance:visible .monaco-editor .view-lines').last();
   const tab = page => page.locator('.tabs-container .tab.active:visible').last();
@@ -93,7 +93,8 @@ try {
     await api(page, '/api/gateway/health', ownerA);
     await api(page, '/api/v1/workspace', ownerA);
     await expect(page.getByTestId(`workspace-node-${JSON.stringify([input.gatewayA, input.workspaceId])}`)).toBeVisible({ timeout: 30_000 });
-    await command(page, 'boxteam.settings.agents');
+    await command(page, 'workbench.action.openSettings');
+    await page.locator('.settings-toc-entry').filter({ hasText: /^Agent 管理$/ }).click();
     const settings = page.locator('.settings-editor:visible');
     await expect(settings.locator('.settings-context-label')).toContainText(input.gatewayA);
     if (remote) {

@@ -674,7 +674,7 @@ export async function browseGatewayLocalDirectories(
   path?: string | null,
   gatewayConnectionId?: string | null,
   basePath?: string | null,
-  options?: { filesystemRoot?: boolean; showHidden?: boolean },
+  options?: { filesystemRoot?: boolean; showHidden?: boolean; workspaceAdd?: boolean; signal?: AbortSignal },
 ): Promise<GatewayDirectoryList> {
   const query = new URLSearchParams();
   if (path?.trim()) {
@@ -686,11 +686,12 @@ export async function browseGatewayLocalDirectories(
   if (basePath) query.set("base_path", basePath);
   if (options?.filesystemRoot) query.set("filesystem_root", "true");
   if (options?.showHidden === false) query.set("show_hidden", "false");
+  if (options?.workspaceAdd) query.set("workspace_add", "true");
   const suffix = query.toString();
   const requestPath = `/api/gateway/local-directories${suffix ? `?${suffix}` : ""}`;
   const requestListing = async () =>
     unwrapApiData(
-      await requestJson<APIResponse<GatewayDirectoryList>>(port, requestPath),
+      await requestJson<APIResponse<GatewayDirectoryList>>(port, requestPath, { signal: options?.signal }),
     );
   try {
     return await requestListing();

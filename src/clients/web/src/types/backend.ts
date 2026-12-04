@@ -592,9 +592,11 @@ export type GatewayDirectoryEntry = Required<GatewayDirectoryEntryDTO>;
 
 export type GatewayDirectoryList = Omit<
   Required<GatewayDirectoryListDTO>,
-  "parent_path"
+  "parent_path" | "display_path" | "missing"
 > & {
   parent_path?: string | null;
+  display_path?: string | null;
+  missing?: GatewayDirectoryListDTO["missing"] | null;
 };
 
 export type WorkspaceNavigationNode = DeepRequired<WorkspaceNavigationNodeDTO>;

@@ -2514,6 +2514,27 @@ export declare type GatewayDirectoryEntryDTO = Message<"boxteam.gateway.v2.Gatew
 export declare const GatewayDirectoryEntryDTOSchema: GenMessage<GatewayDirectoryEntryDTO>;
 
 /**
+ * @generated from message boxteam.gateway.v2.GatewayMissingDirectoryDTO
+ */
+export declare type GatewayMissingDirectoryDTO = Message<"boxteam.gateway.v2.GatewayMissingDirectoryDTO"> & {
+  /**
+   * @generated from field: string path = 1;
+   */
+  path: string;
+
+  /**
+   * @generated from field: string display_path = 2;
+   */
+  displayPath: string;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.GatewayMissingDirectoryDTO.
+ * Use `create(GatewayMissingDirectoryDTOSchema)` to create a new message.
+ */
+export declare const GatewayMissingDirectoryDTOSchema: GenMessage<GatewayMissingDirectoryDTO>;
+
+/**
  * @generated from message boxteam.gateway.v2.GatewayDirectoryListDTO
  */
 export declare type GatewayDirectoryListDTO = Message<"boxteam.gateway.v2.GatewayDirectoryListDTO"> & {
@@ -2556,6 +2577,16 @@ export declare type GatewayDirectoryListDTO = Message<"boxteam.gateway.v2.Gatewa
    * @generated from field: repeated boxteam.gateway.v2.GatewayDirectoryEntryDTO volumes = 8;
    */
   volumes: GatewayDirectoryEntryDTO[];
+
+  /**
+   * @generated from field: optional string display_path = 9;
+   */
+  displayPath?: string | undefined;
+
+  /**
+   * @generated from field: optional boxteam.gateway.v2.GatewayMissingDirectoryDTO missing = 10;
+   */
+  missing?: GatewayMissingDirectoryDTO | undefined;
 };
 
 /**

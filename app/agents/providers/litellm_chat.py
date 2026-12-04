@@ -77,6 +77,7 @@ from app.agents.providers.provider_http_client import (
 )
 from app.agents.providers.request_parameters import merge_request_parameters
 from app.agents.providers.response_normalization import canonicalize_ai_message
+from app.agents.providers.stream_normalization import message_chunk_has_semantic_delta
 from app.agents.providers.wire_finalize import (
     chat_send_params,
     chat_wire_profile,
@@ -715,7 +716,7 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
                         part_state=part_state,
                     ):
                         response_payload.add(cg_chunk.message)
-                        if self._message_chunk_has_semantic_delta(cg_chunk.message):
+                        if message_chunk_has_semantic_delta(cg_chunk.message):
                             semantic_delta_seen = True
                             if delta_sink is not None:
                                 raise RuntimeError(
@@ -797,7 +798,7 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
                         part_state=part_state,
                     ):
                         response_payload.add(cg_chunk.message)
-                        if self._message_chunk_has_semantic_delta(cg_chunk.message):
+                        if message_chunk_has_semantic_delta(cg_chunk.message):
                             semantic_delta_seen = True
                             if delta_sink is not None:
                                 if model_call_id is None:
@@ -828,15 +829,6 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
             if semantic_delta_seen or not should_retry_model_request(error, sends=attempt, limit=attempts, default=True):
                 raise error
         raise self._incomplete_stream_error(attempts)
-
-    @staticmethod
-    def _message_chunk_has_semantic_delta(message: AIMessageChunk) -> bool:
-        content = getattr(message, "content", None)
-        if isinstance(content, str) and content:
-            return True
-        if isinstance(content, list) and any(content):
-            return True
-        return bool(getattr(message, "tool_call_chunks", None))
 
     def _convert_stream_response_chunk(
         self,

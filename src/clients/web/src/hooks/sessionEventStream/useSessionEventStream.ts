@@ -11,7 +11,7 @@ import {
 } from "../../api/stream/sessionTraceStream";
 import { HttpRequestError } from "../../api/http";
 import { SseProtocolError } from "../../sse/sseClient";
-import { REALTIME_IDLE_TIMEOUT_MS } from "../../api/stream/realtimeIdleTimeout";
+import { REALTIME_IDLE_TIMEOUT_MS } from "../../../../../shared/realtime.js";
 import { isJobTerminalTraceType, tracePayloadString } from "../../state/traceEvents";
 import type { SessionStreamEvent } from "../../types/backend";
 import {

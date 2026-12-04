@@ -3,8 +3,7 @@ import type {
   CursorPage,
   SessionActivity,
 } from "../../types/backend";
-import {  defineRealtimeEvent } from "../../../../../shared/realtime.js";
-import { REALTIME_IDLE_TIMEOUT_MS } from "../stream/realtimeIdleTimeout";
+import { defineRealtimeEvent, REALTIME_IDLE_TIMEOUT_MS } from "../../../../../shared/realtime.js";
 import {
   HttpRequestError,
   gatewayWorkspaceRequestHeaders,

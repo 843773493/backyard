@@ -98,6 +98,7 @@ async def list_local_directories(
     registry: GatewayWorkspaceRegistry = Depends(get_registry),
     filesystem_root: bool = False,
     show_hidden: bool = True,
+    workspace_add: bool = False,
 ):
     if gateway_connection_id is not None:
         query = urlencode(
@@ -106,6 +107,7 @@ async def list_local_directories(
                 **({"base_path": base_path} if base_path is not None else {}),
                 **({"filesystem_root": "true"} if filesystem_root else {}),
                 **({"show_hidden": "false"} if not show_hidden else {}),
+                **({"workspace_add": "true"} if workspace_add else {}),
                 "limit": limit,
             }
         )
@@ -133,7 +135,7 @@ async def list_local_directories(
     try:
         listing = await _directory_listing(
             request, path, limit=limit, base_path=base_path,
-            filesystem_root=filesystem_root, show_hidden=show_hidden,
+            filesystem_root=filesystem_root, show_hidden=show_hidden, workspace_add=workspace_add,
         )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=directory_failure_detail(error)) from error

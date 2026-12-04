@@ -273,18 +273,21 @@ async def remove_federation_managed_workspace(
 )
 async def list_federation_directories(
     request: Request,
+    auth: Annotated[GatewayAuthContext, Depends(verify_federation_token)],
     path: str | None = Query(default=None),
     limit: int = Query(default=120, ge=1, le=500),
     base_path: str | None = Query(default=None),
-    _: object = Depends(verify_federation_token),
     request_id: str = Depends(get_request_id),
     filesystem_root: bool = False,
     show_hidden: bool = True,
+    workspace_add: bool = False,
 ):
+    if workspace_add:
+        require_managed_workspace_admin(request, auth)
     try:
         listing = await _directory_listing(
             request, path, limit=limit, base_path=base_path,
-            filesystem_root=filesystem_root, show_hidden=show_hidden,
+            filesystem_root=filesystem_root, show_hidden=show_hidden, workspace_add=workspace_add,
         )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=directory_failure_detail(error)) from error

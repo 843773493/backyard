@@ -154,15 +154,76 @@ async def test_ssh_direction_and_cross_host_relay(tmp_path, registry, ssh_proces
         if len(calls) == 2:
             assert calls[0]['host'] == "host-b" and calls[1]['host'] == "host-a"
             assert calls[1]['forward'].destination_port == calls[0]['forward'].listen_port
-            # 一段退出立即关闭整条规则；不等用户刷新或依赖工作区生命周期。
-            processes[0].code = 255
-            async with asyncio.timeout(2):
-                while not all(process.closed for process in processes):
-                    await asyncio.sleep(.02)
-            assert (await manager.list())[0].status == "error"
     finally:
         await manager.close()
     assert all(process.closed for process in processes)
+
+
+@pytest.mark.asyncio
+async def test_ssh_recovery_rebuilds_both_legs_and_stop_cancels_next_attempt(tmp_path, registry, ssh_processes, monkeypatch):
+    starter, calls, processes = ssh_processes
+    monkeypatch.setattr("app.gateway.runtime.port_forwarding.manager._RETRY_DELAYS", (.02, .02))
+    retry_started = asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    def start_with_pending_handshake(**kwargs):
+        process, path, offset = starter(**kwargs)
+        if len(calls) == 5:
+            path.write_text("")
+            loop.call_soon_threadsafe(retry_started.set)
+        return process, path, offset
+
+    manager = PortForwardManager(registry=registry, storage_path=tmp_path / "ssh.json",
+                                 log_dir=tmp_path / "logs", process_starter=start_with_pending_handshake)
+    try:
+        item = await manager.create(rule(3000, listener_host="host-a", destination_host="host-b"))
+        assert item.status == "active"
+        processes[0].code = 255
+        async with asyncio.timeout(3):
+            while len(calls) < 4 or (await manager.list())[0].status != "active":
+                await asyncio.sleep(.01)
+        restored, = await manager.list()
+        assert restored == item
+        assert all(process.closed for process in processes[:2])
+        assert [call["forward"].direction for call in calls] == ["L", "R", "L", "R"]
+        assert calls[3]["forward"].listen_port == item.listener.port
+        assert calls[3]["forward"].destination_port == calls[2]["forward"].listen_port
+
+        processes[2].code = 255
+        async with asyncio.timeout(3):
+            await retry_started.wait()
+            stopped = await manager.set_running(item.forward_id, False)
+        assert stopped.status == "stopped" and not stopped.enabled
+        assert all(process.closed for process in processes)
+        assert len(calls) == 5
+    finally:
+        await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_unreachable_ssh_start_exhausts_retries_and_keeps_rule(tmp_path, registry, ssh_processes, monkeypatch, caplog):
+    starter, calls, processes = ssh_processes
+    monkeypatch.setattr("app.gateway.runtime.port_forwarding.manager._RETRY_DELAYS", (.01, .02))
+
+    def start_unreachable(**kwargs):
+        process, path, offset = starter(**kwargs)
+        process.code = 255
+        return process, path, offset
+
+    manager = PortForwardManager(registry=registry, storage_path=tmp_path / "ssh.json",
+                                 log_dir=tmp_path / "logs", process_starter=start_unreachable)
+    try:
+        failed = await manager.create(rule(3000, destination_host="host-b"))
+        assert failed.status == "error" and failed.enabled
+        async with asyncio.timeout(2):
+            while "端口转发已用完自动恢复次数" not in caplog.text:
+                await asyncio.sleep(.01)
+        assert len(calls) == 3
+        assert all(process.closed for process in processes)
+        assert (await manager.list()) == [failed]
+        manager.assert_healthy()
+    finally:
+        await manager.close()
 
 
 @pytest.mark.asyncio

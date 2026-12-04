@@ -377,6 +377,11 @@ fieldset.workspace-dialog-grid {
   padding: 8px;
 }
 
+.workspace-add-path-status {
+  padding-inline: 14px;
+  overflow-wrap: anywhere;
+}
+
 .workspace-add-volumes {
   padding-bottom: 4px;
   margin-bottom: 4px;

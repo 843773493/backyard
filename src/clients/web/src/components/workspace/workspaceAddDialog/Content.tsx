@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import ModalDialog from "../../overlays/ModalDialog";
 import TooltipButton from "../../overlays/TooltipButton";
 import { t } from "../../../../../shared/core/i18n/index.js";
@@ -12,6 +12,12 @@ import {
   type WorkspaceAddGatewayChoice,
 } from "./gatewayChoices";
 
+interface DirectoryDraft {
+  text: string;
+  basePath?: string;
+  checked: boolean;
+}
+
 export default function WorkspaceAddDialogContent({
   apiPort,
   workspaces,
@@ -21,53 +27,73 @@ export default function WorkspaceAddDialogContent({
 }: WorkspaceAddDialogProps) {
   const [device, setDevice] = useState<WorkspaceAddGatewayChoice | null>(null);
   const [listing, setListing] = useState<GatewayDirectoryList | null>(null);
-  const [pathInput, setPathInput] = useState("");
+  const [draft, setDraft] = useState<DirectoryDraft | null>(null);
   const [showHidden, setShowHidden] = useState(false);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const [browseError, setBrowseError] = useState<unknown>(null);
   const [submitError, setSubmitError] = useState<unknown>(null);
-  const requestSequence = useRef(0);
+  const activeBrowse = useRef<AbortController | null>(null);
+  const scheduledBrowse = useRef<ReturnType<typeof setTimeout>>(undefined);
   const pathField = useRef<HTMLInputElement>(null);
   const locationHeading = useRef<HTMLHeadingElement>(null);
   const deviceList = useRef<HTMLDivElement>(null);
   const results = useRef<HTMLDivElement>(null);
   const focusLocationOnLoad = useRef(false);
+  const confirmButton = useRef<HTMLButtonElement>(null);
 
-  useEffect(() => () => { requestSequence.current += 1; }, []);
+  const cancelBrowse = useCallback(() => {
+    clearTimeout(scheduledBrowse.current);
+    activeBrowse.current?.abort();
+  }, []);
+  useEffect(() => cancelBrowse, [cancelBrowse]);
+  useEffect(() => {
+    if (confirming) confirmButton.current?.focus();
+  }, [confirming]);
+  const listingPath = listing?.path;
   useLayoutEffect(() => {
-    if (!listing) return;
+    if (!listingPath) return;
     if (results.current) results.current.scrollTop = 0;
     if (focusLocationOnLoad.current) locationHeading.current?.focus();
-  }, [listing]);
+  }, [listingPath, showHidden]);
 
   async function loadDirectory(target: WorkspaceAddGatewayChoice, path?: string, options?: {
     basePath?: string;
     filesystemRoot?: boolean;
     showHidden?: boolean;
     focusLocation?: boolean;
+    draft?: DirectoryDraft;
+    keepAddress?: boolean;
   }) {
-    const request = ++requestSequence.current;
+    cancelBrowse();
+    const request = new AbortController();
+    activeBrowse.current = request;
     if (options?.showHidden !== undefined) setShowHidden(options.showHidden);
     setLoading(true);
     setBrowseError(null);
     setSubmitError(null);
     try {
-      const next = await browseGatewayLocalDirectories(apiPort, path, target.connectionId, options?.basePath, {
-        filesystemRoot: options?.filesystemRoot,
-        showHidden: options?.showHidden ?? showHidden,
-      });
-      if (request !== requestSequence.current) return;
+      const next = await browseGatewayLocalDirectories(apiPort, options?.draft?.text ?? path, target.connectionId,
+        options?.draft?.basePath ?? options?.basePath, {
+          filesystemRoot: options?.filesystemRoot,
+          showHidden: options?.showHidden ?? showHidden,
+          workspaceAdd: true,
+          signal: request.signal,
+        });
+      if (request.signal.aborted) return;
       focusLocationOnLoad.current = options?.focusLocation ?? false;
       setListing(next);
-      setPathInput("");
+      setDraft(options?.draft && (options.keepAddress || next.missing)
+        ? { ...options.draft, checked: true } : null);
+      return next;
     } catch (error) {
-      if (request === requestSequence.current) {
+      if (!request.signal.aborted) {
         setBrowseError(error);
         if (options?.showHidden !== undefined) setShowHidden(showHidden);
       }
     } finally {
-      if (request === requestSequence.current) setLoading(false);
+      if (!request.signal.aborted) setLoading(false);
     }
   }
 
@@ -79,28 +105,58 @@ export default function WorkspaceAddDialogContent({
   function selectDevice(target: WorkspaceAddGatewayChoice) {
     setDevice(target);
     setListing(null);
-    setPathInput("");
+    setDraft(null);
     void loadDirectory(target);
   }
 
   function backToDevices() {
-    requestSequence.current += 1;
+    cancelBrowse();
     setDevice(null);
     setBrowseError(null);
     setLoading(false);
   }
 
-  const busy = loading || submitting;
-  const canAdd = !busy && !pathInput.trim() && !browseError;
+  function editAddress(text: string, composing: boolean) {
+    cancelBrowse();
+    const next = { text, basePath: draft ? draft.basePath : listing?.path, checked: false };
+    setDraft(next);
+    setLoading(false);
+    setBrowseError(null);
+    setSubmitError(null);
+    if (device && text.trim() && !composing) {
+      scheduledBrowse.current = setTimeout(() => {
+        void loadDirectory(device, undefined, { draft: next, keepAddress: true });
+      }, 350);
+    }
+  }
+
+  const pathInput = draft?.text ?? listing?.display_path ?? "";
+  const missing = draft?.checked ? listing?.missing : null;
+  const busy = loading || submitting || confirming;
+  const canAdd = !busy && !browseError && (draft ? !!draft.text.trim() : !!listing);
   async function addCurrentFolder() {
-    if (!device || !listing || !canAdd) return;
+    if (!device || !canAdd) return;
+    const selected = draft && !draft.checked
+      ? await loadDirectory(device, undefined, { draft })
+      : listing;
+    if (!selected) return;
+    if (selected.missing) {
+      setSubmitError(null);
+      setConfirming(true);
+      return;
+    }
+    await submitWorkspace(device, selected.path, false);
+  }
+
+  async function submitWorkspace(target: WorkspaceAddGatewayChoice, path: string, createDirectory: boolean) {
+    setConfirming(false);
     setSubmitting(true);
     setSubmitError(null);
     try {
       await onAdd({
-        gateway_connection_id: device.connectionId,
-        root_path: listing.path,
-        create_directory: false,
+        gateway_connection_id: target.connectionId,
+        root_path: path,
+        create_directory: createDirectory,
       });
       onClose();
     } catch (error) {
@@ -124,7 +180,7 @@ export default function WorkspaceAddDialogContent({
       <header className="workspace-add-header">
         {device ? (
           <TooltipButton type="button" className="workspace-add-icon-button" aria-label={backLabel}
-            tooltip={backLabel} disabled={submitting} onClick={backToDevices}>
+            tooltip={backLabel} disabled={submitting || confirming} onClick={backToDevices}>
             <span className="codicon codicon-arrow-left" aria-hidden="true" />
           </TooltipButton>
         ) : null}
@@ -166,7 +222,7 @@ export default function WorkspaceAddDialogContent({
         <>
           <form className="workspace-add-toolbar" onSubmit={event => {
             event.preventDefault();
-            if (!busy && pathInput.trim()) void loadDirectory(device, pathInput, { basePath: listing?.path });
+            if (!submitting && !confirming && draft?.text.trim()) void loadDirectory(device, undefined, { draft });
           }}>
             <div className="workspace-add-shortcuts">
               <TooltipButton type="button" className="workspace-add-icon-button" aria-label={parentLabel}
@@ -186,14 +242,15 @@ export default function WorkspaceAddDialogContent({
               </TooltipButton>
             </div>
             <div className="workspace-add-path">
-              <input ref={pathField} type="text" value={pathInput} readOnly={busy} spellCheck={false}
-                onChange={event => setPathInput(event.target.value)}
+              <input ref={pathField} type="text" value={pathInput} readOnly={submitting || confirming} spellCheck={false}
+                onChange={event => editAddress(event.target.value, (event.nativeEvent as InputEvent).isComposing)}
+                onCompositionEnd={event => editAddress(event.currentTarget.value, false)}
                 placeholder={t("gateway.workspaceAdd.pathPlaceholder")} aria-label={t("gateway.workspaceAdd.directoryAddress")}
                 onKeyDown={event => {
                   if (event.key === "Enter" && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault();
                 }} />
               <TooltipButton type="submit" className="workspace-add-icon-button" aria-label={goLabel} tooltip={goLabel}
-                disabled={busy || !pathInput.trim()}>
+                disabled={submitting || confirming || !draft?.text.trim()}>
                 <span className="codicon codicon-arrow-right" aria-hidden="true" />
               </TooltipButton>
             </div>
@@ -205,9 +262,11 @@ export default function WorkspaceAddDialogContent({
               {listing?.name ?? (loading ? t("gateway.workspaceAdd.directoryLoading") : t("gateway.workspaceAdd.noFolderSelected"))}
             </h3>
             <label className="workspace-add-hidden-toggle">
-              <input type="checkbox" checked={showHidden} disabled={busy || !listing}
+                <input type="checkbox" checked={showHidden} disabled={busy || !listing || Boolean(draft && !draft.checked)}
                 onChange={event => {
-                  if (listing) void loadDirectory(device, listing.path, { showHidden: event.target.checked });
+                  if (listing) void loadDirectory(device, listing.path, {
+                    draft: draft ?? undefined, keepAddress: true, showHidden: event.target.checked,
+                  });
                 }} />
               {t("gateway.workspaceAdd.showHiddenDirectories")}
             </label>
@@ -215,6 +274,10 @@ export default function WorkspaceAddDialogContent({
 
           {error ? <div className="workspace-dialog-error workspace-add-error" role="alert">
             {errorSummary(error)}
+          </div> : null}
+
+          {missing && !error && !submitting ? <div className="workspace-add-state workspace-add-path-status" role="status">
+            {t(confirming ? "gateway.workspaceAdd.confirmCreateDirectory" : "gateway.workspaceAdd.missingDirectory", missing.display_path)}
           </div> : null}
 
           <div className="workspace-add-results workspace-add-folders" ref={results} aria-busy={loading}>
@@ -250,13 +313,21 @@ export default function WorkspaceAddDialogContent({
             <span className="workspace-add-progress" role="status">
               {loading ? t("gateway.workspaceAdd.directoryLoading") : submitting ? t("gateway.workspaceAdd.adding") : null}
             </span>
-            <div className="workspace-dialog-actions">
+            {confirming && missing ? <div className="workspace-dialog-actions">
+              <button type="button" onClick={() => { setConfirming(false); pathField.current?.focus(); }}>
+                {t("gateway.workspaceAdd.backToPath")}
+              </button>
+              <button ref={confirmButton} type="button" className="workspace-dialog-primary"
+                onClick={() => void submitWorkspace(device, missing.path, true)}>
+                {t("gateway.workspaceAdd.createDirectoryAndAdd")}
+              </button>
+            </div> : <div className="workspace-dialog-actions">
               <button type="button" disabled={submitting} onClick={onClose}>{t("gateway.workspaceAdd.cancel")}</button>
-              <button type="button" disabled={!listing || !canAdd} className="workspace-dialog-primary"
+              <button type="button" disabled={!canAdd} className="workspace-dialog-primary"
                 onClick={() => void addCurrentFolder()}>
                 {t("gateway.workspaceAdd.addWorkspace")}
               </button>
-            </div>
+            </div>}
           </footer>
         </>
       )}

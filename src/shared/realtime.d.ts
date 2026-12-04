@@ -1,3 +1,4 @@
+export const REALTIME_IDLE_TIMEOUT_MS: number;
 export interface RealtimeSubscriptionRequest {
   path: string;
   method?: "GET" | "POST";

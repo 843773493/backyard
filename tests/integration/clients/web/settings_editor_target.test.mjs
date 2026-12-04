@@ -609,11 +609,11 @@ scenario('功能导航先选分类，独立范围保存到原 owner；Gateway �
   const { SettingsCategoryNavigation } = evaluate(await source('src/settings/navigation.ts', true), ['targetKey', 'SettingsCategoryNavigation'], {
     Disposable, MutableDisposable, toDisposable, CancellationTokenSource, isCancellationError, CancellationError, ITargetSettingsContext, agentSharedGroups, settingsCategories, settingsCategory, settingsGroupLabel, settingsSourceScope,
     IInstantiationService: serviceIdentifier(), IEditorService: serviceIdentifier(), IEditorGroupsService: serviceIdentifier(),
-    IContextViewService: serviceIdentifier(), IQuickInputService: serviceIdentifier(), INotificationService: serviceIdentifier(), IEditorProgressService: serviceIdentifier(),
+    IContextViewService: serviceIdentifier(), IContextMenuService: serviceIdentifier(), INotificationService: serviceIdentifier(), IEditorProgressService: serviceIdentifier(),
     SettingsEditor2Input: class { constructor(location) { this.location = location; } }, EditorsOrder: { MOST_RECENTLY_ACTIVE: 0 },
     SettingsTreeGroupElement: class { constructor(id, count, label) { Object.assign(this, { id, count, label, children: [] }); } dispose() {} },
     SelectBox: class { render() {} onDidSelect() { return { dispose() {} }; } setOptions(options, selected) { this.options = options; this.selected = selected; } select(index) { this.selected = index; } setEnabled() {} dispose() {} },
-    ButtonWithIcon: class { onDidClick() { return toDisposable(() => {}); } setAriaLabel() {} dispose() {} },
+    ButtonWithIcon: class { element = new HeaderElement(); onDidClick() { return toDisposable(() => {}); } setAriaLabel() {} dispose() {} },
     defaultButtonStyles: {}, defaultSelectBoxStyles: {}, Codicon: {}, document: { createElement: () => new HeaderElement() },
     createManagementTargetLifecycle: () => {
       if (!initialized) throw new Error('Gateway 尚未初始化');

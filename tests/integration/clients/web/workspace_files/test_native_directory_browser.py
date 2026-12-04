@@ -218,6 +218,9 @@ async def test_gateway_directory_selector_registers_uri_after_native_input_and_r
         template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
     )
     (directory / ".隐藏目录").mkdir(exist_ok=True)
+    (directory / "普通文件.txt").write_text("目录选择中不能提交普通文件", encoding="utf-8")
+    missing = directory / "新建项目" / "子 工程%"
+    assert not missing.parent.exists()
     # 新工作区不能沿用模板固定 UUID；由实际注册 owner 创建独立身份。
     workspace_identity_path(target).unlink()
     install_test_workspace_config(
@@ -233,17 +236,20 @@ async def test_gateway_directory_selector_registers_uri_after_native_input_and_r
         "directory_name": directory.name, "target_name": target.name},
         case.artifacts / f"run-{os.getpid()}/directory-selection")
     assert result["request"]["root_path"] == result["target_uri"]
+    assert result["creation_request"]["create_directory"] is True
+    assert result["workspace_write_count"] == 2
+    assert missing.is_dir()
     after = await case.client.get("/api/gateway/workspaces")
     assert after.status_code == 200, after.text
     previous = {item["workspace_id"] for item in before.json()["data"]["items"]}
     created = [item for item in after.json()["data"]["items"] if item["workspace_id"] not in previous]
-    assert len(created) == 1 and created[0]["name"] == target.name
-    assert created[0]["managed"] is True and created[0]["status"] == "ready"
+    assert {item["name"] for item in created} == {target.name, missing.name} and len(created) == 2
+    assert all(item["managed"] is True and item["status"] == "ready" for item in created)
     assert str(directory) not in after.text
     # 真实控制面根绑定必须精确指向所选目录；不允许按 URI 文本拼出另一个目录。
     rows = _registry(case.workspace)
-    payload = json.loads(next(row[3] for row in rows if row[0] == created[0]["workspace_id"]))
-    assert payload["root_path"] == str(target)
+    paths = {json.loads(row[3])["root_path"] for row in rows if row[0] in {item["workspace_id"] for item in created}}
+    assert paths == {str(target), str(missing)}
     assert result["page_errors"] == []
 
 

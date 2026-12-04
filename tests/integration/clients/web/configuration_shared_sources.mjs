@@ -206,7 +206,7 @@ try {
   await command('boxteam.settings.agents', location(fixture, privateKey));
   await expect(form).toBeVisible();
   const writesBeforeTargetSwitch = result.writes.length;
-  const workspaceSelector = () => page.locator('.settings-editor:visible').getByRole('combobox', { name: '配置工作区', exact: true });
+  const workspaceSelector = () => page.locator('.settings-editor:visible').getByRole('combobox', { name: '配置范围', exact: true });
   await expect(workspaceSelector()).toBeVisible();
   const selectedBeforeSwitch = await header().locator('details[title]').getAttribute('title');
   await workspaceSelector().selectOption({ label: sibling.name });

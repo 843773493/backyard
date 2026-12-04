@@ -30,9 +30,7 @@ body {
 [data-bt-surface="panel"],
 .resource-panel,
 .gateway-local-connection-card,
-.gateway-remote-connection-list article,
-.gateway-theme-section,
-.gateway-theme-config-help {
+.gateway-remote-connection-list article {
   background: var(--bt-panel-surface);
 }
 

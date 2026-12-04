@@ -26,12 +26,16 @@ try {
   await expect(page.locator('#workbench')).toBeVisible();
   await page.waitForFunction(() => !!globalThis.workbench?.commands?.executeCommand, undefined, { timeout: 30_000 });
   const credential = await page.evaluate(async () => (await (await fetch('/api/gateway/auth/local-credential')).json()).data.token);
-  const active = await page.evaluate(async token => {
-    const response = await fetch('/api/gateway/workspaces', { headers: { 'X-Local-Token': token } });
+  const api = path => page.evaluate(async ({ path, token }) => {
+    const response = await fetch(path, { headers: { 'X-Local-Token': token } });
     const body = await response.json();
     if (!response.ok || response.headers.get('X-Request-ID') !== body.request_id) throw new Error(JSON.stringify(body));
-    return body.data.active_workspace;
-  }, credential);
+    return body.data;
+  }, { path, token: credential });
+  assert.equal((await api('/api/gateway/health')).gateway_id, input.gatewayA);
+  assert.equal((await api('/api/v1/workspace')).workspace_id, input.workspaceId);
+  const directory = await api('/api/gateway/workspaces');
+  const active = directory.active_workspace;
   assert.equal(active.gateway_id, input.gatewayA);
   assert.equal(active.workspace_id, input.workspaceId);
   await expect(page.getByTestId(`workspace-node-${JSON.stringify([input.gatewayA, input.workspaceId])}`)).toBeVisible();
@@ -45,17 +49,57 @@ try {
     return page.locator('.editor-group-container.active .settings-context-label');
   };
   const header = await openAgentManagement();
+  const selectTheme = async (name, selector) => {
+    const pending = page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.selectTheme'));
+    await quick.locator('input').first().fill(name);
+    await quick.locator('.monaco-list-row').filter({ hasText: name }).first().click();
+    await pending;
+    await expect(page.locator(selector)).toBeVisible();
+  };
+  const settings = page.locator('.settings-editor:visible');
+  const targetButton = settings.getByRole('button', { name: /^运行目标 · / });
+  const scope = settings.getByRole('combobox', { name: '配置范围', exact: true });
+  const dropdown = page.locator('.monaco-select-box-dropdown-container.visible');
+  const workspaceName = gatewayId => directory.items.find(item => item.gateway_id === gatewayId && item.workspace_id === input.workspaceId).name;
+  const selectWorkspace = async gatewayId => {
+    await scope.click();
+    await dropdown.getByRole('option', { name: `${workspaceName(gatewayId)}. 工作区`, exact: true }).click({ delay: 150 });
+    await expect(dropdown).toBeHidden();
+  };
   const selectTarget = async name => {
-    await page.locator('.settings-editor:visible').getByRole('combobox', { name: '选择业务配置目标', exact: true }).selectOption({ label: name });
+    await targetButton.click();
+    await quick.locator('input').first().fill(name);
+    await quick.getByText(name, { exact: true }).click();
+    await expect(quick).toBeHidden();
   };
   await expect(header).toContainText(input.gatewayA);
   await expect(header).toContainText(input.workspaceId);
   const localRead = result.sourceReads.find(read => read.gateway_id === input.gatewayA && read.workspace_id === input.workspaceId);
   assert(localRead, '首次 Agent 管理必须读取本地 Gateway 的首个工作区');
+  await selectTheme('Dark Modern', '.monaco-workbench.vs-dark');
+  await selectWorkspace(input.gatewayA);
+  await expect(scope).toHaveValue(workspaceName(input.gatewayA));
+  const tabCount = await page.locator('.tabs-container .tab').count();
 
   result.phase = 'explicit-remote';
   const readsBeforeRemote = result.sourceReads.length;
   await selectTarget(input.remoteName);
+  await expect(settings.getByRole('status').filter({ hasText: '选择一个已有工作区' })).toBeVisible();
+  await expect(header).toBeHidden();
+  assert(!result.sourceReads.slice(readsBeforeRemote).some(read => read.gateway_id === input.gatewayB),
+    '未选工作区时不得读取远端配置');
+  await page.setViewportSize({ width: 800, height: 900 });
+  await expect(settings).toHaveClass(/\bnarrow-width\b/);
+  const [targetRect, scopeRect] = await Promise.all([targetButton.boundingBox(), scope.boundingBox()]);
+  assert(targetRect.x + targetRect.width <= scopeRect.x, '长目标名不能遮挡后面的范围选择器');
+  const label = targetButton.locator('.monaco-button-mdlabel');
+  assert(await label.evaluate(node => node.scrollWidth > node.clientWidth), '窄屏应截断长目标名');
+  await targetButton.hover();
+  const hover = page.locator('.monaco-hover:visible').filter({ hasText: input.remoteName });
+  await expect(hover.getByText(input.remoteName, { exact: true })).toBeVisible();
+  await expect(hover).toHaveCSS('opacity', '1');
+  await page.screenshot({ path: `${artifacts}/settings-target-narrow.png` });
+  await selectWorkspace(input.gatewayB);
   await expect(header).toContainText(input.gatewayB);
   await expect(header).toContainText(input.workspaceId);
   await expect.poll(() => result.sourceReads.slice(readsBeforeRemote).some(read =>
@@ -74,6 +118,18 @@ try {
   const returnedLocalRead = result.sourceReads.slice(readsBeforeLocal).find(read =>
     read.gateway_id === input.gatewayA && read.workspace_id === input.workspaceId);
   assert(returnedLocalRead, '切回本地后设置来源读取必须回到 Gateway A');
+  await expect(scope).toHaveValue(workspaceName(input.gatewayA));
+  await selectTarget(input.remoteName);
+  await expect(header).toContainText(input.gatewayB);
+  await expect(scope).toHaveValue(workspaceName(input.gatewayB));
+  await selectTheme('Light Modern', '.monaco-workbench.vs');
+  await scope.click();
+  await expect(dropdown).toBeVisible();
+  await page.screenshot({ path: `${artifacts}/settings-target-light.png` });
+  await page.keyboard.press('Escape');
+  await selectTarget('本地');
+  await expect(header).toContainText(input.gatewayA);
+  assert.equal(await page.locator('.tabs-container .tab').count(), tabCount, '目标及范围切换应留在同一个设置页');
 
   result.phase = 'remembered-global-agent-entry';
   const readsBeforeEntry = result.sourceReads.length;
@@ -82,12 +138,7 @@ try {
     read.gateway_id === input.gatewayA && read.workspace_id === input.workspaceId)).toBe(true);
   assert(!result.sourceReads.slice(readsBeforeEntry).some(read => read.gateway_id === input.gatewayB),
     '重新打开 Agent 管理入口不能恢复远端 Gateway 目标');
-  const finalActive = await page.evaluate(async token => {
-    const response = await fetch('/api/gateway/workspaces', { headers: { 'X-Local-Token': token } });
-    const body = await response.json();
-    if (!response.ok || response.headers.get('X-Request-ID') !== body.request_id) throw new Error(JSON.stringify(body));
-    return body.data.active_workspace;
-  }, credential);
+  const finalActive = (await api('/api/gateway/workspaces')).active_workspace;
   assert.deepEqual(finalActive, active, '设置目标切换不能激活或创建工作区');
   result.settingsTargetRoundTrip = { startupDefault: input.gatewayA, selectedRemote: remoteRead.gateway_id,
     switchedBack: returnedLocalRead.gateway_id, rememberedAgentEntry: input.gatewayA, activeWorkspaceUnchanged: true,

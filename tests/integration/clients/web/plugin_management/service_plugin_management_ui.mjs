@@ -191,7 +191,6 @@ try {
   await inputQuick(input.workspaceOnlyPaths[0]);
   await expect.poll(() => installedVersions('ui.workspace-only')).toEqual(['1.0.0']);
   await expect(workspaceOnly).toHaveCount(0);
-  await selectPluginScope(page, 'workspace');
   await pickWorkspace(workspaceName);
   await expect(workspaceOnly.getByRole('listitem', { name: '工作区偏好', exact: true })).toBeVisible();
   await (await pluginPackageAction(page, workspaceOnly, '重新安装/更新')).click({ delay: 150 });
@@ -574,7 +573,7 @@ try {
     enabled: gatewayEnabledByBatch.binding.enabled, state: gatewayEnabledByBatch.state, echoVersion: gatewayBatchEcho.version };
 
   enterPhase('workspace-batch-version-preservation');
-  await selectPluginScope(page, 'workspace'); await pickWorkspace(workspaceName);
+  await pickWorkspace(workspaceName);
   await enable('workspace-preference', 'workspace_root_mutable_override', '确认保存工作区插件绑定');
   const workspaceBatchEchoBefore = await callRuntime(await runtimeSlot('workspace-preference', active.workspace_id));
   assert.equal(workspaceBatchEchoBefore.version, '1.0.0');
@@ -794,7 +793,7 @@ try {
   result.disabledVersionStayedDisabled = true;
 
   enterPhase('declarative-skill-lifecycle');
-  await selectPluginScope(page, 'workspace'); await pickWorkspace(workspaceName);
+  await pickWorkspace(workspaceName);
   await enable('workspace-guide', 'workspace_root_mutable_override', '确认保存工作区插件绑定');
   await expect(await pluginDetailAction(page, details, '重启实例')).toHaveCount(0);
   await page.keyboard.press('Escape');
@@ -853,7 +852,6 @@ try {
   await enable('gateway-preference', 'gateway_mutable_override', '确认保存Gateway插件绑定');
   result.explicitVersionSwitch = true;
 
-  await selectPluginScope(page, 'workspace');
   await pickWorkspace(workspaceName);
   await expect(view.getByRole('listitem', { name: '工作区偏好', exact: true })).toBeVisible();
   await enable('workspace-preference', 'workspace_root_mutable_override', '确认保存工作区插件绑定');
@@ -992,7 +990,7 @@ try {
   result.exitedPids.push(gatewayReady.instance.process_id);
   result.gatewayRestartedIndependently = true;
   gatewayReady = gatewayRestart;
-  await selectPluginScope(page, 'workspace'); await pickWorkspace(workspaceName);
+  await pickWorkspace(workspaceName);
   await openPlugin('workspace-preference');
   const restarted = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname.endsWith('/service-plugins/restart'));
   await (await pluginDetailAction(page, details, '重启实例')).click({ delay: 150 }); assert.equal((await restarted).status(), 200);
@@ -1067,7 +1065,6 @@ try {
   await selectPluginScope(page, 'gateway');
   await expect(view.getByRole('listitem', { name: 'Gateway 偏好', exact: true })).toBeVisible();
   await unbind('gateway-preference', 'gateway_mutable_override', '确认保存Gateway插件绑定');
-  await selectPluginScope(page, 'workspace');
   await pickWorkspace(workspaceName);
   await unbind('workspace-preference', 'workspace_root_mutable_override', '确认保存工作区插件绑定');
   const createdReference = page.waitForResponse(response => response.request().method() === 'POST'
@@ -1083,7 +1080,6 @@ try {
   result.createdWorkspaceBlockedUninstall = true;
   // 工作区由测试经 API 创建。重新进入页面，从 Gateway 获取新目录再选择真实工作区。
   await reloadWorkbench();
-  await selectPluginScope(page, 'workspace');
   await pickWorkspace(created.name);
   await unbind('workspace-preference', 'workspace_root_mutable_override', '确认保存工作区插件绑定', created.workspace_id);
   await expect.poll(() => runtimeSlot('workspace-preference', created.workspace_id)).toBeUndefined();
@@ -1152,10 +1148,10 @@ try {
   const mcpEmpty = mcpView.locator('.message-container .message');
   await expect(mcpEmpty).toBeVisible();
   await expect(mcpEmpty).toContainText(/当前工作区尚未配置 MCP 连接|No MCP connections configured in this workspace/);
-  await expect(view.getByRole('button', { name: '插件管理范围及安装', exact: true })).toBeHidden();
+  await expect(view.getByRole('button', { name: '插件包操作', exact: true })).toBeHidden();
   await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.extensions.action.installedExtensions'));
   await expect(mcpView).toBeHidden();
-  await expect(view.getByRole('button', { name: '插件管理范围及安装', exact: true })).toBeVisible();
+  await expect(view.getByRole('button', { name: '插件包操作', exact: true })).toBeVisible();
   await expect(view).toContainText('尚无插件包');
   await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.closeAllEditors'));
   await expect(details).toHaveCount(0);
@@ -1172,7 +1168,7 @@ try {
   const subscription = pluginStatusSubscriptions.get(request);
   const socket = realtime.active.get(request);
   await selectPluginScope(page, 'defaults');
-  await expect(view.getByRole('combobox', { name: '插件管理工作区', exact: true })).toBeDisabled();
+  await expect(view.getByRole('combobox', { name: '配置范围', exact: true })).toHaveValue('新建工作区默认配置');
   await expect.poll(() => subscription.termination).toBe('unsubscribe');
   assert.equal(socket.isClosed(), false);
   assert.equal(pluginRequests.filter(path => path === pluginStatusPath).length, 0);

@@ -2,7 +2,6 @@ import { afterEach, expect, spyOn, test } from 'bun:test';
 import { t } from '../../../../../shared/core/i18n/index.js';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import WarmConfirmProvider from '../../shell/WarmConfirmProvider';
-import { DEFAULT_BACKGROUND } from '../../../theme/theme';
 import { apiSuccessResponse, installGatewayFetch, restoreGatewayTestEnvironment } from '../../../tests/fixtures/session/gatewayEnvironment';
 import GatewaySettingsContent, { type GatewaySettingsContentProps } from './GatewaySettingsContent';
 import * as gatewayApi from '../../../gatewayApi';
@@ -13,8 +12,8 @@ afterEach(() => { restores.splice(0).forEach(restore => restore()); restoreGatew
 const noop = async () => {};
 const props: GatewaySettingsContentProps = { page: 'connections', entryGatewayId: 'gateway_local', target: { gateway_id: 'gateway_local' }, workspaces: [], revision: 0,
   onCloseDialog: noop, onChanged: noop, onShowConnectionActions: noop, onAddRemoteGatewayConnection: noop, onRefresh: noop, onRemoteGatewayReconnected: noop,
-  onOpenConfiguration: noop, onOpenLogs: noop, onOpenLog: noop, onOpenChannelThread: noop, background: DEFAULT_BACKGROUND,
-  onUpdateBackground: noop, onStart: noop, onStop: noop, onSafeRestart: noop, onForceRestart: noop };
+  onOpenConfiguration: noop, onOpenLogs: noop, onOpenLog: noop, onOpenChannelThread: noop,
+  onStart: noop, onStop: noop, onSafeRestart: noop, onForceRestart: noop };
 async function mount(overrides: Partial<GatewaySettingsContentProps> = {}) {
   let renderer!: ReactTestRenderer;
   await act(async () => {

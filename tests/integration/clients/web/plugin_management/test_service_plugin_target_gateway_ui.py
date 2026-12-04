@@ -59,9 +59,10 @@ def test_workbench_settings_selects_remote_gateway_and_returns_to_local(
     assert chromium, "设置目标验收需要真实 Chromium"
     client_a = network.clients[0]
     gateway_a, gateway_b = network.gateway_ids
+    remote_name = "设置目标 Gateway B · 华东研发环境 · 用于验证原生设置页长目标名称的完整显示"
     topology = json.loads((context.artifacts_dir / "topology.json").read_text(encoding="utf-8"))
     remote = client_a.post("/api/gateway/remote-gateways", json={
-        "name": "设置目标 Gateway B", "host": "127.0.0.1", "port": 22, "username": "target-ui",
+        "name": remote_name, "host": "127.0.0.1", "port": 22, "username": "target-ui",
         "private_key_path": topology["private_key"], "remote_gateway_port": topology["ports"][3],
     })
     assert remote.status_code == 200, remote.text
@@ -84,7 +85,7 @@ def test_workbench_settings_selects_remote_gateway_and_returns_to_local(
         "--", "bun", str(Path(__file__).with_name("settings_target_gateway_ui.mjs"))]
     environment = os.environ | {
         "BOXTEAM_SETTINGS_TARGET_UI_FIXTURE": json.dumps({"baseUrl": str(client_a.base_url), "gatewayA": gateway_a,
-            "gatewayB": gateway_b, "remoteName": "设置目标 Gateway B", "workspaceId": network.workspace_id}),
+            "gatewayB": gateway_b, "remoteName": remote_name, "workspaceId": network.workspace_id}),
         "BOXTEAM_BROWSER_ARTIFACTS": str(context.artifacts_dir),
         "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
     }
@@ -402,8 +403,9 @@ def test_workbench_extension_title_target_keeps_remote_plugin_state_on_original_
     client_a, client_b = network.clients
     gateway_a, gateway_b = network.gateway_ids
     topology = json.loads((context.artifacts_dir / "topology.json").read_text(encoding="utf-8"))
+    remote_name = "远程开发 Gateway B · 华东实验环境 / 跨团队共享工作区 / 模型和插件联合验收 / 长名称示例"
     remote = client_a.post("/api/gateway/remote-gateways", json={
-        "name": "标题栏目标 Gateway B",
+        "name": remote_name,
         "host": "127.0.0.1",
         "port": 22,
         "username": "target-ui",
@@ -482,7 +484,7 @@ def test_workbench_extension_title_target_keeps_remote_plugin_state_on_original_
             "baseUrl": str(client_a.base_url),
             "gatewayA": gateway_a,
             "gatewayB": gateway_b,
-            "remoteName": "标题栏目标 Gateway B",
+            "remoteName": remote_name,
             "packageId": _PACKAGE_ID,
             "pluginId": _PLUGIN_ID,
             "versionA": "2.0.0",

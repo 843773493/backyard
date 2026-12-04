@@ -111,7 +111,6 @@ try {
   result.defaultsOnly = true;
 
   result.phase = 'workspace-partial-and-lost-response';
-  await selectPluginScope(page, 'workspace');
   await selectPluginWorkspace(page, workspace.name);
   await expect(view.getByRole('listitem', { name: '缺少必填参数', exact: true })).toBeVisible();
   let submitted;

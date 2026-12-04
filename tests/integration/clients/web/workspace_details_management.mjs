@@ -164,7 +164,7 @@ try {
   await expect(details).toBeHidden();
   const header = page.locator('.settings-context-label:visible');
   await expect(header).toContainText(fixture.gatewayA);
-  await expect(page.locator('.settings-category-context:visible select[aria-label="配置范围"] option:checked')).toHaveText('工作区');
+  await expect(page.locator('.settings-category-context:visible select[aria-label="配置范围"] option:checked')).toHaveText('详情注册工作区');
   await header.locator('summary').click();
   await expect(header.getByRole('combobox', { name: '配置来源', exact: true }).locator('option:checked')).toHaveText('工作区设置');
   result.phase = 'frozen-workspace-logs';
@@ -175,7 +175,7 @@ try {
   assert.equal(diagnostics.status(), 200, await diagnostics.text());
   assert.equal(diagnostics.request().headers()['x-boxteam-target-gateway-id'], fixture.gatewayA);
   const diagnosticPanel = page.locator('.settings-editor:visible');
-  await expect(diagnosticPanel.locator('.settings-category-context select[aria-label="配置工作区"] option:checked')).toHaveText(registered.name);
+  await expect(diagnosticPanel.locator('.settings-category-context select[aria-label="配置范围"] option:checked')).toHaveText(registered.name);
   await command('workbench.action.closeActiveEditor');
 
   result.phase = 'open-original-workspace-action';

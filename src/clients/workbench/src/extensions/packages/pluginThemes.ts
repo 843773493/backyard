@@ -1,6 +1,6 @@
 import { t } from '../../../../shared/core/i18n/index.js';
 import { Action2, MenuId, registerAction2 } from '../../../upstream/src/vs/platform/actions/common/actions.js';
-import { ConfigurationTarget, IConfigurationService } from '../../../upstream/src/vs/platform/configuration/common/configuration.js';
+import { IConfigurationService } from '../../../upstream/src/vs/platform/configuration/common/configuration.js';
 import type { ServicesAccessor } from '../../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { IQuickInputService } from '../../../upstream/src/vs/platform/quickinput/common/quickInput.js';
 import { onGatewayTokenInvalidated } from '../../../../web/src/api/http.js';
@@ -11,21 +11,15 @@ import { installedThemes } from './pluginInventory.js';
 import { IPreferencesService, type IOpenSettingsOptions } from '../../../upstream/src/vs/workbench/services/preferences/common/preferences.js';
 import type { SettingsCategoryOptions } from '../../settings/categories.js';
 
-import { APPEARANCE_SETTING } from '../../../../web/src/theme/theme.js';
-import { readAppearanceSettings, themeSelectionKeys, type PluginThemeSelection } from '../../../../web/src/theme/appearance.js';
+import { updateAppearanceSettings } from '../../theme/appearanceConfiguration.js';
+import { themeSelectionKeys, type PluginThemeSelection } from '../../../../web/src/theme/appearance.js';
 
 /** 所有主题入口只更新当前 profile 的覆盖层，不写 Gateway 插件绑定。 */
-export function selectPluginTheme(configuration: IConfigurationService, selection: PluginThemeSelection | null, useThemeBackground = false): Promise<void> {
-  if (selection && workspaceContext.getSnapshot().gatewayId !== selection.gateway_id) throw new Error(t('appearance.themeGatewayChanged'));
-  const settings = readAppearanceSettings(configuration.getValue(APPEARANCE_SETTING));
-  const overrides = { ...settings.overrides };
-  if (useThemeBackground && overrides.background) {
-    const background = { ...overrides.background };
-    delete background.image;
-    if (Object.keys(background).length) overrides.background = background;
-    else delete overrides.background;
-  }
-  return configuration.updateValue(APPEARANCE_SETTING, { theme: selection, overrides }, ConfigurationTarget.USER);
+export function selectPluginTheme(configuration: IConfigurationService, selection: PluginThemeSelection | null): Promise<void> {
+  return updateAppearanceSettings(configuration, current => {
+    if (selection && workspaceContext.getSnapshot().gatewayId !== selection.gateway_id) throw new Error(t('appearance.themeGatewayChanged'));
+    return { ...current, theme: selection };
+  });
 }
 
 export function pluginThemeAssetUrl(selection: PluginThemeSelection, version: string, kind: 'background' | 'ornament' | 'texture', path = ''): string {
@@ -46,7 +40,7 @@ export function resolvePluginTheme(selection: PluginThemeSelection, inventory: P
 export const openPluginThemeSettings = 'boxteam.appearance.openPluginThemeSettings';
 registerAction2(class extends Action2 {
   constructor() {
-    super({ id: openPluginThemeSettings, title: { value: t('plugins.openSettings'), original: 'Plugin Settings' }, f1: false });
+    super({ id: openPluginThemeSettings, title: { value: t('appearance.selectPluginTheme'), original: 'Select Plugin Theme' }, f1: false });
   }
   async run(accessor: ServicesAccessor, themePlugin: NonNullable<SettingsCategoryOptions['themePlugin']>): Promise<void> {
     const options: IOpenSettingsOptions & SettingsCategoryOptions = { settingsCategory: 'client', managementPage: 'theme', jsonEditor: false, query: '', themePlugin };

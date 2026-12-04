@@ -43,9 +43,9 @@ const directory = (input: LlmDiscoverRequest) => ({
   source: 'upstream', models: [{ model: 'upstream-main' }, { model: 'new-model', name: '新模型' }], complete: false,
   error: { category: 'pagination', message: '还有未读取的页' },
 });
-function button(key: string) { return view!.root.findAllByType('button').find(item => item.children.includes(t(key)))!; }
+function button(key: string) { return view!.root.findAllByType('button').find(item => item.props['aria-label'] === t(key) || item.children.includes(t(key)))!; }
 const flush = () => new Promise<void>(resolve => setTimeout(resolve, 0));
-async function click(key: string) { await act(async () => { button(key).props.onClick(); await flush(); }); }
+async function click(key: string) { await act(async () => { button(key).props.onClick({ detail: 0 }); await flush(); }); }
 
 test('打开、同版本刷新和显示名编辑不探测，连接完成编辑只发现一次', async () => {
   const calls: LlmDiscoverRequest[] = [];
@@ -140,10 +140,31 @@ test('批量最多三个在途，停止取消实际请求并且不再派发后�
   act(() => { for (const choice of choices) choice.props.onChange({ target: { checked: true } }); });
   await click('configuration.probe.testSelected');
   expect(calls.map(call => call.model_id)).toEqual(['main', 'backup', 'third']);
-  await click('configuration.probe.stop');
+  await click('configuration.probe.stopBatch');
   expect(calls).toHaveLength(3);
   expect(calls.every(call => call.signal.aborted)).toBe(true);
   expect(JSON.stringify(view!.toJSON())).toContain(t('configuration.probe.status.cancelled'));
+});
+
+test('停止模型测试与目录获取各自只取消原请求，结束后清除临时密钥', async () => {
+  const signals = new Map<string, AbortSignal>();
+  respond((url, init) => new Promise((_resolve, reject) => {
+    const signal = init.signal!;
+    signals.set(url.pathname, signal);
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  }));
+  setup();
+  const password = () => view!.root.findByProps({ type: 'password' });
+  act(() => password().props.onChange({ target: { value: 'temporary-probe-key' } }));
+  await click('configuration.probe.discover');
+  await click('configuration.probe.test.configured');
+  await click('configuration.probe.stop');
+  expect(signals.get('/api/v1/config/llm/test')!.aborted).toBe(true);
+  expect(signals.get('/api/v1/config/llm/discover')!.aborted).toBe(false);
+  expect(password().props.value).toBe('temporary-probe-key');
+  await click('configuration.probe.stopDiscovery');
+  expect(signals.get('/api/v1/config/llm/discover')!.aborted).toBe(true);
+  expect(password().props.value).toBe('');
 });
 
 test('active发现不混入草稿，显式版本刷新只读来源而不重测', async () => {
@@ -301,10 +322,10 @@ test('失败和取消的测试不推荐应用模式，只有成功结果可以�
     status = next;
     await click('configuration.probe.test.configured');
     const summary = view!.root.findByProps({ className: 'configuration-test-summary' });
-    expect(summary.props.title).toContain(t(`configuration.probe.status.${next}`));
+    expect(summary.props['aria-label']).toContain(t(`configuration.probe.status.${next}`));
     expect(view!.root.findAllByProps({ role: 'dialog' })).toHaveLength(0);
     expect(button('configuration.probe.applyMode')).toBeUndefined();
-    act(() => summary.props.onClick());
+    act(() => summary.props.onClick({}));
     const details = view!.root.findByProps({ role: 'dialog' });
     expect(details.findAllByType('button').filter(item => item.children.includes(t('configuration.probe.applyMode'))))
       .toHaveLength(next === 'passed' ? 1 : 0);

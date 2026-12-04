@@ -12,7 +12,7 @@ export function PluginThemeSetting({ gatewayId, plugin, settings, onChange }: {
   gatewayId: string;
   plugin: SettingsCategoryOptions['themePlugin'];
   settings: AppearanceSettings;
-  onChange(selection: PluginThemeSelection | null, useThemeBackground: boolean): void;
+  onChange(selection: PluginThemeSelection | null): void;
 }) {
   const [inventory, setInventory] = useState<PluginInventoryResultDTO>();
   const [error, setError] = useState<unknown>();
@@ -27,22 +27,19 @@ export function PluginThemeSetting({ gatewayId, plugin, settings, onChange }: {
   if (!inventory) return <p role="status">{t('gateway.control.loadingPage')}</p>;
   const themes = installedThemes(inventory, gatewayId).filter(({ selection }) =>
     !plugin || selection.package_id === plugin.packageId && selection.plugin_id === plugin.pluginId);
-  if (!themes.length) return plugin ? <p role="status">{t('plugins.noThemeSettings')}</p> : null;
+  if (!themes.length && !settings.theme) return <p>{t('appearance.noInstalledThemes')}</p>;
 
   const current = settings.theme;
   const id = ({ selection }: typeof themes[number]) => JSON.stringify([selection.package_id, selection.plugin_id, selection.theme_id]);
   const selected = themes.find(({ selection }) => current && themeSelectionKeys.every(key => current[key] === selection[key]));
   const otherPlugin = plugin && current && (current.gateway_id !== gatewayId || current.package_id !== plugin.packageId || current.plugin_id !== plugin.pluginId);
-  const custom = settings.overrides.background?.image !== undefined;
-  const label = t(themes.every(({ theme }) => theme.background) ? 'appearance.selectPluginBackground' : 'appearance.selectPluginTheme');
-  return <label className="boxteam-plugin-theme-setting">
-    <span>{label}</span>
-    <select value={custom ? 'custom' : selected ? id(selected) : current ? 'other' : ''} onChange={event => {
+  return <label className="appearance-field">
+    <span>{t('appearance.selectPluginTheme')}</span>
+    <select value={selected ? id(selected) : current ? 'other' : ''} onChange={event => {
       const choice = themes.find(item => id(item) === event.currentTarget.value);
-      onChange(choice?.selection ?? null, Boolean(choice?.theme.background));
+      onChange(choice?.selection ?? null);
     }}>
       <option value="" disabled={Boolean(otherPlugin)}>{t('appearance.disablePluginTheme')}</option>
-      {custom && <option value="custom" disabled>{t('appearance.customBackgroundInUse')}</option>}
       {current && !selected && <option value="other" disabled>{t('appearance.otherPluginThemeInUse')}</option>}
       {themes.map(item => <option key={id(item)} value={id(item)}>{item.theme.name}</option>)}
     </select>

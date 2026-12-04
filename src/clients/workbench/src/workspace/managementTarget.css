@@ -1,0 +1,20 @@
+.management-target-control .monaco-button {
+  box-sizing: border-box;
+  width: 100%;
+  flex-direction: row-reverse;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 3px 8px;
+  text-align: left;
+}
+
+.management-target-control .monaco-button-mdlabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.management-target-control .codicon {
+  flex: none;
+}

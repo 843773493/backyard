@@ -26,6 +26,41 @@
 
 .settings-editor.boxteam-settings .settings-category-context {
   flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.settings-category-context > div {
+  flex: 0 1 240px;
+  min-width: 0;
+}
+
+.settings-category-context .monaco-select-box {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
+.settings-editor.boxteam-business-settings .settings-target-container,
+.settings-editor:not(.boxteam-business-settings) .settings-config-selection {
+  display: none;
+}
+
+.settings-editor .settings-workspace-prompt {
+  display: none;
+  margin: 12px 24px;
+  color: var(--bt-reading-muted);
+}
+
+.settings-editor.boxteam-settings-pick-scope .settings-workspace-prompt {
+  display: block;
+}
+
+.settings-editor.boxteam-settings-pick-scope .settings-tree-container > :not(.settings-workspace-prompt) {
+  display: none;
 }
 
 .settings-editor.boxteam-settings:not(.boxteam-business-settings):not(.narrow-width) .settings-category-context {

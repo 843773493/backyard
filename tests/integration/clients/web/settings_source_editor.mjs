@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { installPlugin } from '../../../support/plugin_package.mjs';
+import { selectPluginScope } from '../../../support/workbench/service_plugin_controls.mjs';
 import { writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { chromium } from 'playwright';
@@ -108,6 +109,38 @@ try {
     await expect.poll(() => pendingDiscovery.size).toBe(0);
     await expect(quick.locator('[role="progressbar"]')).toHaveAttribute('aria-hidden', 'true');
   };
+  result.phase = 'form-draft-recovery';
+  await command('boxteam.settings.openTarget', undefined, { source_key: 'gateway_mutable_override' });
+  const form = page.locator('.settings-editor:visible').last();
+  await expect(form).toBeVisible();
+  await command('settings.action.search');
+  await page.keyboard.insertText('@id:logging.runtime.pretty');
+  const draftCheckbox = form.locator('[data-key="logging.runtime.pretty"]').getByRole('checkbox');
+  const draftValue = await draftCheckbox.getAttribute('aria-checked') === 'true' ? 'false' : 'true';
+  await draftCheckbox.click();
+  await expect(draftCheckbox).toHaveAttribute('aria-checked', draftValue);
+  await expect(tab).toHaveClass(/\bdirty\b/);
+  const gatewayJsonTab = page.locator('.tabs-container .tab').filter({ hasText: 'gateway_mutable_override.jsonc' });
+  // 跨过原生文件追踪器的 800ms 批处理窗口，再确认草稿只出现在设置页。
+  await page.waitForTimeout(1000);
+  await expect(gatewayJsonTab).toHaveCount(0);
+  page.once('dialog', dialog => dialog.accept());
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expect(form).toBeVisible({ timeout: 30_000 });
+  await expect(tab).toHaveClass(/\bdirty\b/);
+  await command('settings.action.search');
+  await page.keyboard.press('Control+A');
+  await page.keyboard.insertText('@id:logging.runtime.pretty');
+  await expect(draftCheckbox).toHaveAttribute('aria-checked', draftValue);
+  await page.waitForTimeout(1000);
+  await expect(gatewayJsonTab).toHaveCount(0);
+  await command('settings.switchToJSON');
+  await expect(gatewayJsonTab).toBeVisible();
+  await expect(gatewayJsonTab).toHaveClass(/\bdirty\b/);
+  await command('workbench.action.files.revert');
+  await command('workbench.action.closeAllEditors');
+  result.form_draft_recovered_without_json_tab = true;
+
   result.phase = 'resource-discovery';
   const readsBeforeDiscovery = result.sourceReads.length;
   await showSources();
@@ -153,7 +186,7 @@ try {
     const settings = page.locator('.settings-editor:visible').last();
     await command('workbench.view.extensions');
     const plugins = page.locator('.service-plugin-packages-view');
-    await plugins.getByRole('combobox', { name: '插件管理范围', exact: true }).selectOption({ label: '当前 Gateway' });
+    await selectPluginScope(page, 'gateway');
     const preference = plugins.locator('[data-package-id="source.settings-probe"][data-plugin-id="preference"]');
     await preference.getByRole('button', { name: /^管理 / }).click();
     await page.getByRole('menuitem', { name: '插件设置', exact: true }).click({ delay: 160 });

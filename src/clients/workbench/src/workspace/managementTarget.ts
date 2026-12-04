@@ -1,4 +1,5 @@
 import { CancellationTokenSource } from '../../upstream/src/vs/base/common/cancellation.js';
+import type { CancellationToken } from '../../upstream/src/vs/base/common/cancellation.js';
 import { Emitter } from '../../upstream/src/vs/base/common/event.js';
 import { Action2, registerAction2 } from '../../upstream/src/vs/platform/actions/common/actions.js';
 import type { ServicesAccessor } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
@@ -10,6 +11,7 @@ import type { GatewayManagementTargetDTO } from '../../../web/src/types/protocol
 import { listGatewayManagementTargets } from '../../../web/src/gatewayApi.js';
 import { workspaceContext } from './workspaceContext.js';
 import type { GatewayWorkspace } from '../../../web/src/types/backend.js';
+import './managementTarget.css';
 
 type ManagementScope = 'extensions' | 'settings' | 'panel';
 export type ManagementTarget = GatewayManagementTargetDTO;
@@ -117,6 +119,16 @@ export function managementTargetDisplayName(target: ManagementTarget | undefined
   return target.name;
 }
 
+export async function pickManagementTarget(quickInput: IQuickInputService, scope: ManagementScope,
+  targets: readonly ManagementTarget[], current: ManagementTarget, token: CancellationToken): Promise<ManagementTarget | undefined> {
+  const picked = await quickInput.pick(targets.map(target => ({
+    label: managementTargetDisplayName(target), tooltip: managementTargetDisplayName(target),
+    description: target.gateway_id, detail: target.connection_error ?? target.gateway_connection_id,
+    picked: target.gateway_id === current.gateway_id && target.gateway_connection_id === current.gateway_connection_id, target,
+  })), { title: t(managementTargetActionKey(scope)), placeHolder: t('workbench.managementTarget.pickHint') }, token);
+  return picked?.target;
+}
+
 for (const scope of ['extensions', 'settings', 'panel'] as const) registerAction2(class extends Action2 {
   constructor() {
     super({ id: scope === 'extensions' ? selectExtensionManagementTargetCommand : scope === 'panel' ? selectPanelManagementTargetCommand : selectSettingsManagementTargetCommand,
@@ -135,15 +147,9 @@ for (const scope of ['extensions', 'settings', 'panel'] as const) registerAction
     try {
       const targets = await listManagementTargets(controller.signal);
       controller.signal.throwIfAborted();
-      const picked = await quickInput.pick(targets.map(target => ({
-        label: target.connection_kind === 'local' ? t('workbench.managementTarget.local') : target.name,
-        description: target.gateway_id, detail: target.connection_error ?? target.gateway_connection_id,
-        picked: target.gateway_id === current.gateway_id && target.gateway_connection_id === current.gateway_connection_id, target,
-      })), { title: t(managementTargetActionKey(scope)),
-        placeHolder: t('workbench.managementTarget.pickHint') }, cancellation.token);
+      const target = await pickManagementTarget(quickInput, scope, targets, current, cancellation.token);
       controller.signal.throwIfAborted();
-      if (!picked) return;
-      const target = picked.target;
+      if (!target) return;
       selectManagementTarget(scope, target);
       return target;
     } finally {

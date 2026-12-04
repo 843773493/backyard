@@ -9,7 +9,7 @@
   z-index: 1;
   max-height: 40%;
   overflow: auto;
-  background: var(--vscode-panel-background);
+  background: var(--bt-reading-background);
   border-top: 1px solid var(--vscode-panel-border);
   color: var(--vscode-errorForeground);
   overflow-wrap: anywhere;

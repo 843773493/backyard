@@ -89,8 +89,8 @@ try {
   await expect(view.locator('[data-plugin-runtime-row][data-package-id="product.private-inputs"]'))
     .toHaveAttribute('data-package-version', '1.0.0', { timeout: 30_000 });
   const selectScope = async scope => {
-    await selectPluginScope(page, scope);
     if (scope === 'workspace') await selectPluginWorkspace(page, result.owner.workspace_name);
+    else await selectPluginScope(page, scope);
   };
   const openPlugin = async (scope, name) => {
     await selectScope(scope); await expect(view.getByRole('listitem', { name, exact: true })).toBeVisible();

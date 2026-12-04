@@ -1,14 +1,13 @@
 /* 行、图标、页头、操作与导航直接使用 upstream 的扩展样式；这里只补项目的分组与范围布局。 */
 .service-plugin-packages-view { position: relative; display: flex; flex-direction: column; min-width: 0; }
-.service-plugin-search { margin: 5px 12px 6px 20px; }
+.service-plugin-search { margin: 5px 12px 6px; }
 .service-plugin-search .monaco-inputbox { width: 100%; }
-.service-plugin-scope { margin: 0 12px 6px 20px; }
-.service-plugin-scope > .monaco-action-bar { width: 100%; }
-.service-plugin-scope .actions-container { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 4px; }
-.service-plugin-scope .action-item:nth-child(3) { grid-column: 1 / 3; }
-.service-plugin-scope .action-item:last-child { grid-column: 3; grid-row: 1 / 3; align-self: center; }
-.service-plugin-scope .action-item.select-container { flex: 1; min-width: 0; margin-right: 4px; }
-.service-plugin-scope .action-item .monaco-select-box { width: 100%; min-width: 0; }
+.service-plugin-controls { margin: 0 12px 8px; }
+.service-plugin-target { margin-bottom: 4px; }
+.service-plugin-controls .actions-container { gap: 4px; }
+.service-plugin-controls .action-item.select-container { min-width: 0; max-width: none; margin: 0; }
+.service-plugin-controls .monaco-select-box { box-sizing: border-box; width: 100%; min-width: 0; text-overflow: ellipsis; }
+.service-plugin-controls .action-label:hover { background-color: var(--vscode-toolbar-hoverBackground); }
 .service-plugin-packages-content { overflow: auto; min-height: 0; flex: 1; }
 .service-plugin-packages-content > p { margin: 6px 12px 6px 20px; color: var(--vscode-descriptionForeground); }
 .service-plugin-package > h3 { display: flex; align-items: center; padding: 0 12px 0 20px; margin: 0; height: 26px; font-size: 11px; font-weight: 600; background: var(--vscode-sideBarSectionHeader-background); }

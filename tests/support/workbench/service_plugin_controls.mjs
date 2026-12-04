@@ -3,15 +3,32 @@ export function waitForPluginWorkbench(page) {
   return page.locator('#workbench .monaco-workbench').waitFor({ state: 'visible', timeout: 30_000 });
 }
 
+export function pluginTargetSelector(page) {
+  return page.locator('.service-plugin-packages-view').getByRole('button', { name: /^(运行目标|Runtime Target) · / });
+}
+
+export function pluginScopeSelector(page) {
+  return page.locator('.service-plugin-packages-view').getByRole('combobox', { name: /^(配置范围|Configuration Scope)$/ });
+}
+
+export async function selectPluginTarget(page, name, query = name) {
+  await pluginTargetSelector(page).click();
+  const picker = page.locator('.quick-input-widget');
+  const search = picker.locator('input').first();
+  await search.fill(query);
+  await pluginQuickOption(page, name).and(picker.locator('.monaco-list-row.focused')).waitFor({ state: 'visible' });
+  await search.press('Enter');
+  await picker.waitFor({ state: 'hidden' });
+}
+
 export async function selectPluginScope(page, scope) {
-  const view = page.locator('.service-plugin-packages-view');
-  await view.getByRole('combobox', { name: '插件管理范围', exact: true }).selectOption({
-    label: { workspace: '当前工作区', gateway: '当前 Gateway', defaults: '以后新建工作区' }[scope],
-  });
+  const label = { gateway: 'Gateway 配置', defaults: '新建工作区默认配置' }[scope];
+  if (!label) throw new Error(`请选择具体工作区: ${scope}`);
+  await pluginScopeSelector(page).selectOption({ label });
 }
 
 export async function pluginScopeAction(page, label) {
-  await page.locator('.service-plugin-packages-view').getByRole('button', { name: '插件管理范围及安装', exact: true }).click();
+  await page.locator('.service-plugin-packages-view').getByRole('button', { name: '插件包操作', exact: true }).click();
   return page.getByRole('menuitem', { name: label, exact: true });
 }
 
@@ -71,7 +88,5 @@ export async function confirmPackageUninstall(page, group, version, { multipleVe
 }
 
 export async function selectPluginWorkspace(page, name) {
-  const selector = page.locator('.service-plugin-packages-view').getByRole('combobox', { name: '插件管理工作区', exact: true });
-  await selector.selectOption({ label: name });
-  await page.locator('.quick-input-widget').waitFor({ state: 'hidden', timeout: 5_000 });
+  await pluginScopeSelector(page).selectOption({ label: name });
 }

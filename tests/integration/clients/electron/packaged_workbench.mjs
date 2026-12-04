@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { once } from 'node:events';
 import { finished } from 'node:stream/promises';
 import { createHash } from 'node:crypto';
-import httpProxy from 'http-proxy';
+import { createProxyServer } from 'http-proxy-3';
 import { _electron, expect } from 'playwright/test';
 import { TestRunContext } from '../../../harness/js/run-context.mjs';
 import { testControl } from '../../../support/e2e_control/browser_client.mjs';
@@ -43,12 +43,7 @@ await mkdir(cwd, { recursive: true });
 await mkdir(emptyPath, { recursive: true });
 
 // 延迟点位于原生应用启动之前，避免 firstWindow 返回时初始化请求已完成。
-const proxy = httpProxy.createProxyServer({ target: gateway, ws: true, xfwd: true });
-scope.addCleanup('Electron 测试转发器', () => proxy.close());
-proxy.on('proxyReq', (outgoing, _request, response) => {
-  // 关闭原生窗口后也取消上游 SSE，避免只关闭客户端而留下驱动保活连接。
-  response.once('close', () => outgoing.destroy());
-});
+const proxy = createProxyServer({ target: gateway, ws: true, xfwd: true });
 proxy.on('error', (error, _request, response) => {
   proxyErrors.push(String(error));
   if (response && 'writeHead' in response && !response.headersSent) response.writeHead(502);

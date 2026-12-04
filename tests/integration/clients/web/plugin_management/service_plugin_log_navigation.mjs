@@ -5,7 +5,7 @@ import { readFile, rename, truncate, unlink, writeFile } from 'node:fs/promises'
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { observeRealtime } from '../../../../support/workbench/realtime.mjs';
-import { waitForPluginWorkbench, selectPluginScope } from '../../../../support/workbench/service_plugin_controls.mjs';
+import { waitForPluginWorkbench, selectPluginScope, selectPluginTarget } from '../../../../support/workbench/service_plugin_controls.mjs';
 
 const input = JSON.parse(process.env.BOXTEAM_PLUGIN_LOG_UI_FIXTURE);
 assert(input.artifacts && input.resultPath, '必须显式设置正式测试产物目录');
@@ -122,7 +122,7 @@ try {
     await command('workbench.view.extensions');
     const view = page.locator('.service-plugin-packages-view');
     await expect(view).toBeVisible();
-    await view.getByRole('combobox', { name: '管理 Gateway', exact: true }).selectOption({ label: input.remoteName });
+    await selectPluginTarget(page, input.remoteName);
     await selectPluginScope(page, 'gateway');
     await view.getByRole('listitem', { name: '目标归属 Echo', exact: true }).click();
     const details = page.locator('.service-plugin-editor:visible');

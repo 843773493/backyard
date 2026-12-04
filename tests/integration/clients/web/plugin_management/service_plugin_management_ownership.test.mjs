@@ -983,7 +983,7 @@ test('MCP 配置和插件私有参数交给各自原命令，Gateway 插件不�
   expect(commands).toHaveLength(3);
 });
 
-test('Quick Access 打开工作区插件详情时没有工作区明确报错', async () => {
+test('Quick Access 打开工作区插件详情时提示先选择工作区', async () => {
   const parsed = ts.createSourceFile(sourcePath, source, ts.ScriptTarget.Latest, true);
   const owner = parsed.statements.find(statement => statement.name?.text === 'ServicePluginPackagesView');
   const method = owner?.members.find(member => ts.isMethodDeclaration(member) && member.name?.getText(parsed) === 'openPlugin');
@@ -997,7 +997,7 @@ test('Quick Access 打开工作区插件详情时没有工作区明确报错', a
   view.search = value => searched.push(value);
   view.refresh = async () => { view.workspaceTarget = undefined; };
   view.editors = { async openEditor(input) { opened.push(input); } };
-  await expect(view.openPlugin(target, 'sample', '1.0.0', 'probe', 'workspace')).rejects.toThrow(t('plugins.noWorkspaces'));
+  await expect(view.openPlugin(target, 'sample', '1.0.0', 'probe', 'workspace')).rejects.toThrow(t('plugins.chooseWorkspaceFirst'));
   expect(searched).toEqual(['']);
   expect(opened).toEqual([]);
   await view.openPlugin(target, 'sample', '1.0.0', 'probe', 'gateway');

@@ -17,11 +17,14 @@ export const settingsCategories = [
   { id: 'runtime', label: 'settings.category.runtime', scopes: ['backend', 'workspace', 'gateway'], groups: [] },
 ] as const;
 export type SettingsCategory = typeof settingsCategories[number]['id'];
+export type AppearancePage = 'theme' | 'background';
+export type ManagementPage = GatewaySettingsPage | AppearancePage;
+
 export interface SettingsCategoryOptions {
   settingsCategory?: SettingsCategory;
   settingsGroup?: AgentSharedGroup;
   settingsSection?: string;
-  managementPage?: GatewaySettingsPage;
+  managementPage?: ManagementPage;
   themePlugin?: { packageId: string; pluginId: string };
   revealConnection?: { id: string };
   revealRuntimeWorkspace?: WorkspaceOwner;

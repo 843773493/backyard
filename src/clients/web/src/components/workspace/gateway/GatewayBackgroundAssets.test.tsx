@@ -1,7 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { restoreGlobalDescriptor } from "../../../tests/testGlobals";
-import { DEFAULT_BACKGROUND } from "../../../theme/theme";
 import {
   installGatewayFetch,
   restoreGatewayTestEnvironment,
@@ -77,8 +76,7 @@ test("背景资源首读失败必须显示可见错误与重试入口", async ()
       <GatewayBackgroundAssets
         apiPort={PORT}
         gatewayId="test-gateway"
-        background={DEFAULT_BACKGROUND}
-        onUpdateBackground={async () => undefined}
+        onUseImage={async () => undefined}
       />,
     );
   });
@@ -107,7 +105,7 @@ test("背景资源首读失败必须显示可见错误与重试入口", async ()
       }
     };
     collect(button.props.children);
-    return parts.join("").includes("重新读取");
+    return parts.join("").includes("刷新图片库");
   });
   expect(retry).toBeDefined();
   const before = requestCount;

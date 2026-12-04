@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from functools import lru_cache
 
 
@@ -43,20 +43,41 @@ class DeltaHistoryReader:
         self, checkpoint_id: str, *, checkpoint_ns: str, channels: Sequence[str],
     ) -> tuple[str, ...]:
         """返回目标之前、直到各通道基准的祖先；目标 pending 不在其中。"""
-        remaining = set(channels)
+        return tuple(self._ancestors(checkpoint_id, checkpoint_ns, channels))
+
+    def validate_retained_checkpoints(self) -> None:
+        """在同一回收事务中复用已核验的祖先及其所需通道。"""
+        verified: set[tuple[str, str, frozenset[str]]] = set()
+        for checkpoint_id, namespace in self.connection.execute(
+            "SELECT checkpoint_id,checkpoint_ns FROM checkpoints",
+        ):
+            channels = delta_recovery_channels(self.connection, checkpoint_id)
+            for _ in self._ancestors(checkpoint_id, namespace, channels, verified):
+                pass
+
+    def _ancestors(
+        self, checkpoint_id: str, checkpoint_ns: str, channels: Sequence[str],
+        verified: set[tuple[str, str, frozenset[str]]] | None = None,
+    ) -> Iterator[str]:
+        remaining = frozenset(channels)
         visited: set[str] = set()
-        path: list[str] = []
+        checked: list[tuple[str, str, frozenset[str]]] = []
         cursor: str | None = checkpoint_id
         while cursor is not None and remaining:
             if cursor in visited:
                 raise RuntimeError(f"checkpoint parent lineage 存在循环: {cursor}")
             visited.add(cursor)
+            if verified is not None and cursor != checkpoint_id:
+                proof = (checkpoint_ns, cursor, remaining)
+                if proof in verified:
+                    break
+                checked.append(proof)
             parent, rows = self._step(checkpoint_ns, cursor)
             if "messages" in remaining and "messages" not in rows:
                 raise RuntimeError(f"checkpoint 缺少 messages channel: {cursor}")
             if cursor != checkpoint_id:
-                path.append(cursor)
-                remaining.difference_update(
+                yield cursor
+                remaining = remaining.difference(
                     name for name, (state, _version) in rows.items()
                     if state in ({"view", "snapshot"} if name == "messages" else {"present"})
                 )
@@ -65,7 +86,8 @@ class DeltaHistoryReader:
                 if version is not None and state == "delta":
                     raise RuntimeError(f"messages Delta 缺少基准且根 checkpoint 仍有消息版本: {cursor}")
             cursor = parent
-        return tuple(path)
+        if verified is not None:
+            verified.update(checked)
 
 
 def delta_history_path(

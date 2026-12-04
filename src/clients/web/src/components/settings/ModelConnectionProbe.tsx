@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
 import AnchoredOverlay from '../overlays/AnchoredOverlay.js';
+import TooltipButton from '../overlays/TooltipButton.js';
 import { modelMetadataDetails } from './modelMetadata.js';
 import { errorDiagnostic, errorSummary } from '../../utils/errorMessage.js';
 import { failureSummary } from '../../../../shared/core/failurePresentation.js';
@@ -39,17 +40,44 @@ interface TestObservation {
   error?: unknown;
 }
 
+type TestAction = 'model' | 'selected' | 'stream' | 'complete' | 'both';
+
+function ProbeAction({ label, stopLabel, active, disabled, onStart, onStop }: {
+  label: string; stopLabel: string; active: boolean; disabled?: boolean;
+  onStart: () => void; onStop: () => void;
+}) {
+  const pressedActive = useRef<boolean>();
+  return <button type="button" className="configuration-probe-action" aria-label={active ? stopLabel : label}
+    disabled={!active && disabled} onPointerDown={() => { pressedActive.current = active; }}
+    onClick={event => {
+      // 离开连接表单可能在本次按下和点击之间启动自动获取，不能把这次点击变成停止。
+      const pressed = pressedActive.current;
+      pressedActive.current = undefined;
+      if (event.detail && pressed !== undefined && pressed !== active) return;
+      if (active) onStop();
+      else onStart();
+    }}>
+    <span aria-hidden="true" data-visible={!active}>{label}</span>
+    <span aria-hidden="true" data-visible={active}>{stopLabel}</span>
+  </button>;
+}
+
+const testStatusIcons: Record<TestObservation['status'], string> = {
+  running: 'loading codicon-modifier-spin', passed: 'check', failed: 'error', cancelled: 'circle-slash',
+};
+
 function ModelTestFeedback({ status, summary, children }: {
   status?: TestObservation['status']; summary?: string; children: ReactNode;
 }) {
   const anchor = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
-  if (!summary) return <span role="status" />;
+  if (!summary || !status) return <span role="status" />;
   return <span className="configuration-test-feedback" role="status">
-    <button ref={anchor} type="button" className="configuration-test-summary" data-status={status}
-      title={summary} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(!open)}>
-      <span>{summary}</span><span className="codicon codicon-chevron-down" aria-hidden="true" />
-    </button>
+    <TooltipButton ref={anchor} type="button" className="configuration-test-summary" data-status={status}
+      aria-label={summary} tooltip={open ? undefined : summary} aria-haspopup="dialog" aria-expanded={open}
+      onClick={() => setOpen(!open)}>
+      <span>{summary}</span><span className={`codicon codicon-${testStatusIcons[status]}`} aria-hidden="true" />
+    </TooltipButton>
     <AnchoredOverlay open={open} anchorRef={anchor} placement="bottom-end" offset={4} manageFocus onClose={() => setOpen(false)}>
       <section className="configuration-test-popover" role="dialog" aria-label={t('configuration.probe.quickTest')}>
         <div className="configuration-test-popover-heading">
@@ -100,15 +128,23 @@ export function ModelConnectionProbe({ providerId, models, selectedModelId, docu
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [testSelection, setTestSelection] = useState<Set<string>>(new Set());
   const [tests, setTests] = useState<Record<string, TestObservation>>({});
-  const [testing, setTesting] = useState<TestObservation['placement']>();
+  const [testing, setTesting] = useState<TestAction>();
   const discovery = useRef<AbortController>();
   const batch = useRef<AbortController>();
   const versionRead = useRef<AbortController>();
   const committed = useRef(editor.connectionCommit);
   const secretEdited = useRef(false);
+  const clearSecretAfterStop = useRef(false);
   const actualMode = mode ?? (editor.dirty || secret ? 'draft' : 'active');
-  const changeSecret = (value: string) => { setSecret(value); setSecretModelId(selectedModelId); setSecretVersion(value => value + 1); };
+  const changeSecret = (value: string) => {
+    clearSecretAfterStop.current = false;
+    setSecret(value); setSecretModelId(selectedModelId); setSecretVersion(value => value + 1);
+  };
 
+  useEffect(() => {
+    // 更新临时密钥版本会中止目录请求，等仍在运行的另一项操作结束再清除。
+    if (!discovering && !testing && clearSecretAfterStop.current) changeSecret('');
+  }, [discovering, testing]);
   useEffect(() => { setObservedDocument(document); }, [document]);
   useEffect(() => {
     setKnownSecrets(undefined);
@@ -159,7 +195,8 @@ export function ModelConnectionProbe({ providerId, models, selectedModelId, docu
       : observation.active_revision !== observedDocument.active_revision || observation.active_digest !== observedDocument.active_digest;
   };
   const discover = async (inputMode = actualMode) => {
-    discovery.current?.abort();
+    // 连接失焦和紧接着的手动点击共用同一次获取。
+    if (discovery.current && !discovery.current.signal.aborted) return;
     const controller = new AbortController(); discovery.current = controller;
     setDiscovering(true); setError(undefined);
     try {
@@ -193,11 +230,12 @@ export function ModelConnectionProbe({ providerId, models, selectedModelId, docu
     } catch (cause) { if (!controller.signal.aborted) setError(cause); }
     finally { if (versionRead.current === controller) { versionRead.current = undefined; setRefreshing(false); } }
   };
-  const runTests = async (ids: string[], testMode: TestObservation['mode'] | 'both',
-    placement: TestObservation['placement'] = 'diagnostics') => {
+  const runTests = async (ids: string[], action: TestAction) => {
     if (!ids.length || batch.current) return;
     const controller = new AbortController(); batch.current = controller;
-    setTesting(placement); setError(undefined);
+    const placement = action === 'model' ? 'model' : 'diagnostics';
+    const testMode = action === 'model' || action === 'selected' ? 'configured' : action;
+    setTesting(action); setError(undefined);
     const publish = (entry: TestObservation) => {
       if (batch.current !== controller || editor.signal.aborted) return;
       const key = placement === 'model' ? `model:${entry.modelId}` : `diagnostics:${entry.modelId}:${entry.mode}`;
@@ -207,7 +245,7 @@ export function ModelConnectionProbe({ providerId, models, selectedModelId, docu
     try {
       // 一次点击冻结全部输入，最多三个消费者；停止后不再领取剩余模型。
       const input = request(actualMode), target = { ...editor.target };
-      const modes = testMode === 'both' ? ['stream', 'complete'] as const : [testMode];
+      const modes: TestObservation['mode'][] = testMode === 'both' ? ['stream', 'complete'] : [testMode];
       const queue = ids.flatMap(modelId => modes.map(mode => ({ modelId, mode })));
       let cursor = 0;
       const worker = async () => {
@@ -236,7 +274,11 @@ export function ModelConnectionProbe({ providerId, models, selectedModelId, docu
       }
     } finally { if (batch.current === controller) { batch.current = undefined; setTesting(undefined); } }
   };
-  const cancel = () => { discovery.current?.abort(); batch.current?.abort(); secretEdited.current = false; changeSecret(''); };
+  const stop = (controller: AbortController | undefined) => {
+    secretEdited.current = false;
+    clearSecretAfterStop.current = Boolean(secret);
+    controller?.abort();
+  };
   const configured = new Set(models.map(model => model.model));
   const hasMetadata = catalog?.result.models.some(item => Boolean(item.metadata));
   const visible = catalog?.result.models.filter(item => !configured.has(item.model) && (!hasMetadata || modelFilter === 'all' || Boolean(item.metadata))
@@ -274,19 +316,21 @@ export function ModelConnectionProbe({ providerId, models, selectedModelId, docu
     testStale(quickTest) && t('configuration.probe.outOfDate'),
   ].filter(Boolean).join(' · ');
   const testAction = <>
-    <button type="button" disabled={Boolean(testing) || !selectedModelId}
-      onClick={() => { if (selectedModelId) void runTests([selectedModelId], 'configured', 'model'); }}>{t('configuration.probe.test.configured')}</button>
     <ModelTestFeedback key={selectedModelId} status={quickTest?.status} summary={quickSummary}>
       {quickTest ? renderTestDetails(quickTest) : null}
     </ModelTestFeedback>
+    <ProbeAction label={t('configuration.probe.test.configured')} stopLabel={t('configuration.probe.stop')}
+      active={testing === 'model'} disabled={Boolean(testing) || !selectedModelId}
+      onStart={() => { if (selectedModelId) void runTests([selectedModelId], 'model'); }} onStop={() => stop(batch.current)} />
   </>;
 
   return <section className="configuration-model-probe" aria-label={t('configuration.probe.title')}>
     <div className="configuration-section-heading"><h3>{t('configuration.entities.models')}</h3>
       <div className="configuration-probe-actions">
-        <button type="button" disabled={discovering || Boolean(secret && secretScope === 'model')} onClick={() => void discover()}>{t('configuration.probe.discover')}</button>
+        <ProbeAction label={t('configuration.probe.discover')} stopLabel={t('configuration.probe.stopDiscovery')}
+          active={discovering} disabled={Boolean(secret && secretScope === 'model')}
+          onStart={() => void discover()} onStop={() => stop(discovery.current)} />
         {content.addModel}
-        {discovering || testing ? <button type="button" onClick={cancel}>{t(testing === 'diagnostics' ? 'configuration.probe.stop' : 'configuration.probe.cancel')}</button> : null}
       </div>
     </div>
     {catalog ? <details className="configuration-upstream-candidates" open><summary>{t('configuration.probe.browse')}</summary>
@@ -356,10 +400,14 @@ export function ModelConnectionProbe({ providerId, models, selectedModelId, docu
         const next = new Set(previous); if (event.target.checked) next.add(model.id); else next.delete(model.id); return next;
       })} /> {model.id} · {model.model}
     </label>)}</div>
-    <div className="configuration-probe-actions">{(['stream', 'complete', 'both'] as const).map(testMode => <button type="button" key={testMode}
-      disabled={Boolean(testing) || !selectedModelId} onClick={() => void runTests([selectedModelId!], testMode)}>{t(`configuration.probe.test.${testMode}`)}</button>)}
-      <button type="button" disabled={Boolean(testing) || Boolean(secret && secretScope === 'model') || !models.some(model => testSelection.has(model.id))}
-        onClick={() => void runTests(models.filter(model => testSelection.has(model.id)).map(model => model.id), 'configured')}>{t('configuration.probe.testSelected')}</button>
+    <div className="configuration-probe-actions">{(['stream', 'complete', 'both'] as const).map(action => <ProbeAction key={action}
+      label={t(`configuration.probe.test.${action}`)} stopLabel={t('configuration.probe.stop')}
+      active={testing === action} disabled={Boolean(testing) || !selectedModelId}
+      onStart={() => { if (selectedModelId) void runTests([selectedModelId], action); }} onStop={() => stop(batch.current)} />)}
+      <ProbeAction label={t('configuration.probe.testSelected')} stopLabel={t('configuration.probe.stopBatch')}
+        active={testing === 'selected'} disabled={Boolean(testing) || Boolean(secret && secretScope === 'model') || !models.some(model => testSelection.has(model.id))}
+        onStart={() => void runTests(models.filter(model => testSelection.has(model.id)).map(model => model.id), 'selected')}
+        onStop={() => stop(batch.current)} />
     </div>
     {Object.entries(tests).filter(([, entry]) => entry.placement === 'diagnostics').map(([key, entry]) => <section key={key} className="configuration-probe-result" data-probe-model={entry.modelId}>
       <p role="status">{entry.modelId} · {t(`configuration.probe.test.${entry.mode}`)} · {t(`configuration.probe.status.${entry.status}`)}

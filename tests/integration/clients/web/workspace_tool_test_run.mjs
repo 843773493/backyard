@@ -37,12 +37,15 @@ try {
   const ready = async () => {
     await expect(page.locator('#workbench .monaco-workbench')).toBeVisible({ timeout: 30000 });
     await page.waitForFunction(() => !!globalThis.workbench?.commands?.executeCommand);
-    for (const url of ['/api/gateway/health', '/api/gateway/workspaces', '/api/v1/workspace']) await api(url);
+    await api('/api/gateway/health');
+    const workspaces = await api('/api/gateway/workspaces');
+    await api('/api/v1/workspace');
+    const workspaceName = workspaces.items.find(item => item.workspace_id === fixture.workspaceId && item.gateway_id === fixture.gatewayId).name;
     await command('workbench.action.openSettings');
     await page.locator('.settings-toc-entry').filter({ hasText: /^Agent 管理$/ }).click();
     const settings = page.locator('.settings-editor:visible');
     const scope = settings.getByRole('combobox', { name: '配置范围', exact: true });
-    if (await scope.locator('option:checked').textContent() !== '工作区') await scope.selectOption({ label: '工作区' });
+    await scope.selectOption({ label: workspaceName });
     const summary = settings.locator('.configuration-agent-tools > summary');
     await expect(summary).toBeVisible();
     if (!await summary.evaluate(element => element.parentElement.open)) await summary.click();

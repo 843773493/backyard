@@ -12,8 +12,7 @@ from app.services.infrastructure.rollout_context.storage.catalog.view_items.stor
     COLUMNS,
 )
 from app.services.infrastructure.rollout_context.storage.checkpoint_lineage import (
-    delta_history_path,
-    delta_recovery_channels,
+    DeltaHistoryReader,
 )
 from app.services.infrastructure.rollout_context.storage.checkpoint_state_values import (
     read_state_value,
@@ -36,11 +35,7 @@ def collect_unreferenced_content(connection: sqlite3.Connection) -> dict[str, in
     ):
         read_state_value(connection, value_id, channel=channel, version=version,
                          checkpoint_ns=namespace, session_id=session, thread_id=thread)
-    for checkpoint_id, namespace in connection.execute(
-        "SELECT checkpoint_id,checkpoint_ns FROM checkpoints",
-    ):
-        delta_history_path(connection, checkpoint_id, checkpoint_ns=namespace,
-                           channels=delta_recovery_channels(connection, checkpoint_id))
+    DeltaHistoryReader(connection).validate_retained_checkpoints()
     nodes: set[tuple[str, str, str]] = set()
     for session, thread, raw in connection.execute("SELECT session_id,thread_id,snapshot_json FROM context_assemblies"):
         nodes.update(snapshot_node_references(connection, raw, owner=(session, thread)))

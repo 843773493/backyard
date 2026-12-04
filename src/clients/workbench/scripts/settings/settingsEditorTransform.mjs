@@ -6,6 +6,7 @@ export const settingsEditorSourcePaths = [
   'src/vs/workbench/contrib/preferences/browser/settingsEditor2.ts',
   'src/vs/workbench/services/preferences/browser/preferencesService.ts',
   'src/vs/workbench/contrib/preferences/browser/settingsLayout.ts',
+  'src/vs/workbench/contrib/files/browser/editors/fileEditorHandler.ts',
 ];
 function section(source, start, end, replacement, replaceOnce) {
   const from = source.indexOf(start), to = source.indexOf(end, from + start.length);
@@ -18,6 +19,20 @@ export function transformSettingsEditor(root, path, contents, replaceOnce) {
   const paths = settingsEditorSourcePaths.map(value => join(root, 'upstream', value));
   const editor = JSON.stringify(resolve(root, 'src/settings/sources/editor.js'));
   const scope = JSON.stringify(resolve(root, 'src/settings/scope.js'));
+  const sourceEditor = JSON.stringify(resolve(root, 'src/settings/sources/sourceEditor.js'));
+  if (path === paths[5]) {
+    contents = replaceOnce(contents, '@IFileService private readonly fileService: IFileService\n',
+      '@IFileService private readonly fileService: IFileService,\n\t\t@IInstantiationService private readonly instantiationService: IInstantiationService\n');
+    contents = replaceOnce(contents, 'return isEqual(workingCopy.resource, editor.resource);', `return isEqual(workingCopy.resource, editor.resource) ||
+      editor instanceof SettingsEditor2Input && editor.hasConfigurationSource(workingCopy.resource);`);
+    contents = replaceOnce(contents, 'return this.textEditorService.createTextEditor({ resource: workingCopy.resource, forceFile: true });', `if (workingCopy.resource.scheme === configSourceScheme) {
+      const { target, sourceKey } = sourceLocation(workingCopy.resource);
+      return this.instantiationService.createInstance(SettingsEditor2Input,
+        { ...target, version: 2, source_key: sourceKey, name: target.gateway_id }, undefined);
+    }
+    return this.textEditorService.createTextEditor({ resource: workingCopy.resource, forceFile: true });`);
+    return `import { SettingsEditor2Input } from '../../../../services/preferences/common/preferencesEditorInput.js';\nimport { configSourceScheme, sourceLocation } from ${sourceEditor};\n` + contents;
+  }
   if (path === paths[4]) {
     // 先由原细分类消费，再把同一类别的新设置放入父类；未知类别仍报告遗漏。
     contents = replaceOnce(contents, "settings: ['workbench.*'],", "settings: ['workbench.*', 'onboarding.*', 'boxteam.*'],");
@@ -28,11 +43,12 @@ export function transformSettingsEditor(root, path, contents, replaceOnce) {
     const i18n = JSON.stringify(resolve(root, '../shared/core/i18n/index.js'));
     contents = `import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../base/common/errors.js';
-import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
+import { DisposableStore, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ServiceCollection } from '../../../../platform/instantiation/common/serviceCollection.js';
 import { parseSettingsLocation, prepareSettingsPane, settingsEditorIdentity, type SourceSettings } from ${editor};
 import { ITargetSettingsContext, type TargetSettingsLocation } from ${scope};
+import { configSourceEditorUri } from ${sourceEditor};
 import type { SourceDocument } from ${JSON.stringify(resolve(root, 'src/settings/sources/sourceOwner.js'))};
 import { t } from ${i18n};
 ` + contents;
@@ -44,10 +60,12 @@ import { t } from ${i18n};
   private settingsModel: Settings2EditorModel | undefined;
   private readonly sources = new Map<IInstantiationService, Map<string, { source: SourceSettings; model: Settings2EditorModel }>>();
   private readonly paneLifetimes = new WeakMap<IInstantiationService, DisposableStore>();
+  private readonly recoveryPane = this._register(new MutableDisposable<DisposableStore>());
   private readonly writers = new Map<number, { pending(): boolean; save(): Promise<void>; revert(): Promise<void> }>();
 
   constructor(location: TargetSettingsLocation | undefined, private initialContext: SourceDocument | undefined,
-    @IPreferencesService private readonly preferencesService: IPreferencesService) {
+    @IPreferencesService private readonly preferencesService: IPreferencesService,
+    @IInstantiationService private readonly instantiationService: IInstantiationService) {
     super();
     this.settingsLocation = location && parseSettingsLocation(location);
     this.resource = URI.from({ scheme: Schemas.vscodeSettings, path: 'settingseditor',
@@ -65,6 +83,7 @@ import { t } from ${i18n};
     disposables.add(toDisposable(() => { this.sources.delete(child); this.paneLifetimes.delete(child); }));
     if (this.location) await this.selectSource(child, this.location, this.initialContext, token);
     this.initialContext = undefined;
+    if (disposables !== this.recoveryPane.value) this.recoveryPane.clear();
     return child;
   }
 
@@ -102,7 +121,30 @@ import { t } from ${i18n};
   // 来源由各 Pane 的范围栏显示；共享 Input 的标签不绑定最初打开的来源。
   override getName(): string { return t('workbench.settings.editorName'); }
   override getIcon(): ThemeIcon { return SettingsEditorIcon; }
+  hasConfigurationSource(resource: URI): boolean {
+    if (this.location && isEqual(resource, configSourceEditorUri(this.location, this.location.source_key))) return true;
+    for (const bindings of this.sources.values()) {
+      for (const { source } of bindings.values()) if (isEqual(resource, source.resource)) return true;
+    }
+    return false;
+  }
   override async resolve(services?: IInstantiationService): Promise<Settings2EditorModel> {
+    // 启动时原备份处理器会先解析后台标签，随后实际 Pane 接管同一文本模型。
+    if (!services && this.location) {
+      const identity = settingsEditorIdentity(this.location);
+      for (const bindings of this.sources.values()) {
+        const binding = bindings.get(identity);
+        if (binding) return binding.model;
+      }
+      const recovery = this.recoveryPane.value = new DisposableStore();
+      try {
+        services = await this.prepareEditorPane(this.instantiationService, recovery, CancellationToken.None);
+        services.invokeFunction(accessor => accessor.get(ITargetSettingsContext)).target?.setVisible(false);
+      } catch (error) {
+        recovery.dispose();
+        throw error;
+      }
+    }
     const source = services?.invokeFunction(accessor => accessor.get(ITargetSettingsContext)).target;
     const model = services && source ? this.sources.get(services)?.get(settingsEditorIdentity(source.location))?.model : this.settingsModel;
     if (!model) throw new Error('设置模型尚未绑定当前编辑器组');
@@ -133,7 +175,7 @@ import { t } from ${i18n};
 `, replaceOnce);
   }
   if (path === paths[3]) {
-    contents = replaceOnce(contents, 'new SettingsEditor2Input(this)', 'new SettingsEditor2Input(undefined, undefined, this)');
+    contents = replaceOnce(contents, 'new SettingsEditor2Input(this)', 'new SettingsEditor2Input(undefined, undefined, this, this.instantiationService)');
   }
   if (path === paths[1]) {
     contents = `import { parseSettingsLocation, settingsHistoryLocation } from ${editor};\n` + contents;
@@ -148,7 +190,8 @@ import { t } from ${i18n};
   if (path === paths[2]) {
     // 原生 Pane 与内部 SplitView 共用最小宽度，窄窗口不能继续撑出 500px 正文。
     contents = replaceOnce(contents, '\tprivate static EDITOR_MIN_WIDTH: number = 500;', '\tprivate static EDITOR_MIN_WIDTH: number = 320;');
-    contents = `import { ITargetSettingsContext, type TargetSettingsLocation } from ${scope};
+    contents = `import { t } from ${JSON.stringify(resolve(root, '../shared/core/i18n/index.js'))};
+import { ITargetSettingsContext, type TargetSettingsLocation } from ${scope};
 import type { SourceDocument } from ${JSON.stringify(resolve(root, 'src/settings/sources/sourceOwner.js'))};
 import { settingsHistoryLocation } from ${editor};
 import { SettingsContextHeader } from ${JSON.stringify(resolve(root, 'src/settings/header.js'))};
@@ -188,6 +231,8 @@ export class SettingsEditor2 extends EditorPane {`);
     this.updateSettingsSourceHeader();
     this.createSettingsTree(this.settingsTreeContainer);
     this.settingsTreeContainer.append(this.noResultsMessage);
+    const scopePrompt = DOM.append(this.settingsTreeContainer, DOM.$('p.settings-workspace-prompt', { role: 'status' }));
+    scopePrompt.textContent = t('settings.category.chooseWorkspace');
     this.entityContainer = DOM.append(this.settingsTreeContainer, DOM.$('div'));
     this.entityContainer.style.cssText = 'display:none;min-height:0';
     this.managementView = this._register(this.instantiationService.createInstance(SettingsManagementView,
@@ -263,9 +308,6 @@ export class SettingsEditor2 extends EditorPane {`);
       (sourceKey: string) => this.settingsNavigation.openSource(sourceKey)));
     const details = this.settingsSourceHeader.querySelector('details');
     if (details) details.open = expanded;
-    const targets = this.headerContainer.querySelector<HTMLElement>('.settings-target-container');
-    this.rootElement.classList.toggle('boxteam-business-settings', Boolean(this.targetSettingsContext.target));
-    if (targets) targets.style.display = this.targetSettingsContext.target ? 'none' : '';
   }
 
   private async switchSettingsSource(location: TargetSettingsLocation | undefined, document: SourceDocument | undefined, token: CancellationToken, category: SettingsCategory): Promise<void> {
@@ -296,6 +338,10 @@ export class SettingsEditor2 extends EditorPane {`);
     const modelId = options.definitionModelId ?? (id === selection?.definitionId ? selection?.definitionModelId : undefined);
     const settingsGroup = category === 'agents' ? options.settingsGroup : undefined;
     this.settingsNavigation.setCategory(category, settingsGroup);
+    const business = category !== 'client';
+    const pickScope = business && !this.targetSettingsContext.target;
+    this.rootElement.classList.toggle('boxteam-business-settings', business);
+    this.rootElement.classList.toggle('boxteam-settings-pick-scope', pickScope);
     this.refreshTOCTree();
     const group = settingsGroup ? this.settingsNavigation.currentGroup(settingsGroup) : undefined;
     const section = options.settingsSection ? this.settingsNavigation.currentGroup(options.settingsSection) : undefined;
@@ -309,7 +355,8 @@ export class SettingsEditor2 extends EditorPane {`);
       this.tocTree.setFocus([node]);
     }
     this.showDefinitions(!settingsGroup && (category === 'providers' || category === 'agents' || category === 'modelPlans') ? category : undefined, id, false, modelId, options.revealAgentTools);
-    this.managementView.show(category, this.targetSettingsContext.target, options, !!this.searchWidget.getValue().trim());
+    if (pickScope) this.managementView.hide();
+    else this.managementView.show(category, this.targetSettingsContext.target, options, !!this.searchWidget.getValue().trim());
     if (this.currentSettingsModel) this.renderTree(undefined, true);
     if (settingsGroup || section) this.settingsTree.scrollTop = 0;
   }
@@ -469,7 +516,7 @@ export class SettingsEditor2 extends EditorPane {`);
       return;
     }
 \t\tconst installedExtensions = await this.extensionManagementService.getInstalled();`);
-    contents = replaceOnce(contents, "const targetWidgetContainer = DOM.append(headerControlsContainer, $('.settings-target-container'));", "const targetWidgetContainer = DOM.append(headerControlsContainer, $('.settings-target-container'));\n    targetWidgetContainer.style.display = this.targetSettingsContext.target ? 'none' : '';\n    targetWidgetContainer.style.minWidth = '0';");
+    contents = replaceOnce(contents, "const targetWidgetContainer = DOM.append(headerControlsContainer, $('.settings-target-container'));", "const targetWidgetContainer = DOM.append(headerControlsContainer, $('.settings-target-container'));\n    targetWidgetContainer.style.minWidth = '0';");
     contents = replaceOnce(contents, 'dimension.height - (72 + 11 + 14 /* header height + editor padding */)', 'Math.max(0, dimension.height - (this.headerContainer.offsetHeight + 11 + 14))');
     contents = replaceOnce(contents, '{ enableRemoteSettings: true }', '{ enableRemoteSettings: true, beforeTargetChange: () => this.flushSettingsUpdates() }');
     contents = replaceOnce(contents, '\tprivate async openSettingsFile(options?: ISettingsEditorOptions): Promise<IEditorPane | undefined> {', `\tprivate async openSettingsFile(options?: ISettingsEditorOptions): Promise<IEditorPane | undefined> {

@@ -72,7 +72,7 @@ try {
   await endpoint.fill(fixture.endpoint + '/');
   const [discovered] = await Promise.all([
     page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/config/llm/discover'),
-    panel.getByRole('button', { name: '刷新观察版本', exact: true }).focus(),
+    panel.getByRole('button', { name: '获取上游模型', exact: true }).click(),
   ]);
   assert.equal(discovered.status(), 200, await discovered.text());
   const connectionDraft = JSON.parse(result.requests.find(item => item.path.endsWith('/llm/discover')).body.jsonc);
@@ -366,7 +366,7 @@ try {
     const attempt = panel.locator('.configuration-probe-result[data-probe-model="blocked-4"]').filter({ hasText: '测试' + mode });
     await expect(attempt.getByRole('status')).toContainText('进行中');
     await expect(attempt.locator('pre')).toHaveCount(0);
-    await panel.getByRole('button', { name: '停止批量测试', exact: true }).click();
+    await panel.getByRole('button', { name: '停止测试', exact: true }).click();
     await expect(attempt.getByRole('status')).toContainText('已取消');
     await expect.poll(async () => (await connections()).filter(event => event.event === 'disconnected').length).toBe(ordinal);
   }
@@ -385,10 +385,26 @@ try {
   assert.equal(result.requests.filter(item => item.path.endsWith('/llm/test')).length, beforeBatch + 3);
   result.phase = 'slow-first-content-retains-test-deadline';
   await form.getByRole('button', { name: 'slow-content', exact: true }).click();
+  const actionLayout = () => panel.evaluate(root => [...root.querySelectorAll(
+    ':scope > .configuration-section-heading button, .configuration-model-actions > button',
+  )].map(button => {
+    const bounds = button.getBoundingClientRect(), heading = button.closest('.configuration-section-heading').getBoundingClientRect();
+    return [bounds.x - heading.x, bounds.y - heading.y, bounds.width, bounds.height];
+  }));
+  const beforeTest = await actionLayout();
   const slowResponse = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/llm/test'));
   await panel.getByRole('button', { name: '测试模型', exact: true }).click();
   await expect(quickResult).toContainText('进行中');
+  await expect(panel.locator('.configuration-model-actions').getByRole('button', { name: '停止测试', exact: true })).toBeVisible();
+  assert.deepEqual(await actionLayout(), beforeTest);
+  await page.setViewportSize({ width: 710, height: 720 });
+  await expect(quickResult.locator('span').first()).toBeHidden();
+  const narrowDuring = await actionLayout();
+  await page.screenshot({ path: path.join(fixture.artifacts, 'model-test-running-narrow.png') });
   await expect(quickResult).toContainText('本次通过', { timeout: 30_000 });
+  assert.deepEqual(await actionLayout(), narrowDuring);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  assert.deepEqual(await actionLayout(), beforeTest);
   const slowEvents = (await (await slowResponse).text()).split('\n\n');
   const terminal = JSON.parse(slowEvents.find(event => event.startsWith('event: result\n')).split('data: ')[1]);
   assert(terminal.first_content_ms >= 15_000, '真实首内容等待应超过普通 JSON 的15秒期限');
@@ -422,8 +438,11 @@ try {
   };
   await page.route('**/api/v1/config/llm/discover', delayOldResponse);
   try {
+    const beforeDiscovery = await actionLayout();
     await panel.getByRole('button', { name: '获取上游模型', exact: true }).click();
     await lateReady;
+    await expect(panel.getByRole('button', { name: '停止获取', exact: true })).toBeVisible();
+    assert.deepEqual(await actionLayout(), beforeDiscovery);
     await form.getByLabel('API 地址').first().fill(currentEndpoint);
     await panel.getByRole('button', { name: '刷新观察版本', exact: true }).focus();
     const currentDirectory = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/llm/discover'));

@@ -37,6 +37,7 @@ export function TerminalOutput({ apiPort, workspaceId, resourceId }: {
         cols: typeof resource.metadata?.cols === "number" ? resource.metadata.cols : undefined,
         rows: typeof resource.metadata?.rows === "number" ? resource.metadata.rows : undefined,
         disableStdin: true, cursorInactiveStyle: "none", convertEol: true, allowProposedApi: true, allowTransparency: true,
+        minimumContrastRatio: 4.5,
         fontFamily: owner.defaultView!.getComputedStyle(container).fontFamily, fontSize: 14,
         theme: themeRef.current,
       });

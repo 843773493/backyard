@@ -138,7 +138,7 @@ try {
   assert.equal(result.initialization[2].data.data_directory, fixture.workspaceData);
   await details.getByRole('button', { name: '关闭工作区详情', exact: true }).first().click();
   await openDiagnostics(fixture.workspaceId);
-  await expect(control.getByRole('combobox', { name: '配置范围', exact: true })).toHaveValue('工作区');
+  await expect(control.getByRole('combobox', { name: '配置范围', exact: true })).toHaveValue(result.initialization[1].data.items.find(item => item.workspace_id === fixture.workspaceId).name);
   const settingsTabs = await page.locator('.tabs-container .tab').count();
   await storage.locator('summary').click();
   await panel.getByRole('button', { name: '打开 Gateway 日志保留设置', exact: true }).click();

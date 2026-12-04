@@ -46,6 +46,7 @@ const terminal = new window.Terminal({
   // SearchAddon 的匹配装饰需要 xterm 的 marker／decoration API。
   allowProposedApi: true,
   allowTransparency: embedded,
+  minimumContrastRatio: 4.5,
   cursorBlink: true,
   convertEol: true,
   reflowRows: true,

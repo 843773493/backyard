@@ -1,6 +1,7 @@
 import { writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { expect } from 'playwright/test';
+import { pluginScopeSelector, pluginTargetSelector } from '../service_plugin_controls.mjs';
 import { writeUserSettings, writeWorkspaceSettings } from '../settings.mjs';
 import { testControl } from '../../e2e_control/browser_client.mjs';
 
@@ -96,15 +97,13 @@ try {
     const view = page.locator('.service-plugin-packages-view');
     await expect(view).toBeVisible();
     await expect(view.getByRole('searchbox')).toHaveAttribute('aria-label', locale === 'en' ? 'Search installed plugin packages' : '搜索已安装插件包');
-    const scope = view.getByRole('button', { name: locale === 'en' ? 'Plugin scope and installation' : '插件管理范围及安装', exact: true });
-    await expect(view.getByRole('combobox', { name: locale === 'en' ? 'Management Gateway' : '管理 Gateway', exact: true })).toBeVisible();
-    const workspace = view.getByRole('combobox', { name: locale === 'en' ? 'Plugin Management Workspace' : '插件管理工作区', exact: true });
-    await expect(workspace).toBeEnabled();
-    await expect(workspace).toHaveValue(/\S/);
-    const scopeSelector = view.getByRole('combobox', { name: locale === 'en' ? 'Plugin management scope' : '插件管理范围', exact: true });
-    await expect(scopeSelector).toBeVisible();
-    for (const name of locale === 'en' ? ['Current Workspace', 'Current Gateway', 'Future Workspaces']
-      : ['当前工作区', '当前 Gateway', '以后新建工作区']) {
+    const scope = view.getByRole('button', { name: locale === 'en' ? 'Plugin Package Actions' : '插件包操作', exact: true });
+    const target = pluginTargetSelector(page);
+    await expect(target).toHaveAccessibleName(locale === 'en' ? 'Runtime Target · Local' : '运行目标 · 本地');
+    const scopeSelector = pluginScopeSelector(page);
+    await expect(scopeSelector).toHaveAccessibleName(locale === 'en' ? 'Configuration Scope' : '配置范围');
+    for (const name of locale === 'en' ? ['Gateway Configuration', 'New Workspace Defaults']
+      : ['Gateway 配置', '新建工作区默认配置']) {
       await expect(scopeSelector.locator('option', { hasText: name })).toHaveCount(1);
     }
     await scope.click();

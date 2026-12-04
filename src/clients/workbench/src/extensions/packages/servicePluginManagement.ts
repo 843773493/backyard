@@ -20,7 +20,7 @@ import { ICommandService } from '../../../upstream/src/vs/platform/commands/comm
 import { IProgressService, type IProgressRunner } from '../../../upstream/src/vs/platform/progress/common/progress.js';
 import type { PluginInventoryResultDTO, PluginRuntimeStatusDTO, PluginTarget } from '../../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
 import { gateway } from '../../workspace/agentApi.js';
-import { createManagementTargetLifecycle, managementGateway, managementTargetDisplayName, listManagementTargets, selectManagementTarget, onDidChangeExtensionManagementTarget } from '../../workspace/managementTarget.js';
+import { createManagementTargetLifecycle, managementGateway, managementTargetDisplayName, onDidChangeExtensionManagementTarget, selectExtensionManagementTargetCommand } from '../../workspace/managementTarget.js';
 import { workspaceContext } from '../../workspace/workspaceContext.js';
 import type { GatewayWorkspaceRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
 
@@ -38,23 +38,25 @@ import type { ISettingsEditorOptions } from '../../../upstream/src/vs/workbench/
 import { IEditorGroupsService } from '../../../upstream/src/vs/workbench/services/editor/common/editorGroupsService.js';
 import { Action } from '../../../upstream/src/vs/base/common/actions.js';
 import { ActionBar } from '../../../upstream/src/vs/base/browser/ui/actionbar/actionbar.js';
+import { ButtonWithIcon } from '../../../upstream/src/vs/base/browser/ui/button/button.js';
+import { Codicon } from '../../../upstream/src/vs/base/common/codicons.js';
 import { InputBox } from '../../../upstream/src/vs/base/browser/ui/inputbox/inputBox.js';
 import { SelectActionViewItem } from '../../../upstream/src/vs/base/browser/ui/actionbar/actionViewItems.js';
 import { IContextViewService } from '../../../upstream/src/vs/platform/contextview/browser/contextView.js';
-import { defaultInputBoxStyles, defaultSelectBoxStyles } from '../../../upstream/src/vs/platform/theme/browser/defaultStyles.js';
+import { defaultButtonStyles, defaultInputBoxStyles, defaultSelectBoxStyles } from '../../../upstream/src/vs/platform/theme/browser/defaultStyles.js';
 import { WorkbenchList } from '../../../upstream/src/vs/platform/list/browser/listService.js';
 import '../../../upstream/src/vs/workbench/contrib/extensions/browser/media/extension.css';
 import '../../../upstream/src/vs/workbench/contrib/extensions/browser/media/extensionsWidgets.css';
 import '../../../upstream/src/vs/workbench/contrib/extensions/browser/media/extensionActions.css';
 import './plugins.css';
-const pluginScopes = ['workspace', 'gateway', 'defaults'] as const;
 const pluginRowHeight = 96;
 
-/** 沿用原工具栏选择器；用索引保持同名目标身份，并同步范围的禁用态。 */
-class ManagementTargetSelect extends SelectActionViewItem<number> {
+/** 用选项索引保留同名目标的精确身份。 */
+class PluginScopeSelect extends SelectActionViewItem<number> {
   protected override getActionContext(_option: string, index: number): number { return index; }
-  setEnabled(enabled: boolean): void { this.action.enabled = enabled; this.selectBox.setEnabled(enabled); }
 }
+
+type PluginScopeChoice = { scope: Scope; workspaceId?: string; text: string; detail?: string; isDisabled?: boolean };
 
 /** 原 Extensions Viewlet 中展示 Gateway 自有插件模型，不伪造 IExtension 或 Gallery 对象。 */
 export class ServicePluginPackagesView extends ViewPane {
@@ -70,10 +72,10 @@ export class ServicePluginPackagesView extends ViewPane {
   private state: PluginScope | undefined;
   private readonly packageActions = this._register(new DisposableStore());
   private readonly rememberedWorkspaces = new Map<string, string>();
-  private gatewaySelector: ManagementTargetSelect | undefined;
-  private workspaceSelector: ManagementTargetSelect | undefined;
-  private scopeSelector: ManagementTargetSelect | undefined;
-  private selectorWorkspaces: string[] = [];
+  private useInitialWorkspace = true;
+  private targetButton: ButtonWithIcon | undefined;
+  private scopeSelector: PluginScopeSelect | undefined;
+  private scopeChoices: PluginScopeChoice[] = [];
   private readonly lists: WorkbenchList<InstalledPlugin>[] = [];
   private bodyWidth = 0;
   private get runtimeStatus(): PluginRuntimeStatusDTO | undefined { return this.state?.runtime; }
@@ -95,6 +97,10 @@ export class ServicePluginPackagesView extends ViewPane {
       this.stopRuntimeStatus();
       this.refreshRevision++;
       this.workspaceTarget = undefined;
+      this.scopeChoices = [];
+      this.scopeSelector?.setOptions([], 0);
+      const gatewayId = workspaceContext.getSnapshot().gatewayId;
+      this.renderTargetButton(gatewayId ? managementTargetDisplayName(managementGateway('extensions')) : undefined);
       if (this.content) clearNode(this.content);
       void this.refresh();
     }));
@@ -114,38 +120,29 @@ export class ServicePluginPackagesView extends ViewPane {
     this.searchInput.value = this.query;
     this._register(this.searchInput.onDidChange(value => void this.commands.executeCommand('workbench.extensions.search', value)
       .catch(error => this.notifications.error(error instanceof Error ? error : errorMessage(error)))));
-    this.controls = append(container, $('div'));
-    this.controls.className = 'service-plugin-scope';
-    const gatewayAction = this._register(new Action('plugins.gateway', t('plugins.managementGateway'), undefined, true, index => {
-      const target = this.gatewayTargets[index as number];
-      if (target) selectManagementTarget('extensions', target);
+    const controls = this.controls = append(container, $('.service-plugin-controls'));
+    const targetButton = this.targetButton = this._register(new ButtonWithIcon(append(controls, $('.service-plugin-target.management-target-control')), {
+      ...defaultButtonStyles, secondary: true, title: true, ariaLabel: t('workbench.managementTarget.label'),
     }));
-    const workspaceAction = this._register(new Action('plugins.workspace', t('plugins.managementWorkspace'), undefined, true, index => {
-      const target = managementGateway('extensions');
-      this.rememberedWorkspaces.set(this.targetKey(target), this.selectorWorkspaces[index as number]);
-      this.workspaceTarget = undefined;
+    targetButton.label = t('workbench.managementTarget.label');
+    targetButton.icon = Codicon.chevronDown;
+    this._register(targetButton.onDidClick(() => {
+      void this.commands.executeCommand(selectExtensionManagementTargetCommand)
+        .catch(error => this.notifications.error(error instanceof Error ? error : errorMessage(error)));
+    }));
+    const scopeLabel = t('plugins.managementScope');
+    const scopeAction = this._register(new Action('plugins.scope', scopeLabel, undefined, true, index => {
+      const choice = this.scopeChoices[index as number];
+      if (!choice || choice.isDisabled || (this.scope === choice.scope && this.workspaceTarget?.workspace_id === choice.workspaceId)) return;
+      this.scope = choice.scope;
+      if (choice.workspaceId) this.rememberedWorkspaces.set(this.targetKey(managementGateway('extensions')), choice.workspaceId);
       if (this.content) clearNode(this.content);
-      this.scope = 'workspace';
       void this.refresh();
     }));
-    const scopeAction = this._register(new Action('plugins.scope', t('plugins.managementScope'), undefined, true, index => {
-      const scope = pluginScopes[index as number];
-      if (scope === this.scope) return;
-      if (this.content) clearNode(this.content);
-      this.scope = scope;
-      void this.refresh();
-    }));
-    this.gatewaySelector = new ManagementTargetSelect(undefined, gatewayAction, [], 0, this.contextView, defaultSelectBoxStyles,
-      { ariaLabel: t('plugins.managementGateway'), useCustomDrawn: true });
-    this.workspaceSelector = new ManagementTargetSelect(undefined, workspaceAction, [], 0, this.contextView, defaultSelectBoxStyles,
-      { ariaLabel: t('plugins.managementWorkspace'), useCustomDrawn: true });
-    const scopeOptions = pluginScopes.map(scope => ({ text: t(scope === 'workspace' ? 'plugins.scopeWorkspace'
-      : scope === 'gateway' ? 'plugins.scopeGateway' : 'plugins.scopeDefaults') }));
-    this.scopeSelector = new ManagementTargetSelect(undefined, scopeAction, scopeOptions, pluginScopes.indexOf(this.scope), this.contextView, defaultSelectBoxStyles,
-      { ariaLabel: t('plugins.managementScope'), useCustomDrawn: true });
-    const toolbar = this._register(new ActionBar(this.controls, { focusOnlyEnabledItems: true,
-      actionViewItemProvider: action => action === gatewayAction ? this.gatewaySelector : action === workspaceAction ? this.workspaceSelector
-        : action === scopeAction ? this.scopeSelector : undefined,
+    this.scopeSelector = new PluginScopeSelect(undefined, scopeAction, [], 0, this.contextView, defaultSelectBoxStyles,
+      { ariaLabel: scopeLabel, useCustomDrawn: true });
+    const toolbar = this._register(new ActionBar(append(controls, $('div')), { focusOnlyEnabledItems: true,
+      actionViewItemProvider: action => action === scopeAction ? this.scopeSelector : undefined,
     }));
     this._register(toolbar.onDidRun(({ error }) => { if (error) this.notifications.error(error instanceof Error ? error : errorMessage(error)); }));
     const moreAction = this._register(new Action('plugins.manage', t('plugins.scopeMenu'), 'codicon codicon-ellipsis', true, () => {
@@ -157,7 +154,7 @@ export class ServicePluginPackagesView extends ViewPane {
       this.pluginMenus.showContextMenu({ getAnchor: () => toolbar.domNode.querySelector<HTMLElement>('.action-item:last-child')!, getActions: () => actions,
         onHide: () => actions.forEach(action => action.dispose()) });
     }));
-    toolbar.push([gatewayAction, scopeAction, workspaceAction, moreAction], { icon: true, label: false });
+    toolbar.push([scopeAction, moreAction], { icon: true, label: false });
     this.content = append(container, $('.service-plugin-packages-content'));
     this.feedback = append(container, $('.service-plugin-feedback'));
     this.feedback.setAttribute('role', 'alert');
@@ -187,7 +184,7 @@ export class ServicePluginPackagesView extends ViewPane {
     this.search('');
     await this.refresh();
     checkTarget();
-    if (scope === 'workspace' && !this.workspaceTarget) throw new Error(t('plugins.noWorkspaces'));
+    if (scope === 'workspace' && !this.workspaceTarget) throw new Error(t('plugins.chooseWorkspaceFirst'));
     await this.editors.openEditor(new PluginEditorInput(target, this.workspaceTarget, scope, packageId, version, pluginId, pluginId));
   }
 
@@ -295,29 +292,32 @@ export class ServicePluginPackagesView extends ViewPane {
     }
   }
 
-  private gatewayTargets: Awaited<ReturnType<typeof listManagementTargets>> = [];
   private targetKey(target: PluginTarget): string { return JSON.stringify([target.gateway_id, target.gateway_connection_id]); }
-  private async renderTargetSelectors(revision: number): Promise<void> {
-    const targets = await listManagementTargets();
-    if (revision !== this.refreshRevision) return;
-    this.gatewayTargets = targets;
-    const target = managementGateway('extensions');
-    const gatewaySelect = this.gatewaySelector!, workspaceSelect = this.workspaceSelector!;
-    this.scopeSelector!.select(pluginScopes.indexOf(this.scope));
-    gatewaySelect.setOptions(targets.map(item => ({ text: managementTargetDisplayName(item) })),
-      targets.findIndex(item => item.gateway_id === target.gateway_id && item.gateway_connection_id === target.gateway_connection_id));
+  private renderTargetButton(name?: string): void {
+    if (!this.targetButton) return;
+    const label = t('workbench.managementTarget.label');
+    this.targetButton.label = name ?? label;
+    this.targetButton.setAriaLabel(name ? `${label} · ${name}` : label);
+  }
+
+  private renderScopeSelector(entryGatewayId: string, target: ReturnType<typeof managementGateway>, scope: Scope): void {
+    const targetKey = this.targetKey(target);
     const workspaces = workspaceContext.getSnapshot().workspaces.filter(item => item.gateway_id === target.gateway_id);
-    const remembered = this.rememberedWorkspaces.get(this.targetKey(target));
-    const selected = workspaces.find(item => item.workspace_id === remembered) ?? workspaces[0];
-    if (selected) this.rememberedWorkspaces.set(this.targetKey(target), selected.workspace_id);
-    this.workspaceTarget = this.scope === 'workspace' && selected ? { gateway_id: target.gateway_id,
-      gateway_connection_id: target.gateway_connection_id, workspace_id: selected.workspace_id } : undefined;
-    this.selectorWorkspaces = workspaces.map(item => item.workspace_id);
-    const workspaceScope = this.scope === 'workspace' && workspaces.length > 0;
-    workspaceSelect.setOptions(workspaceScope ? workspaces.map(item => ({ text: item.name }))
-      : [{ text: t(this.scope === 'gateway' ? 'plugins.scopeGateway' : this.scope === 'defaults' ? 'plugins.scopeDefaults' : 'plugins.noWorkspaces') }],
-      workspaceScope ? workspaces.indexOf(selected!) : 0);
-    workspaceSelect.setEnabled(workspaceScope);
+    if (this.useInitialWorkspace && target.gateway_id === entryGatewayId && workspaces[0]) {
+      this.rememberedWorkspaces.set(targetKey, workspaces[0].workspace_id);
+    }
+    this.useInitialWorkspace = false;
+    const workspaceId = scope === 'workspace' ? this.rememberedWorkspaces.get(targetKey) : undefined;
+    this.workspaceTarget = workspaceId && workspaces.some(item => item.workspace_id === workspaceId)
+      ? { gateway_id: target.gateway_id, gateway_connection_id: target.gateway_connection_id, workspace_id: workspaceId } : undefined;
+    const choices: PluginScopeChoice[] = [
+      { scope: 'gateway', text: t('plugins.scopeGatewayConfig') },
+      { scope: 'defaults', text: t('plugins.scopeDefaultsConfig') },
+      ...workspaces.map(item => ({ scope: 'workspace' as const, workspaceId: item.workspace_id, text: item.name, detail: t('plugins.scopeWorkspaceKind') })),
+    ];
+    if (scope === 'workspace' && !this.workspaceTarget) choices.unshift({ scope, text: t(workspaces.length ? 'plugins.chooseWorkspace' : 'plugins.noWorkspaces'), isDisabled: true });
+    this.scopeChoices = choices;
+    this.scopeSelector!.setOptions(choices, choices.findIndex(choice => choice.scope === scope && choice.workspaceId === this.workspaceTarget?.workspace_id));
   }
 
   private async renderPackages(container: HTMLElement, revision: number, scope: Scope): Promise<void> {
@@ -325,12 +325,10 @@ export class ServicePluginPackagesView extends ViewPane {
     if (revision !== this.refreshRevision) return;
     const entryGatewayId = workspaceContext.getSnapshot().gatewayId;
     if (!entryGatewayId) throw new Error(t('plugins.gatewayNotReady'));
-    await this.renderTargetSelectors(revision);
-    if (revision !== this.refreshRevision) return;
     const target = managementGateway('extensions');
-    const workspace = scope === 'workspace' ? this.workspaceTarget : undefined;
-    if (revision !== this.refreshRevision) return;
-    this.workspaceTarget = workspace;
+    this.renderTargetButton(managementTargetDisplayName(target));
+    this.renderScopeSelector(entryGatewayId, target, scope);
+    const workspace = this.workspaceTarget;
     if (scope === 'workspace' && !workspace) { this.packageActions.clear(); this.lists.length = 0; clearNode(container); container.inert = false; append(container, $('p')).textContent = t('plugins.chooseWorkspaceFirst'); return; }
     const pluginTarget: PluginTarget = { gateway_id: target.gateway_id, gateway_connection_id: target.gateway_connection_id };
     const state = this.state = new PluginScope(scope, pluginTarget, workspace, this.configurationService);

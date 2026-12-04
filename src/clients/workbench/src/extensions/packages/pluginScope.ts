@@ -188,10 +188,7 @@ export function pluginActions(state: PluginScope, manifest: PackageManifest, plu
   const configuration = plugin.contributes?.configuration;
   const canEditParameters = scope !== 'defaults' && !otherVersion;
   if (target.gateway_id === lifecycle.entryGatewayId && state.themes(manifest.package_id, plugin.id).some(({ theme }) => themes.some(item => item.id === theme.id))) {
-    const label = configuration && canEditParameters
-      ? t(themes.every(theme => theme.background) ? 'appearance.selectPluginBackground' : 'appearance.selectPluginTheme')
-      : t('plugins.openSettings');
-    action('plugin.theme.settings', label, () => commands.executeCommand(openPluginThemeSettings,
+    action('plugin.theme.settings', t('appearance.selectPluginTheme'), () => commands.executeCommand(openPluginThemeSettings,
       { packageId: manifest.package_id, pluginId: plugin.id }), false);
   }
   const configure = (enabled: boolean | null | 'preserve', parameters = false, secret?: ReturnType<typeof writeOnlyFields>[number]) =>

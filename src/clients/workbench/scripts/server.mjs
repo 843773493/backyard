@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { createReadStream, existsSync, readFileSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { resolve, extname, sep, join, relative } from 'node:path';
-import httpProxy from 'http-proxy';
+import { createProxyServer } from 'http-proxy-3';
 
 /** @type {Record<string, string>} */
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.ttf': 'font/ttf' };
@@ -34,17 +34,10 @@ export function createWorkbenchServer({ root: directory, gateway }) {
   const assets = existsSync(manifest) ? JSON.parse(readFileSync(manifest, 'utf8')) : [];
   if (!Array.isArray(assets) || !assets.every(path => typeof path === 'string')) throw new Error(`静态资源缓存清单必须是路径列表：${manifest}`);
   const immutableAssets = new Set(assets);
-  const proxy = httpProxy.createProxyServer({ target: gateway, ws: true });
-  proxy.on('proxyReq', (outgoing, _request, response) => {
-    // SSE 请求体结束后，页面关闭只触发响应 close；同步释放该请求的上游连接。
-    response.once('close', () => outgoing.destroy());
-  });
+  const proxy = createProxyServer({ target: gateway, ws: true });
   proxy.on('proxyReqWs', (outgoing, _request, client) => {
-    // 升级连接任一端关闭时释放另一端，适用于窗口关闭和宿主退出。
+    // 101 返回之前也要在客户端关闭时取消上游握手。
     client.once('close', () => outgoing.destroy());
-    outgoing.once('upgrade', (_response, upstream) => {
-      upstream.once('close', () => client.destroy());
-    });
   });
   proxy.on('error', (cause, request, response) => {
     // 路径足以定位失败；WebSocket 查询参数包含凭据，不得写入日志。
@@ -111,7 +104,6 @@ export function createWorkbenchServer({ root: directory, gateway }) {
   });
   // SSE 由后端心跳维持，不以开发服务器的空闲期限截断。
   server.timeout = 0;
-  server.on('close', () => proxy.close());
   return server;
 
 }

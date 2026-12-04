@@ -1,5 +1,6 @@
 import { t } from '../../../shared/core/i18n/index.js';
 import { basename, dirname, joinPath } from '../../upstream/src/vs/base/common/resources.js';
+import { Sequencer } from '../../upstream/src/vs/base/common/async.js';
 import { generateUuid } from '../../upstream/src/vs/base/common/uuid.js';
 import type { IJSONSchema } from '../../upstream/src/vs/base/common/jsonSchema.js';
 import { Registry } from '../../upstream/src/vs/platform/registry/common/platform.js';
@@ -15,10 +16,20 @@ import { IRemoteAgentService } from '../../upstream/src/vs/workbench/services/re
 import { IUserDataProfileService } from '../../upstream/src/vs/workbench/services/userDataProfile/common/userDataProfile.js';
 import type { SettingsCategoryOptions } from '../settings/categories.js';
 import { upgradeAppearanceSelection } from '../../../web/src/theme/migrations/v1_json_to_v2_json.js';
-import { ConfigurationTarget } from '../../upstream/src/vs/platform/configuration/common/configuration.js';
-import { DEFAULT_APPEARANCE, surfaceRoles, ornamentRoles } from '../../../web/src/theme/appearance.js';
+import { ConfigurationTarget, type IConfigurationService } from '../../upstream/src/vs/platform/configuration/common/configuration.js';
+import { DEFAULT_APPEARANCE, readAppearanceSettings, surfaceRoles, ornamentRoles, type AppearanceSettings } from '../../../web/src/theme/appearance.js';
 import { assetIdPattern, buttonSlots } from '../../../web/src/theme/buttonTextures.js';
 import { APPEARANCE_SETTING, readAppearanceBackground } from '../../../web/src/theme/theme.js';
+
+const appearanceWrites = new Sequencer();
+
+/** 对同一外观对象的局部修改，在前一次保存生效后读取最新配置。 */
+export function updateAppearanceSettings(configuration: IConfigurationService, change: (current: AppearanceSettings) => AppearanceSettings): Promise<void> {
+  return appearanceWrites.queue(() => {
+    const current = readAppearanceSettings(configuration.getValue(APPEARANCE_SETTING));
+    return configuration.updateValue(APPEARANCE_SETTING, change(current), ConfigurationTarget.USER);
+  });
+}
 
 const buttonStyleSchema: IJSONSchema = {
   type: 'object', additionalProperties: false,
@@ -99,9 +110,9 @@ registerAction2(class extends Action2 {
         { id: MenuId.MenubarPreferencesMenu, group: '2_configuration', order: 8 },
       ] });
   }
-  async run(accessor: ServicesAccessor): Promise<void> {
+  async run(accessor: ServicesAccessor, advanced = false): Promise<void> {
     const options: IOpenSettingsOptions & SettingsCategoryOptions = {
-      settingsCategory: 'client', query: `@id:${APPEARANCE_SETTING}`,
+      settingsCategory: 'client', jsonEditor: false, ...(advanced ? { query: `@id:${APPEARANCE_SETTING}` } : { managementPage: 'theme', query: '' }),
     };
     await accessor.get(IPreferencesService).openSettings(options);
   }

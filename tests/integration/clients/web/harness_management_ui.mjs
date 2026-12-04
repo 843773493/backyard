@@ -5,7 +5,7 @@ import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { planChatCalls } from '../../../support/e2e_control/browser_client.mjs';
 import { webSelectors } from '../../../clients/selectors/web-selectors.mjs';
-import { selectPluginScope } from '../../../support/workbench/service_plugin_controls.mjs';
+import { pluginScopeSelector, pluginTargetSelector, selectPluginScope, selectPluginWorkspace } from '../../../support/workbench/service_plugin_controls.mjs';
 
 const fixture = JSON.parse(process.env.BOXTEAM_BROWSER_FIXTURE);
 const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACTS;
@@ -74,15 +74,19 @@ try {
   await expect(row).toBeVisible();
   result.sidebarReadyMs = performance.now() - started;
   await expect(page.locator('.quick-input-widget')).not.toBeVisible();
-  const workspaceSelector = sidebar.getByRole('combobox', { name: '插件管理工作区', exact: true });
-  await expect(workspaceSelector).toHaveValue(result.initialization[1].body.data.items.find(item => item.workspace_id === fixture.workspaceId).name);
-  const selectors = sidebar.locator('.service-plugin-scope .monaco-action-bar .action-item.select-container select');
-  await expect(selectors).toHaveCount(3);
-  result.targetToolbar = await selectors.evaluateAll(elements => elements.map(element => {
+  const targetSelector = pluginTargetSelector(page);
+  const scopeSelector = pluginScopeSelector(page);
+  const workspaceName = result.initialization[1].body.data.items.find(item => item.workspace_id === fixture.workspaceId).name;
+  await expect(sidebar.getByRole('combobox')).toHaveCount(1);
+  await expect(targetSelector).toHaveText('本地');
+  await expect(scopeSelector).toHaveValue(workspaceName);
+  const [targetBox, scopeBox] = await Promise.all([targetSelector.boundingBox(), scopeSelector.boundingBox()]);
+  assert(targetBox.y < scopeBox.y, '运行目标应排在配置范围上方');
+  result.targetToolbar = [await scopeSelector.evaluate(element => {
     const style = getComputedStyle(element);
     return { height: element.getBoundingClientRect().height, paddingLeft: style.paddingLeft, paddingRight: style.paddingRight,
       borderStyle: style.borderStyle, appearance: style.appearance };
-  }));
+  })];
   for (const selector of result.targetToolbar) {
     assert(selector.height >= 20, JSON.stringify(selector));
     assert.equal(selector.paddingLeft, '8px');
@@ -90,7 +94,7 @@ try {
     assert.equal(selector.appearance, 'none');
     assert.equal(selector.borderStyle, 'solid');
   }
-  await workspaceSelector.click();
+  await scopeSelector.click();
   await expect(page.locator('.monaco-select-box-dropdown-container.visible')).toBeVisible();
   await expect(page.locator('.monaco-select-box-dropdown-container.visible .select-box-details-pane')).not.toBeVisible();
   await page.keyboard.press('Escape');
@@ -153,7 +157,7 @@ try {
   await expect(row.locator('[data-plugin-runtime-value]')).toHaveText('已停用');
   await checkpoint('gateway-scope-fixed-editor');
   await selectPluginScope(page, 'gateway');
-  await expect(workspaceSelector).toBeDisabled();
+  await expect(scopeSelector).toHaveValue('Gateway 配置');
   await expect(sidebar.locator('[data-plugin-id="gateway-probe"]')).toBeVisible();
   await expect(page.locator('.service-plugin-editor[data-plugin-id="workspace-probe"]')).toHaveAttribute('data-workspace-id', fixture.workspaceId);
   await selectPluginScope(page, 'defaults');
@@ -168,6 +172,19 @@ try {
   assert(boxes[0].x + boxes[0].width <= boxes[1].x + 2, JSON.stringify(boxes));
   await page.mouse.move(10, 400);
   await page.screenshot({ path: path.join(artifacts, 'management-narrow.png') });
+  await targetSelector.focus();
+  await command('workbench.action.decreaseViewSize');
+  await command('workbench.action.decreaseViewSize');
+  await expect.poll(async () => (await sidebar.boundingBox()).width).toBeLessThanOrEqual(220);
+  await selectPluginWorkspace(page, workspaceName);
+  await expect(scopeSelector).toHaveValue(workspaceName);
+  await expect(row).toBeVisible();
+  const controls = sidebar.locator('.service-plugin-controls');
+  assert(await controls.evaluate(element => element.scrollWidth <= element.clientWidth), '窄侧栏的筛选区不应横向溢出');
+  await page.screenshot({ path: path.join(artifacts, 'management-filter-min-width.png') });
+  await sidebar.getByRole('button', { name: '插件包操作', exact: true }).click();
+  await expect(page.getByRole('menuitem', { name: '安装插件包', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
   await checkpoint('reload-editor');
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.locator('.service-plugin-editor[data-plugin-id="workspace-probe"]')).toBeVisible({ timeout: 30000 });
@@ -180,21 +197,39 @@ try {
   const appearanceMenuItem = page.getByRole('menuitem', { name: 'BoxTeam 外观', exact: true });
   await expect(appearanceMenuItem).toBeVisible();
   await appearanceMenuItem.click();
-  await expect(page.locator('[data-key="boxteam.appearance"]')).toBeVisible();
+  const appearanceViewport = page.viewportSize();
+  await page.setViewportSize({ width: 1100, height: appearanceViewport.height });
+  await expect(page.locator('.appearance-settings:visible').getByText('基础配色', { exact: true })).toBeVisible();
+  await page.screenshot({ path: path.join(artifacts, 'appearance-theme.png') });
+  await page.setViewportSize(appearanceViewport);
   result.appearanceManagement = { menuEntry: 'BoxTeam 外观', categoryVisible: true };
   await command('workbench.action.closeActiveEditor');
   await page.keyboard.press('Escape');
   await page.keyboard.press('Control+Shift+f');
   await expect(page.locator('.search-view')).toBeVisible();
-  await command('workbench.action.openSettings');
+  await page.getByRole('button', { name: '管理', exact: true }).click();
+  await page.getByRole('menuitem', { name: /^设置/ }).click();
+  const backgroundEntry = page.locator('.settings-management-actions:visible').getByRole('button', { name: '背景', exact: true });
+  await expect(backgroundEntry).toBeVisible();
+  await page.screenshot({ path: path.join(artifacts, 'appearance-settings-entry.png') });
+  await backgroundEntry.click();
+  const appearance = page.locator('.appearance-settings:visible');
+  await expect(appearance.getByText('背景来源', { exact: true })).toBeVisible();
+  assert(await appearance.evaluate(node => node.scrollWidth <= node.clientWidth), '窄设置页不应产生横向滚动');
+  await appearance.getByRole('button', { name: '高级外观', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('[data-key="boxteam.appearance"]')).toBeVisible();
+  await command('settings.action.search');
+  await page.keyboard.press('Control+a');
+  await page.keyboard.press('Backspace');
   await checkpoint('settings-editor-open');
   await page.locator('.settings-toc-container:visible').getByText('模型与 Provider', { exact: true }).click();
-  await page.getByRole('combobox', { name: '配置范围', exact: true }).selectOption({ label: '工作区' });
+  await page.getByRole('combobox', { name: '配置范围', exact: true }).selectOption({ label: workspaceName });
   await expect(quick).not.toBeVisible();
   await expect(page.locator('.configuration-entities[data-definition-kind="providers"]')).toBeVisible();
   await expect(page.locator('.configuration-entities').getByRole('button', { name: '添加模型服务', exact: true })).toBeVisible();
   await command('boxteam.appearance.open');
-  await expect(page.locator('[data-key="boxteam.appearance"]')).toBeVisible();
+  await expect(page.locator('.appearance-settings:visible').getByText('基础配色', { exact: true })).toBeVisible();
   result.appearanceManagement = { ...result.appearanceManagement, command: 'boxteam.appearance.open' };
   await command('workbench.action.closeActiveEditor');
   await command('workbench.action.openGlobalKeybindings');
@@ -319,7 +354,7 @@ try {
   result.providerManagementEnglish = true;
   await command('workbench.action.closeActiveEditor');
   await command('boxteam.appearance.open');
-  await expect(page.locator('[data-key="boxteam.appearance"]')).toBeVisible();
+  await expect(page.locator('.appearance-settings:visible').getByText('Base Colors', { exact: true })).toBeVisible();
   result.appearanceManagementEnglish = true;
   await command('workbench.action.closeActiveEditor');
   await page.evaluate(() => localStorage.setItem('vscode.nls.locale', 'zh-cn'));

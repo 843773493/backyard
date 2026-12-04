@@ -1,6 +1,7 @@
 import { build } from 'esbuild';
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { resolve, join } from 'node:path';
+import { createRequire } from 'node:module';
+import { dirname, resolve, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 
@@ -22,7 +23,7 @@ await build({
   absWorkingDir: projectRoot, entryPoints: ['src/clients/electron/main/main.mjs'],
   outfile: join(appRoot, 'main.mjs'), platform: 'node', format: 'esm', target: 'node22',
   bundle: true, external: ['electron'],
-  // http-proxy 的 CommonJS 依赖只在主进程 bundle 内解析 Node 内置模块。
+  // http-proxy-3 的 CommonJS 代码在主进程 bundle 内解析 Node 内置模块。
   banner: { js: "import { createRequire as createNativeRequire } from 'node:module'; const require = createNativeRequire(import.meta.url);" },
 });
 await build({
@@ -34,7 +35,25 @@ await writeFile(join(appRoot, 'package.json'), JSON.stringify({ name: 'boxteam-d
   version: project.version, license: project.license, type: 'module', main: 'main.mjs', private: true }, null, 2) + '\n');
 await cp(join(projectRoot, 'LICENSE'), join(appRoot, 'LICENSE'));
 await cp(join(renderer, 'LICENSE.txt'), join(appRoot, 'LICENSE.txt'));
-await cp(join(renderer, 'ThirdPartyNotices.txt'), join(appRoot, 'ThirdPartyNotices.txt'));
+// 附上主进程代理及其打包进去的依赖许可，沿 Workbench 的解析入口取实际版本。
+const workbenchRequire = createRequire(join(projectRoot, 'src/clients/workbench/package.json'));
+const proxyPackage = workbenchRequire.resolve('http-proxy-3/package.json');
+const proxyRequire = createRequire(proxyPackage);
+const debugPackage = proxyRequire.resolve('debug/package.json');
+const proxyLicenses = [
+  [proxyPackage, 'LICENSE'],
+  [debugPackage, 'LICENSE'],
+  [createRequire(debugPackage).resolve('ms/package.json'), 'license.md'],
+  [proxyRequire.resolve('follow-redirects/package.json'), 'LICENSE'],
+];
+const notices = await Promise.all([
+  readFile(join(renderer, 'ThirdPartyNotices.txt'), 'utf8'),
+  ...proxyLicenses.map(async ([path, license]) => {
+    const { name, version } = JSON.parse(await readFile(path, 'utf8'));
+    return `${name}@${version}\n${await readFile(join(dirname(path), license), 'utf8')}`;
+  }),
+]);
+await writeFile(join(appRoot, 'ThirdPartyNotices.txt'), notices.join('\n\n'));
 const manifest = { version: project.version,
   workbench: JSON.parse(await readFile(join(renderer, 'version.json'), 'utf8')) };
 await writeFile(join(appRoot, 'build.json'), JSON.stringify(manifest, null, 2) + '\n');

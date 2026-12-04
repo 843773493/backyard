@@ -12,6 +12,7 @@ import { createServer, request } from 'node:http';
 import { once } from 'node:events';
 import { readFileSync, writeFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
+import WebSocket, { WebSocketServer } from 'ws';
 const input = JSON.parse(readFileSync(0, 'utf8'));
 const { createWorkbenchServer } = await import(input.module);
 const servers = [], sockets = new Set(), clients = [], upstreams = [];
@@ -74,9 +75,36 @@ try {
       }
     });
   });
+  const webSockets = [];
+  if (input.scenario === 'websocket') {
+    const upgrades = new WebSocketServer({ server: gateway });
+    upgrades.on('connection', (socket, request) => {
+      const upstream = { socket, route: request.url, closed: false };
+      webSockets.push(upstream);
+      socket.once('close', () => { upstream.closed = true; });
+      socket.on('message', message => socket.send('echo: ' + message));
+    });
+  }
   const target = await listen(gateway);
   const origin = await listen(createWorkbenchServer({ root: input.root, gateway: target }));
-  if (input.scenario === 'gateway-unavailable') {
+  if (input.scenario === 'websocket') {
+    async function connect(channel) {
+      const socket = new WebSocket(origin.replace('http:', 'ws:') + '/api/gateway/realtime?channel=' + channel);
+      await once(socket, 'open');
+      return socket;
+    }
+    const first = await connect('terminal%2Fone');
+    const second = await connect('terminal%2Ftwo');
+    first.terminate();
+    observed.firstReleased = await waitFor(() => webSockets[0].closed);
+    const echo = once(second, 'message');
+    second.send('second-only');
+    observed.secondMessage = (await echo)[0].toString();
+    const clientClosed = once(second, 'close');
+    webSockets[1].socket.terminate();
+    await clientClosed;
+    observed.routes = webSockets.map(entry => entry.route);
+  } else if (input.scenario === 'gateway-unavailable') {
     await new Promise((resolve, reject) => gateway.close(error => error ? reject(error) : resolve()));
     observed.failures = [];
     for (const headers of [{ 'X-Request-ID': 'caller-request' }, {}]) {
@@ -174,8 +202,8 @@ try {
 const scope = await TestRunContext.fromTestFile('tests/integration/clients/web/workbench_server.test.mjs').prepare();
 await writeFile(join(scope.artifactsDir, 'observer.mjs'), observer);
 
-for (const scenario of ['streams', 'pending', 'json', 'static', 'file-cache', 'gateway-unavailable', 'upstream-error']) {
-  test(`Workbench HTTP 代理：${scenario}`, async () => {
+for (const scenario of ['streams', 'websocket', 'pending', 'json', 'static', 'file-cache', 'gateway-unavailable', 'upstream-error']) {
+  test(`Workbench 代理：${scenario}`, async () => {
     const directory = join(scope.artifactsDir, scenario);
     await mkdir(directory);
     const root = join(scope.workspaceRoot, scenario);
@@ -192,8 +220,7 @@ for (const scenario of ['streams', 'pending', 'json', 'static', 'file-cache', 'g
       module: pathToFileURL(resolve('src/clients/workbench/scripts/server.mjs')).href,
       root, scenario,
     };
-    // http-proxy 的已知弃用告警与连接行为无关；其余 stderr 仍按原件审计。
-    const command = ['node', '--disable-warning=DEP0060', '--input-type=module', '-e', observer];
+    const command = ['node', '--pending-deprecation', '--throw-deprecation', '--input-type=module', '-e', observer];
     const result = spawnSync(command[0], command.slice(1), {
       input: JSON.stringify(input), encoding: 'utf8', timeout: 8000,
     });
@@ -254,6 +281,13 @@ for (const scenario of ['streams', 'pending', 'json', 'static', 'file-cache', 'g
         expect(request.headers.authorization).toBe('Bearer test-only');
         expect(request.headers.cookie).toBe('fixture-session=local');
       }
+    } else if (scenario === 'websocket') {
+      expect(observed.routes).toEqual([
+        '/api/gateway/realtime?channel=terminal%2Fone',
+        '/api/gateway/realtime?channel=terminal%2Ftwo',
+      ]);
+      expect(observed.firstReleased).toBe(true);
+      expect(observed.secondMessage).toBe('echo: second-only');
     } else if (scenario === 'streams') {
       expect(observed.firstReleased).toBe(true);
       expect(observed.secondStillOpen).toBe(true);

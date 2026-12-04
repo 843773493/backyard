@@ -60,7 +60,7 @@
   inset-block-start: 0;
   z-index: 1;
   min-height: 22px;
-  background: var(--vscode-panel-background);
+  background: var(--bt-reading-background);
   color: var(--transfer-muted);
   border-bottom: 1px solid var(--transfer-border);
   font-size: 11px;

@@ -2,19 +2,23 @@ import { Color } from '../../upstream/src/vs/base/common/color.js';
 import type { IColorTheme } from '../../upstream/src/vs/platform/theme/common/themeService.js';
 import type { ITheme } from '@xterm/xterm';
 import { ansiColorIdentifiers } from '../../upstream/src/vs/workbench/contrib/terminal/common/terminalColorRegistry.js';
+import { translucentPanelContrast } from './colors.js';
 
 /** 与原 XtermTerminal 一样消费当前主题及 ANSI 色，不维护另一份配色。 */
 export function getTerminalTheme(theme: IColorTheme): ITheme {
   const color = (id: string) => theme.getColor(id)?.toString();
   const panelBackground = theme.getColor('panel.background');
   const terminalBackground = theme.getColor('terminal.background');
-  const foreground = color('terminal.foreground');
+  const contrast = terminalBackground ? undefined : translucentPanelContrast(theme);
+  const background = contrast?.background ?? panelBackground;
+  const foreground = theme.getColor('terminal.foreground');
+  const readableForeground = (foreground && contrast ? contrast.readable(foreground) : foreground)?.toString();
   const result: ITheme = {
-    // 默认底色由面板绘制；保留它的 RGB 作为 xterm 的文字对比计算基准。
-    background: (terminalBackground ?? panelBackground?.transparent(0) ?? Color.transparent).toString(),
-    foreground,
-    cursor: color('terminalCursor.foreground') ?? foreground,
-    cursorAccent: color('terminalCursor.background') ?? (terminalBackground ?? panelBackground)?.toString(),
+    // 默认底色由面板绘制；xterm 用底色的 RGB 计算文字与选区的对比度。
+    background: (terminalBackground ?? background?.transparent(0) ?? Color.transparent).toString(),
+    foreground: readableForeground,
+    cursor: color('terminalCursor.foreground') ?? readableForeground,
+    cursorAccent: color('terminalCursor.background') ?? (terminalBackground ?? background)?.toString(),
     selectionBackground: color('terminal.selectionBackground'),
     selectionInactiveBackground: color('terminal.inactiveSelectionBackground'),
     selectionForeground: color('terminal.selectionForeground'),

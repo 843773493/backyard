@@ -1,10 +1,9 @@
-import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { t } from '../../../../../shared/core/i18n/index.js';
 import { gatewayWorkspaceKey, type GatewayRequestTarget, type WorkspaceOwner } from '../../../api/workspaceIdentity';
 import { getGatewayHealth, type GatewayLogTarget } from '../../../gatewayApi';
 import { errorSummary } from '../../../utils/errorMessage';
 import type { GatewayHealth, GatewayWorkspace, AddRemoteGatewayConnectionRequest } from '../../../types/backend';
-import type { AppearanceBackground } from '../../../theme/theme';
 import type { ChannelBindingTarget } from '../../../types/protocol_generated/boxteam/gateway/v2/channels.js';
 import type { GatewayBackendRuntimeActions } from './GatewayBackendRuntimePanel';
 import type { ConnectionMenuAction } from './GatewayConnectionsPanel';
@@ -12,11 +11,10 @@ const Connections = lazy(() => import('./GatewayConnectionsPanel'));
 const Devices = lazy(() => import('./GatewayInboundAccessPanel'));
 const Runtime = lazy(() => import('./GatewayBackendRuntimePanel'));
 const Diagnostics = lazy(() => import('./GatewayDiagnosticsPanel'));
-const Theme = lazy(() => import('./GatewayBackgroundAssets'));
 const ConnectionDialog = lazy(() => import('./GatewayConnectionDialog'));
 const Channels = lazy(() => import('./channels/GatewayChannelsPanel'));
 
-export type GatewaySettingsPage = 'connections' | 'credentials' | 'runtime' | 'diagnostics' | 'theme' | 'channels';
+export type GatewaySettingsPage = 'connections' | 'credentials' | 'runtime' | 'diagnostics' | 'channels';
 export interface GatewaySettingsContentProps extends GatewayBackendRuntimeActions {
   page: GatewaySettingsPage;
   entryGatewayId: string;
@@ -36,9 +34,6 @@ export interface GatewaySettingsContentProps extends GatewayBackendRuntimeAction
   onShowConnectionActions: (anchor: HTMLElement, actions: ConnectionMenuAction[]) => void;
   onOpenChannelThread: (target: ChannelBindingTarget) => Promise<void>;
   onOpenLog: (target: GatewayLogTarget & { log_id: string }) => Promise<void>;
-  background: AppearanceBackground;
-  themeSettings?: ReactNode;
-  onUpdateBackground: (value: AppearanceBackground) => Promise<void>;
 }
 
 /** 只渲染原设置 Pane 的管理内容；分类、范围与工具栏均由原生 Workbench 持有。 */
@@ -74,7 +69,6 @@ export default function GatewaySettingsContent(props: GatewaySettingsContentProp
         : props.page === 'channels' ? <Channels key={JSON.stringify([props.target.gateway_id, props.target.gateway_connection_id])}
           target={{ gateway_id: props.target.gateway_id, gateway_connection_id: props.target.gateway_connection_id }} revision={props.revision}
           workspaces={props.workspaces} onShowActions={props.onShowConnectionActions} onOpenThread={props.onOpenChannelThread} />
-        : props.page === 'theme' ? <>{props.themeSettings}<Theme key={props.revision} apiPort={0} gatewayId={props.entryGatewayId} background={props.background} onUpdateBackground={props.onUpdateBackground} /></>
         : <Diagnostics key={props.revision} apiPort={0} target={props.target} onOpenRetention={props.onOpenConfiguration} onOpenLog={props.onOpenLog} />}
       {props.dialog === 'external-device' ? <ConnectionDialog open apiPort={0} onClose={props.onCloseDialog}
         onDeviceConnectionsChanged={props.onChanged} /> : null}

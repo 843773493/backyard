@@ -1,5 +1,6 @@
 import { waitForPluginWorkbench, pluginDetailAction,
-  confirmPackageUninstall, openInstalledPlugin, pluginPackageAction, pluginPackageGroup, pluginScopeAction, selectPluginScope, selectPluginSource,
+  confirmPackageUninstall, openInstalledPlugin, pluginPackageAction, pluginPackageGroup, pluginScopeAction, pluginScopeSelector,
+  pluginTargetSelector, selectPluginScope, selectPluginSource, selectPluginTarget,
 } from '../../../../support/workbench/service_plugin_controls.mjs';
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
@@ -114,9 +115,21 @@ try {
     await field.fill(value);
     await field.press('Enter');
   };
+  const targetSelector = pluginTargetSelector(page);
+  const scopeSelector = pluginScopeSelector(page);
+  const firstLocalWorkspace = workspaces.items.find(item => item.gateway_id === input.gatewayA);
+  await expect(targetSelector).toHaveText('本地');
+  await expect(scopeSelector).toHaveValue(firstLocalWorkspace.name);
   const chooseTarget = async label => {
-    await view.getByRole('combobox', { name: '管理 Gateway', exact: true }).selectOption({ label });
+    await selectPluginTarget(page, label, label === input.remoteName ? '长名称示例' : label);
+    await expect(targetSelector).toHaveText(label);
   };
+  await chooseTarget(input.remoteName);
+  await expect(view).toContainText('请选择目标工作区后查看插件。');
+  assert(await targetSelector.locator('.monaco-button-mdlabel').evaluate(label => label.scrollWidth > label.clientWidth));
+  await page.screenshot({ path: input.resultPath.replace(/\.json$/, '-long-target.png') });
+  await chooseTarget('本地');
+  await expect(scopeSelector).toHaveValue(firstLocalWorkspace.name);
   await selectPluginScope(page, 'gateway');
   const packageGroup = pluginPackageGroup(page, '目标归属 UI 验收包');
   const openDetails = async version => {
@@ -150,6 +163,7 @@ try {
 
   result.phase = 'title-target-b';
   await chooseTarget(input.remoteName);
+  await expect(scopeSelector).toHaveValue('Gateway 配置');
   result.inventoryB = await waitForTargetInventory([input.versionB1, input.versionB2]);
   const bDetails = await openDetails(input.versionB1);
   await expect(bDetails.locator('.subtitle-entry.last-non-empty')).toHaveAttribute('title', `${input.gatewayB} · gateway`);

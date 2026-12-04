@@ -535,7 +535,7 @@ async def _proxy_workspace_request(
     if catalog_read:
         mirror = getattr(request.app.state, "session_catalog_search_service", None)
         if isinstance(mirror, GatewaySessionCatalogSearchService):
-            registry.acquire_route_reference(target.key, streaming=False, gateway_connection_id=connection_id)
+            mirror_lease = registry.acquire_route_reference(target.key, streaming=False, gateway_connection_id=connection_id)
             try:
                 # 先核当前凭据和明确连接，再披露缓存；离线镜像不等待本地运行时启动。
                 _proxy_headers(request, target, gateway_id=local_gateway_id, include_credentials=include_credentials)
@@ -548,7 +548,7 @@ async def _proxy_workspace_request(
             except ValueError as error:
                 raise HTTPException(status_code=422, detail=str(error)) from error
             finally:
-                registry.release_route_reference(target.key, streaming=False)
+                registry.release_route_reference(mirror_lease, streaming=False)
     # 恢复发布需要原路由引用排空；等待就绪时不能先占用待发布路由。
     if target.connection_kind == "local":
         await _wait_for_workspace_runtime(request, target)
@@ -575,7 +575,7 @@ async def _proxy_workspace_request(
             return
         route_reference_released = True
         registry.release_route_reference(
-            route_workspace_id,
+            route_lease,
             streaming=reference_streaming,
         )
 
@@ -595,14 +595,12 @@ async def _proxy_workspace_request(
                 )
                 reference_streaming = False
                 route_reference_released = False
-            if (
-                target.connection_kind == "remote_gateway"
-            ):
+            if target.connection_kind == "remote_gateway":
+                if route_lease.remote is None:
+                    raise HTTPException(503, "远端 Gateway 工作区隧道未连接")
                 try:
                     target_url = build_upstream_url(
-                        registry.remote_gateway_url(
-                            registry.remote_connection_for_target(target, connection_id=connection_id).connection_id
-                        ),
+                        route_lease.remote.base_url,
                         ("api", "v1"),
                         path,
                     )
@@ -1070,7 +1068,12 @@ async def proxy_node_debug_dap(
         route_lease = registry.acquire_route_reference(
             target.key, streaming=True, gateway_connection_id=connection_id,
         )
-        backend_url = registry.resolve_service_url(target.key, "workspace_api")
+        if target.connection_kind == "remote_gateway":
+            if route_lease.remote is None:
+                raise LookupError("远端 Gateway 工作区隧道未连接")
+            backend_url = route_lease.remote.base_url
+        else:
+            backend_url = registry.resolve_service_url(target.key, "workspace_api")
         upstream_http_url = build_upstream_url(
             backend_url,
             ("api", "v1") if target.connection_kind == "local" else (),
@@ -1169,6 +1172,4 @@ async def proxy_node_debug_dap(
         await close_channel(websocket, code=1011, reason="debug_backend_unavailable")
     finally:
         if route_lease is not None:
-            registry.release_route_reference(
-                (route_lease.gateway_id, route_lease.workspace_id), streaming=True,
-            )
+            registry.release_route_reference(route_lease, streaming=True)

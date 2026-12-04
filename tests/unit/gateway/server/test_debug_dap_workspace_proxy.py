@@ -58,8 +58,9 @@ def dap_workspace_proxy(monkeypatch: pytest.MonkeyPatch):
             assert resolved is target and gateway_connection_id is None
             return {"X-Local-Token": "backend-local-token", "X-BoxTeam-Workspace-Id": WORKSPACE_ID}
 
-        def release_route_reference(self, workspace_id, *, streaming):
-            released.append((workspace_id, streaming))
+        def release_route_reference(self, route, *, streaming):
+            assert route is lease
+            released.append((target.key, streaming))
 
     registry = Registry()
     monkeypatch.setattr(workspace_proxy, "_registry", lambda _connection: registry)

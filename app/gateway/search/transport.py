@@ -131,7 +131,7 @@ class SearchTransport:
             try:
                 await run_cleanup_shielded(settle)
             finally:
-                self.registry.release_route_reference(target_id, streaming=False)
+                self.registry.release_route_reference(lease, streaming=False)
 
     async def _read(self, job: SearchJob, url: str, headers: dict[str, str]) -> WorkspaceSearchResultDTO:
         assert job.key.owner is not None

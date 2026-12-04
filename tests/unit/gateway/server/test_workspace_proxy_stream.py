@@ -294,7 +294,7 @@ async def test_ndjson_invalidation_interrupts_pending_write_and_releases_lease(
     request = Request({"type": "http"})
     stream = ProxyStreamingResponse(
         _stream_proxy_response(cast(httpx.Response, upstream), lease,
-                               lambda: registry.release_route_reference(WORKSPACE_ID, streaming=True)),
+                               lambda: registry.release_route_reference(lease, streaming=True)),
         media_type="application/x-ndjson", invalidation=lambda: _stream_invalidation(request, lease, None),
     )
     pending = asyncio.Event()
@@ -806,7 +806,7 @@ async def test_stream_proxy_releases_route_reference_under_anyio_cancellation(
 
     def on_close() -> None:
         released.append("on_close")
-        registry.release_route_reference(WORKSPACE_ID, streaming=streaming)
+        registry.release_route_reference(lease, streaming=streaming)
 
     upstream = cast(httpx.Response, _Upstream())
     stream = (_stream_proxy_response(upstream, lease, on_close)
@@ -862,9 +862,9 @@ async def test_body_close_waits_for_same_cleanup_before_releasing_reference(
             close_entered.set()
             await close_release.wait()
 
-    registry.acquire_route_reference(WORKSPACE_ID, streaming=False)
+    lease = registry.acquire_route_reference(WORKSPACE_ID, streaming=False)
     response = httpx.Response(200, stream=SlowClose())
-    body = UpstreamResponseBody(response, lambda: registry.release_route_reference(WORKSPACE_ID, streaming=False))
+    body = UpstreamResponseBody(response, lambda: registry.release_route_reference(lease, streaming=False))
     reader = asyncio.ensure_future(anext(aiter(body)))
     closer: asyncio.Task[None] | None = None
     try:
@@ -916,7 +916,7 @@ async def test_shared_cleanup_preserves_original_error_and_route_count(
     lease = registry.acquire_route_reference(WORKSPACE_ID, streaming=streaming)
     upstream = cast(httpx.Response, FailingUpstream())
     def release() -> None:
-        registry.release_route_reference(WORKSPACE_ID, streaming=streaming)
+        registry.release_route_reference(lease, streaming=streaming)
 
     stream = (_stream_proxy_response(upstream, lease, release)
               if streaming else UpstreamResponseBody(upstream, release))
@@ -952,7 +952,7 @@ async def test_workspace_observation_stall_releases_route(
     lease = registry.acquire_route_reference(WORKSPACE_ID, streaming=True)
     delivered = [chunk async for chunk in _stream_proxy_response(
         cast(httpx.Response, upstream), lease,
-        lambda: registry.release_route_reference(WORKSPACE_ID, streaming=True),
+        lambda: registry.release_route_reference(lease, streaming=True),
     )]
 
     heartbeat, terminal = map(json.loads, delivered)

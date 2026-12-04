@@ -131,7 +131,7 @@ def test_remote_gateway_sqlite_publication_survives_registry_reopen(
             reopened.close()
 
 
-def test_removing_last_projection_deletes_connection_in_same_sqlite_publication(
+def test_removing_last_projection_preserves_registered_connection(
     tmp_path: Path,
     remote_registry_connection: RemoteGatewayConnection,
 ) -> None:
@@ -170,7 +170,7 @@ def test_removing_last_projection_deletes_connection_in_same_sqlite_publication(
             revision = registry.registry_revision
             saved = state.load_workspace_registry()
             assert saved is not None
-            assert saved["remote_gateway_connections"] == []
+            assert saved["remote_gateway_connections"] == [asdict(connection)]
             assert saved["targets"] == []
         finally:
             registry.close()
@@ -181,7 +181,7 @@ def test_removing_last_projection_deletes_connection_in_same_sqlite_publication(
         )
         try:
             assert reopened.registry_revision == revision
-            assert reopened.remote_gateway_connections() == ()
+            assert reopened.remote_gateway_connections() == (connection,)
             assert reopened.active_workspace is None
             assert reopened.targets() == ()
         finally:
@@ -434,12 +434,12 @@ def test_route_references_track_requests_and_streams_without_persisting_runtime_
     assert request_lease.token == stream_lease.token
     assert registry.route_reference_counts(WORKSPACE_ID) == (1, 1)
 
-    registry.release_route_reference(WORKSPACE_ID, streaming=False)
+    registry.release_route_reference(request_lease, streaming=False)
     assert registry.route_reference_counts(WORKSPACE_ID) == (0, 1)
-    registry.release_route_reference(WORKSPACE_ID, streaming=True)
+    registry.release_route_reference(stream_lease, streaming=True)
     assert registry.route_reference_counts(WORKSPACE_ID) == (0, 0)
     with pytest.raises(RuntimeError, match="流引用重复释放"):
-        registry.release_route_reference(WORKSPACE_ID, streaming=True)
+        registry.release_route_reference(stream_lease, streaming=True)
 
     restored = GatewayWorkspaceRegistry(gateway_id=LOCAL_GATEWAY, storage_path=storage_path)
     assert restored.route_reference_counts(WORKSPACE_ID) == (0, 0)
@@ -459,14 +459,14 @@ def test_registry_rejects_local_runtime_replacement_before_route_drain(tmp_path:
     graph.publish(registry)
     old_contract = graph.owner.contract
     old_runtime = graph.runtimes[WORKSPACE_ID]
-    registry.acquire_route_reference(WORKSPACE_ID, streaming=False)
+    request_lease = registry.acquire_route_reference(WORKSPACE_ID, streaming=False)
     candidate = replace(old_contract, generation="backend_generation_candidate", backend_url="http://127.0.0.1:42000")
     with pytest.raises(RuntimeError, match="先完成排空"):
         registry.publish_backend_runtime(graph.owner, candidate, graph.runtimes)
     assert registry.managed_runtime(WORKSPACE_ID) is old_runtime
     assert graph.owner.contract == old_contract and graph.owner.process is backend
     assert not backend.closed
-    registry.release_route_reference(WORKSPACE_ID, streaming=False)
+    registry.release_route_reference(request_lease, streaming=False)
     registry.close()
 
 
@@ -506,19 +506,30 @@ def test_remote_gateway_runtime_retires_until_proxy_references_are_drained(
             remote_service_names=("workspace_api",),
         )
     )
-    registry.acquire_route_reference((REMOTE_GATEWAY, REMOTE_WORKSPACE_ID), streaming=True)
+    lease = registry.acquire_route_reference((REMOTE_GATEWAY, REMOTE_WORKSPACE_ID), streaming=True)
 
     new_runtime = WorkspaceRuntime(
         service_urls={"workspace_api": "http://127.0.0.1:42000"}
     )
-    registry.upsert_remote_gateway(connection, runtime=new_runtime)
+    projected = replace(registry.resolve((REMOTE_GATEWAY, REMOTE_WORKSPACE_ID)),
+                        backend_url=new_runtime.service_urls["workspace_api"])
+    published = []
+    registry.add_commit_observer(lambda: published.append((
+        registry.remote_gateway_url(connection.connection_id), lease.invalidated.is_set(),
+    )))
+    registry.apply_remote_projection_snapshot(connection=connection, projections=(projected,), runtime=new_runtime)
     assert registry.remote_gateway_url(connection.connection_id) == (
         "http://127.0.0.1:42000"
     )
     assert events == []
+    assert published == [("http://127.0.0.1:42000", True)]
 
-    registry.release_route_reference((REMOTE_GATEWAY, REMOTE_WORKSPACE_ID), streaming=True)
+    replacement = registry.acquire_route_reference(projected.key, streaming=True)
+    assert replacement.remote is not None and replacement.remote.runtime is new_runtime
+    registry.release_route_reference(lease, streaming=True)
     assert events == ["terminate:old", "close:old"]
+    assert registry.route_reference_counts(projected.key) == (0, 1)
+    registry.release_route_reference(replacement, streaming=True)
 
 
 def test_config_batch_cannot_take_over_manual_connection_or_its_projection(
@@ -615,7 +626,7 @@ def test_remote_projection_config_batch_is_atomic_and_respects_route_lease(
             projections={connection.connection_id: (target("http://127.0.0.1:41000"),)},
         )
         original_generation = registry.resolve((REMOTE_GATEWAY, REMOTE_WORKSPACE_ID)).target_generation
-        registry.acquire_route_reference((REMOTE_GATEWAY, REMOTE_WORKSPACE_ID), streaming=True)
+        lease = registry.acquire_route_reference((REMOTE_GATEWAY, REMOTE_WORKSPACE_ID), streaming=True)
 
         with pytest.raises(RuntimeError, match="仍有引用的 route"):
             registry.apply_remote_projection_batch(
@@ -634,7 +645,7 @@ def test_remote_projection_config_batch_is_atomic_and_respects_route_lease(
         assert (
             registry.resolve((REMOTE_GATEWAY, REMOTE_WORKSPACE_ID)).target_generation == original_generation
         )
-        registry.release_route_reference((REMOTE_GATEWAY, REMOTE_WORKSPACE_ID), streaming=True)
+        registry.release_route_reference(lease, streaming=True)
 
         registry.apply_remote_projection_batch(
             connections=(connection,),
@@ -725,14 +736,19 @@ def test_remote_projection_batch_handoff_defers_old_runtime_and_can_rollback(
     assert registry.remote_gateway_url(connection.connection_id) == (
         "http://127.0.0.1:43200"
     )
+    key = (REMOTE_GATEWAY, REMOTE_WORKSPACE_ID)
+    candidate_lease = registry.acquire_route_reference(key, streaming=True)
     handle.rollback()
 
     assert old_runtime.closed is False
-    assert new_runtime.closed is True
+    assert candidate_lease.invalidated.is_set()
+    assert new_runtime.closed is False
     assert registry.remote_gateway_url(connection.connection_id) == (
         "http://127.0.0.1:43100"
     )
-    assert registry.resolve((REMOTE_GATEWAY, REMOTE_WORKSPACE_ID)).backend_url.endswith("43100")
+    assert registry.resolve(key).backend_url.endswith("43100")
+    registry.release_route_reference(candidate_lease, streaming=True)
+    assert new_runtime.closed is True
     registry.close()
     state.close()
 

@@ -15,6 +15,23 @@ if TYPE_CHECKING:
 
 
 class RegistryProjectionMixin:
+    def _publish_projection_routes(
+        self,
+        previous_signatures: dict[WorkspaceKey, tuple[object, ...]],
+        changed_connections: set[str],
+    ) -> None:
+        signatures = {
+            key: self._route_signature(target) for key, target in self._targets.items()
+        }
+        for key, signature in signatures.items():
+            if previous_signatures.get(key) != signature or changed_connections.intersection(
+                self._targets[key].remote_gateway_connection_ids
+            ):
+                self.invalidate_route(key)
+        for key in previous_signatures.keys() - signatures.keys():
+            self.invalidate_route(key)
+        self._route_signatures = signatures
+
     def validate_remote_projection_cursor(
         self,
         connection_id: str,
@@ -43,6 +60,7 @@ class RegistryProjectionMixin:
     def _stage_remote_projections(
         self, *, projections: dict[str, tuple[WorkspaceTarget, ...]],
         connections: dict[str, RemoteGatewayConnection], replacing_connection_ids: set[str],
+        replacing_runtime: bool = False,
     ) -> dict[WorkspaceKey, WorkspaceTarget]:
         """按资源 owner 合并连接关系；单连接快照和配置批次使用同一条链路。"""
         staged: dict[WorkspaceKey, WorkspaceTarget] = {}
@@ -79,12 +97,12 @@ class RegistryProjectionMixin:
                 target.target_generation = target.target_generation or existing.target_generation
                 target.runtime_lease_id = target.runtime_lease_id or existing.runtime_lease_id
             else:
-                if self._has_route_references(key):
+                if not replacing_runtime and self._has_route_references(key):
                     raise RuntimeError(f"远端快照不能替换仍有引用的 route: {key}")
                 target.target_generation = f"target_generation_{uuid4().hex}"
                 target.runtime_lease_id = f"runtime_lease_{uuid4().hex}"
         for key in self._targets.keys() - staged.keys():
-            if self._has_route_references(key):
+            if not replacing_runtime and self._has_route_references(key):
                 raise RuntimeError(f"远端快照不能删除仍有引用的 route: {key}")
         for key, target in tuple(staged.items()):
             if target.parent_workspace is not None and target.parent_workspace not in staged:
@@ -111,6 +129,7 @@ class RegistryProjectionMixin:
         previous_runtime = self._remote_gateway_runtimes.get(
             connection.connection_id
         )
+        replacing_runtime = runtime is not None and previous_runtime is not runtime
         existing_connection = self._remote_gateway_connections.get(
             connection.connection_id
         )
@@ -128,6 +147,7 @@ class RegistryProjectionMixin:
             projections={connection.connection_id: projections},
             connections={connection.connection_id: connection},
             replacing_connection_ids={connection.connection_id},
+            replacing_runtime=replacing_runtime,
         )
         staged_targets = {target.key: target for target in projections}
         self._remote_gateway_connections[connection.connection_id] = connection
@@ -136,11 +156,20 @@ class RegistryProjectionMixin:
         elif self._active_workspace not in self._targets:
             self._active_workspace = self._default_workspace_key()
         self._validate_parent_graph()
+
+        def publish_runtime() -> None:
+            if runtime is not None:
+                self._remote_gateway_runtimes[connection.connection_id] = runtime
+            self._publish_projection_routes(
+                previous_signatures, {connection.connection_id} if replacing_runtime else set(),
+            )
+
         post_commit_error: BaseException | None = None
         try:
             self._save(
                 owner="remote_projection",
                 remote_gateway_connection_ids=(connection.connection_id,),
+                publish=publish_runtime,
             )
         except BaseException as error:
             if self._last_committed_snapshot is previous_commit:
@@ -149,34 +178,8 @@ class RegistryProjectionMixin:
                 raise
             post_commit_error = error
 
-        new_signatures = {
-            workspace_id: self._route_signature(target)
-            for workspace_id, target in self._targets.items()
-        }
-        for workspace_id, signature in new_signatures.items():
-            if previous_signatures.get(workspace_id) != signature:
-                self.invalidate_route(workspace_id)
-        for workspace_id in previous_signatures:
-            if workspace_id not in new_signatures:
-                self.invalidate_route(workspace_id)
-        self._route_signatures = new_signatures
-
-        if runtime is not None:
-            self._remote_gateway_runtimes[connection.connection_id] = runtime
-            if previous_runtime is not None and previous_runtime is not runtime:
-                if self._has_route_references_for_connection(connection.connection_id):
-                    self._register_retired_remote_gateway_runtime(
-                        connection.connection_id,
-                        previous_runtime,
-                    )
-                else:
-                    try:
-                        previous_runtime.close()
-                    except Exception:
-                        self._register_retired_remote_gateway_runtime(
-                            connection.connection_id,
-                            previous_runtime,
-                        )
+        if replacing_runtime and previous_runtime is not None:
+            self._retire_remote_gateway_runtime(connection.connection_id, previous_runtime)
         if post_commit_error is not None:
             raise post_commit_error.with_traceback(post_commit_error.__traceback__)
     def apply_remote_projection_batch(
@@ -251,9 +254,20 @@ class RegistryProjectionMixin:
             activate_connection_ids=activate_connection_ids,
         )
         self._validate_parent_graph()
+
+        def publish_runtimes() -> None:
+            self._remote_gateway_runtimes = {
+                **{identity: runtime for identity, runtime in previous_remote_runtimes.items() if identity in manual_connections},
+                **runtimes,
+            }
+            self._publish_projection_routes(previous_signatures, {
+                identity for identity in runtimes
+                if previous_remote_runtimes.get(identity) is not runtimes[identity]
+            })
+
         post_commit_error: BaseException | None = None
         try:
-            self._save(owner="config_batch")
+            self._save(owner="config_batch", publish=publish_runtimes)
         except BaseException as error:
             if self._last_committed_snapshot is previous_commit:
                 self._restore_registry_state(previous_snapshot)
@@ -261,60 +275,9 @@ class RegistryProjectionMixin:
                 raise
             post_commit_error = error
 
-        new_signatures = {
-            workspace_id: self._route_signature(target)
-            for workspace_id, target in self._targets.items()
-        }
-        for workspace_id, signature in new_signatures.items():
-            if previous_signatures.get(workspace_id) != signature:
-                self.invalidate_route(workspace_id)
-        for workspace_id in previous_signatures:
-            if workspace_id not in new_signatures:
-                self.invalidate_route(workspace_id)
-        self._route_signatures = new_signatures
-
-        for connection_id, runtime in runtimes.items():
-            previous_runtime = previous_remote_runtimes.get(connection_id)
-            self._remote_gateway_runtimes[connection_id] = runtime
-            if previous_runtime is not None and previous_runtime is not runtime:
-                if defer_retiring_runtimes or self._has_route_references_for_connection(
-                    connection_id
-                ):
-                    self._register_retired_remote_gateway_runtime(
-                        connection_id,
-                        previous_runtime,
-                    )
-                else:
-                    try:
-                        previous_runtime.close()
-                    except Exception:
-                        # 新 route 已经通过 registry CAS 提交；旧 tunnel 不能
-                        # 影响新 runtime 的可用性，保留到 Gateway 关闭时再收尾。
-                        self._register_retired_remote_gateway_runtime(
-                            connection_id,
-                            previous_runtime,
-                        )
         for connection_id, previous_runtime in previous_remote_runtimes.items():
-            if connection_id in runtimes:
-                continue
-            connection = previous_connections.get(connection_id)
-            if connection is not None and connection.source_owner == "manual":
-                continue
-            if defer_retiring_runtimes or self._has_route_references_for_connection(
-                connection_id
-            ):
-                self._register_retired_remote_gateway_runtime(
-                    connection_id,
-                    previous_runtime,
-                )
-            else:
-                try:
-                    previous_runtime.close()
-                except Exception:
-                    self._register_retired_remote_gateway_runtime(
-                        connection_id,
-                        previous_runtime,
-                    )
+            if self._remote_gateway_runtimes.get(connection_id) is not previous_runtime:
+                self._retire_remote_gateway_runtime(connection_id, previous_runtime, defer=defer_retiring_runtimes)
 
         retired_runtimes = tuple(
             (connection_id, runtime)
@@ -333,7 +296,6 @@ class RegistryProjectionMixin:
         handle = GatewayRegistryBatchHandle(
             registry=self,
             previous_snapshot=previous_snapshot,
-            previous_signatures=previous_signatures,
             previous_remote_runtimes=previous_remote_runtimes,
             previous_retired_remote_runtimes=previous_retired_remote_runtimes,
             staged_runtimes=dict(runtimes),
@@ -361,6 +323,11 @@ class RegistryProjectionMixin:
         """补偿已提交 batch；CAS 失败时保留 recovery_required 所需证据。"""
 
         registry = cast("GatewayWorkspaceRegistry", self)
+        current_signatures = self._route_signatures
+        changed_connections = {
+            identity for identity, runtime in handle.previous_remote_runtimes.items()
+            if registry._remote_gateway_runtimes.get(identity) is not runtime
+        }
         current_runtimes = list(registry._remote_gateway_runtimes.items()) + [
             (connection_id, runtime)
             for connection_id, runtimes in registry._retired_remote_gateway_runtimes.items()
@@ -368,6 +335,7 @@ class RegistryProjectionMixin:
         ]
         registry._restore_registry_state(handle.previous_snapshot)
         self._remote_gateway_runtimes = dict(handle.previous_remote_runtimes)
+        self._publish_projection_routes(current_signatures, changed_connections)
         restored_ids = {id(runtime) for runtime in handle.previous_remote_runtimes.values()}
         self._retired_remote_gateway_runtimes = {
             connection_id: [runtime for runtime in runtimes if id(runtime) not in restored_ids]
@@ -387,7 +355,6 @@ class RegistryProjectionMixin:
                 cleanup_connections.add(connection_id)
         for connection_id in cleanup_connections:
             registry._close_retired_remote_gateway_runtimes(connection_id)
-        self._route_signatures = dict(handle.previous_signatures)
         # registry revision 已在 batch 提交后递增；补偿写入必须以当前 revision
         # 为 CAS 基线，不能把持久 revision 伪造回旧值。
         self._registry_revision = handle.committed_revision

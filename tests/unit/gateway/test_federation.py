@@ -571,7 +571,7 @@ def test_remote_projection_rejects_stale_cursor_and_accepts_full_snapshot_jump(
         == _WORKSPACE_ID
     )
     assert registry.remote_gateway_connection("rgw_cursor").remote_config_event_cursor == 9
-    registry.release_route_reference(workspace_key, streaming=True)
+    registry.release_route_reference(lease, streaming=True)
     registry.apply_remote_projection_snapshot(
         connection=connection(10), projections=(replacement,)
     )

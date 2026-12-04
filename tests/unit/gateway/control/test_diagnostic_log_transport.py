@@ -13,6 +13,7 @@ from app.gateway.control.diagnostic_log_transport import read_diagnostic_log_tar
 from app.gateway.credentials import FederationCredentialStore
 from app.gateway.federation import FEDERATION_PROTOCOL_VERSION, RemoteGatewayConnection
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
+from app.gateway.registry.core import RemoteGatewayReference
 from app.gateway.runtime.log_query import RuntimeLogQueryError
 from app.gateway.runtime.workspace import WorkspaceRuntime
 from app.schemas.gateway.diagnostics import GatewayDiagnosticLogQueryRequest
@@ -57,9 +58,9 @@ async def test_original_remote_management_contract_and_close(remote_logs, monkey
     calls, releases, responses = [], [], []
     original = registry.release_remote_gateway_reference
 
-    def release(connection: str) -> None:
-        releases.append(connection)
-        original(connection)
+    def release(reference: RemoteGatewayReference) -> None:
+        releases.append(reference.connection_id)
+        original(reference)
 
     monkeypatch.setattr(registry, "release_remote_gateway_reference", release)
 
@@ -103,8 +104,8 @@ async def test_remote_body_cancel_and_total_deadline_release_reference(remote_lo
     released = asyncio.Event()
     original = registry.release_remote_gateway_reference
 
-    def release(connection: str) -> None:
-        original(connection)
+    def release(reference: RemoteGatewayReference) -> None:
+        original(reference)
         released.set()
 
     monkeypatch.setattr(registry, "release_remote_gateway_reference", release)

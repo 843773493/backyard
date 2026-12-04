@@ -723,7 +723,7 @@ async def test_runtime_controller_blocks_stop_for_gateway_proxy_stream(workspace
     controller = workspace_runtime_controller_case.controller
     runtime_actions = workspace_runtime_controller_case.runtime_actions
     lifecycle_states = workspace_runtime_controller_case.lifecycle_states
-    registry.acquire_route_reference("00000000-0000-4000-8000-000000000002", streaming=True)
+    lease = registry.acquire_route_reference("00000000-0000-4000-8000-000000000002", streaming=True)
     try:
         blocked = await controller.stop_managed_backend("00000000-0000-4000-8000-000000000001", request_id="stream", group_request=graph.group_request)
         assert blocked.status == "blocked"
@@ -732,7 +732,7 @@ async def test_runtime_controller_blocks_stop_for_gateway_proxy_stream(workspace
         assert sum(path.endswith("/cancel") for _, path in runtime_actions) == 2
         assert graph.owner.process is not None
     finally:
-        registry.release_route_reference("00000000-0000-4000-8000-000000000002", streaming=True)
+        registry.release_route_reference(lease, streaming=True)
 
 
 @pytest.mark.asyncio
@@ -1093,10 +1093,10 @@ async def test_force_restart_invalidates_all_leases_after_durable_interrupt_and_
         await asyncio.gather(*(lease.invalidated.wait() for lease in leases.values()))
         assert {member_id for member_id, path in runtime_actions if path.endswith("/force")} == set(leases)
         assert old_process is graph.owner.process and not old_process.closed
-        for member_id in leases:
+        for member_id, lease in leases.items():
             with pytest.raises(LookupError, match="切换路由"):
                 registry.resolve_service_url(member_id, "workspace_api")
-            registry.release_route_reference(member_id, streaming=True)
+            registry.release_route_reference(lease, streaming=True)
 
     release = asyncio.create_task(finish_old_streams())
     try:
@@ -1108,9 +1108,9 @@ async def test_force_restart_invalidates_all_leases_after_durable_interrupt_and_
         if not release.done():
             release.cancel()
             await asyncio.gather(release, return_exceptions=True)
-        for member_id in leases:
+        for member_id, lease in leases.items():
             if registry.route_reference_counts(member_id)[1]:
-                registry.release_route_reference(member_id, streaming=True)
+                registry.release_route_reference(lease, streaming=True)
     assert result.status == "restarted"
     assert old_process.closed and len(process_boundary.starts) == 1
     assert {blocker.workspace_id for blocker in result.blockers} == set(leases)
@@ -1140,7 +1140,7 @@ async def test_force_restart_unreleased_reference_fails_closed_then_full_start_r
             with pytest.raises(RuntimeError, match="stage=backend_group_action, error=RuntimeError"):
                 registry.resolve_service_url(member_id, "workspace_api")
     finally:
-        registry.release_route_reference("00000000-0000-4000-8000-000000000002", streaming=True)
+        registry.release_route_reference(lease, streaming=True)
     result = await controller.start_managed_backend(
         "00000000-0000-4000-8000-000000000001", request_id="recover-start", group_request=graph.group_request,
     )
@@ -1720,7 +1720,7 @@ async def test_stopped_delete_safe_blocks_route_references_and_force_waits_for_f
         await asyncio.gather(*(lease.invalidated.wait() for lease in leases.values()))
         assert graph.owner.contract is previous and not runtime_actions and not process_boundary.starts
         for identity, streaming in streams.items():
-            registry.release_route_reference(identity, streaming=streaming)
+            registry.release_route_reference(leases[identity], streaming=streaming)
     release = None
     try:
         blocked = await controller.remove_managed_workspace("00000000-0000-4000-8000-000000000001", request_id="offline-blocked", group_request=request)
@@ -1739,7 +1739,7 @@ async def test_stopped_delete_safe_blocks_route_references_and_force_waits_for_f
             await asyncio.gather(release, return_exceptions=True)
         for identity, streaming in streams.items():
             if registry._route_reference_counts.get((registry.gateway_id, identity), (0, 0))[int(streaming)]:
-                registry.release_route_reference(identity, streaming=streaming)
+                registry.release_route_reference(leases[identity], streaming=streaming)
 
 
 @pytest.mark.asyncio
@@ -1763,7 +1763,7 @@ async def test_stopped_force_unreleased_route_keeps_old_generation_and_registrat
         assert not runtime_actions and not process_boundary.starts and graph.owner.process is None
         assert GatewayWorkspaceRegistry(gateway_id=GATEWAY_ID, storage_path=registry._storage_path, state_store=registry._state_store).backend_owner("00000000-0000-4000-8000-000000000001").contract == previous
     finally:
-        registry.release_route_reference("00000000-0000-4000-8000-000000000002", streaming=True)
+        registry.release_route_reference(lease, streaming=True)
 
 
 @pytest.mark.asyncio

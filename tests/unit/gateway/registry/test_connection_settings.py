@@ -120,7 +120,8 @@ async def test_remote_observer_does_not_block_disable_or_stop_other_entry(
                     pass
                 tasks.append(asyncio.create_task(response(scope, receive, send)))
                 await asyncio.wait_for(bodies[-1].read.wait(), 1)
-                assert owner._remote_gateway_reference_counts == {'rgw_settings': (0, 1)}
+                runtime = owner._remote_gateway_runtimes['rgw_settings']
+                assert owner._remote_gateway_reference_counts == {('rgw_settings', id(runtime)): (0, 1)}
             registry.update_remote_gateway_metadata(replace(connection, name='只改显示名称'),
                 registry.remote_connection_revision(connection.connection_id))
             assert not bodies[0].closed.is_set()
@@ -260,7 +261,7 @@ async def test_connection_owner_and_active_request_block_changes(application: Fa
     if blocked_by == 'config':
         registry._remote_gateway_connections['rgw_settings'] = replace(original, source_owner='config')
     else:
-        registry._remote_gateway_reference_counts['rgw_settings'] = (1, 0)
+        registry.acquire_remote_gateway_reference('rgw_settings')
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url='http://test') as client:
         response = await client.patch('/api/gateway/remote-gateways/rgw_settings', json={'name': original.name, 'enabled': False,
             'expected_revision': registry.remote_connection_revision('rgw_settings')})

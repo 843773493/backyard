@@ -82,11 +82,26 @@ class WorkspaceTarget:
         return self.gateway_id, self.workspace_id
 
 @dataclass(frozen=True, slots=True)
+class RemoteGatewayReference:
+    connection_id: str
+    runtime: WorkspaceRuntime
+
+    @property
+    def key(self) -> tuple[str, int]:
+        return self.connection_id, id(self.runtime)
+
+    @property
+    def base_url(self) -> str:
+        return self.runtime.service_urls["workspace_api"]
+
+
+@dataclass(frozen=True, slots=True)
 class WorkspaceRouteLease:
     gateway_id: str
     workspace_id: str
     revision: int
     invalidated: asyncio.Event
+    remote: RemoteGatewayReference | None = None
 
     @property
     def token(self) -> str:
@@ -97,7 +112,6 @@ class GatewayRegistryBatchHandle:
 
     registry: GatewayWorkspaceRegistry
     previous_snapshot: dict[str, object]
-    previous_signatures: dict[WorkspaceKey, tuple[object, ...]]
     previous_remote_runtimes: dict[str, WorkspaceRuntime]
     previous_retired_remote_runtimes: dict[str, list[WorkspaceRuntime]]
     staged_runtimes: dict[str, WorkspaceRuntime]
@@ -116,7 +130,7 @@ class GatewayRegistryBatchHandle:
             errors: list[str] = []
             closed_runtimes: list[tuple[str, WorkspaceRuntime]] = []
             for connection_id, runtime in self.retired_runtimes:
-                if self.registry._has_route_references_for_connection(connection_id):
+                if self.registry._has_remote_runtime_references(connection_id, runtime):
                     continue
                 if self.registry._remote_runtime_retirement_deferred(runtime):
                     continue
@@ -173,8 +187,7 @@ class RegistryCoreMixin:
         self._route_revisions: dict[WorkspaceKey, int] = {}
         self._route_change_events: dict[WorkspaceKey, asyncio.Event] = {}
         self._route_reference_counts: dict[WorkspaceKey, tuple[int, int]] = {}
-        self._route_reference_connections: dict[WorkspaceKey, set[str]] = {}
-        self._remote_gateway_reference_counts: dict[str, tuple[int, int]] = {}
+        self._remote_gateway_reference_counts: dict[tuple[str, int], tuple[int, int]] = {}
         self._route_signatures: dict[WorkspaceKey, tuple[object, ...]] = {}
         self._commit_observers: list[Callable[[], None]] = []
         self._load()

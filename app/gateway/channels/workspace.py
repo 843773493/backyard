@@ -52,11 +52,11 @@ class ChannelWorkspaceBridge:
         url = self._registry.resolve_service_url(resolved.key, "workspace_api")
         headers = self._registry.target_request_headers(resolved)
         headers.update({"X-Request-ID": request_id, "X-BoxTeam-Gateway-Id": self._registry.gateway_id})
-        self._registry.acquire_route_reference(resolved.key, streaming=False)
+        lease = self._registry.acquire_route_reference(resolved.key, streaming=False)
         try:
             yield url.rstrip("/"), headers
         finally:
-            self._registry.release_route_reference(resolved.key, streaming=False)
+            self._registry.release_route_reference(lease, streaming=False)
 
     @staticmethod
     def _session_path(target: ChannelBindingTarget | ChannelBindingRequestTarget) -> str:

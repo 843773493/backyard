@@ -63,14 +63,14 @@ def management_gateway_route(request: HTTPConnection, *, gateway_id: str,
     credential = FederationCredentialStore(storage_path=get_gateway_root() / "credentials/federation.json").get(connection.connection_id)
     identity = registry.remote_gateway_route_identity(connection.connection_id)
     streaming = request.scope["type"] == "websocket" or is_realtime_subscription_path(request.scope["method"], request.url.path)
-    url = registry.acquire_remote_gateway_reference(connection.connection_id, streaming=streaming)
+    reference = registry.acquire_remote_gateway_reference(connection.connection_id, streaming=streaming)
     def check() -> None:
         try:
             check_management_route(request, route)
         except LookupError:
             route.stopped.set()
     try:
-        route = GatewayManagementRoute(url, True, {"X-Request-ID": get_request_id(request),
+        route = GatewayManagementRoute(reference.base_url, True, {"X-Request-ID": get_request_id(request),
             "X-BoxTeam-Federation-Token": credential.token, "X-BoxTeam-Target-Gateway-Id": gateway_id,
             "X-BoxTeam-Gateway-Id": registry.gateway_id}, [], connection.connection_id, identity, credential=credential)
         check_management_route(request, route)
@@ -80,4 +80,4 @@ def management_gateway_route(request: HTTPConnection, *, gateway_id: str,
         finally:
             registry.remove_commit_observer(check)
     finally:
-        registry.release_remote_gateway_reference(connection.connection_id, streaming=streaming)
+        registry.release_remote_gateway_reference(reference, streaming=streaming)

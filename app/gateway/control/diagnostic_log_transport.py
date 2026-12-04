@@ -103,12 +103,11 @@ async def read_diagnostic_log_target(
             raise ValueError("运行日志筛选工作区不属于所选 Gateway 管理路由")
         registry.remote_connection_for_target(target, connection_id=connection.connection_id)
     credential = FederationCredentialStore(storage_path=get_gateway_root() / "credentials/federation.json").get(connection.connection_id)
-    url = registry.remote_gateway_url(connection.connection_id)
     deadline = payload.deadline_at if isinstance(payload, GatewayDiagnosticLogQueryRequest) else None
     remaining = min(15.0, deadline - time()) if deadline is not None else 15.0
     if remaining <= 0:
         raise httpx.ReadTimeout("远端运行日志查询总期限已到，未分发请求")
-    registry.acquire_remote_gateway_reference(connection.connection_id)
+    reference = registry.acquire_remote_gateway_reference(connection.connection_id)
     response: httpx.Response | None = None
 
     async def close() -> None:
@@ -116,12 +115,12 @@ async def read_diagnostic_log_target(
             if response is not None:
                 await response.aclose()
         finally:
-            registry.release_remote_gateway_reference(connection.connection_id)
+            registry.release_remote_gateway_reference(reference)
 
     try:
         async with asyncio.timeout(remaining):
             response = await send_remote_gateway_management(
-                gateway_url=url, credential=credential, method="POST", request_id=request_id,
+                gateway_url=reference.base_url, credential=credential, method="POST", request_id=request_id,
                 path=f"/api/gateway/federation/diagnostics/{action}",
                 payload=payload.model_dump(mode="json", exclude_none=True), stream=True, timeout_seconds=remaining,
             )

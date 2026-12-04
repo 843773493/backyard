@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, cast
 
 from app.core.backend_identity import validate_backend_id
@@ -15,7 +15,12 @@ from app.gateway.proxy_upstream import TARGET_GATEWAY_ID_HEADER
 from app.gateway.runtime.managed_backend import ManagedBackendOwner
 from app.gateway.service_types import GatewayServiceName
 
-from .core import WorkspaceRouteLease, WorkspaceSelector, WorkspaceTarget
+from .core import (
+    RemoteGatewayReference,
+    WorkspaceRouteLease,
+    WorkspaceSelector,
+    WorkspaceTarget,
+)
 
 if TYPE_CHECKING:
     from . import GatewayWorkspaceRegistry
@@ -102,8 +107,9 @@ class RegistryRoutesMixin:
                     raise LookupError("所选 Backend 管理路由不可用")
                 leases = []
                 for member in members:
-                    leases.append(registry.acquire_route_reference(member.key, streaming=streaming))
-                    references.callback(registry.release_route_reference, member.key, streaming=streaming)
+                    lease = registry.acquire_route_reference(member.key, streaming=streaming)
+                    leases.append(lease)
+                    references.callback(registry.release_route_reference, lease, streaming=streaming)
                 member_owners = tuple(registry.backend_owner(member.key) for member in members)
                 routes.append(BackendManagementRoute(base_url, any(member.system_default for member in members),
                     tuple(leases), confirmed_id, owner, None if owner is not None else members[0], generation,
@@ -139,31 +145,34 @@ class RegistryRoutesMixin:
                 raise ValueError("Backend 安装域身份与原登记不匹配")
             route.target.backend_id = confirmed_id
 
-    def acquire_remote_gateway_reference(self, connection_id: str, *, streaming: bool = False) -> str:
+    def acquire_remote_gateway_reference(self, connection_id: str, *, streaming: bool = False) -> RemoteGatewayReference:
         """冻结管理请求的当前隧道，换代后仍持有原运行时直到请求结束。"""
         registry = cast("GatewayWorkspaceRegistry", self)
         connection = registry.remote_gateway_connection(connection_id)
-        if connection.connection_error is not None:
+        runtime = registry._remote_gateway_runtimes.get(connection_id)
+        if not connection.enabled or connection.connection_error is not None or runtime is None:
             raise LookupError(f"远程 Gateway 连接不可用: {connection_id}")
-        gateway_url = registry.remote_gateway_url(connection_id)
-        registry._remote_gateway_runtimes[connection_id].assert_healthy()
-        requests, streams = registry._remote_gateway_reference_counts.get(connection_id, (0, 0))
-        registry._remote_gateway_reference_counts[connection_id] = (requests + (not streaming), streams + streaming)
-        return gateway_url
+        runtime.assert_healthy()
+        reference = RemoteGatewayReference(connection_id, runtime)
+        self._hold_remote_gateway_reference(reference, streaming=streaming)
+        return reference
 
-    def release_remote_gateway_reference(self, connection_id: str, *, streaming: bool = False) -> None:
-        """只收尾本请求引用及 retired 隧道，保留无工作区的合法连接。"""
-        registry = cast("GatewayWorkspaceRegistry", self)
-        requests, streams = registry._remote_gateway_reference_counts.get(connection_id, (0, 0))
+    def _hold_remote_gateway_reference(self, reference: RemoteGatewayReference, *, streaming: bool) -> None:
+        requests, streams = self._remote_gateway_reference_counts.get(reference.key, (0, 0))
+        self._remote_gateway_reference_counts[reference.key] = (requests + (not streaming), streams + streaming)
+
+    def release_remote_gateway_reference(self, reference: RemoteGatewayReference, *, streaming: bool = False) -> None:
+        """只归还原隧道代次，新旧观察可独立结清。"""
+        requests, streams = self._remote_gateway_reference_counts.get(reference.key, (0, 0))
         count = streams if streaming else requests
         if count == 0:
-            raise RuntimeError(f"Gateway 远程管理引用重复释放: {connection_id}")
+            raise RuntimeError(f"Gateway 远程路由引用重复释放: {reference.connection_id}")
         remaining = (requests - (not streaming), streams - streaming)
         if any(remaining):
-            registry._remote_gateway_reference_counts[connection_id] = remaining
+            self._remote_gateway_reference_counts[reference.key] = remaining
         else:
-            registry._remote_gateway_reference_counts.pop(connection_id)
-            registry._close_retired_remote_gateway_runtimes(connection_id)
+            self._remote_gateway_reference_counts.pop(reference.key)
+            self._cleanup_remote_gateway_if_unused(reference.connection_id)
 
     @staticmethod
     def _route_signature(target: WorkspaceTarget) -> tuple[object, ...]:
@@ -198,18 +207,21 @@ class RegistryRoutesMixin:
 
         workspace_id = self.workspace_key(workspace_id)
         target = self.resolve(workspace_id)
-        target_connection_id = self.remote_connection_for_target(target, connection_id=gateway_connection_id).connection_id if target.connection_kind == "remote_gateway" else None
         lease = self.route_lease(workspace_id)
+        if target.connection_kind == "remote_gateway":
+            connection = self.remote_connection_for_target(target, connection_id=gateway_connection_id)
+            runtime = self._remote_gateway_runtimes.get(connection.connection_id)
+            # 离线目录镜像仍保留工作区引用，但没有隧道可引用。
+            if connection.enabled and runtime is not None:
+                reference = RemoteGatewayReference(connection.connection_id, runtime)
+                self._hold_remote_gateway_reference(reference, streaming=streaming)
+                lease = replace(lease, remote=reference)
         requests, streams = self._route_reference_counts.get(workspace_id, (0, 0))
         if streaming:
             streams += 1
         else:
             requests += 1
         self._route_reference_counts[workspace_id] = (requests, streams)
-        if target_connection_id is not None:
-            self._route_reference_connections.setdefault(workspace_id, set()).add(
-                target_connection_id
-            )
         return lease
     def promote_route_reference(self, lease: WorkspaceRouteLease) -> None:
         """已打开上游的普通引用转成长流，保留原代次及连接引用。"""
@@ -217,16 +229,19 @@ class RegistryRoutesMixin:
         requests, streams = self._route_reference_counts.get(key, (0, 0))
         if requests == 0:
             raise RuntimeError(f"Gateway 路由引用不存在: {key}")
+        if lease.remote is not None:
+            self._hold_remote_gateway_reference(lease.remote, streaming=True)
+            self.release_remote_gateway_reference(lease.remote, streaming=False)
         self._route_reference_counts[key] = (requests - 1, streams + 1)
     def release_route_reference(
         self,
-        workspace_id: WorkspaceSelector,
+        lease: WorkspaceRouteLease,
         *,
         streaming: bool,
     ) -> None:
         """释放代理请求引用；计数不写入 registry 持久化快照。"""
 
-        workspace_id = self.workspace_key(workspace_id)
+        workspace_id = (lease.gateway_id, lease.workspace_id)
         requests, streams = self._route_reference_counts.get(workspace_id, (0, 0))
         if streaming:
             if streams == 0:
@@ -240,9 +255,8 @@ class RegistryRoutesMixin:
             self._route_reference_counts[workspace_id] = (requests, streams)
         else:
             self._route_reference_counts.pop(workspace_id, None)
-            connection_ids = self._route_reference_connections.pop(workspace_id, set())
-            for connection_id in connection_ids:
-                self._cleanup_remote_gateway_if_unused(connection_id)
+        if lease.remote is not None:
+            self.release_remote_gateway_reference(lease.remote, streaming=streaming)
     def route_reference_counts(self, workspace_id: WorkspaceSelector) -> tuple[int, int]:
         """返回当前 Gateway 代理持有的普通请求数与长连接数。"""
 

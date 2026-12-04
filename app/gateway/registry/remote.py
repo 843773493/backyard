@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from dataclasses import replace
 from typing import TYPE_CHECKING, cast
 
@@ -15,6 +16,8 @@ from .core import WorkspaceTarget
 
 if TYPE_CHECKING:
     from . import GatewayWorkspaceRegistry
+
+logger = logging.getLogger(__name__)
 
 
 class RegistryRemoteMixin:
@@ -73,20 +76,8 @@ class RegistryRemoteMixin:
             previous_runtime = self._remote_gateway_runtimes.get(
                 connection.connection_id
             )
-            if previous_runtime is not None:
-                if self._has_route_references_for_connection(connection.connection_id):
-                    self._register_retired_remote_gateway_runtime(
-                        connection.connection_id,
-                        previous_runtime,
-                    )
-                else:
-                    try:
-                        previous_runtime.close()
-                    except Exception:  # noqa: BLE001 - 发布新隧道前保留失败的旧运行时，沿用 retired 重试语义。
-                        self._register_retired_remote_gateway_runtime(
-                            connection.connection_id,
-                            previous_runtime,
-                        )
+            if previous_runtime is not None and previous_runtime is not runtime:
+                self._retire_remote_gateway_runtime(connection.connection_id, previous_runtime)
             self._remote_gateway_runtimes[connection.connection_id] = runtime
             for target in self._targets.values():
                 if connection.connection_id in target.remote_gateway_connection_ids:
@@ -131,10 +122,8 @@ class RegistryRemoteMixin:
     def disable_remote_gateway(self, connection_id: str, expected_revision: str) -> WorkspaceRuntime | None:
         connection = self.assert_remote_connection_revision(connection_id, expected_revision)
         registry = cast("GatewayWorkspaceRegistry", self)
-        if registry._remote_gateway_reference_counts.get(connection_id, (0, 0))[0] or any(
-            connection_id in identities and registry._route_reference_counts.get(key, (0, 0))[0]
-            for key, identities in registry._route_reference_connections.items()
-        ):
+        if any(requests for (identity, _), (requests, _) in registry._remote_gateway_reference_counts.items()
+               if identity == connection_id):
             raise ValueError("连接仍有活动请求，请结束相关操作后停用")
         self._remote_gateway_connections[connection_id] = replace(connection, enabled=False, connection_error=None)
         self._save(owner="remote_projection", remote_gateway_connection_ids=(connection_id,))
@@ -156,9 +145,9 @@ class RegistryRemoteMixin:
             return
         self._cleanup_remote_gateway_if_unused(connection_id)
     def _cleanup_remote_gateway_if_unused(self, connection_id: str) -> None:
+        self._close_retired_remote_gateway_runtimes(connection_id)
         if self._has_route_references_for_connection(connection_id):
             return
-        self._close_retired_remote_gateway_runtimes(connection_id)
         # 已登记的空 Gateway 仍是一条有效连接；工作区数量不决定连接生命周期。
         if connection_id in self._remote_gateway_connections:
             return
@@ -187,25 +176,31 @@ class RegistryRemoteMixin:
         else:
             retired_runtimes.append(retired_runtime)
 
+    def _retire_remote_gateway_runtime(self, connection_id: str, runtime: WorkspaceRuntime, *, defer: bool = False) -> None:
+        if not defer and not self._has_remote_runtime_references(connection_id, runtime):
+            try:
+                runtime.close()
+            except Exception:
+                logger.exception("远端 Gateway 旧隧道释放失败: connection_id=%s", connection_id)
+            else:
+                return
+        self._register_retired_remote_gateway_runtime(connection_id, runtime)
+
     def _has_route_references_for_connection(self, connection_id: str) -> bool:
-        registry = cast("GatewayWorkspaceRegistry", self)
-        return any(registry._remote_gateway_reference_counts.get(connection_id, (0, 0))) or any(
-            connection_id in referenced_connection_ids
-            and any(registry._route_reference_counts.get(workspace_id, (0, 0)))
-            for workspace_id, referenced_connection_ids in (
-                registry._route_reference_connections.items()
-            )
-        )
+        return any(identity == connection_id for identity, _ in self._remote_gateway_reference_counts)
+
+    def _has_remote_runtime_references(self, connection_id: str, runtime: WorkspaceRuntime) -> bool:
+        return (connection_id, id(runtime)) in self._remote_gateway_reference_counts
+
     def _close_retired_remote_gateway_runtimes(self, connection_id: str) -> None:
-        if self._has_route_references_for_connection(connection_id):
-            return
         retired_runtimes = tuple(
             self._retired_remote_gateway_runtimes.get(connection_id, [])
         )
         successfully_closed_runtimes: list[WorkspaceRuntime] = []
         try:
             for retired_runtime in retired_runtimes:
-                if self._remote_runtime_retirement_deferred(retired_runtime):
+                if (self._has_remote_runtime_references(connection_id, retired_runtime)
+                    or self._remote_runtime_retirement_deferred(retired_runtime)):
                     continue
                 retired_runtime.close()
                 successfully_closed_runtimes.append(retired_runtime)
@@ -260,7 +255,7 @@ class RegistryRemoteMixin:
         connection = self.remote_gateway_connection(connection_id)
         if connection.source_owner != "manual":
             raise PermissionError("配置管理的远端连接必须通过配置 owner 删除")
-        if any(cast("GatewayWorkspaceRegistry", self)._remote_gateway_reference_counts.get(connection_id, (0, 0))):
+        if self._has_route_references_for_connection(connection_id):
             raise RuntimeError(f"Gateway 不能删除仍有管理请求引用的远端连接: {connection_id}")
         affected = tuple(target for target in self._targets.values() if connection_id in target.remote_gateway_connection_ids)
         for target in affected:

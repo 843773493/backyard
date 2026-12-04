@@ -72,7 +72,7 @@ def first_route_lease(
     try:
         yield lease
     finally:
-        registry.release_route_reference(FIRST_WORKSPACE_ID, streaming=False)
+        registry.release_route_reference(lease, streaming=False)
 
 
 @pytest.mark.parametrize("operation,error_type", WORKSPACE_LOOKUP_ERRORS)

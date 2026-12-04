@@ -2,6 +2,21 @@ import { join } from 'node:path';
 import ts from 'typescript';
 import { pruneUnusedImportsAndConstants } from './extensionManagementTransform.mjs';
 
+const accountReads = {
+  'src/vs/workbench/browser/parts/globalCompositeBar.ts': {
+    errors: '../../../base/common/errors.js',
+    catchBody: 'this.logService.error(e);\n\t\t\tthis.problematicProviders.add(providerId);',
+  },
+  'src/vs/workbench/services/authentication/browser/authenticationUsageService.ts': {
+    errors: '../../../../base/common/errors.js',
+    catchBody: 'this._logService.error(e);',
+  },
+  'src/vs/workbench/services/authentication/browser/authenticationMcpUsageService.ts': {
+    errors: '../../../../base/common/errors.js',
+    catchBody: 'this._logService.error(e);',
+  },
+};
+
 export const extensionBrowserSourcePaths = [
   'src/vs/workbench/services/extensions/browser/extensionService.ts',
   'src/vs/workbench/services/extensions/browser/webWorkerExtensionHost.ts',
@@ -12,10 +27,19 @@ export const extensionBrowserSourcePaths = [
   'src/vs/workbench/services/extensions/common/abstractExtensionService.ts',
   'src/vs/workbench/contrib/chat/common/chatService/chatServiceImpl.ts',
   'src/vs/workbench/contrib/chat/browser/chatEditing/chatEditingServiceImpl.ts',
+  ...Object.keys(accountReads),
 ];
 
 /** 原窗口 Worker 只加载产品内置贡献；不再发现或连接用户目标宿主。 */
 export function transformExtensionBrowser(root, path, source, replaceOnce) {
+  for (const [relative, { errors, catchBody }] of Object.entries(accountReads)) {
+    if (path !== join(root, 'upstream', relative)) continue;
+    // 文档退出会取消内置 Worker 的账号读取；取消不改变账号或 Provider 状态。
+    const catchStart = `} catch (e) {\n\t\t\t${catchBody}`;
+    return `import { isCancellationError } from '${errors}';\n` + replaceOnce(
+      source, catchStart, `} catch (e) {\n\t\t\tif (isCancellationError(e)) return;\n\t\t\t${catchBody}`,
+    );
+  }
   if (path === join(root, 'upstream', extensionBrowserSourcePaths[7])) {
     // React 会话由业务后端保存；没有原版 ChatModel 时不排入空的异步文件写入。
     let contents = replaceOnce(source, 'this._chatSessionStore.storeSessions(liveLocalChats);',

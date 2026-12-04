@@ -5,6 +5,38 @@ import { join, resolve } from 'node:path';
 import { pinnedUpstreamCommit, sourceTransform, transformedSourcePaths } from './sourceTransform.mjs';
 import { pruneUnusedImportsAndConstants } from './extensions/extensionManagementTransform.mjs';
 import { parseUniqueJson } from './actionTitles.mjs';
+import { CancellationError, isCancellationError } from '../upstream/src/vs/base/common/errors.ts';
+
+test.each([
+  ['browser/parts/globalCompositeBar.ts', 'addAccountsFromProvider'],
+  ['services/authentication/browser/authenticationUsageService.ts', '_addExtensionsToCache'],
+  ['services/authentication/browser/authenticationMcpUsageService.ts', '_addToCache'],
+])('原生账户读取处理取消并继续报告读取失败 %s', async (relative, methodName) => {
+  const root = resolve('src/clients/workbench');
+  const path = join(root, 'upstream/src/vs/workbench', relative);
+  const output = await sourceTransform(root, { commit: pinnedUpstreamCommit }, [])(path, await readFile(path, 'utf8'));
+  const source = ts.createSourceFile(path, output, ts.ScriptTarget.Latest, true);
+  const method = source.statements.filter(ts.isClassDeclaration).flatMap(node => [...node.members])
+    .find(node => ts.isMethodDeclaration(node) && node.name.getText(source) === methodName);
+  const js = ts.transpileModule(`class Subject { ${method.getText(source)} }`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2024 },
+  }).outputText;
+  const Subject = new Function('isCancellationError', `${js}; return Subject;`)(isCancellationError);
+  const logged = [];
+  const log = { error: error => logged.push(error) };
+  const subject = Object.assign(new Subject(), { logService: log, _logService: log, problematicProviders: new Set() });
+  let failure = new CancellationError();
+  const read = async () => { throw failure; };
+  subject.authenticationService = { getSessions: read };
+  subject._authenticationService = { getAccounts: read };
+  await subject[methodName]('test-provider');
+  expect(logged).toEqual([]);
+  expect(subject.problematicProviders.size).toBe(0);
+  failure = new Error('读取账户失败');
+  await subject[methodName]('test-provider');
+  expect(logged).toEqual([failure]);
+  if (methodName === 'addAccountsFromProvider') expect(subject.problematicProviders.has('test-provider')).toBe(true);
+});
 
 test('原生输出过滤原始进程日志时保留结尾空行，避免无匹配反而显示全部', async () => {
   const root = resolve('src/clients/workbench');

@@ -16,7 +16,8 @@
         "match": {
           "model": "big-pickle",
           "stream": true,
-          "message_roles": ["system", "user", "user"]
+          "message_roles": ["system", "user", "user"],
+          "first_user_is_reminder": false
         }
       },
       "replay": { "sequence_id": "child-thread-delegate", "step": 0 },
@@ -113,7 +114,12 @@
       "request": {
         "method": "POST",
         "url": "https://opencode.ai/zen/v1/chat/completions",
-        "match": { "model": "big-pickle", "stream": true, "message_roles": ["system", "user"] }
+        "match": {
+          "model": "big-pickle",
+          "stream": true,
+          "message_roles": ["system", "user", "user"],
+          "first_user_is_reminder": true
+        }
       },
       "replay": { "sequence_id": "child-thread-seed", "step": 0 },
       "response": {

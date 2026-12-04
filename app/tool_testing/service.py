@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from dataclasses import asdict
 from datetime import UTC, datetime
 from functools import partial
@@ -25,6 +25,11 @@ from app.schemas.internal_v2.tool_test import (
     ToolTestStartRequest,
 )
 from app.services.infrastructure.config_service import ConfigService
+from app.services.infrastructure.events.event_channel_service import (
+    EventChannelService,
+    EventChannelSpec,
+    channel_name,
+)
 from app.tool_testing.definitions import (
     ToolTestCase,
     get_model_tool_parameters,
@@ -38,6 +43,7 @@ from app.tool_testing.registry import ToolTestRegistry
 from app.tool_testing.store import ToolTestStore
 
 logger = logging.getLogger(__name__)
+TERMINAL_STATUSES = {"completed", "failed"}
 
 
 class ModelBuilder(Protocol):
@@ -77,6 +83,7 @@ class ToolTestService:
         self._tasks: set[asyncio.Task[None]] = set()
         self._active_tools: set[str] = set()
         self._active_run_states: dict[str, ToolTestRunDTO] = {}
+        self._changes = EventChannelService()
         self._provider_locks: dict[ModelReferenceDTO, asyncio.Lock] = {}
         self._state_lock = asyncio.Lock()
 
@@ -161,6 +168,36 @@ class ToolTestService:
             return run.model_copy(deep=True)
         return ToolTestRunDTO.model_validate(self._store.read_run(run_id))
 
+    async def observe(self, run_id: str) -> AsyncIterator[ToolTestRunDTO | None]:
+        # None 表示原 owner 没有可确认的终态。旧持久记录不能证明测试仍在跑。
+        name = channel_name("tool.test", run_id)
+        channel = self._changes.ensure_channel(EventChannelSpec(name=name, max_queue_size=1, history_size=1))
+        subscription = channel.subscribe(label="tool-test-progress")
+        try:
+            active = self._active_run_states.get(run_id)
+            run = active or self.get(run_id)
+            state = self._progress(run) if active is not None or run.status in TERMINAL_STATUSES else None
+            while True:
+                yield state
+                if state is None or state.status in TERMINAL_STATUSES:
+                    return
+                await subscription.next()
+                state = channel.replay(limit=1)[0].event or None
+        finally:
+            channel.unsubscribe(subscription)
+            self._changes.remove_channel_if_unused(name)
+
+    @staticmethod
+    def _progress(run: ToolTestRunDTO) -> ToolTestRunDTO:
+        return run.model_copy(update={"attempts": [], "models": [
+            model.model_copy() for model in run.models
+        ]})
+
+    def _publish_progress(self, run_id: str, run: ToolTestRunDTO | None) -> None:
+        channel = self._changes.find_channel(channel_name("tool.test", run_id))
+        if channel is not None:
+            channel.publish(self._progress(run) if run is not None else False)
+
     def list(
         self, *, tool_name: str | None = None, limit: int = 20
     ) -> list[ToolTestRunDTO]:
@@ -222,7 +259,9 @@ class ToolTestService:
             )
         finally:
             async with self._state_lock:
-                self._active_run_states.pop(run_id, None)
+                state = self._active_run_states.pop(run_id, None)
+                if state is None or state.status not in TERMINAL_STATUSES:
+                    self._publish_progress(run_id, None)
 
     async def _run_provider(
         self,
@@ -468,6 +507,7 @@ class ToolTestService:
                 self._active_run_states.pop(run_id, None)
                 raise
             self._active_run_states[run_id] = run
+            self._publish_progress(run_id, run)
 
     @staticmethod
     def _set_run_status(run: ToolTestRunDTO, status: str) -> None:

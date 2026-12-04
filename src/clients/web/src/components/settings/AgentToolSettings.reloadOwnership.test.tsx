@@ -21,30 +21,27 @@ const TARGETS = OWNERS.map(owner => ({ gateway_id: owner.gatewayId, workspace_id
 /**
  * 工具面板的 owner 归属契约。
  *
- * AgentToolSettings 的加载与轮询都带着发起时的 owner（agentId / workspaceId）。
+ * AgentToolSettings 的加载与进度观察都带着发起时的 owner（agentId / workspaceId）。
  * 这两个 prop 会在浮层保持打开时被外部改写（Gateway 状态刷新、另一窗口激活
  * 工作区等）。旧实现没有归属守卫：先发起的旧请求返回更晚时会覆盖新 owner 的
  * 状态，界面于是稳定显示另一个 Agent 的工具开关、或把旧工作区的测试进度写进
  * 新工作区。
  *
- * 计时器由用例接管（记录回调、手工触发），不依赖真实轮询间隔，因此不受并发
- * 文件抢占 CPU 的影响。
  */
 
 let intervalCallbacks = new Map<number, () => void>();
-let nextIntervalId = 1;
+
 let restoreComposerEnvironment = () => {};
 
 function installComposerTestEnvironment(): void {
   invalidateGatewayToken(49_501);
   intervalCallbacks.clear();
-  nextIntervalId = 1;
+
   restoreComposerEnvironment = installComposerTestGlobals({
     port: 49_501,
     intervalController: {
       setInterval: (callback: () => void) => {
-        const id = nextIntervalId;
-        nextIntervalId += 1;
+        const id = intervalCallbacks.size + 1;
         intervalCallbacks.set(id, callback);
         return id;
       },
@@ -59,13 +56,6 @@ afterEach(() => {
   restoreComposerTestEnvironment();
   restoreGatewayTestEnvironment();
 });
-
-/** 手工触发所有仍然存活的轮询回调，不等待真实 1s 间隔。 */
-function tickIntervals(): void {
-  for (const [timerId, callback] of [...intervalCallbacks]) {
-    if (intervalCallbacks.get(timerId) === callback) callback();
-  }
-}
 
 function restoreComposerTestEnvironment(): void {
   restoreComposerEnvironment();
@@ -251,18 +241,18 @@ describe("工具目录加载的 owner 归属", () => {
   });
 });
 
-/**
- * 测试进度轮询与目录加载同属一条 owner 链路：轮询结果带着发起时的
- * apiPort/workspaceId。没有归属守卫时，切换工作区后旧轮询请求返回会把上一个
- * 工作区的测试结果写进当前工作区，并且 testingTools 不会清空，还会继续用新
- * 工作区去查旧 run_id。
- */
-describe("工具测试进度轮询的 owner 归属", () => {
-  test("切换工作区后旧轮询结果不得写回，也不得继续轮询旧运行", async () => {
+function readyResponse(run: ReturnType<typeof toolTestRunPayload> | object): Response {
+  return new Response('event: ready\ndata: ' + JSON.stringify(run) + '\n\n', {
+    headers: { "Content-Type": "text/event-stream" },
+  });
+}
+
+describe("工具测试进度的 owner 归属", () => {
+  test("切换工作区后丢弃旧观察读入的进度", async () => {
     installComposerTestEnvironment();
     const catalogs: Record<string, Deferred> = { agent_a: {} as Deferred };
-    const runPoll: Deferred = { resolve: () => undefined };
-    let runPollRequests = 0;
+    const runObservation: Deferred = { resolve: () => undefined };
+    let runObservationRequests = 0;
 
     installGatewayFetch((request: GatewayFetchRequest) => {
       const headers = new Headers(request.init?.headers);
@@ -289,15 +279,15 @@ describe("工具测试进度轮询的 owner 归属", () => {
           attempts: [],
         });
       }
-      if (request.path === "/api/v1/tools/tests/tooltest_1") {
+      if (request.path === "/api/v1/tools/tests/tooltest_1/events") {
         expect(headers.get("X-BoxTeam-Target-Gateway-Id")).toBe(OWNERS[0].gatewayId);
-        runPollRequests += 1;
+        runObservationRequests += 1;
         return new Promise<Response>((resolve) => {
-          runPoll.resolve = resolve;
+          runObservation.resolve = resolve;
         });
       }
       return modelPlanResponse(request);
-    }, { token: "tool-poll-token" });
+    }, { token: "tool-observe-token" });
 
     const renderer = await renderAndOpen({ agentId: "agent_a", target: TARGETS[0] });
     await act(async () => {
@@ -319,14 +309,10 @@ describe("工具测试进度轮询的 owner 归属", () => {
     await act(async () => { confirm.props.onClick(); });
     await flush();
 
-    // 触发一轮轮询：请求发出后保持挂起，属于第一个 Gateway。
-    await act(async () => {
-      tickIntervals();
-    });
-    await flush();
-    expect(runPollRequests).toBeGreaterThan(0);
+    expect(runObservationRequests).toBe(1);
+    expect(intervalCallbacks.size).toBe(0);
 
-    // 切到另一 Gateway 的同 UUID 工作区；旧轮询请求此刻仍在途。
+    // 切到另一 Gateway 的同 UUID 工作区，旧观察仍在等响应头。
     await act(async () => {
       renderer.update(
         <AgentToolSettings
@@ -339,7 +325,7 @@ describe("工具测试进度轮询的 owner 归属", () => {
     await flush();
 
     await act(async () => {
-      runPoll.resolve(apiSuccessResponse({
+      runObservation.resolve(readyResponse({
         run_id: "tooltest_1",
         tool_name: "alpha_tool",
         status: "completed",
@@ -419,9 +405,10 @@ describe("工具测试进度轮询的 owner 归属", () => {
     act(() => renderer.unmount());
   });
 
-  test("关闭观察会释放轮询，同一 Agent 的新页面从历史继续观察活动测试", async () => {
+  test("关闭观察取消读取，新页面按原 ID 继续观察", async () => {
     installComposerTestEnvironment();
-    let pollRequests = 0;
+    let observations = 0;
+    let cancelled = false;
     const running = toolTestRunPayload("tooltest_same_agent", "running", 25);
     installGatewayFetch((request) => {
       const headers = new Headers(request.init?.headers);
@@ -431,25 +418,29 @@ describe("工具测试进度轮询的 owner 归属", () => {
       if (request.path === "/api/v1/tools/tests") {
         return apiSuccessResponse({ items: [running], next_cursor: null, has_more: false });
       }
-      if (request.path === "/api/v1/tools/tests/tooltest_same_agent") {
-        pollRequests += 1;
-        return apiSuccessResponse(toolTestRunPayload("tooltest_same_agent", "completed", 100));
+      if (request.path === "/api/v1/tools/tests/tooltest_same_agent/events") {
+        observations += 1;
+        if (observations === 1) {
+          return new Response(new ReadableStream({ cancel: () => { cancelled = true; } }), {
+            headers: { "Content-Type": "text/event-stream" },
+          });
+        }
+        return readyResponse(toolTestRunPayload("tooltest_same_agent", "completed", 100));
       }
       return modelPlanResponse(request);
     }, { token: "tool-resume-owner-token" });
 
     const firstPage = await renderAndOpen({ agentId: "agent_a", target: TARGETS[0] });
-    expect(intervalCallbacks.size).toBeGreaterThan(0);
+    expect(intervalCallbacks.size).toBe(0);
     await act(async () => { firstPage.root.findByType("details").props.onToggle({ currentTarget: { open: false } }); });
     await flush();
     expect(intervalCallbacks.size).toBe(0);
+    expect(cancelled).toBe(true);
     act(() => firstPage.unmount());
 
     const newPage = await renderAndOpen({ agentId: "agent_a", target: TARGETS[0] });
-    expect(intervalCallbacks.size).toBeGreaterThan(0);
-    await act(async () => { tickIntervals(); });
-    await flush();
-    expect(pollRequests).toBeGreaterThan(0);
+    expect(intervalCallbacks.size).toBe(0);
+    expect(observations).toBe(2);
     expect(JSON.stringify(newPage.toJSON())).toContain("100%");
     act(() => newPage.unmount());
     expect(intervalCallbacks.size).toBe(0);

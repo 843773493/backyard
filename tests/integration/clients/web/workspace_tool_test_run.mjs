@@ -6,7 +6,7 @@ import { expect } from 'playwright/test';
 
 const fixture = JSON.parse(process.env.BOXTEAM_TOOL_TEST_FIXTURE);
 const modelRef = { provider_id: fixture.providerId, model_id: fixture.modelId };
-const result = { phase: 'initialization', pageErrors: [], starts: [] };
+const result = { phase: 'initialization', pageErrors: [], starts: [], observations: [], detailRequests: [] };
 let browser;
 try {
   browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true });
@@ -14,11 +14,14 @@ try {
   page.setDefaultTimeout(15000);
   page.on('pageerror', error => result.pageErrors.push(error.message));
   page.on('request', request => {
-    if (request.method() === 'POST' && /\/api\/v1\/tools\/[^/]+\/tests$/.test(new URL(request.url()).pathname)) {
+    const pathname = new URL(request.url()).pathname;
+    if (request.method() === 'POST' && /\/api\/v1\/tools\/[^/]+\/tests$/.test(pathname)) {
       const headers = request.headers();
       result.starts.push({ body: request.postDataJSON(), gatewayId: headers['x-boxteam-target-gateway-id'],
         workspaceId: headers['x-boxteam-workspace-id'] });
     }
+    if (/^\/api\/v1\/tools\/tests\/[^/]+\/events$/.test(pathname)) result.observations.push(pathname);
+    if (/^\/api\/v1\/tools\/tests\/[^/]+$/.test(pathname)) result.detailRequests.push(pathname);
   });
   const command = (id, ...args) => page.evaluate(async ({ id, args }) => { await globalThis.workbench.commands.executeCommand(id, ...args); }, { id, args });
   const api = (target, body) => page.evaluate(async ({ target, body, fixture }) => {
@@ -67,6 +70,7 @@ try {
   assert.deepEqual(result.starts, []);
   const started = page.waitForResponse(response => response.request().method() === 'POST'
     && new URL(response.url()).pathname === '/api/v1/tools/edit_file/tests');
+  const observing = page.waitForResponse(response => /\/tools\/tests\/[^/]+\/events$/.test(new URL(response.url()).pathname));
   await confirm.click();
   const response = await started;
   assert.equal(response.status(), 200, await response.text());
@@ -77,10 +81,13 @@ try {
   assert(runId);
   assert.deepEqual(result.starts, [{ gatewayId: fixture.gatewayId, workspaceId: fixture.workspaceId,
     body: { agent_id: agentId, model_refs: [modelRef], repetitions: 2 } }]);
+  assert.match((await observing).headers()['content-type'], /^text\/event-stream/);
   result.phase = 'reload-original-run';
   await page.reload({ waitUntil: 'domcontentloaded' });
   await ready();
   await expect(row.locator('.tool-test-metric.completed')).toHaveText('成功率 10% · 2/20 通过', { timeout: 45000 });
+  assert.deepEqual(result.detailRequests, [], '设置页等待期间不应周期查询测试详情');
+  assert(result.observations.every(pathname => pathname === `/api/v1/tools/tests/${runId}/events`));
   const run = await api(`/api/v1/tools/tests/${encodeURIComponent(runId)}`);
   assert.equal(run.run_id, runId);
   assert.equal(run.tool_name, 'edit_file');

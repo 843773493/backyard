@@ -963,6 +963,7 @@
   "composer.tools.testCostAcknowledge": "I understand this test may incur model charges",
   "composer.tools.testCostNotice": "Tests call the selected model provider and may incur real costs. Choose the providers and run count for this test.",
   "composer.tools.testFailed": "Test failed",
+  "composer.tools.testUnconfirmed": "Test status unconfirmed",
   "composer.tools.testNamed": "Test {0}",
   "composer.tools.testQueued": "Waiting to test",
   "composer.tools.testRepetitions": "Run count",

@@ -62,6 +62,7 @@ CHANNEL_KINDS: Final[frozenset[str]] = frozenset(
         "workspace.resources",
         "workspace.files",
         "job.control",
+        "tool.test",
     }
 )
 

@@ -1,11 +1,32 @@
 import { afterEach, describe, expect, test } from "bun:test";
 
-import { listToolTestRuns } from "../toolTesting";
+import { listToolTestRuns, observeToolTestRun, ToolTestUnconfirmedError } from "../toolTesting";
+import { installGatewayFetch, TEST_GATEWAY_WORKSPACE_REQUEST_TARGET } from "../../tests/fixtures/session/gatewayEnvironment";
 
 const originalFetch = globalThis.fetch;
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
+});
+
+test("工具测试断流只重开原观察，owner 无法确认时结束恢复", async () => {
+  const runId = "tooltest_existing";
+  const path = `/api/v1/tools/tests/${runId}/events`;
+  const requested: string[] = [];
+  installGatewayFetch(request => {
+    requested.push(request.path);
+    if (request.path !== path || request.method !== "GET") return undefined;
+    const first = requested.length === 1;
+    const frame = first
+      ? 'event: ready\ndata: ' + JSON.stringify({ run_id: runId, status: "running", models: [] }) + '\n\n'
+      : 'event: unconfirmed\ndata: null\n\n';
+    return new Response(frame, { headers: { "Content-Type": "text/event-stream" } });
+  });
+  const progress: string[] = [];
+  await expect(observeToolTestRun(49_963, runId, TEST_GATEWAY_WORKSPACE_REQUEST_TARGET, new AbortController().signal,
+    run => progress.push(run.status))).rejects.toBeInstanceOf(ToolTestUnconfirmedError);
+  expect(requested).toEqual([path, path]);
+  expect(progress).toEqual(["running"]);
 });
 
 /** 安装带凭据应答的 fetch 桩，items 入参决定业务响应形状。 */

@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import asyncio
+from contextlib import aclosing
+
 from boxteam_plugin_sdk.http import get_request_id
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 
 from app.api.deps import (
@@ -10,6 +14,11 @@ from app.api.deps import (
     verify_local_token,
 )
 from app.api.errors import state_conflict_http_error
+from app.api.sse_heartbeat import (
+    SSE_HEARTBEAT_INTERVAL_SECONDS,
+    SSE_NO_CACHE_HEADERS,
+    stream_sse_with_heartbeat,
+)
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.tool import (
     ToolDTO,
@@ -97,6 +106,46 @@ async def get_tool_test(
     except FileNotFoundError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     return APIResponse(data=result, request_id=request_id)
+
+
+@router.get(
+    "/tests/{run_id}/events",
+    summary="观察模型工具测试直至结算",
+    response_class=StreamingResponse,
+    responses={200: {"content": {"text/event-stream": {"schema": {"type": "string"}}}}},
+)
+async def observe_tool_test(
+    run_id: str = Path(pattern=r"^tooltest_[a-f0-9]{32}$"),
+    _: str = Depends(verify_local_token),
+    test_service: ToolTestService = Depends(get_tool_test_service),
+):
+    async def events():
+        first = True
+        source = stream_sse_with_heartbeat(
+            test_service.observe(run_id), heartbeat_interval_seconds=SSE_HEARTBEAT_INTERVAL_SECONDS,
+            close_source_on_exit=True,
+        )
+        deadline = asyncio.get_running_loop().time() + 600
+        async with aclosing(source):
+            while True:
+                try:
+                    async with asyncio.timeout_at(deadline):
+                        run = await anext(source)
+                except StopAsyncIteration:
+                    return
+                except (TimeoutError, FileNotFoundError):
+                    run = None
+                if isinstance(run, str):
+                    yield run
+                elif run is None:
+                    yield 'event: unconfirmed\ndata: null\n\n'
+                    return
+                else:
+                    event = "ready" if first else "progress"
+                    first = False
+                    yield f"event: {event}\ndata: {run.model_dump_json()}\n\n"
+
+    return StreamingResponse(events(), media_type="text/event-stream", headers=SSE_NO_CACHE_HEADERS)
 
 
 @router.post(

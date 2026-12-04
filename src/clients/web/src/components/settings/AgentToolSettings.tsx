@@ -10,11 +10,11 @@ import React, {
 } from "react";
 import {
   getToolCatalog,
-  getToolTestRun,
   listToolTestRuns,
   startToolTest,
   updateToolSelection,
 } from "../../api";
+import { observeToolTestRun } from "../../api/toolTesting";
 import type {
   ToolCatalogItem,
   ToolKind,
@@ -82,11 +82,10 @@ export default function AgentToolSettings({
   // 加载归属代次：agentId/target 变化会重新加载，旧请求晚到时必须被丢弃，
   // 否则界面会稳定显示上一个 Agent 的工具开关。
   const loadGenerationRef = useRef(0);
-  // 轮询归属作用域：测试进度请求带着发起时的 owner，切换 Agent 或工作区后
-  // 迟到结果不得写回，也不能再用新 owner 去轮询上一个 owner 的 run_id。
-  const pollScopeKey = JSON.stringify([apiPort, agentId, gatewayWorkspaceKey(target), target.gateway_connection_id]);
-  const pollScopeKeyRef = useRef(pollScopeKey);
-  pollScopeKeyRef.current = pollScopeKey;
+  const observationScopeKey = JSON.stringify([apiPort, agentId, gatewayWorkspaceKey(target), target.gateway_connection_id]);
+  const observationScopeKeyRef = useRef(observationScopeKey);
+  observationScopeKeyRef.current = observationScopeKey;
+  const observers = useRef(new Map<string, AbortController>());
   const observeRunsRef = useRef(observationActive);
   observeRunsRef.current = observationActive;
   useEffect(() => {
@@ -98,7 +97,7 @@ export default function AgentToolSettings({
   }, [observationActive]);
 
   const load = useCallback(async () => {
-    const requestScopeKey = pollScopeKey;
+    const requestScopeKey = observationScopeKey;
     const generation = ++loadGenerationRef.current;
     setLoading(true);
     setError(null);
@@ -108,7 +107,7 @@ export default function AgentToolSettings({
         getToolCatalog(apiPort, agentId, target),
         listToolTestRuns(apiPort, target),
       ]);
-      if (loadGenerationRef.current !== generation || pollScopeKeyRef.current !== requestScopeKey
+      if (loadGenerationRef.current !== generation || observationScopeKeyRef.current !== requestScopeKey
         || !observeRunsRef.current || !mountedRef.current) return;
       setTools(catalog);
       setHasCatalog(true);
@@ -119,15 +118,15 @@ export default function AgentToolSettings({
         .filter((run) => run.status === "queued" || run.status === "running")
         .map((run) => run.tool_name)));
     } catch (loadError) {
-      if (loadGenerationRef.current === generation && pollScopeKeyRef.current === requestScopeKey
+      if (loadGenerationRef.current === generation && observationScopeKeyRef.current === requestScopeKey
         && observeRunsRef.current && mountedRef.current) {
         setError(errorMessage(loadError));
       }
     } finally {
-      if (loadGenerationRef.current === generation && pollScopeKeyRef.current === requestScopeKey
+      if (loadGenerationRef.current === generation && observationScopeKeyRef.current === requestScopeKey
         && mountedRef.current) setLoading(false);
     }
-  }, [agentId, apiPort, pollScopeKey, target]);
+  }, [agentId, apiPort, observationScopeKey, target]);
 
   useEffect(() => {
     if (observationActive) void load();
@@ -137,42 +136,6 @@ export default function AgentToolSettings({
     summaryElement.current?.focus({ preventScroll: true });
     summaryElement.current?.scrollIntoView({ block: "start" });
   }, [reveal]);
-
-  useEffect(() => {
-    if (!observationActive || testingTools.size === 0) {
-      return;
-    }
-    const requestScopeKey = pollScopeKey;
-    const timer = window.setInterval(() => {
-      for (const toolName of testingTools) {
-        const run = runs.get(toolName);
-        if (!run) {
-          continue;
-        }
-        void getToolTestRun(apiPort, run.run_id, target)
-          .then((nextRun) => {
-            if (!mountedRef.current || !observeRunsRef.current || pollScopeKeyRef.current !== requestScopeKey
-              || runsRef.current.get(toolName)?.run_id !== run.run_id) return;
-            const nextRuns = new Map(runsRef.current).set(toolName, nextRun);
-            runsRef.current = nextRuns;
-            setRuns(nextRuns);
-            if (nextRun.status === "completed" || nextRun.status === "failed") {
-              setTestingTools((current) => {
-                const next = new Set(current);
-                next.delete(toolName);
-                return next;
-              });
-            }
-          })
-          .catch((pollError: unknown) => {
-            if (!mountedRef.current || !observeRunsRef.current || pollScopeKeyRef.current !== requestScopeKey
-              || runsRef.current.get(toolName)?.run_id !== run.run_id) return;
-            setError(t("composer.tools.progressFailed", errorMessage(pollError)));
-          });
-      }
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [apiPort, runs, testingTools, target, pollScopeKey, observationActive]);
 
   useEffect(() => {
     // owner 变化后旧的进行中测试不再属于当前上下文：清空以免用新 owner 复查旧 run。
@@ -187,7 +150,45 @@ export default function AgentToolSettings({
     setSavingToolIds((current) => current.size === 0 ? current : new Set());
     setError(null);
     if (!observationActive) setLoading(false);
-  }, [pollScopeKey]);
+  }, [observationScopeKey]);
+
+  useEffect(() => {
+    const active = observers.current;
+    return () => {
+      for (const controller of active.values()) controller.abort();
+      active.clear();
+    };
+  }, [observationScopeKey, observationActive]);
+
+  useEffect(() => {
+    if (!observationActive) return;
+    const active = observers.current;
+    for (const toolName of testingTools) {
+      const run = runsRef.current.get(toolName);
+      if (!run || run.status === "completed" || run.status === "failed" || active.has(run.run_id)) continue;
+      const controller = new AbortController();
+      active.set(run.run_id, controller);
+      const isCurrent = () => !controller.signal.aborted && mountedRef.current && observeRunsRef.current
+        && observationScopeKeyRef.current === observationScopeKey && runsRef.current.get(toolName)?.run_id === run.run_id;
+      void observeToolTestRun(apiPort, run.run_id, target, controller.signal, nextRun => {
+        if (!isCurrent()) return;
+        const nextRuns = new Map(runsRef.current).set(toolName, nextRun);
+        runsRef.current = nextRuns;
+        setRuns(nextRuns);
+      }).catch((failure: unknown) => {
+        if (isCurrent()) setError(t("composer.tools.progressFailed", errorMessage(failure)));
+      }).finally(() => {
+        if (isCurrent()) {
+          setTestingTools(current => {
+            const next = new Set(current);
+            next.delete(toolName);
+            return next;
+          });
+        }
+        if (active.get(run.run_id) === controller) active.delete(run.run_id);
+      });
+    }
+  }, [apiPort, runs, testingTools, target, observationScopeKey, observationActive]);
 
   const groups = useMemo<ToolGroup[]>(() => {
     const byId = new Map<string, ToolGroup>();
@@ -218,8 +219,8 @@ export default function AgentToolSettings({
     changes: ToolSelectionChange[],
     successMessage: string,
   ) => {
-    const requestScopeKey = pollScopeKey;
-    const isCurrentOwner = () => mountedRef.current && pollScopeKeyRef.current === requestScopeKey;
+    const requestScopeKey = observationScopeKey;
+    const isCurrentOwner = () => mountedRef.current && observationScopeKeyRef.current === requestScopeKey;
     const previousTools = tools;
     const changedIds = new Set(changes.map((change) => change.tool_id));
     setSavingToolIds((current) => new Set([...current, ...changedIds]));
@@ -345,14 +346,14 @@ export default function AgentToolSettings({
   const confirmTest = () => {
     const tool = testDialog;
     if (!tool || selectedModels.length === 0 || repetitions < 1 || !testCostAcknowledged) return;
-    const requestScopeKey = pollScopeKey;
+    const requestScopeKey = observationScopeKey;
     setError(null);
     setStatus("");
     setTestingTools((current) => new Set(current).add(tool.tool_id));
     setTestDialog(null);
     void startToolTest(apiPort, tool.tool_id, agentId, target, selectedModels, repetitions)
       .then((run) => {
-        if (!mountedRef.current || !observeRunsRef.current || pollScopeKeyRef.current !== requestScopeKey) return;
+        if (!mountedRef.current || !observeRunsRef.current || observationScopeKeyRef.current !== requestScopeKey) return;
         const nextRuns = new Map(runsRef.current).set(tool.tool_id, run);
         runsRef.current = nextRuns;
         setRuns(nextRuns);
@@ -366,7 +367,7 @@ export default function AgentToolSettings({
         setStatus(t("composer.tools.testStarted", tool.name));
       })
       .catch((testError: unknown) => {
-        if (!mountedRef.current || !observeRunsRef.current || pollScopeKeyRef.current !== requestScopeKey) return;
+        if (!mountedRef.current || !observeRunsRef.current || observationScopeKeyRef.current !== requestScopeKey) return;
         const message = errorMessage(testError);
         setError(t("composer.tools.testStartFailed", message));
         setTestingTools((current) => {

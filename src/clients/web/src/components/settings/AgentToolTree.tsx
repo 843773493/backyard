@@ -193,7 +193,8 @@ export default function AgentToolTree({
                       <div className="composer-tool-test-summary">
                         {run ? (
                           <span className={`tool-test-metric ${run.status}`}>
-                            {runMetric(run)}
+                            {!running && (run.status === "running" || run.status === "queued")
+                              ? t("composer.tools.testUnconfirmed") : runMetric(run)}
                           </span>
                         ) : null}
                         <button

@@ -963,6 +963,7 @@
   "composer.tools.testCostAcknowledge": "我了解这次测试可能产生模型费用",
   "composer.tools.testCostNotice": "测试会调用所选模型 Provider，可能产生真实费用。仅选择本次要测试的 Provider，并明确运行次数。",
   "composer.tools.testFailed": "测试失败",
+  "composer.tools.testUnconfirmed": "测试状态未确认",
   "composer.tools.testNamed": "测试 {0}",
   "composer.tools.testQueued": "等待测试",
   "composer.tools.testRepetitions": "运行次数",

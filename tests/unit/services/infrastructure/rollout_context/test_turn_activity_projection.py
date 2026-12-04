@@ -50,8 +50,9 @@ from tests.support.rollout.web_boundary_seeding import (
 
 
 @pytest.mark.parametrize("status,outcome", [("completed", "failed"), ("partial", "cancelled")])
+@pytest.mark.parametrize("started", [False, True])
 def test_nonfinal_text_survives_cold_history_and_activity_reads(
-    tmp_path, session_bundle_factory, status, outcome,
+    tmp_path, session_bundle_factory, status, outcome, started,
 ):
     """普通中间正文和中断正文都是过程成员；首读、轮廓和点读保持同一身份。"""
     session_id = "ses_019c5123cafb789e8fdf8704f6464f74"
@@ -74,14 +75,22 @@ def test_nonfinal_text_survives_cold_history_and_activity_reads(
     saver = RolloutCheckpointSaver(sessions)
     thread_id = saver._storage.storage.main_thread_id(session_id)
     with saver._storage.storage._connect(thread_id, session_id=session_id) as connection:
-        accepted_at, terminal_at = connection.execute(
+        created, changed = connection.execute(
             "SELECT created_at, updated_at FROM turn_records WHERE turn_id='text-turn'",
         ).fetchone()
-        expected_duration = (datetime.fromisoformat(terminal_at) - datetime.fromisoformat(accepted_at)) // timedelta(milliseconds=1)
+        accepted_at = datetime.fromisoformat(created)
+        terminal_at = datetime.fromisoformat(changed)
+        expected_duration = None
+        if started:
+            started_at = accepted_at + (terminal_at - accepted_at) / 2
+            connection.execute(
+                "UPDATE executions SET started_at=? WHERE turn_id='text-turn'", (started_at.isoformat(),),
+            )
+            expected_duration = (terminal_at - started_at) // timedelta(milliseconds=1)
         # 模拟迟到的消息投影更新；它不能增加已经终结的 Turn 耗时。
         connection.execute(
             "UPDATE turns SET updated_at=? WHERE turn_id='text-turn'",
-            ((datetime.fromisoformat(terminal_at) + timedelta(days=1)).isoformat(),),
+            ((terminal_at + timedelta(days=1)).isoformat(),),
         )
     initial = saver.load_history(session_id, thread_id, TurnHistoryLoadRequest())
     binding = {"source_view_id": initial.source_view_id, "source_view_revision": initial.source_view_revision}

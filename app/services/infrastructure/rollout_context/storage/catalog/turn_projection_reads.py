@@ -113,7 +113,7 @@ class TurnProjectionReadMixin:
         v2_turns = connection.execute(
             "SELECT tr.turn_id, tr.status, tr.final_item_id, tr.session_id, "
             "tr.thread_id, tr.last_execution_id, e.execution_id, e.session_id, "
-            "e.thread_id, e.turn_id, e.job_id, tr.updated_at, tr.root_input_item_id, "
+            "e.thread_id, e.turn_id, e.job_id, tr.created_at, tr.updated_at, tr.root_input_item_id, "
             "(SELECT MIN(started_at) FROM executions attempt WHERE attempt.session_id=tr.session_id "
             "AND attempt.thread_id=tr.thread_id AND attempt.turn_id=tr.turn_id), "
             "acceptance.task_trigger FROM turn_records AS tr "
@@ -318,7 +318,7 @@ class TurnProjectionReadMixin:
         for (
             turn_id, status, final_item_id, historical_session_id, historical_thread_id,
             last_execution_id, execution_id, execution_session_id,
-            execution_thread_id, execution_turn_id, job_id, changed_at, root_item_id, started_at, task_trigger,
+            execution_thread_id, execution_turn_id, job_id, created_at, changed_at, root_item_id, started_at, task_trigger,
         ) in v2_turns:
             turn_id = strict_text(turn_id, field="turn_records.turn_id")
             historical_owner = (
@@ -374,8 +374,9 @@ class TurnProjectionReadMixin:
             projection["task_notice"] = task_notices.get(root_item_id)
             started = _required_datetime(started_at, field="executions.started_at") if started_at is not None else None
             projection["started_at"] = started
+            created = _required_datetime(created_at, field="turn_records.created_at")
             changed = _required_datetime(changed_at, field="turn_records.updated_at")
-            if started is not None and changed < started:
+            if changed < created or started is not None and changed < started:
                 raise RuntimeError(f"Turn 生命周期时间倒退: {turn_id}")
             projection["activity_stats"]["duration_ms"] = (
                 None if status in {"open", "active"} or started is None else (changed - started) // timedelta(milliseconds=1)

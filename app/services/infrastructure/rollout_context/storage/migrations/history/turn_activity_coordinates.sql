@@ -37,7 +37,14 @@ WITH members AS MATERIALIZED (
                 CASE WHEN substr(tool_call_id,1,length(part_scope)+11)=part_scope||':tool-call:'
                     THEN substr(tool_call_id,length(part_scope)+12) ELSE tool_call_id END
                 ELSE item_id END
-        ORDER BY logical_item_ordinal
+        -- 采用检查点声明时，和同组已替换的思考保持原模型消息顺序。
+        -- 工具回执仍保留最早的实际执行结果。
+        ORDER BY CASE WHEN semantic_kind='tool_call'
+            THEN COALESCE(message_group_id IN (
+                SELECT message_group_id FROM carriers
+                WHERE semantic_kind='tool_call' AND json_extract(identity,'$.projection_message_id') IS NOT NULL
+            ), 0) ELSE 0 END DESC,
+            logical_item_ordinal
     ) AS representative
     FROM surviving_items
 ), boundaries AS (

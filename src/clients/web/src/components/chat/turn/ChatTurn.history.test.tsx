@@ -258,8 +258,9 @@ describe("ChatTurn 历史的三层过程", () => {
     renderer.unmount();
   });
 
-  test("Job／attempt 完成不收起过程，真实 Turn 终态才使用 settled 默认", async () => {
+  test("成功终态随历史最终正文一起收起过程", async () => {
     let value = conversation("running", "job_completed");
+    const finalOutput = value.responseItems![0];
     value.displayMode = "live";
     value.messageStream = {connectionStatus:"connected",streamStatus:"open",lastEventSeq:1,failure:null,resumable:true};
     value.responseItems = [reasoning("running_reasoning",2)];
@@ -271,7 +272,12 @@ describe("ChatTurn 历史的三层过程", () => {
     expect(processButton(renderer).props["aria-expanded"]).toBe(true);
     value = {...value,turnStatus:"completed"};
     await act(async () => renderer.update(render()));
+    expect(processButton(renderer).props["aria-expanded"]).toBe(true);
+    expect(JSON.stringify(renderer.toJSON())).not.toContain("原始回答");
+    value = {...value,displayMode:"history",responseItems:[...value.responseItems!,finalOutput]};
+    await act(async () => renderer.update(render()));
     expect(processButton(renderer).props["aria-expanded"]).toBe(false);
+    expect(JSON.stringify(renderer.toJSON())).toContain("原始回答");
     await click(processButton(renderer));
     await act(async () => renderer.update(render()));
     expect(processButton(renderer).props["aria-expanded"]).toBe(true);

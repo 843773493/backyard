@@ -70,7 +70,7 @@ def state_sync_web_assets(request: pytest.FixtureRequest) -> Path:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scope", ["goal_catalog", "messages", "queue_configuration", "archive", "file_route"])
+@pytest.mark.parametrize("scope", ["goal_catalog", "messages", "transcript", "queue_configuration", "archive", "file_route"])
 async def test_cross_end_state_sync_through_two_gateways(
     request: pytest.FixtureRequest, state_sync_web_assets: Path, scope: str,
 ) -> None:
@@ -89,6 +89,8 @@ async def test_cross_end_state_sync_through_two_gateways(
         ) as nodes:
             source, target, secondary = nodes["a"], nodes["b"], nodes["c"]
             assert source.gateway is not None and target.gateway is not None and secondary.gateway is not None
+            if scope == "transcript":
+                replay.control.bind_process_control("b", target.restart_backend)
             if scope == "queue_configuration":
                 # 管理能力经 B 的原来源 writer 精确授予两端，不改产品默认授权边界。
                 path = "/api/gateway/config/sources/gateway_mutable_override"
@@ -122,6 +124,7 @@ async def test_cross_end_state_sync_through_two_gateways(
             environment = {
                 **os.environ, **replay.environment,
                 "BOXTEAM_SYNC_MODEL_INTERACTIONS": json.dumps(interactions),
+                "BOXTEAM_SYNC_MODEL_ENDPOINT": endpoint,
                 "BOXTEAM_SYNC_SCOPE": scope,
                 "BOXTEAM_SYNC_BASE_URL": f"http://127.0.0.1:{source.gateway.port}",
                 "BOXTEAM_SYNC_SECONDARY_URL": f"http://127.0.0.1:{secondary.gateway.port}",
@@ -133,7 +136,7 @@ async def test_cross_end_state_sync_through_two_gateways(
             }
             command = [
                 sys.executable, str(context.project_root / "app/runtime/posix_job.py"),
-                "--memory-limit-kb", "4194304", "--timeout-seconds", "360" if scope in {"archive", "file_route"} else "240", "--",
+                "--memory-limit-kb", "4194304", "--timeout-seconds", "360" if scope in {"archive", "file_route", "transcript"} else "240", "--",
                 "bun", "tests/integration/clients/web/cross_end_state_sync.mjs",
             ]
             log = context.artifacts_dir / "browser.log"

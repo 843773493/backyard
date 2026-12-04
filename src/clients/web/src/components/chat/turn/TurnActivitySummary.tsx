@@ -350,7 +350,11 @@ export function TurnActivitySummary({ conversation, groups, usage, showRawDetail
   const systemNotice = threadExecutionNotice(conversation);
   const showSystemNotice = React.useContext(ThreadSystemNoticeContext);
   const liveFailure = showSystemNotice && conversation.displayMode === "live" && systemNotice;
-  const settled = Boolean(liveFailure) || TERMINAL_TURN_STATUSES.has(conversation.turnStatus ?? "");
+  const turnStatus = conversation.turnStatus ?? "";
+  const succeeded = turnStatus === "completed" || turnStatus === "succeeded";
+  // Job 可以先结算。成功过程随携带最终输出身份的历史投影一起收起。
+  const settled = Boolean(liveFailure) || TERMINAL_TURN_STATUSES.has(turnStatus)
+    && (!succeeded || conversation.displayMode === "history");
   const activityItems = activityItemsForConversation(conversation);
   return <ProcessActivity process={{ kind: conversation.turnId ? "turn" : "stream", id: conversation.turnId ?? conversation.conversationId }} settled={settled}
     activityItems={activityItems}

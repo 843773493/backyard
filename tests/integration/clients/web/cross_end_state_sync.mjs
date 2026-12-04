@@ -8,7 +8,7 @@ import { applyEdits, modify } from "jsonc-parser";
 import { TestRunContext } from "../../../harness/js/run-context.mjs";
 import { Perf } from "../../../harness/js/performance.mjs";
 import { observePage } from "../../../harness/js/browser-performance.mjs";
-import { testControl } from "../../../support/e2e_control/browser_client.mjs";
+import { planChatCalls, testControl } from "../../../support/e2e_control/browser_client.mjs";
 import { countFileIntentReads, observeRealtime } from "../../../support/workbench/realtime.mjs";
 import { confirmContentCategories } from "./quick_access/default_interactions.mjs";
 
@@ -26,6 +26,10 @@ const result = { status: "running", phase: "launch", owner, scope,
 const errors = [];
 const pages = [];
 const closeObservers = [];
+const transcriptFrames = [[], []];
+const transcriptSubscriptions = [[], []];
+const transcriptRequests = { initialize: [], activity: [], recovery: [] };
+let transcriptPhase = "initialize";
 
 async function timed(action) {
   const start = performance.now();
@@ -140,10 +144,39 @@ try {
   for (let index = 0; index < 2; index++) {
     const profile = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
     if (scope === "file_route") await profile.addInitScript(countFileIntentReads);
+    if (scope === "transcript" && index === 1) await profile.addInitScript(() => {
+      const BrowserSocket = window.WebSocket;
+      window.WebSocket = class extends BrowserSocket {
+        constructor(...args) {
+          super(...args);
+          if (new URL(this.url).pathname === "/api/gateway/realtime") window.observedRealtimeSocket = this;
+        }
+      };
+    });
     await profile.grantPermissions(["clipboard-read", "clipboard-write"]);
     context.addCleanup(`独立观察者 ${index}`, () => profile.close());
     const page = await profile.newPage();
     pages.push(page);
+    if (scope === "transcript") {
+      page.on("request", request => {
+        const pathname = new URL(request.url()).pathname;
+        assert(!pathname.includes("/message-streams/availability"), pathname);
+        if (pathname.endsWith("/history") || pathname.endsWith("/bootstrap")) {
+          transcriptRequests[transcriptPhase].push({ index, pathname, body: request.postDataJSON() });
+        }
+      });
+      const isTranscript = request => new URL(request.url).pathname.endsWith("/transcript/events");
+      const monitor = observeRealtime(page, {
+        subscribe(request) {
+          assert(!request.path.includes("/message-stream"), request.path);
+          if (isTranscript(request)) transcriptSubscriptions[index].push(request.path);
+        },
+        data(request, frame) {
+          if (isTranscript(request) && frame.type === "event") transcriptFrames[index].push(frame);
+        },
+      });
+      context.addCleanup(`正文流观察 ${index}`, monitor.dispose);
+    }
     if (scope === "file_route") {
       const report = { ready: [], closed: [], subscriptions: [] };
       const isFileRoot = request => new URL(request.url).pathname === "/api/v1/workspace/files/events"
@@ -392,6 +425,178 @@ try {
     assert.equal(posts, 1);
     await pages[0].unroute("**/api/v1/**", fault);
     result.message = { acceptance, recovered, posts, draftBPreserved: true };
+  }
+  if (scope === "transcript") {
+    const root = `/api/v1/sessions/${owner.sessionId}/threads/${owner.threadId}`;
+    result.phase = "transcript-initial-subscription";
+    await expect.poll(() => transcriptFrames.map(frames => frames[0]?.event)).toEqual(
+      ["transcript.history_version", "transcript.history_version"],
+    );
+    assert.deepEqual(transcriptSubscriptions.map(entries => entries.length), [1, 1]);
+    transcriptPhase = "activity";
+
+    const plan = async (tag, reply, usage) => (await planChatCalls(owner.sessionId, owner.threadId, [{ label: tag, text: reply, usage }],
+      "e2e-stub-model", required("BOXTEAM_SYNC_MODEL_ENDPOINT") + "/chat/completions"))[0];
+    const send = async tag => {
+      const input = first.getByTestId("composer-input");
+      await input.fill(tag);
+      const posted = pages[0].waitForResponse(response => response.request().method() === "POST"
+        && new URL(response.url()).pathname === root + "/messages");
+      await input.press("Enter");
+      const response = await posted;
+      assert.equal(response.status(), 200, await response.text());
+      return (await response.json()).data;
+    };
+    const display = async (pane, reply) => {
+      const value = pane.getByText(reply, { exact: true });
+      await expect(value).toBeVisible({ timeout: 35_000 });
+      await expect(value).toHaveCount(1);
+    };
+    const settled = async (index, jobId) => await expect.poll(() => transcriptFrames[index].some(frame =>
+      frame.event === "stream.completed" && frame.data.job_id === jobId), { timeout: 35_000 }).toBe(true);
+
+    result.phase = "transcript-send";
+    const firstReply = "原订阅送达首轮正文";
+    await planChatCalls(owner.sessionId, owner.threadId, [{
+      label: "正文观察首轮", reasoning: "首轮的中间过程", text: firstReply,
+    }], "e2e-stub-model", required("BOXTEAM_SYNC_MODEL_ENDPOINT") + "/chat/completions");
+    for (const pane of [first, second]) await pane.locator(".native-thread-conversation").evaluate((element, reply) => {
+      const observation = {};
+      const root = element.getRootNode();
+      const observer = new MutationObserver(() => {
+        // 运行中的过程可以暂时折叠。只在 UI 首次显示成功终态时采样。
+        const completed = root.querySelector(".chat-turn[data-turn-id] .chat-turn-activity .chat-thinking-toggle .codicon-check");
+        if (!completed) return;
+        const toggle = completed.closest(".chat-thinking-toggle");
+        const turn = toggle.closest(".chat-turn");
+        observation.turnId = turn.dataset.turnId;
+        observation.expanded = toggle.getAttribute("aria-expanded");
+        observation.replies = [...turn.querySelectorAll(".chat-markdown")].filter(node =>
+          !node.closest(".chat-turn-activity") && node.textContent.trim() === reply).length;
+        observer.disconnect();
+      });
+      observer.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "aria-expanded"], characterData: true });
+      window.firstTranscriptSettlement = observation;
+    }, firstReply);
+    const firstRun = await send("正文观察首轮");
+    await Promise.all([display(first, firstReply), display(second, firstReply)]);
+    await settled(0, firstRun.job_id);
+    await settled(1, firstRun.job_id);
+    const firstTurn = pane => pane.locator(`.chat-turn[data-turn-id="${firstRun.turn_id}"]`);
+    const processToggle = pane => firstTurn(pane).locator(".chat-turn-activity .chat-thinking-toggle").first();
+    await Promise.all([first, second].map(pane => expect(processToggle(pane)).toHaveAttribute("aria-expanded", "false")));
+    result.transcriptSettlement = await Promise.all(pages.map(page => page.evaluate(() => window.firstTranscriptSettlement)));
+    assert.deepEqual(result.transcriptSettlement, [0, 1].map(() => ({ turnId: firstRun.turn_id, expanded: "false", replies: 1 })));
+    await processToggle(first).click();
+    await expect(processToggle(first)).toHaveAttribute("aria-expanded", "true");
+    await expect(processToggle(second)).toHaveAttribute("aria-expanded", "false");
+    assert.deepEqual(transcriptSubscriptions.map(entries => entries.length), [1, 1]);
+    await pages[0].evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.splitEditorRight"));
+    await expect(first).toHaveCount(2);
+    await expect(first.last().getByTestId("composer-input")).toBeEditable();
+    result.transcriptIdle = await observeIdle(pages, 60_000);
+    assert.deepEqual(transcriptSubscriptions.map(entries => entries.length), [1, 1]);
+    await pages[0].evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.closeActiveEditor"));
+    await expect(first).toHaveCount(1);
+
+    result.phase = "transcript-missed-settlements";
+    await pages[1].context().setOffline(true);
+    await pages[1].evaluate(() => window.observedRealtimeSocket.close());
+    const frameCount = transcriptFrames[1].length;
+    for (const number of [1, 2]) {
+      const reply = `断线期间权威结果 ${number}`;
+      await plan(`断线期间消息 ${number}`, reply);
+      const job = await send(`断线期间消息 ${number}`);
+      await settled(0, job.job_id);
+      await display(first, reply);
+    }
+    assert.equal(transcriptFrames[1].length, frameCount);
+    await expect.poll(() => transcriptFrames[0].at(-1)?.data?.active_turn_stream_id).toBeNull();
+    const idleVersion = transcriptFrames[0].at(-1);
+    transcriptPhase = "recovery";
+    await pages[1].context().setOffline(false);
+    await Promise.all([display(second, "断线期间权威结果 1"), display(second, "断线期间权威结果 2")]);
+    assert(transcriptSubscriptions[1].length >= 2);
+    assert(transcriptRequests.recovery.every(request => !request.pathname.endsWith("/bootstrap")),
+      "已确认的 Thread 衔接历史窗口，不重新初始化整个会话");
+    result.transcriptRecovery = { idleVersion: idleVersion?.data, requests: [...transcriptRequests.recovery] };
+
+    result.phase = "transcript-resume-same-turn";
+    const phase = "model.response_ready";
+    const [lostCall, nextCall] = await planChatCalls(owner.sessionId, owner.threadId, [
+      { label: "transcript-before-restart", text: "重启前未交付" },
+      { label: "transcript-after-restart", text: "继续原轮次完成" },
+    ], "e2e-stub-model", required("BOXTEAM_SYNC_MODEL_ENDPOINT") + "/chat/completions");
+    await testControl({ action: "arm", operation_id: lostCall, phase });
+    await testControl({ action: "arm", operation_id: nextCall, phase });
+    let resumed;
+    try {
+      const original = await send("跨进程继续的原消息");
+      await testControl({ action: "acknowledged", operation_id: lostCall, phase });
+      const opened = (frames, jobId) => frames.find(frame => frame.event === "stream.opened" && frame.data.job_id === jobId)?.data;
+      await expect.poll(() => transcriptFrames.map(frames => opened(frames, original.job_id)?.turn_id))
+        .toEqual([original.turn_id, original.turn_id]);
+      const oldStream = opened(transcriptFrames[0], original.job_id);
+      const controlPath = `/api/v1/jobs/control?session_id=${owner.sessionId}&thread_id=${owner.threadId}`;
+      const change = (action, execution) => api(pages[0], controlPath, { method: "POST", body: JSON.stringify({
+        action, expected_execution_id: execution,
+      }) });
+      await change("pause", oldStream.execution_id);
+      const restart = await testControl({ action: "process", name: "b", operation: "restart" });
+      assert.notEqual(restart.before_pid, restart.after_pid);
+      const control = (await api(pages[0], controlPath)).body.data;
+      assert.equal(control.execution_id, oldStream.execution_id);
+      assert.equal(control.state, "paused");
+      assert.equal(control.job_id, null);
+      await change("resume", oldStream.execution_id);
+      await testControl({ action: "acknowledged", operation_id: nextCall, phase });
+      resumed = (await api(pages[0], controlPath)).body.data;
+      assert(resumed.job_id);
+      await expect.poll(() => transcriptFrames.map(frames => opened(frames, resumed.job_id)?.turn_id), { timeout: 35_000 })
+        .toEqual([original.turn_id, original.turn_id]);
+      const newStream = opened(transcriptFrames[0], resumed.job_id);
+      assert.notEqual(newStream.turn_stream_id, oldStream.turn_stream_id);
+      assert.notEqual(newStream.execution_id, oldStream.execution_id);
+      assert.equal(newStream.payload.started_at, oldStream.payload.started_at);
+      for (const pane of [first, second]) {
+        await expect(pane.locator(`.chat-turn[data-turn-id="${original.turn_id}"]`)).toHaveCount(1);
+        await expect(pane.getByText("重启前未交付", { exact: true })).toHaveCount(0);
+      }
+      result.transcriptResume = { restart, turnId: original.turn_id, originalStream: oldStream.turn_stream_id,
+        newStream: newStream.turn_stream_id, originalExecution: oldStream.execution_id, newExecution: newStream.execution_id };
+    } finally {
+      await testControl({ action: "release", operation_id: lostCall, phase });
+      await testControl({ action: "release", operation_id: nextCall, phase });
+    }
+    await Promise.all([display(first, "继续原轮次完成"), display(second, "继续原轮次完成")]);
+    await Promise.all([settled(0, resumed.job_id), settled(1, resumed.job_id)]);
+
+    result.phase = "transcript-goal-before-first-item";
+    transcriptPhase = "activity";
+    const gate = await plan("transcript-goal", "Goal 正文已交付", { input: 100, output: 5 });
+    await testControl({ action: "arm", operation_id: gate, phase: "model.response_ready" });
+    try {
+      const before = transcriptFrames.map(frames => frames.length);
+      const goal = (await api(pages[0], `/api/v1/persistent-tasks?session_id=${owner.sessionId}`)).body.data.session_goal;
+      await api(pages[0], `/api/v1/sessions/${owner.sessionId}/goal`, { method: "PUT", body: JSON.stringify({
+        operation_id: `op_${crypto.randomUUID().replaceAll("-", "")}`, expected_control_revision: goal.control_revision,
+        objective: "独立 Goal 正文验收", token_budget: 1, status: "active",
+      }) });
+      await testControl({ action: "acknowledged", operation_id: gate, phase: "model.response_ready" });
+      await expect.poll(() => transcriptFrames.map((frames, index) => frames.slice(before[index])
+        .find(frame => frame.event === "stream.opened")?.data.payload.started_at)).toEqual([expect.any(String), expect.any(String)]);
+      for (const pane of [first, second]) {
+        await expect(pane.locator(".chat-turn").last().locator(".chat-activity-duration").first()).toBeVisible();
+        await expect(pane.getByText("Goal 正文已交付", { exact: true })).toHaveCount(0);
+      }
+      await closeObservers[0]?.();
+      await pages[0].context().close();
+    } finally {
+      await testControl({ action: "release", operation_id: gate, phase: "model.response_ready" });
+    }
+    await display(second, "Goal 正文已交付");
+    result.transcriptRequests = transcriptRequests;
+    result.transcriptSubscriptions = transcriptSubscriptions;
   }
   if (scope === "archive") {
     const pageSize = 24;
@@ -729,7 +934,7 @@ try {
   }
   result.phase = "close-one-observer";
   await closeObservers[0]?.();
-  await pages[0].context().close();
+  if (!pages[0].isClosed()) await pages[0].context().close();
   const survivingGoalPath = `/api/v1/sessions/${owner.sessionId}/goal`;
   const control = (await api(pages[1], `/api/v1/persistent-tasks?session_id=${owner.sessionId}`)).body.data.session_goal;
   await api(pages[1], survivingGoalPath, { method: "PUT", body: JSON.stringify({

@@ -15,11 +15,18 @@ export async function streamWorkspaceFileEvents(
     workspaceId?: string | null;
     onBatch?: (batch: WorkspaceFileStreamBatch) => void;
     onReady?: (roots: readonly string[]) => void;
+    onDisconnected?: () => void;
+    operations?: { ids: readonly string[]; workspaceId: string };
     signal?: AbortSignal;
   },
 ): Promise<void> {
-  await consumeRealtimeSubscription(port, () => ({ path: '/api/v1/workspace/files/events', method: 'POST', headers: workspaceHeader(options?.workspaceId), body: JSON.stringify({ paths }) }), {
+  const operations = options?.operations;
+  await consumeRealtimeSubscription(port, () => ({
+    path: '/api/v1/workspace/files/events', method: 'POST', headers: workspaceHeader(options?.workspaceId),
+    body: JSON.stringify(operations ? { operation_ids: operations.ids, expected_workspace_id: operations.workspaceId } : { paths }),
+  }), {
     signal: options?.signal,
+    onDisconnected: options?.onDisconnected,
     idleTimeoutMs: REALTIME_IDLE_TIMEOUT_MS,
     idleTimeoutError: (timeoutMs) => new Error(
       `文件监听流超过 ${timeoutMs}ms 未收到任何数据`,

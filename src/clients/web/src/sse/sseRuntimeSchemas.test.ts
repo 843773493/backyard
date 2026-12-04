@@ -9,21 +9,21 @@ import {
 describe("生成的 SSE runtime validator", () => {
   test("接受权威 DTO 并拒绝非法文件变更 kind", () => {
     expect(validateWorkspaceFileChangeBatch({
-      directories: [], invalidated_roots: [], overflow: false,
+      directories: [], operation_ids: [], invalidated_roots: [], overflow: false,
       changes: [{ kind: "edit", path: "/tmp/a.ts" }],
     })).toEqual({
-      directories: [], invalidated_roots: [], overflow: false,
+      directories: [], operation_ids: [], invalidated_roots: [], overflow: false,
       changes: [{ kind: "edit", path: "/tmp/a.ts" }],
     });
     expect(() => validateWorkspaceFileChangeBatch({
-      directories: [], invalidated_roots: [], overflow: false,
+      directories: [], operation_ids: [], invalidated_roots: [], overflow: false,
       changes: [{ kind: "rename", path: "/tmp/a.ts" }],
     })).toThrow("WorkspaceFileChangeBatchDTO 校验失败");
   });
 
   test("保留目录版本并拒绝缺少版本的通知", () => {
     const key = { workspace_id: "workspace-sse", scope: "workspace", root: "/workspace", path: "src" };
-    const batch = { changes: [], overflow: false, invalidated_roots: [],
+    const batch = { changes: [], overflow: false, operation_ids: [], invalidated_roots: [],
       directories: [{ directory_key: key, directory_revision: 12, exists: true }] };
     expect(validateWorkspaceFileChangeBatch(batch)).toEqual(batch);
     expect(() => validateWorkspaceFileChangeBatch({

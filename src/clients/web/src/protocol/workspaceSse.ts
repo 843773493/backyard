@@ -142,10 +142,14 @@ export function parseWorkspaceFileChangeBatch(
   if (!source.invalidated_roots.every((root) => typeof root === "string" && root.length > 0)) {
     throw new Error("WorkspaceFileChangeBatchDTO 校验失败: 失效根必须为非空路径");
   }
+  const operationIds = source.operation_ids;
+  if (!Array.isArray(operationIds) || !operationIds.every(id => typeof id === "string" && /^op_[0-9a-f]{32}$/.test(id))) {
+    throw new Error("WorkspaceFileChangeBatchDTO 校验失败: 原操作 ID 格式无效");
+  }
   return parseProto("WorkspaceFileChangeBatchDTO", () =>
     fromJson(
       WorkspaceFileChangeBatchSchema,
-      { changes, overflow, directories, invalidatedRoots: source.invalidated_roots as string[] },
+      { changes, overflow, directories, invalidatedRoots: source.invalidated_roots as string[], operationIds },
       { ignoreUnknownFields: false },
     ),
   );

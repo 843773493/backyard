@@ -97,7 +97,9 @@ class WorkspaceFileOperations:
         self.server_sender = WorkspaceServerFileSender(self)
         self.transfer_changes = CommittedFileChanges[str]("transfers")
         self.directory_changes = CommittedFileChanges[DirectoryChange]("directories", delay=0)
+        self.operation_changes = CommittedFileChanges[tuple[str, str]]("operations", delay=0)
         self.store.on_transfer_change = self.transfer_changes.offer
+        self.store.on_operation_change = self.operation_changes.offer
 
     async def start(self) -> None:
         if self._worker is not None:
@@ -105,6 +107,7 @@ class WorkspaceFileOperations:
         self._stopping = False
         self.transfer_changes.start()
         self.directory_changes.start()
+        self.operation_changes.start()
         self._ready.clear()
         self.worker_state, self.worker_error = "starting", None
         self._worker = asyncio.create_task(self._run(), name="workspace-file-operations")
@@ -115,6 +118,7 @@ class WorkspaceFileOperations:
     def _observe_exit(self, task: asyncio.Task[None]) -> None:
         self.transfer_changes.stop()
         self.directory_changes.stop()
+        self.operation_changes.stop()
         if task.cancelled():
             self.worker_state, self.worker_error = "failed", "文件 operation worker 被意外取消"
         elif (error := task.exception()) is not None:
@@ -288,9 +292,6 @@ class WorkspaceFileOperations:
     async def enqueue(self, *, kind: str, directory_path: str, scope: str,
                       intent: WorkspaceFileMutationIntentDTO, actor: str, data: dict) -> WorkspaceFileOperationReceiptDTO:
         self.require_ready()
-        if actor != "local":
-            error = PermissionError("文件 operation 必须使用原 local-token 认证 scope")
-            raise mark_public_failure(error, str(error))
         async with self._accept_lock:
             self.require_ready()
             key, target = await asyncio.to_thread(self._target, directory_path, scope, intent, actor)

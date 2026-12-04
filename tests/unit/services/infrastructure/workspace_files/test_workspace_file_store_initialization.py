@@ -49,7 +49,7 @@ def initialization_case(tmp_path, monkeypatch):
             connection.close()
 
 
-@pytest.mark.parametrize("failure", ["version", "missing_table", "owner", "invalid_database", "sql_asset"])
+@pytest.mark.parametrize("failure", ["version", "development_v4", "missing_table", "owner", "invalid_database", "sql_asset"])
 def test_initialization_failure_closes_connection_without_gc_and_allows_repair(
     initialization_case, monkeypatch, caplog, failure,
 ):
@@ -63,8 +63,12 @@ def test_initialization_failure_closes_connection_without_gc_and_allows_repair(
         with closing(case.connect(case.path, isolation_level=None)) as connection:
             if failure == "version":
                 connection.execute("PRAGMA user_version=99")
+            elif failure == "development_v4":
+                connection.execute("PRAGMA user_version=4")
+                connection.execute("CREATE TABLE events (event_id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL)")
+                connection.execute("INSERT INTO events(payload) VALUES ('original-event')")
             elif failure == "missing_table":
-                connection.execute("DROP TABLE events")
+                connection.execute("DROP TABLE operations")
             else:
                 connection.execute("UPDATE owner SET workspace_id=?", (private_value,))
     before = case.path.read_bytes() if case.path.exists() else None
@@ -73,7 +77,7 @@ def test_initialization_failure_closes_connection_without_gc_and_allows_repair(
     missing_asset = case.workspace / "private-sql-assets/missing.sql"
 
     def load_asset(package, resource):
-        if resource == "migrations/events.sql":
+        if resource == "migrations/directories.sql":
             return missing_asset.read_text(encoding="utf-8")
         return load_sql(package, resource)
 
@@ -108,7 +112,8 @@ def test_initialization_failure_closes_connection_without_gc_and_allows_repair(
     case.path.write_bytes(case.baseline)
     with closing(WorkspaceFileStore(case.workspace, case.workspace_id)) as recovered:
         assert recovered.pending() == ()
-        assert recovered.events(0) == []
+        with closing(case.connect(case.path)) as connection:
+            assert connection.execute("SELECT name FROM sqlite_master WHERE name='events'").fetchall() == []
 
 
 def test_successful_initialization_retains_connection_until_owner_close(initialization_case):

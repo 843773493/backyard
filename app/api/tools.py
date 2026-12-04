@@ -20,6 +20,7 @@ from app.api.sse_heartbeat import (
     stream_sse_with_heartbeat,
 )
 from app.schemas.internal_v2.common import APIResponse
+from app.schemas.internal_v2.sse import sse_responses
 from app.schemas.internal_v2.tool import (
     ToolDTO,
     ToolSelectionPatchRequest,
@@ -28,6 +29,7 @@ from app.schemas.internal_v2.tool_test import (
     ToolTestRunDTO,
     ToolTestRunListDTO,
     ToolTestStartRequest,
+    ToolTestUnconfirmedDTO,
 )
 from app.services.business.agent_tool_settings.service import (
     AgentToolSettingsService,
@@ -112,7 +114,9 @@ async def get_tool_test(
     "/tests/{run_id}/events",
     summary="观察模型工具测试直至结算",
     response_class=StreamingResponse,
-    responses={200: {"content": {"text/event-stream": {"schema": {"type": "string"}}}}},
+    responses=sse_responses("按原运行身份交付有限进度", {
+        "ready": ToolTestRunDTO, "progress": ToolTestRunDTO, "unconfirmed": ToolTestUnconfirmedDTO,
+    }),
 )
 async def observe_tool_test(
     run_id: str = Path(pattern=r"^tooltest_[a-f0-9]{32}$"),

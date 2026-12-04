@@ -59,6 +59,11 @@ export declare type PluginServiceContribution = Message<"boxteam.gateway.v2.Plug
    * @generated from field: optional boxteam.common.v1.PluginServiceUi ui = 4;
    */
   ui?: PluginServiceUi | undefined;
+
+  /**
+   * @generated from field: repeated boxteam.gateway.v2.PluginServiceObservation observations = 5;
+   */
+  observations: PluginServiceObservation[];
 };
 
 /**
@@ -66,6 +71,29 @@ export declare type PluginServiceContribution = Message<"boxteam.gateway.v2.Plug
  * Use `create(PluginServiceContributionSchema)` to create a new message.
  */
 export declare const PluginServiceContributionSchema: GenMessage<PluginServiceContribution>;
+
+/**
+ * 只读端点固定为 observations/{id}/events，首个业务事件交付现态。
+ *
+ * @generated from message boxteam.gateway.v2.PluginServiceObservation
+ */
+export declare type PluginServiceObservation = Message<"boxteam.gateway.v2.PluginServiceObservation"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * @generated from field: repeated string query = 2;
+   */
+  query: string[];
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PluginServiceObservation.
+ * Use `create(PluginServiceObservationSchema)` to create a new message.
+ */
+export declare const PluginServiceObservationSchema: GenMessage<PluginServiceObservation>;
 
 /**
  * 运行握手只携带服务路由；展示声明由宿主从包中读取。

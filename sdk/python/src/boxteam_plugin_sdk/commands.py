@@ -7,7 +7,7 @@ import logging
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
@@ -19,6 +19,7 @@ from pydantic import (
     ConfigDict,
     Field,
     JsonValue,
+    StringConstraints,
     TypeAdapter,
     model_validator,
 )
@@ -83,12 +84,38 @@ class PluginServiceDescriptor(BaseModel):
         return self
 
 
+class PluginServiceObservation(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    id: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")
+    query: list[Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,63}$")]] = Field(
+        default_factory=list, max_length=8,
+    )
+
+    @model_validator(mode="after")
+    def distinct_query(self) -> PluginServiceObservation:
+        if len(set(self.query)) != len(self.query) or set(self.query) & {
+            "package_version", "workspace_id", "target_gateway_id", "instance_id", "binding", "token",
+        }:
+            raise ValueError("插件观察查询参数重复或占用代理保留字段")
+        return self
+
+
 class PluginServiceContribution(PluginServiceDescriptor):
     """包声明保留严格检查，展示信息不进入运行握手。"""
 
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
     ui: PluginServiceUi | None = None
+    observations: list[PluginServiceObservation] = Field(default_factory=list, max_length=16)
+
+    @model_validator(mode="after")
+    def observation_protocol(self) -> PluginServiceContribution:
+        if self.observations and self.protocol != "http":
+            raise ValueError("插件观察只能由 HTTP 服务声明")
+        if len({item.id for item in self.observations}) != len(self.observations):
+            raise ValueError("插件服务观察 ID 重复")
+        return self
 
 
 class PluginCommandRegistration(BaseModel):
@@ -394,6 +421,6 @@ __all__ = [
     "PluginCommandContext", "PluginCommandContribution", "PluginCommandDescriptor", "PluginCommandEventDTO",
     "PluginCommandRegistration", "PluginCommandRegistrationsDTO",
     "PluginInstanceStatus", "PluginInstanceView", "PluginRuntimeIdentity", "PluginServiceContribution",
-    "PluginServiceDescriptor", "PluginShutdownDTO",
+    "PluginServiceDescriptor", "PluginServiceObservation", "PluginShutdownDTO",
     "plugin_command_router",
 ]

@@ -17,6 +17,13 @@ message PluginServiceContribution {
   string service_type = 2;
   string protocol = 3;
   optional boxteam.common.v1.PluginServiceUi ui = 4;
+  repeated PluginServiceObservation observations = 5;
+}
+
+// 只读端点固定为 observations/{id}/events，首个业务事件交付现态。
+message PluginServiceObservation {
+  string id = 1;
+  repeated string query = 2;
 }
 
 // 运行握手只携带服务路由；展示声明由宿主从包中读取。

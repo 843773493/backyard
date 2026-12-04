@@ -347,7 +347,9 @@ async def test_backend_close_retains_cancelled_file_stop_writer_and_retries_orig
             record = cold.get(receipt.operation_id, "local")
             assert record.state == "committed" and record.receipt.effect == "complete"
             assert cold.pending() == () and cold.cleanup_pending() == ()
-            assert cold.events(0)[-1]["operation_id"] == receipt.operation_id
+            snapshot, = record.receipt.snapshots
+            assert snapshot.directory_key == listing.directory_key and snapshot.directory_revision > listing.directory_revision
+            assert any(entry.name == "shutdown.txt" for entry in snapshot.items)
         finally:
             cold.close()
     finally:

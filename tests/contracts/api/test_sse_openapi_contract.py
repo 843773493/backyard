@@ -32,6 +32,10 @@ def test_sse_endpoints_publish_event_contracts() -> None:
             "$ref": "#/components/schemas/SseErrorDTO",
             "x-protobuf-message": "boxteam.workspace.v2.SseError",
         },
+        "ready": {
+            "$ref": "#/components/schemas/WorkspaceFileChangeBatchDTO",
+            "x-protobuf-message": "boxteam.workspace.v2.WorkspaceFileChangeBatch",
+        },
     }
     assert "application/x-ndjson" in workspace_response["content"]
     assert "application/json" not in workspace_response["content"]
@@ -46,6 +50,13 @@ def test_sse_endpoints_publish_event_contracts() -> None:
         }
     }
     assert set(trace_response["content"]) == {"application/x-ndjson"}
+
+    tool_response = paths["/api/v1/workspaces/{workspace_id}/tools/tests/{run_id}/events"]["get"]["responses"]["200"]
+    tool_run = {"$ref": "#/components/schemas/ToolTestRunDTO", "x-protobuf-message": "boxteam.workspace.v2.ToolTestRunDTO"}
+    assert tool_response["x-sse-events"] == {
+        "ready": tool_run, "progress": tool_run, "unconfirmed": {"$ref": "#/components/schemas/ToolTestUnconfirmedDTO"},
+    }
+    assert set(tool_response["content"]) == {"text/event-stream"}
 
     assert "/api/v1/workspaces/{workspace_id}/workspace/observations/stream" not in paths
     for path, event, model in [
@@ -87,8 +98,9 @@ def test_every_sse_event_model_is_resolvable_and_generated() -> None:
         "UserQuestionSummaryDTO", "LlmTestStartDTO", "LlmTestDeltaDTO", "LlmTestResultDTO",
         "NavigationSnapshotDTO", "WorkspaceResourceChangesDTO",
         "ThreadExecutionControlDTO", "PendingRequestListDTO",
-        "McpServerListResponseDTO", "McpConnectionOperationListResponseDTO",
-        "NodeDebugStateDTO",
+        "ThreadSelectionDTO", "ThreadCompactionStatusDTO", "ExecutionSteerReceiptDTO",
+        "McpServerListResponseDTO", "McpConnectionOperationListResponseDTO", "McpConnectionOperationResponseDTO",
+        "NodeDebugStateDTO", "ToolTestRunDTO", "ToolTestUnconfirmedDTO",
     }
 
     runtime_schema_path = (

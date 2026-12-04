@@ -8,7 +8,9 @@ import { gatewayWorkspaceRequestHeaders, requestJson, unwrapApiData } from "./ht
 
 import { consumeRealtimeSubscription } from "./stream/realtime";
 import { defineRealtimeEvent, type RealtimeFrame } from "../../../../shared/realtime.js";
-import { validateMcpServerListResponseDTO, validateMcpConnectionOperationListResponseDTO } from "../../../../shared/sseRuntimeValidators.js";
+import {
+  validateMcpServerListResponseDTO, validateMcpConnectionOperationListResponseDTO, validateMcpConnectionOperationResponseDTO,
+} from "../../../../shared/sseRuntimeValidators.js";
 
 export type { McpConnectionOperationDTO, McpServerDTO };
 
@@ -79,22 +81,28 @@ export async function writeMcpPrivateHeader(port: number, target: GatewayWorkspa
   return reference;
 }
 
-/** MCP 目录与连接操作由原 owner 发布完整快照；重连重新取得当前快照。 */
+/** 重连读取当前基线，连接操作变化只更新一个已配置的 Server。 */
 export async function watchMcpCatalog(port: number, target: GatewayWorkspaceRequestTarget, signal: AbortSignal,
-  servers: (value: McpServerListResponseDTO) => void, operations: (value: McpConnectionOperationListResponseDTO) => void): Promise<void> {
+  handlers: {
+    servers: (value: McpServerListResponseDTO) => void;
+    operations: (value: McpConnectionOperationListResponseDTO) => void;
+    operation: (value: McpConnectionOperationResponseDTO) => void;
+  },
+): Promise<void> {
+  const validators = { servers: validateMcpServerListResponseDTO, operations: validateMcpConnectionOperationListResponseDTO,
+    operation: validateMcpConnectionOperationResponseDTO };
   const decode = (data: unknown, frame: RealtimeFrame) => {
-    const value = data;
-    const valid = frame.event === 'servers' ? validateMcpServerListResponseDTO(value) : validateMcpConnectionOperationListResponseDTO(value);
-    if (!valid) throw new Error('MCP 事件不符合公开合同');
-    const snapshot = value as McpServerListResponseDTO | McpConnectionOperationListResponseDTO;
+    if (!validators[frame.event as keyof typeof validators](data)) throw new Error('MCP 事件不符合公开合同');
+    const snapshot = data as McpServerListResponseDTO | McpConnectionOperationListResponseDTO | McpConnectionOperationResponseDTO;
     if (snapshot.target?.gateway_id !== target.gateway_id || snapshot.target.workspace_id !== target.workspace_id)
       throw new Error('MCP 事件不属于请求的 Gateway／工作区');
     return snapshot;
   };
   await consumeRealtimeSubscription(port, () => ({ path: '/api/v1/mcp/events', headers: gatewayWorkspaceRequestHeaders(target) }), {
     signal, events: {
-      servers: defineRealtimeEvent(decode, value => servers(value as McpServerListResponseDTO)),
-      operations: defineRealtimeEvent(decode, value => operations(value as McpConnectionOperationListResponseDTO)),
+      servers: defineRealtimeEvent(decode, value => handlers.servers(value as McpServerListResponseDTO)),
+      operations: defineRealtimeEvent(decode, value => handlers.operations(value as McpConnectionOperationListResponseDTO)),
+      operation: defineRealtimeEvent(decode, value => handlers.operation(value as McpConnectionOperationResponseDTO)),
     },
   });
   if (!signal.aborted) throw new Error('MCP 目录观察流已结束');

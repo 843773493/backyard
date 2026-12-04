@@ -42,6 +42,42 @@ export interface NewFileIntent {
 
 const RECORDS = "intents";
 const SEQUENCES = "sequences";
+type WorkspaceOwner = Pick<FileIntentScope, "gatewayId" | "workspaceId">;
+const listeners = new Set<(owner: WorkspaceOwner) => void>();
+let channel: BroadcastChannel | undefined;
+
+function notify(owner: WorkspaceOwner): void {
+  for (const listener of listeners) listener(owner);
+}
+
+function changed({ gatewayId, workspaceId }: FileIntentScope): void {
+  const owner = { gatewayId, workspaceId };
+  notify(owner);
+  if (channel) channel.postMessage(owner);
+  else if (typeof BroadcastChannel === "function") {
+    const publisher = new BroadcastChannel(LOCAL_DATABASES.files.name);
+    try { publisher.postMessage(owner); }
+    finally { publisher.close(); }
+  }
+}
+
+export function observeWorkspaceFileIntents(owner: WorkspaceOwner, onChange: () => void): () => void {
+  const listener = (value: WorkspaceOwner) => {
+    if (value.gatewayId === owner.gatewayId && value.workspaceId === owner.workspaceId) onChange();
+  };
+  listeners.add(listener);
+  if (!channel && typeof BroadcastChannel === "function") {
+    channel = new BroadcastChannel(LOCAL_DATABASES.files.name);
+    channel.onmessage = event => notify(event.data);
+  }
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size) {
+      channel?.close();
+      channel = undefined;
+    }
+  };
+}
 
 export function fileIntentScopeKey(scope: FileIntentScope): string {
   for (const value of Object.values(scope)) {
@@ -122,7 +158,7 @@ export function operationDependencyFrontier(
 export class WorkspaceFileIntentStore {
   constructor(private readonly database: IDBDatabase) {}
 
-  async loadForWorkspace(owner: Pick<FileIntentScope, "gatewayId" | "workspaceId">): Promise<StoredFileIntent[]> {
+  async loadForWorkspace(owner: WorkspaceOwner): Promise<StoredFileIntent[]> {
     const transaction = this.database.transaction(RECORDS, "readonly");
     const done = complete(transaction);
     const records = await result(transaction.objectStore(RECORDS).index("workspaceOwner")
@@ -210,6 +246,7 @@ export class WorkspaceFileIntentStore {
     };
     await done.catch((error: unknown) => { throw invalid ?? error; });
     if (!stored) throw new Error("文件意图事务没有保存原请求");
+    changed(input.scope);
     return stored;
   }
 
@@ -219,14 +256,17 @@ export class WorkspaceFileIntentStore {
     const transaction = this.database.transaction(RECORDS, "readwrite");
     const done = complete(transaction);
     const store = transaction.objectStore(RECORDS);
+    let updated = false;
     const read = store.get([record.scopeKey, record.intent.client_operation_id]) as IDBRequest<StoredFileIntent | undefined>;
     read.onsuccess = () => {
       const current = read.result;
       if (current && (!current.receipt || current.receipt.receipt_revision < receipt.receipt_revision)) {
         store.put({ ...current, receipt });
+        updated = true;
       }
     };
     await done;
+    if (updated) changed(record.scope);
   }
 
   async remove(record: StoredFileIntent): Promise<void> {
@@ -234,6 +274,7 @@ export class WorkspaceFileIntentStore {
     const done = complete(transaction);
     transaction.objectStore(RECORDS).delete([record.scopeKey, record.intent.client_operation_id]);
     await done;
+    changed(record.scope);
   }
 }
 

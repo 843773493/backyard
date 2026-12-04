@@ -11,17 +11,16 @@ import {
 import { gatewayWorkspaceKey, workspaceOwnerFromKey } from "../../../api/workspaceIdentity";
 import { fileTransferClientId, newFileOperationId, startServerFileTransfer } from "../../../api/workspaceFileTransfers";
 import type { WorkspaceUploadEntry } from "../../../api/workspaceFilesystem";
-import { dispatchWorkspaceFileIntent, isWorkspaceFileOperationTerminal, WorkspaceFileIntentRejectedError } from "../../../state/workspaceFiles/dispatcher";
-import type { WorkspaceDirectoryKey, WorkspaceDirectoryRevision, WorkspaceFileList, WorkspaceFileOperationReceipt } from "../../../types/backend";
+import { isWorkspaceFileOperationTerminal, waitForWorkspaceFileOperation, WorkspaceFileIntentRejectedError } from "../../../state/workspaceFiles/dispatcher";
+import type { WorkspaceDirectoryKey, WorkspaceDirectoryRevision, WorkspaceFileList } from "../../../types/backend";
 import {
+  observeWorkspaceFileIntents,
   openWorkspaceFileIntentStore,
   type FileIntentCommand,
   type FileIntentScope,
-  type StoredFileIntent,
   type WorkspaceFileIntentStore,
 } from "../../../state/workspaceFiles/intentStore";
 import { errorMessage, isErrorReported } from "../../../utils/errorMessage";
-import { localDatabaseError } from "../../../state/browserPersistence";
 
 interface FileOperationOptions {
   port: number;
@@ -55,7 +54,7 @@ export function useWorkspaceFileOperations(options: FileOperationOptions) {
   const [pendingCreations, setPendingCreations] = useState<PendingFileCreation[]>([]);
   const driver = useRef<Promise<Driver> | null>(null);
   const generation = useRef(0);
-  const pump = useRef<Promise<void> | null>(null);
+  const scanAgain = useRef(false);
   const pumpController = useRef<AbortController | null>(null);
 
   const open = useCallback(async (): Promise<Driver> => {
@@ -78,118 +77,104 @@ export function useWorkspaceFileOperations(options: FileOperationOptions) {
     return await driver.current;
   }, [port, workspaceId]);
 
-  const run = useCallback((): Promise<void> => {
-    if (pump.current) return pump.current;
+  const run = useCallback(async () => {
+    if (!workspaceId) return;
+    scanAgain.current = true;
+    if (pumpController.current) return;
     const epoch = generation.current;
     const controller = new AbortController();
     pumpController.current = controller;
     const current = () => epoch === generation.current;
-    const task = (async () => {
-      const target = await open();
-      if (!current()) return;
-      const records = await target.store.load(target.scope);
-      const oldOwners = (await target.store.loadForWorkspace(target.scope))
-        .filter((record) => record.scopeKey !== records[0]?.scopeKey
-          && (record.scope.gatewayId !== target.scope.gatewayId
-            || record.scope.workspaceId !== target.scope.workspaceId
-            || record.scope.workspaceRoot !== target.scope.workspaceRoot));
-      if (oldOwners.length > 0) callbacks.current.onError(t("fileTree.operation.pendingOldOwner"));
-      if (records.length === 0) { setPendingCreations([]); return; }
-      // 查询与重试前重新核固定 route，Gateway 或工作区重连不能改投原 intent。
-      const backendWorkspace = await getWorkspace(port, gatewayWorkspaceKey(target.scope));
-      if (!current()) return;
-      if (backendWorkspace.workspace_id !== target.scope.workspaceId) {
-        throw new Error(t("fileTree.operation.ownerChanged"));
-      }
-      const updatePending = (values: StoredFileIntent[]) => {
+    try {
+      while (current() && scanAgain.current) {
+        scanAgain.current = false;
+        const owner = workspaceOwnerFromKey(workspaceId);
+        const store = await openWorkspaceFileIntentStore();
+        const pending = await store.loadForWorkspace(owner);
         if (!current()) return;
-        setPendingCreations(values.flatMap((record) => record.command.kind === "create"
-          && record.command.entryKind === "directory" ? [{
-              operationId: record.intent.client_operation_id, clientRef: record.intent.client_ref ?? "",
-              directoryPath: record.directoryPath, name: record.command.name,
-              state: record.receipt?.state ?? "pending_local",
-            }] : []));
-      };
-      updatePending(records);
-      const blocked = new Set<string>();
-      const receipts = new Map(records.map((record) => [record.intent.client_operation_id, record.receipt]));
-      for (const record of records) {
+        if (pending.length === 0) { setPendingCreations([]); continue; }
+        const target = await open();
         if (!current()) return;
-        if (record.intent.depends_on.some((id) => blocked.has(id)
-          || (receipts.has(id) && receipts.get(id)?.state !== "committed"))) {
-          blocked.add(record.intent.client_operation_id);
-          continue;
+        const records = await target.store.load(target.scope);
+        if (!current()) return;
+        if (pending.some(record => record.scope.workspaceRoot !== target.scope.workspaceRoot)) {
+          callbacks.current.onError(t("fileTree.operation.pendingOldOwner"));
         }
-        try {
-        let receipt: WorkspaceFileOperationReceipt;
-        try { receipt = await dispatchWorkspaceFileIntent(port, record, controller.signal); }
-        catch (error) {
-          if (error instanceof WorkspaceFileIntentRejectedError && current()) {
-            await callbacks.current.reconcileDirectories([], record.directoryPath);
+        const updatePending = () => {
+          if (!current()) return;
+          setPendingCreations(records.flatMap(record => record.command.kind === "create"
+            && record.command.entryKind === "directory" ? [{
+                operationId: record.intent.client_operation_id, clientRef: record.intent.client_ref ?? "",
+                directoryPath: record.directoryPath, name: record.command.name,
+                state: record.receipt?.state ?? "pending_local",
+              }] : []));
+        };
+        updatePending();
+        const blocked = new Set<string>();
+        for (const record of records) {
+          if (!current()) return;
+          if (record.intent.depends_on.some(id => blocked.has(id))) {
+            blocked.add(record.intent.client_operation_id);
+            continue;
+          }
+          try {
+            const receipt = await waitForWorkspaceFileOperation(port, record, target.store, value => {
+              record.receipt = value;
+              updatePending();
+              if (current() && !isWorkspaceFileOperationTerminal(value)) {
+                callbacks.current.onStatusChange(t("fileTree.operation.accepted", value.state === "queued"
+                  ? t("fileTree.operation.queued") : t("fileTree.operation.running")));
+              }
+            }, controller.signal);
+            if (!current()) return;
+            callbacks.current.acceptSnapshots(receipt.snapshots, record.directoryPath);
+            if (receipt.state === "committed") {
+              await callbacks.current.reconcileDirectories(receipt.directories, record.directoryPath);
+            } else {
+              blocked.add(record.intent.client_operation_id);
+              await callbacks.current.reconcileDirectories(receipt.directories);
+              await callbacks.current.reconcileDirectories([], record.directoryPath);
+            }
             if (!current()) return;
             await target.store.remove(record);
+            if (receipt.state === "committed") {
+              callbacks.current.onCommitted(record.directoryPath);
+              callbacks.current.onStatusChange(t("fileTree.operation.completed"));
+            } else {
+              callbacks.current.onError(t("fileTree.operation.failed", receipt.effect, receipt.error_detail ?? receipt.state));
+            }
+          } catch (error) {
+            blocked.add(record.intent.client_operation_id);
+            if (error instanceof WorkspaceFileIntentRejectedError && current()) {
+              await callbacks.current.reconcileDirectories([], record.directoryPath);
+              if (current()) await target.store.remove(record);
+            }
+            if (current()) callbacks.current.onError(errorMessage(error));
           }
-          throw error;
-        }
-        if (!current()) return;
-        await target.store.accept(record, receipt);
-        receipts.set(record.intent.client_operation_id, receipt);
-        if (!current()) return;
-        if (isWorkspaceFileOperationTerminal(receipt)) {
-          callbacks.current.acceptSnapshots(receipt.snapshots, record.directoryPath);
-          if (receipt.state === "committed") {
-            await callbacks.current.reconcileDirectories(receipt.directories, record.directoryPath);
-          } else {
-            await callbacks.current.reconcileDirectories(receipt.directories);
-            await callbacks.current.reconcileDirectories([], record.directoryPath);
-          }
-          if (!current()) return;
-          await target.store.remove(record);
-          if (receipt.state === "committed") {
-            callbacks.current.onCommitted(record.directoryPath);
-            callbacks.current.onStatusChange(t("fileTree.operation.completed"));
-          }
-          else callbacks.current.onError(t("fileTree.operation.failed", receipt.effect, receipt.error_detail ?? receipt.state));
-        } else {
-          callbacks.current.onStatusChange(t("fileTree.operation.accepted", receipt.state === "queued" ? t("fileTree.operation.queued") : t("fileTree.operation.running")));
-        }
-        } catch (error) {
-          blocked.add(record.intent.client_operation_id);
-          if (current()) callbacks.current.onError(errorMessage(error));
         }
       }
-      updatePending(await target.store.load(target.scope));
-    })();
-    pump.current = task;
-    void task.finally(() => {
-      if (pump.current === task) { pump.current = null; pumpController.current = null; }
-    }).catch(() => undefined);
-    return task;
-  }, [open, port]);
+    } finally {
+      // 同步释放读循环的所有权，保证结清之后到达的通知能登记下一轮。
+      if (pumpController.current === controller) pumpController.current = null;
+    }
+  }, [open, port, workspaceId]);
 
   useEffect(() => {
     pumpController.current?.abort();
     generation.current += 1;
     driver.current = null;
-    pump.current = null;
+    pumpController.current = null;
     setPendingCreations([]);
     if (!workspaceId || typeof indexedDB === "undefined") return;
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const poll = async () => {
-      try {
-        const store = await openWorkspaceFileIntentStore();
-        if ((await store.loadForWorkspace(workspaceOwnerFromKey(workspaceId))).length > 0) await run();
-      }
-      catch (error) {
-        if (!stopped && !isErrorReported(error)) callbacks.current.onError(errorMessage(error));
-        // 存储故障需明确恢复，不能每 500ms 重开同一个受阻数据库。
-        if (localDatabaseError(error)) return;
-      }
-      if (!stopped) timer = setTimeout(() => void poll(), 500);
+    const wake = () => {
+      const epoch = generation.current;
+      void run().catch(error => {
+        if (epoch === generation.current && !isErrorReported(error)) callbacks.current.onError(errorMessage(error));
+      });
     };
-    void poll();
-    return () => { stopped = true; generation.current += 1; pumpController.current?.abort(); clearTimeout(timer); };
+    const release = observeWorkspaceFileIntents(workspaceOwnerFromKey(workspaceId), wake);
+    wake();
+    return () => { release(); generation.current += 1; pumpController.current?.abort(); };
   }, [run, workspaceId]);
 
   const submit = useCallback(async (directoryPath: string, command: FileIntentCommand
@@ -253,8 +238,7 @@ export function useWorkspaceFileOperations(options: FileOperationOptions) {
       directoryRevision: revision, command, createdByOperationId });
     if (epoch !== generation.current) return;
     callbacks.current.onStatusChange(t("fileTree.operation.savedWaitingAcceptance"));
-    await run();
-  }, [open, port, run]);
+  }, [open, port]);
 
   return { submit, pendingCreations };
 }

@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { chromium } from "playwright";
 import { expect } from "playwright/test";
 import { TestRunContext } from "../../../harness/js/run-context.mjs";
+import { observeRealtime } from "../../../support/workbench/realtime.mjs";
 
 const fixture = JSON.parse(process.env.BOXTEAM_BROWSER_FIXTURE);
 const scope = TestRunContext.fromTestFile("tests/integration/clients/web/test_attachment_directory.py");
@@ -21,11 +22,16 @@ try {
   page = await context.newPage();
   const businessRequests = [];
   result.businessRequests = businessRequests;
+  const subscriptions = [];
+  result.subscriptions = subscriptions;
   const trackBusinessRequests = (target, client) => {
     target.on("request", request => {
       const { pathname } = new URL(request.url());
       if (pathname.startsWith("/api/")) businessRequests.push({ client, phase: result.stage, method: request.method(), path: pathname });
     });
+    observeRealtime(target, { subscribe: request => {
+      subscriptions.push({ client, phase: result.stage, path: new URL(request.url).pathname });
+    } });
   };
   trackBusinessRequests(page, "sender");
   page.on("pageerror", error => result.pageErrors.push(error.message));
@@ -368,13 +374,17 @@ try {
     .getByRole("button", { name: "取消", exact: true }).click();
   await expect(senderPanel.locator(".transfer-row").filter({ hasText: cancelName })).toContainText("已取消");
   result.stage = "workspace-file-transfer";
-  const tree = thread.getByRole("tree", { name: "工作区文件树", exact: true });
-  if (!(await tree.isVisible())) {
-    const resources = thread.getByRole("button", { name: "切换会话资源", exact: true });
-    if (await resources.getAttribute("aria-expanded") === "false") await resources.click();
-    await thread.getByRole("tab", { name: "文件", exact: true }).click();
-  }
-  await expect(tree).toHaveAttribute("aria-busy", "false");
+  const openFileTree = async targetThread => {
+    const tree = targetThread.getByRole("tree", { name: "工作区文件树", exact: true });
+    if (!(await tree.isVisible())) {
+      const resources = targetThread.getByRole("button", { name: "切换会话资源", exact: true });
+      if (await resources.getAttribute("aria-expanded") === "false") await resources.click();
+      await targetThread.getByRole("tab", { name: "文件", exact: true }).click();
+    }
+    await expect(tree).toHaveAttribute("aria-busy", "false");
+    return tree;
+  };
+  const tree = await openFileTree(thread);
   const ordinaryName = "工作区慢速上传.txt";
   const ordinaryText = "工作区普通文件原字节\n".repeat(30000);
   await tree.evaluate((element, { name, content }) => {
@@ -394,11 +404,24 @@ try {
   assert.equal(await raw.text(), ordinaryText);
   result.workspaceFile = { bytes: (await raw.body()).length, requestId: raw.headers()["x-request-id"] };
   await throttle.detach();
-  // 等该次发布触发的目录补读完成，再单列两个观察端的稳定空闲请求。
+  result.stage = "external-file-change";
+  await controllerPage.evaluate(resource => globalThis.workbench.commands.executeCommand("_workbench.open", resource),
+    `boxteam://${fixture.gatewayId}/workspace/${fixture.workspaceId}/resources/session/${fixture.sessionId}/threads/${fixture.threadId}`);
+  const secondTree = await openFileTree(controllerPage.locator(`section.boxteam-thread[data-thread-id="${fixture.threadId}"]`));
   await expect(tree.getByText(ordinaryName, { exact: true })).toBeVisible();
+  await expect(secondTree.getByText(ordinaryName, { exact: true })).toBeVisible();
+  const externalName = "外部直接写入.txt";
+  await writeFile(join(process.env.BOXTEAM_BROWSER_WORKSPACE, externalName), "由目标机器直接写入\n", { flag: "wx" });
+  for (const fileTree of [tree, secondTree]) await expect(fileTree.getByText(externalName, { exact: true })).toBeVisible();
+
+  // 等外部变化和打开第二个目录触发的补读结束后，测量稳定空闲。
+  await new Promise(resolve => setTimeout(resolve, 2000));
   result.stage = "both-clients-idle";
-  await new Promise(resolve => setTimeout(resolve, 2500));
+  const started = performance.now();
+  await new Promise(resolve => setTimeout(resolve, 61_000));
+  result.idle = { ms: performance.now() - started, externalName };
   assert.deepEqual(businessRequests.filter(request => request.phase === result.stage), [], "两个客户端空闲期间不发业务 HTTP");
+  assert.deepEqual(subscriptions.filter(request => request.phase === result.stage), [], "两个客户端空闲期间不重建逻辑订阅");
   result.crossClientControl = { reconnects: observerSockets.length - 1, paused: true, resumed: true, cancelled: true };
   result.replayed = true;
   assert.deepEqual(result.pageErrors, []);

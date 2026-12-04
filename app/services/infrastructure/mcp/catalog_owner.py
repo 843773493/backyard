@@ -953,6 +953,11 @@ class McpCatalogOwner:
     def list_servers(self) -> list[McpServerSnapshot]:
         return list(self.management_snapshot().servers)
 
+    def server_ids(self) -> tuple[str, ...]:
+        with self._publication_lock:
+            self._require_started()
+            return tuple(server.server_id for server in self._servers)
+
     def management_snapshot(self) -> McpManagementSnapshot:
         with self._publication_lock:
             publication = self.publication_snapshot()

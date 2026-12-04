@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from urllib.parse import parse_qs, urlparse
 
+import commentjson
 import httpx
+from websockets.asyncio.client import connect
 
 from tests.support.mcp.http_endpoint import (
     http_schema_endpoint_factory as http_schema_endpoint_factory,  # noqa: PLC0414 - 唯一 schema MCP HTTP 资产
@@ -72,6 +75,54 @@ async def test_gateway_mcp_receipts_keep_exact_owner_and_independent_generations
             first["catalog_revision"], first["catalog_generation"], first["data"],
         )
 
+        @asynccontextmanager
+        async def subscribe():
+            url = str(client.base_url).replace("http://", "ws://").rstrip("/") + "/api/gateway/realtime"
+            async with connect(url, proxy=None) as socket:
+                await socket.send(json.dumps({"type": "auth", "token": client.headers["X-Local-Token"]}))
+                assert json.loads(await socket.recv())["type"] == "ready"
+                await socket.send(json.dumps({"type": "subscribe", "subscription_id": 1,
+                    "path": "/api/v1/mcp/events", "headers": {
+                        "X-BoxTeam-Target-Gateway-Id": gateway_id,
+                        "X-BoxTeam-Workspace-Id": case.mount.workspace_id,
+                    },
+                }))
+                assert json.loads(await socket.recv())["status"] == 200
+                yield socket
+
+        async def next_event(socket, *, event: str, status: str | None = None):
+            async with asyncio.timeout(15):
+                while True:
+                    raw = await socket.recv()
+                    frame = json.loads(raw)
+                    assert frame["type"] in {"event", "heartbeat"}, frame
+                    await socket.send(json.dumps({"type": "ack", "subscription_id": 1,
+                        "consumed_bytes": len(raw.encode("utf-8"))}))
+                    if frame.get("event") != event:
+                        continue
+                    assert frame["data"]["target"] == expected
+                    data = frame["data"]["data"]
+                    if status is None or data["status"] == status:
+                        return data
+
+        async with subscribe() as left, subscribe() as right:
+            for socket in (left, right):
+                assert await next_event(socket, event="servers") == first["data"]
+                assert await next_event(socket, event="operations") == []
+            await request("POST", "connection-operations", json={
+                "operation_id": "observed-disconnect", "server_id": "schema", "action": "disconnect"})
+            disconnected = await next_event(left, event="operation", status="succeeded")
+            assert disconnected["operation_id"] == "observed-disconnect"
+            assert await next_event(right, event="operation", status="succeeded") == disconnected
+            await left.close()
+            await request("POST", "connection-operations", json={
+                "operation_id": "observed-connect", "server_id": "schema", "action": "connect"})
+            reconnected = await next_event(right, event="operation", status="succeeded")
+            assert reconnected["operation_id"] == "observed-connect"
+        async with subscribe() as restored:
+            assert {server["server_id"] for server in await next_event(restored, event="servers")} == {"schema", "secure"}
+            assert await next_event(restored, event="operations") == [reconnected]
+
         operations = []
         for action in ("disconnect", "connect"):
             identity = "schema-" + action
@@ -127,6 +178,35 @@ async def test_gateway_mcp_receipts_keep_exact_owner_and_independent_generations
         duplicate_callback = await client.post("/api/v1/mcp/connection-operations/secure-connect/callback", json=callback)
         assert duplicate_callback.status_code in {400, 409}
         assert callback["code"] not in duplicate_callback.text and callback["state"] not in duplicate_callback.text
+
+        async with subscribe() as left, subscribe() as right:
+            for socket in (left, right):
+                assert await next_event(socket, event="servers") == final["data"]
+                assert {item["operation_id"] for item in await next_event(socket, event="operations")} == {
+                    "schema-connect", "secure-connect",
+                }
+            path = "/api/v1/config/sources/workspace_root_mutable_override"
+            source = (await client.get(path)).raise_for_status().json()["data"]
+            document = commentjson.loads(source["jsonc"])
+            del document["settings"]["workspace"]["mcp"]["servers"]["schema"]
+            saved = (await client.put(path, json={
+                "gateway_id": gateway_id, "workspace_id": case.mount.workspace_id,
+                "source_key": source["source_key"],
+                "jsonc": json.dumps(document, ensure_ascii=False), "base_file_digest": source["file_digest"],
+                "base_layer_revision": source["layer_revision"], "base_layer_digest": source["layer_digest"],
+                "expected_active_revision": source["active_revision"], "expected_active_digest": source["active_digest"],
+                "idempotency_key": "mcp-observation-remove-schema",
+            })).raise_for_status().json()["data"]
+            assert saved["edit"]["state"] == "active", saved
+            for socket in (left, right):
+                assert [server["server_id"] for server in await next_event(socket, event="servers")] == ["secure"]
+        async with subscribe() as restored:
+            assert [server["server_id"] for server in await next_event(restored, event="servers")] == ["secure"]
+            assert await next_event(restored, event="operations") == [connected]
+        _, historical = await request("GET", "connection-operations/schema-connect")
+        assert historical["data"] == operations[-1]
+
         (case.context.artifacts_dir / "management-contract.json").write_text(json.dumps({
             "target": expected, "initial": first, "changed": changed, "final": final, "receipts": receipts,
+            "removed_schema_kept_original_receipt": True,
         }, ensure_ascii=False, indent=2) + "\n")

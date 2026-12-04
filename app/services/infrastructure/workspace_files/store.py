@@ -115,6 +115,7 @@ TransferRecord = FileOperationRecord | AttachmentTransferRecord
 class WorkspaceFileStore:
     def __init__(self, workspace: Path, workspace_id: str) -> None:
         self.on_transfer_change: Callable[[str], None] | None = None
+        self.on_operation_change: Callable[[tuple[str, str]], None] | None = None
         self.path = workspace / ".boxteam/navigation/workspace-files.sqlite"
         self.workspace_id = workspace_id
         self._lock = RLock()
@@ -373,8 +374,7 @@ class WorkspaceFileStore:
                 created_path=payload.get("created_path"),
             )
             db.execute("UPDATE operations SET receipt=? WHERE operation_id=?", (receipt.model_dump_json(), intent.client_operation_id))
-        if "transfer" in payload:
-            self._notify_transfer(receipt.operation_id)
+        self._notify_operation(receipt.operation_id, actor, payload)
         return receipt
 
     def update_receiving(self, record: FileOperationRecord, *,
@@ -396,7 +396,7 @@ class WorkspaceFileStore:
                  record.operation_id, record.actor, record.receipt.model_dump_json()),
             ).rowcount != 1:
                 raise WorkspaceFileOperationConflictError("文件接收状态已变更")
-        self._notify_transfer(record.operation_id)
+        self._notify_operation(record.operation_id, record.actor, payload)
         return receipt
 
     def retry_receiving(self, record: FileOperationRecord, payload: dict) -> FileOperationRecord:
@@ -414,7 +414,7 @@ class WorkspaceFileStore:
             ).rowcount != 1:
                 raise WorkspaceFileOperationConflictError("原失败传输的暂存清理尚未完成或任务已变更")
             result = self.get(record.operation_id, record.actor)
-        self._notify_transfer(record.operation_id)
+        self._notify_operation(record.operation_id, record.actor, payload)
         return result
 
     @staticmethod
@@ -446,6 +446,12 @@ class WorkspaceFileStore:
     def _notify_transfer(self, operation_id: str) -> None:
         if self.on_transfer_change is not None:
             self.on_transfer_change(operation_id)
+
+    def _notify_operation(self, operation_id: str, actor: str, payload: dict) -> None:
+        if self.on_operation_change is not None:
+            self.on_operation_change((actor, operation_id))
+        if "transfer" in payload:
+            self._notify_transfer(operation_id)
 
     def _transfer_projection(self, row: sqlite3.Row) -> tuple[dict, int]:
         record = self._decode_transfer(row)
@@ -539,8 +545,7 @@ class WorkspaceFileStore:
             if changed != 1:
                 raise RuntimeError("文件 operation 领取 token CAS 失败")
             result = self.get(record.operation_id, record.actor)
-        if "transfer" in record.payload:
-            self._notify_transfer(record.operation_id)
+        self._notify_operation(record.operation_id, record.actor, record.payload)
         return result
 
     def save_steps(self, record: FileOperationRecord, steps: list[dict]) -> None:
@@ -576,6 +581,5 @@ class WorkspaceFileStore:
             )
             db.execute("UPDATE operations SET state=?,receipt=? WHERE operation_id=?",
                        (state, receipt.model_dump_json(), record.operation_id))
-        if "transfer" in record.payload:
-            self._notify_transfer(record.operation_id)
+        self._notify_operation(record.operation_id, record.actor, record.payload)
         return receipt

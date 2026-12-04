@@ -276,8 +276,8 @@ SSE_JSON_DESCRIPTORS: Mapping[str, Descriptor] = {
     "PersistentTaskChangedDTO": public_pb2.DESCRIPTOR.message_types_by_name["PersistentTaskChangedDTO"],
     **{name: public_pb2.DESCRIPTOR.message_types_by_name[name] for name in (
         "ThreadExecutionControlDTO", "PendingRequestListDTO",
-        "McpServerListResponseDTO", "McpConnectionOperationListResponseDTO",
-        "NodeDebugStateDTO",
+        "McpServerListResponseDTO", "McpConnectionOperationListResponseDTO", "McpConnectionOperationResponseDTO",
+        "NodeDebugStateDTO", "ToolTestRunDTO",
     )},
     "GatewayDiagnosticLogDTO": gateway_public_pb2.DESCRIPTOR.message_types_by_name["GatewayDiagnosticLogDTO"],
     "GatewayManagementDirectoryDTO": gateway_public_pb2.DESCRIPTOR.message_types_by_name["GatewayManagementDirectoryDTO"],
@@ -304,7 +304,7 @@ def _runtime_service_projection(schema: JsonSchemaValue, message: Descriptor) ->
     if ui is None or not ui.has_presence:
         raise ValueError("运行服务投影要求 wire 的 ui 为可选字段")
     assert_public_schema(schema, message,
-        root_fields={name: field for name, field in message.fields_by_name.items() if name != "ui"})
+        root_fields={name: field for name, field in message.fields_by_name.items() if name not in {"ui", "observations"}})
     return None
 
 

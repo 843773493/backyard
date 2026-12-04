@@ -9,6 +9,7 @@ import { TestRunContext } from "../../../harness/js/run-context.mjs";
 import { Perf } from "../../../harness/js/performance.mjs";
 import { observePage } from "../../../harness/js/browser-performance.mjs";
 import { testControl } from "../../../support/e2e_control/browser_client.mjs";
+import { countFileIntentReads, observeRealtime } from "../../../support/workbench/realtime.mjs";
 import { confirmContentCategories } from "./quick_access/default_interactions.mjs";
 
 const required = name => { assert(process.env[name], `缺少 ${name}`); return process.env[name]; };
@@ -32,9 +33,10 @@ async function timed(action) {
   return { value, ms: performance.now() - start };
 }
 
-async function observeIdle(clients) {
+async function observeIdle(clients, durationMs = 5000, readCounters) {
   // 等本轮事件的必要补读结清，再按实际请求计数。
   await new Promise(resolve => setTimeout(resolve, 1000));
+  const before = await readCounters?.();
   const requests = [];
   const record = request => {
     const { pathname } = new URL(request.url());
@@ -46,23 +48,32 @@ async function observeIdle(clients) {
   };
   for (const page of clients) page.on("request", record);
   const startedAt = new Date().toISOString();
-  await new Promise(resolve => setTimeout(resolve, 5000));
+  await new Promise(resolve => setTimeout(resolve, durationMs));
   const finishedAt = new Date().toISOString();
   for (const page of clients) page.off("request", record);
   assert.deepEqual(requests, [], "空闲时不得持续产生业务 HTTP 请求，失败与取消也计入");
-  return { clients: clients.length, startedAt, finishedAt, businessHttpRequests: requests };
+  return { clients: clients.length, startedAt, finishedAt, businessHttpRequests: requests,
+    ...(readCounters ? { before, after: await readCounters() } : {}) };
 }
 
+const credentials = new WeakMap();
+
 async function api(page, pathname, init = {}, expectedStatus = 200) {
-  const value = await page.evaluate(async ({ pathname, init, ownerHeaders }) => {
-    const credential = await fetch("/api/gateway/auth/local-credential");
-    if (!credential.ok) throw new Error(`本机认证 ${credential.status}`);
-    const token = (await credential.json()).data.token;
+  let token = credentials.get(page);
+  if (!token) {
+    token = await page.evaluate(async () => {
+      const credential = await fetch("/api/gateway/auth/local-credential");
+      if (!credential.ok) throw new Error(`本机认证 ${credential.status}`);
+      return (await credential.json()).data.token;
+    });
+    credentials.set(page, token);
+  }
+  const value = await page.evaluate(async ({ pathname, init, ownerHeaders, token }) => {
     const start = performance.now();
     const response = await fetch(pathname, { ...init, headers: { ...ownerHeaders, ...init.headers, "X-Local-Token": token } });
     const text = await response.text();
     return { status: response.status, body: JSON.parse(text), requestId: response.headers.get("x-request-id"), bytes: new TextEncoder().encode(text).length, ms: performance.now() - start };
-  }, { pathname, init, ownerHeaders: headers });
+  }, { pathname, init, ownerHeaders: headers, token });
   assert.equal(value.status, expectedStatus, JSON.stringify(value.body));
   assert(value.requestId);
   if (value.body.request_id) assert.equal(value.body.request_id, value.requestId);
@@ -128,10 +139,29 @@ try {
   context.addCleanup("同步验收 Chromium", () => browser.close());
   for (let index = 0; index < 2; index++) {
     const profile = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
+    if (scope === "file_route") await profile.addInitScript(countFileIntentReads);
     await profile.grantPermissions(["clipboard-read", "clipboard-write"]);
     context.addCleanup(`独立观察者 ${index}`, () => profile.close());
     const page = await profile.newPage();
     pages.push(page);
+    if (scope === "file_route") {
+      const report = { ready: [], closed: [], subscriptions: [] };
+      const isFileRoot = request => new URL(request.url).pathname === "/api/v1/workspace/files/events"
+        && !JSON.parse(request.body ?? "{}").operation_ids?.length
+        && request.headers["x-boxteam-workspace-id"] === owner.workspaceId;
+      const monitor = observeRealtime(page, {
+        subscribe(request) { report.subscriptions.push(new URL(request.url).pathname); },
+        data(request, frame) {
+          if (isFileRoot(request) && frame.event === "ready") report.ready.push(request.subscription_id);
+        },
+        end(request, frame) {
+          if (isFileRoot(request)) report.closed.push({ id: request.subscription_id, status: frame?.status ?? null });
+        },
+      });
+      result.fileSubscriptions ??= [];
+      result.fileSubscriptions.push(report);
+      context.addCleanup(`目录流观察 ${index}`, monitor.dispose);
+    }
     page.on("pageerror", error => errors.push(String(error)));
     const observer = await observePage(page, perf, profile);
     if (observer.close) {
@@ -149,6 +179,64 @@ try {
   const opened = await timed(() => Promise.all(pages.map(thread)));
   const [first, second] = opened.value;
   result.sessionReadyMs = opened.ms;
+
+  if (scope === "file_route") {
+    result.phase = "file-route-ready";
+    const root = (await api(pages[0], "/api/v1/workspace/files/roots")).body.data.workspace_uri;
+    const fileTrees = [first, second].map(pane => pane.getByRole("tree", { name: "工作区文件树", exact: true }));
+    const rootStreams = result.fileSubscriptions;
+    for (const [index, pane] of [first, second].entries()) {
+      const resources = pane.getByRole("button", { name: "切换会话资源", exact: true });
+      if (await resources.getAttribute("aria-expanded") !== "true") await resources.click();
+      await pane.getByRole("tab", { name: "文件", exact: true }).click();
+      const button = fileTrees[index].locator(`button[title=${JSON.stringify(root)}]`);
+      await expect(button).toBeEnabled();
+      if (await button.getAttribute("aria-expanded") !== "true") await button.click();
+    }
+    await expect.poll(() => rootStreams.every(report => report.ready.length > 0)).toBe(true);
+    const ready = rootStreams.map(report => report.ready.length);
+    const ownerPath = required("BOXTEAM_SYNC_WORKSPACE_PATH");
+    const before = "before-ssh-reconnect.txt";
+    await writeFile(path.join(ownerPath, before), "替换 SSH 连接前的外部变化\n", { flag: "wx" });
+    for (const tree of fileTrees) await expect(tree.getByText(before, { exact: true })).toBeVisible();
+
+    result.phase = "file-route-reconnect";
+    const workspaces = (await api(pages[0], "/api/gateway/workspaces")).body.data.items;
+    const target = workspaces.find(item => item.gateway_id === owner.gatewayId && item.workspace_id === owner.workspaceId);
+    assert.equal(target.remote_gateways.length, 1);
+    const connection = target.remote_gateways[0].gateway_connection_id;
+    const previous = rootStreams[0].ready.at(-1);
+    const replacement = await api(pages[0], `/api/gateway/remote-gateways/${connection}/reconnect`, { method: "POST" });
+    assert(replacement.body.data.items.some(item => item.gateway_id === owner.gatewayId && item.workspace_id === owner.workspaceId));
+    await expect.poll(() => rootStreams[0].closed.some(stream => stream.id === previous), { timeout: 30_000 }).toBe(true);
+    await expect.poll(() => rootStreams[0].ready.length, { timeout: 30_000 }).toBeGreaterThan(ready[0]);
+    const after = "after-ssh-reconnect.txt";
+    await writeFile(path.join(ownerPath, after), "同一目录在新 SSH 连接下继续观察\n", { flag: "wx" });
+    for (const tree of fileTrees) await expect(tree.getByText(after, { exact: true })).toBeVisible();
+    result.fileRoute = { reopened: true, requestId: replacement.requestId, connection,
+      otherSubscriptionUnchanged: rootStreams[1].ready.length === ready[1] };
+
+    result.fileRouteIdle = [];
+    for (const split of [false, true]) {
+      if (split) {
+        await pages[0].evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.splitEditorRight"));
+        await expect(first).toHaveCount(2);
+        await expect(first.first().getByTestId("composer-input")).toBeEditable();
+        await expect(first.last().getByTestId("composer-input")).toBeEditable();
+      }
+      result.phase = split ? "file-route-split-idle" : "file-route-independent-idle";
+      // 文件和 Trace 的分屏初始化归入交互阶段，所有计数使用同一空闲窗口。
+      const { before, after, ...idle } = await observeIdle(pages, 60_000, async () => ({
+        intentReads: await Promise.all(pages.map(page => page.evaluate(() => globalThis.fileIntentReads))),
+        subscriptions: rootStreams.map(stream => stream.subscriptions.length),
+      }));
+      const reopened = rootStreams.map((stream, index) => stream.subscriptions.slice(before.subscriptions[index], after.subscriptions[index]));
+      const intentReads = after.intentReads.map((count, index) => count - before.intentReads[index]);
+      result.fileRouteIdle.push({ ...idle, split, reopened, intentReads });
+      assert.deepEqual(reopened, [[], []], "空闲观察不应重建逻辑订阅");
+      assert.deepEqual(intentReads, [0, 0], "空闲观察不应扫描本地文件待办");
+    }
+  }
 
   if (scope === "goal_catalog") {
     result.phase = "goal-sync";
@@ -238,17 +326,30 @@ try {
           await pages[0].evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.closeActiveEditor"));
           await expect(first).toHaveCount(0);
         });
-        const responses = [];
-        for (const endpoint of ["/api/gateway/workspaces", "/api/v1/workspace", `/api/v1/session-catalog/children?parent_node_id=${folderId}`]) {
-          responses.push(await perf.stage("sync.navigation.api", { path: endpoint }, () => api(pages[0], endpoint)));
-        }
+        const directory = await timed(async () => {
+          const responses = [];
+          for (const endpoint of ["/api/gateway/workspaces", "/api/v1/workspace", `/api/v1/session-catalog/children?parent_node_id=${folderId}`]) {
+            responses.push(await perf.stage("sync.navigation.api", { path: endpoint }, () => api(pages[0], endpoint)));
+          }
+          return responses.map(({ ms, bytes, requestId }) => ({ ms, bytes, requestId }));
+        });
         await perf.stage("sync.navigation.locate", {}, () => expect(pages[0].getByTestId(nodeId)).toBeVisible());
-        await perf.stage("sync.navigation.click", {}, () => pages[0].getByTestId(nodeId)
-          .getByRole("button", { name: "查看会话 两端确认后的名称", exact: true }).click());
-        await perf.stage("sync.navigation.editable", {}, () => expect(first.getByTestId("composer-input")).toBeEditable());
-        return responses.map(({ ms, bytes, requestId }) => ({ ms, bytes, requestId }));
+        const composer = await timed(async () => {
+          await perf.stage("sync.navigation.click", {}, () => pages[0].getByTestId(nodeId)
+            .getByRole("button", { name: "查看会话 两端确认后的名称", exact: true }).click());
+          // 按浏览器绘制帧采样可见且可编辑的准确 Thread，避免把 Locator 的退避计入界面耗时。
+          const ready = await perf.stage("sync.navigation.editable", {}, () => pages[0].waitForFunction(owner => {
+            const thread = document.querySelector(`section.boxteam-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`);
+            const input = thread?.querySelector(".boxteam-react-surface")?.shadowRoot
+              ?.querySelector('textarea[data-testid="composer-input"]:enabled:not([readonly])');
+            return input?.checkVisibility({ visibilityProperty: true }) && input.getBoundingClientRect().height > 0;
+          }, owner, { polling: "raf" }));
+          await ready.dispose();
+        });
+        return { directoryMs: directory.ms, composerMs: composer.ms, hops: directory.value };
       }));
-      result.navigation.push({ ms: measured.ms, hops: measured.value });
+      await expect(first.getByTestId("composer-input")).toBeEditable();
+      result.navigation.push({ ms: measured.ms, ...measured.value });
     }
   }
   if (scope === "messages") {

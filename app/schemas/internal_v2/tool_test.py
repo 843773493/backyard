@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, RootModel
 
 from .model_reference import ModelReferenceDTO
 
@@ -63,3 +63,7 @@ class ToolTestRunDTO(BaseModel):
 
 class ToolTestRunListDTO(BaseModel):
     items: list[ToolTestRunDTO] = Field(default_factory=list)
+
+
+class ToolTestUnconfirmedDTO(RootModel[None]):
+    pass

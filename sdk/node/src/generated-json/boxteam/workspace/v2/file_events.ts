@@ -19,6 +19,7 @@ export interface WorkspaceFileChangeBatch {
   overflow: boolean;
   directories: WorkspaceDirectoryRevisionDTO[];
   invalidated_roots: string[];
+  operation_ids: string[];
 }
 
 export interface SseError {
@@ -60,7 +61,7 @@ export const WorkspaceFileChange: MessageFns<WorkspaceFileChange> = {
 };
 
 function createBaseWorkspaceFileChangeBatch(): WorkspaceFileChangeBatch {
-  return { changes: [], overflow: false, directories: [], invalidated_roots: [] };
+  return { changes: [], overflow: false, directories: [], invalidated_roots: [], operation_ids: [] };
 }
 
 export const WorkspaceFileChangeBatch: MessageFns<WorkspaceFileChangeBatch> = {
@@ -75,6 +76,9 @@ export const WorkspaceFileChangeBatch: MessageFns<WorkspaceFileChangeBatch> = {
         : [],
       invalidated_roots: globalThis.Array.isArray(object?.invalidated_roots)
         ? object.invalidated_roots.map((e: any) => globalThis.String(e))
+        : [],
+      operation_ids: globalThis.Array.isArray(object?.operation_ids)
+        ? object.operation_ids.map((e: any) => globalThis.String(e))
         : [],
     };
   },
@@ -93,6 +97,9 @@ export const WorkspaceFileChangeBatch: MessageFns<WorkspaceFileChangeBatch> = {
     if (message.invalidated_roots?.length) {
       obj.invalidated_roots = message.invalidated_roots;
     }
+    if (message.operation_ids?.length) {
+      obj.operation_ids = message.operation_ids;
+    }
     return obj;
   },
 
@@ -105,6 +112,7 @@ export const WorkspaceFileChangeBatch: MessageFns<WorkspaceFileChangeBatch> = {
     message.overflow = object.overflow ?? false;
     message.directories = object.directories?.map((e) => WorkspaceDirectoryRevisionDTO.fromPartial(e)) || [];
     message.invalidated_roots = object.invalidated_roots?.map((e) => e) || [];
+    message.operation_ids = object.operation_ids?.map((e) => e) || [];
     return message;
   },
 };

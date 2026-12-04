@@ -50,10 +50,10 @@ describe("工作区文件实时订阅", () => {
       return streamResponse([
         '{"type":"heartbeat"}\n',
         JSON.stringify({ type: "event", event: "ready", id: null, data: {
-          changes: [], directories: [], invalidated_roots: [ROOT], overflow: false,
+          changes: [], directories: [], operation_ids: [], invalidated_roots: [ROOT], overflow: false,
         } }) + "\n",
         JSON.stringify({ type: "event", event: "changes", id: null, data: { overflow: false, directories: [],
-          invalidated_roots: [], changes: [{ kind: "edit", path: `${ROOT}/a.ts` }] } }) + "\n",
+          operation_ids: [], invalidated_roots: [], changes: [{ kind: "edit", path: `${ROOT}/a.ts` }] } }) + "\n",
       ]);
     });
     const batches: WorkspaceFileChangeBatchDTO[] = [];
@@ -73,7 +73,7 @@ describe("工作区文件实时订阅", () => {
     expect(requests).toEqual(["POST /api/v1/workspace/files/events"]);
     expect(readyRoots).toEqual([ROOT]);
     expect(batches).toEqual([{
-      overflow: false, directories: [], invalidated_roots: [],
+      overflow: false, directories: [], operation_ids: [], invalidated_roots: [],
       changes: [{ kind: "edit", path: `${ROOT}/a.ts` }],
     }]);
   });
@@ -93,7 +93,7 @@ describe("工作区文件实时订阅", () => {
   test("发送指定范围并交付目录版本", async () => {
     let init: RequestInit | undefined;
     const key = { workspace_id: OWNER.workspaceId, scope: "workspace", root: ROOT, path: `${ROOT}/src` };
-    const batch = { changes: [], overflow: false, invalidated_roots: [],
+    const batch = { changes: [], overflow: false, operation_ids: [], invalidated_roots: [],
       directories: [{ directory_key: key, directory_revision: 9, exists: true }] };
     const requests = installStreamBackend((requestInit) => {
       init = requestInit;

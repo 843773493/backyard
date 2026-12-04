@@ -6,8 +6,10 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    field_validator,
 )
 
+from app.schemas.internal_v2.session_navigation.operations import validate_operation_id
 from app.schemas.internal_v2.workspace_file_operations import (
     WorkspaceDirectoryRevisionDTO,
     WorkspaceFileMutationIntentDTO,
@@ -105,6 +107,15 @@ class WorkspaceFileCopyRequest(BaseModel):
 
 class WorkspaceFileWatchRequest(BaseModel):
     paths: list[str] = Field(default_factory=list, max_length=100)
+    operation_ids: list[str] = Field(default_factory=list, max_length=100)
+    expected_workspace_id: str = ""
+
+    @field_validator("operation_ids")
+    @classmethod
+    def validate_operation_ids(cls, values: list[str]) -> list[str]:
+        for value in values:
+            validate_operation_id(value)
+        return values
 
 
 class WorkspaceFileChangeDTO(BaseModel):
@@ -117,6 +128,7 @@ class WorkspaceFileChangeBatchDTO(BaseModel):
     overflow: bool
     directories: list[WorkspaceDirectoryRevisionDTO] = Field(default_factory=list)
     invalidated_roots: list[WorkspaceFileURI] = Field(default_factory=list)
+    operation_ids: list[str] = Field(default_factory=list)
 
 
 class WorkspaceFileRevealDTO(BaseModel):

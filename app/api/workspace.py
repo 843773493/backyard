@@ -36,6 +36,7 @@ from app.core.exceptions import ForbiddenError
 from app.core.failures import failure_detail, report_failure
 from app.core.resource_uri import parse_resource_uri
 from app.core.shielded_cleanup import run_sync_shielded
+from app.core.trace_middleware import get_current_navigation_actor
 from app.protocol.codecs.workspace_events import (
     file_change_batch_to_json,
     file_change_batch_to_proto,
@@ -74,7 +75,10 @@ from app.services.infrastructure.workspace_file_watch_service import (
     WorkspaceFileChangeBatch,
     WorkspaceFileWatchService,
 )
-from app.services.infrastructure.workspace_files.events import file_events
+from app.services.infrastructure.workspace_files.events import (
+    file_events,
+    file_operation_events,
+)
 from app.services.infrastructure.workspace_files.filesystem import (
     file_access_error_detail,
 )
@@ -150,11 +154,30 @@ def open_workspace_file_events(
     watch_service: WorkspaceFileWatchService,
     workspace_service: WorkspaceService,
 ) -> AsyncIterator[str]:
+    if payload.operation_ids:
+        if payload.paths or payload.expected_workspace_id != workspace_service.workspace_id:
+            raise HTTPException(409, "文件操作观察必须指定原工作区及操作 ID")
+        source = file_operation_events(
+            workspace_service.file_operations, _file_operation_actor(workspace_service),
+            payload.operation_ids,
+        )
+    else:
+        source = _directory_event_source(payload.paths, watch_service, workspace_service)
+    return _encode_file_event_source(source)
+
+
+def _file_operation_actor(workspace_service: WorkspaceService) -> str:
+    return get_current_navigation_actor() or local_navigation_scope(workspace_service.workspace_id).actor
+
+
+def _directory_event_source(
+    paths: list[str], watch_service: WorkspaceFileWatchService, workspace_service: WorkspaceService,
+) -> AsyncIterator[WorkspaceFileChangeBatch]:
     try:
         references = {}
         watch_paths = []
         include_workspace = False
-        for value in payload.paths or [""]:
+        for value in paths or [""]:
             native, uri = workspace_service.file_paths.resolve(value, allow_empty=True, materialize=False, require_directory=True)
             references[native] = uri
             # 附件 locator 位于原工作区 watcher 内；工作副本释放不使订阅失效。
@@ -173,7 +196,10 @@ def open_workspace_file_events(
         raise HTTPException(status_code=403, detail=file_access_error_detail(error)) from error
     except (NotADirectoryError, ValueError) as error:
         raise HTTPException(status_code=400, detail=file_access_error_detail(error)) from error
+    return file_events(workspace_service.file_operations, watch_service, roots, references)
 
+
+def _encode_file_event_source(source: AsyncIterator[WorkspaceFileChangeBatch]) -> AsyncIterator[str]:
     def encode_changes(batch: WorkspaceFileChangeBatch) -> str:
         data = file_change_batch_to_json(
             file_change_batch_to_proto(
@@ -181,6 +207,7 @@ def open_workspace_file_events(
                     "overflow": batch.overflow,
                     "directories": [item.model_dump() for item in batch.directories],
                     "invalidated_roots": list(batch.invalidated_roots),
+                    "operation_ids": list(batch.operation_ids),
                     "changes": [
                         {"kind": change.kind, "path": change.path}
                         for change in batch.changes
@@ -194,7 +221,7 @@ def open_workspace_file_events(
         try:
             async with aclosing(
                 stream_events_with_heartbeat(
-                    file_events(workspace_service.file_operations, watch_service, roots, references),
+                    source,
                     heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS,
                     close_source_on_exit=True,
                 )
@@ -458,7 +485,7 @@ async def create_workspace_file_entry(
             name=payload.name,
             kind=payload.kind,
             intent=payload.intent,
-            actor=local_navigation_scope(workspace_service.workspace_id).actor,
+            actor=_file_operation_actor(workspace_service),
         )
     except (ForbiddenError, OSError, ValueError, WorkspaceFileOperationConflictError) as error:
         raise file_operation_http_error(error) from error
@@ -485,7 +512,7 @@ async def paste_workspace_file_entries(
             scope=scope,
             source_paths=payload.source_paths,
             intent=payload.intent,
-            actor=local_navigation_scope(workspace_service.workspace_id).actor,
+            actor=_file_operation_actor(workspace_service),
         )
     except (ForbiddenError, OSError, ValueError, WorkspaceFileOperationConflictError) as error:
         raise file_operation_http_error(error) from error
@@ -513,7 +540,7 @@ async def copy_workspace_file_entry(
             source_path=payload.source_path,
             source_scope=payload.source_scope,
             intent=payload.intent,
-            actor=local_navigation_scope(workspace_service.workspace_id).actor,
+            actor=_file_operation_actor(workspace_service),
         )
     except (ForbiddenError, OSError, ValueError, WorkspaceFileOperationConflictError) as error:
         raise file_operation_http_error(error) from error
@@ -531,7 +558,7 @@ async def get_workspace_file_operations(
     if expected_workspace_id != workspace_service.workspace_id:
         raise HTTPException(status_code=409, detail="原文件 operation 的工作区 owner 与当前 route 不一致，禁止改投")
     try:
-        result = workspace_service.file_operations.status(operation_id, actor=local_navigation_scope(workspace_service.workspace_id).actor)
+        result = workspace_service.file_operations.status(operation_id, actor=_file_operation_actor(workspace_service))
     except ValidationError:
         raise
     except KeyError as error:

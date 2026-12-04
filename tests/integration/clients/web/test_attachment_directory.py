@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import cast
@@ -104,12 +105,16 @@ async def test_composer_uploads_before_send_and_replaces_reference_on_replay(att
         "BOXTEAM_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
         "BOXTEAM_BROWSER_FIXTURE": json.dumps({"gatewayId": health["gateway_id"], "workspaceId": active["workspace_id"],
             "sessionId": session, "threadId": thread, "otherSessionId": other_session, "otherThreadId": other_thread}),
+        "BOXTEAM_BROWSER_WORKSPACE": str(workspace),
         "BOXTEAM_BROWSER_RESULT_PATH": str(context.artifacts_dir / "preupload.json"),
         "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "preupload.png"),
     }
+    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
+    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "240", "--",
+               "bun", "tests/integration/clients/web/attachment_uploads.mjs"]
     with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
-        process = await asyncio.to_thread(subprocess.run, ["bun", "tests/integration/clients/web/attachment_uploads.mjs"],
-            env={**environment, **temporary}, capture_output=True, text=True, timeout=120, check=False)
+        process = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
+            env={**environment, **temporary}, capture_output=True, text=True, check=False)
     (context.artifacts_dir / "preupload.stdout.raw").write_text(process.stdout)
     (context.artifacts_dir / "preupload.stderr.raw").write_text(process.stderr)
     assert process.returncode == 0, process.stdout + process.stderr
@@ -199,29 +204,36 @@ async def test_attachment_directory_shortcut_and_derived_edit_survive_web_reload
         assert value in manifest
     assert str(workspace) not in manifest
     normalized = parse_resource_uri(attachment["directory_uri"], local_gateway_id=gateway_id).display_uri
+    files = (await client.get("/api/v1/workspace/files/roots")).raise_for_status().json()["data"]
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium") or shutil.which("chromium-browser")
     assert chromium is not None, "附件目录 Web 验收需要 Chromium"
     result_path = context.artifacts_dir / "attachment-directory-browser.json"
     environment = {**os.environ,
         "BOXTEAM_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
         "BOXTEAM_BROWSER_FIXTURE": json.dumps({"gatewayId": gateway_id, "workspaceId": workspace_id, "sessionId": session, "threadId": thread,
-            "directoryUri": normalized, "attachment": attachment, "content": content, "edited": edited}),
+            "directoryUri": normalized, "workspaceUri": files["workspace_uri"], "workspacePath": str(workspace),
+            "attachment": attachment, "content": content, "edited": edited}),
         "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
         "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "attachment-directory-browser.png"),
         "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
     }
     temporary = context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp"
+    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
+    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "220", "--",
+               "bun", "tests/integration/clients/web/attachment_directory.mjs"]
     with chromium_temporary_environment(temporary) as temporary_environment:
         process = await asyncio.to_thread(subprocess.run,
-            ["bun", "tests/integration/clients/web/attachment_directory.mjs"],
-            env={**environment, **temporary_environment}, capture_output=True, text=True, check=False, timeout=130,
+            command, cwd=context.project_root, env={**environment, **temporary_environment},
+            capture_output=True, text=True, check=False, timeout=235,
         )
     (context.artifacts_dir / "browser.stdout.raw").write_text(process.stdout)
     (context.artifacts_dir / "browser.stderr.raw").write_text(process.stderr)
-    (context.artifacts_dir / "browser-process.json").write_text(json.dumps({"exit_code": process.returncode}) + "\n")
+    (context.artifacts_dir / "browser-process.json").write_text(json.dumps({"command": command, "exit_code": process.returncode}) + "\n")
     assert process.returncode == 0, process.stdout + process.stderr
     proof = json.loads(result_path.read_text())
     assert proof["reopened"] and proof["saved"] and proof["viewRestored"]
+    assert proof["ordinaryFiles"] == {"dualObservation": True, "recovered": True, "afterPeerClose": True}
+    assert proof["idle"]["durationMs"] >= 60_000
     assert proof["pageErrors"] == proof["settingsFailures"] == []
     settings = await client.get(f"/api/v1/sessions/{session}/file-tree-settings")
     assert settings.status_code == 200, settings.text

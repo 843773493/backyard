@@ -15844,6 +15844,11 @@ export declare type WorkspaceFileChangeBatchDTO = Message<"boxteam.workspace.v2.
    * @generated from field: repeated string invalidated_roots = 5;
    */
   invalidatedRoots: string[];
+
+  /**
+   * @generated from field: repeated string operation_ids = 7;
+   */
+  operationIds: string[];
 };
 
 /**
@@ -16438,6 +16443,16 @@ export declare type WorkspaceFileWatchRequest = Message<"boxteam.workspace.v2.Wo
    * @generated from field: repeated string paths = 1;
    */
   paths: string[];
+
+  /**
+   * @generated from field: repeated string operation_ids = 3;
+   */
+  operationIds: string[];
+
+  /**
+   * @generated from field: string expected_workspace_id = 4;
+   */
+  expectedWorkspaceId: string;
 };
 
 /**

@@ -193,6 +193,7 @@ def workspace_file_batch() -> dict[str, object]:
         "overflow": True,
         "directories": [{"directory_key": key, "directory_revision": 2**53 + 11, "exists": False}],
         "invalidated_roots": [root],
+        "operation_ids": ["op_0123456789abcdef0123456789abcdef"],
     }
 
 
@@ -210,7 +211,7 @@ def test_workspace_file_changes_preserve_full_public_shape_through_proto_wire(
 def test_workspace_file_changes_keep_empty_defaults() -> None:
     encoded = file_change_batch_to_proto({"changes": [], "overflow": False}).SerializeToString()
     assert file_change_batch_to_json(file_events_pb2.WorkspaceFileChangeBatch.FromString(encoded)) == {
-        "changes": [], "overflow": False, "directories": [], "invalidated_roots": [],
+        "changes": [], "overflow": False, "directories": [], "invalidated_roots": [], "operation_ids": [],
     }
 
 

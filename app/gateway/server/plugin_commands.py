@@ -35,14 +35,16 @@ from app.gateway.federation.policy import (
 from app.gateway.proxy_upstream import (
     UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS,
     UpstreamResponseBody,
+    budgeted_realtime_response,
+    forward_realtime_body,
     send_upstream_request,
 )
 from app.gateway.runtime.service_plugins.runtime import PluginSlot
 from app.gateway.server.service_plugin_proxy import (
-    _PluginSnapshotResponse,
     _ServiceResponse,
     _ServiceRoute,
     _watch_access,
+    plugin_events_response,
     plugin_gateway_route,
 )
 from app.schemas.gateway.plugin_commands import (
@@ -182,20 +184,20 @@ async def publication_events(payload: PluginContributionTarget, request: Request
             references.callback(registry.remove_commit_observer, check)
         else:
             client = request.app.state.streaming_http_client
-            upstream = client.build_request("POST", remote.url, headers=remote.headers,
+            upstream = client.build_request("POST", remote.url, headers={**remote.headers, "Accept-Encoding": "identity"},
                 json=payload.model_dump(mode="json", exclude={"gateway_connection_id"}), timeout=None)
             response = await send_upstream_request(client, upstream,
                 response_headers_timeout_seconds=UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS)
             body = UpstreamResponseBody(response)
-            if response.is_error:
-                await response.aread()
+            response = await budgeted_realtime_response(response)
+            if not response.is_success:
                 raise HTTPException(response.status_code, response.json().get("detail"))
             if (response.headers.get("X-Request-ID") != get_request_id(request)
                 or response.headers.get("content-type", "").split(";", 1)[0] != "application/x-ndjson"):
                 raise ValueError("贡献事件流回执的请求身份或协议不符")
-            source, stopped = body, remote.stopped
-        result = _PluginSnapshotResponse(source, request=request, auth=auth, stopped=stopped,
-                                            close=references.close, body=body)
+            source, stopped = forward_realtime_body(body), remote.stopped
+        result = plugin_events_response(source, request=request, auth=auth, stopped=stopped,
+            close=references.close, body=body, capabilities=("read",))
         handed_off = True
         return result
     except LookupError as error:

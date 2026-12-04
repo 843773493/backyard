@@ -16,6 +16,7 @@ message WorkspaceFileChangeBatch {
   bool overflow = 2;
   repeated WorkspaceDirectoryRevisionDTO directories = 3;
   repeated string invalidated_roots = 5;
+  repeated string operation_ids = 7;
 }
 
 message SseError {

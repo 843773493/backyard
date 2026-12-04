@@ -44,6 +44,7 @@ class WorkspaceFileChangeBatch:
     error: str | None = None
     directories: tuple[WorkspaceDirectoryRevisionDTO, ...] = ()
     invalidated_roots: tuple[str, ...] = ()
+    operation_ids: tuple[str, ...] = ()
     ready: bool = False
 
 
@@ -127,7 +128,6 @@ class WorkspaceFileWatchService:
         )
         try:
             if ready is not None:
-                await self.wait_until_ready(roots, recursive=recursive, change_filter=change_filter)
                 ready.set()
             while True:
                 yield await queue.get()

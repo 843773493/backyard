@@ -33,6 +33,7 @@ import type { Scope } from '../../settings/sources/pluginConfiguration.js';
 import { gateway } from '../../workspace/agentApi.js';
 import { workspaceContext } from '../../workspace/workspaceContext.js';
 import { PluginScope, pluginActions, pluginStateLabel, pluginIcon, pluginDescription } from './pluginScope.js';
+import { observePluginService } from './pluginObservation.js';
 import '../../../upstream/src/vs/workbench/contrib/extensions/browser/media/extensionEditor.css';
 import '../../../upstream/src/vs/workbench/contrib/extensions/browser/media/extensionsWidgets.css';
 import '../../../upstream/src/vs/workbench/contrib/extensions/browser/media/extensionActions.css';
@@ -160,7 +161,7 @@ class PluginEditorPane extends EditorPane {
       const identity = append(overview, $('p.service-plugin-owner'));
       identity.textContent = `${managementTargetDisplayName(route)} / ${owner.textContent}`;
       const themes = plugin.contributes?.themes ?? [];
-      const diagnostics = append(overview, $('details.service-plugin-diagnostics'));
+      const diagnostics = append(overview, $('details.service-plugin-diagnostics')) as HTMLDetailsElement;
       append(diagnostics, $('summary')).textContent = t('plugins.diagnosticDetails');
       const technicalIdentity = append(diagnostics, $('p.service-plugin-owner'));
       const failureDetail = append(diagnostics, $('pre'));
@@ -184,9 +185,41 @@ class PluginEditorPane extends EditorPane {
           .finally(() => { if (!state.lifecycle.signal.aborted) logButton.enabled = true; });
       }));
       const themeIds = !plugin.runtime && themes.length ? themes.map(theme => theme.id) : undefined;
+      const observations = this.presentation.add(new DisposableStore());
+      let observing = false;
+      const refreshObservations = () => {
+        const binding = state.binding(input.packageId, input.pluginId);
+        const active = diagnostics.open && input.scope !== 'defaults' && binding?.enabled === true
+          && binding.package_version === input.version;
+        if (active === observing) return;
+        observing = active;
+        observations.clear();
+        for (const item of diagnostics.querySelectorAll('[data-plugin-observation-id]')) item.remove();
+        if (!active) return;
+        for (const service of plugin.contributes?.services ?? []) {
+          for (const observation of service.observations) {
+            if (observation.query.length) continue;
+            const section = append(diagnostics, $('section'));
+            section.dataset.pluginObservationId = observation.id;
+            append(section, $('h3')).textContent = `${service.service_id} / ${observation.id}`;
+            const output = append(section, $('pre', { role: 'status' }));
+            const close = observePluginService({
+              target: state.target, workspaceId: input.workspace?.workspace_id, packageId: input.packageId,
+              pluginId: input.pluginId, serviceId: service.service_id, observationId: observation.id,
+            }, snapshot => {
+              output.textContent = snapshot.state === 'ready' ? JSON.stringify(snapshot.value, null, 2)
+                : snapshot.state === 'error' ? failureSummary(errorMessage(snapshot.error)) : '';
+            });
+            observations.add({ dispose: close });
+          }
+        }
+      };
+      diagnostics.addEventListener('toggle', refreshObservations);
+      this.presentation.add({ dispose: () => diagnostics.removeEventListener('toggle', refreshObservations) });
       let actionKey: string | undefined;
       const update = () => {
         const status = state.slot(input.packageId, input.pluginId), binding = state.binding(input.packageId, input.pluginId);
+        refreshObservations();
         technicalIdentity.textContent = `${input.target.gateway_id} · ${input.workspace?.workspace_id ?? input.scope}${status?.instance ? t('plugins.instanceSuffix', status.instance.instance_id) : ''}`;
         const fullStatus = input.scope === 'defaults'
           ? t('plugins.defaultRuntimeValue', binding?.enabled ? t('plugins.enabledOnCreate') : binding ? t('plugins.disabledOnCreate') : t('plugins.notInDefaults'), binding ? ` @${binding.package_version}` : '')

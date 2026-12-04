@@ -17,16 +17,26 @@ class PluginExtensionRequirement(_message.Message):
     def __init__(self, extension_point: _Optional[str] = ..., version: _Optional[int] = ...) -> None: ...
 
 class PluginServiceContribution(_message.Message):
-    __slots__ = ("service_id", "service_type", "protocol", "ui")
+    __slots__ = ("service_id", "service_type", "protocol", "ui", "observations")
     SERVICE_ID_FIELD_NUMBER: _ClassVar[int]
     SERVICE_TYPE_FIELD_NUMBER: _ClassVar[int]
     PROTOCOL_FIELD_NUMBER: _ClassVar[int]
     UI_FIELD_NUMBER: _ClassVar[int]
+    OBSERVATIONS_FIELD_NUMBER: _ClassVar[int]
     service_id: str
     service_type: str
     protocol: str
     ui: _tool_ui_pb2.PluginServiceUi
-    def __init__(self, service_id: _Optional[str] = ..., service_type: _Optional[str] = ..., protocol: _Optional[str] = ..., ui: _Optional[_Union[_tool_ui_pb2.PluginServiceUi, _Mapping]] = ...) -> None: ...
+    observations: _containers.RepeatedCompositeFieldContainer[PluginServiceObservation]
+    def __init__(self, service_id: _Optional[str] = ..., service_type: _Optional[str] = ..., protocol: _Optional[str] = ..., ui: _Optional[_Union[_tool_ui_pb2.PluginServiceUi, _Mapping]] = ..., observations: _Optional[_Iterable[_Union[PluginServiceObservation, _Mapping]]] = ...) -> None: ...
+
+class PluginServiceObservation(_message.Message):
+    __slots__ = ("id", "query")
+    ID_FIELD_NUMBER: _ClassVar[int]
+    QUERY_FIELD_NUMBER: _ClassVar[int]
+    id: str
+    query: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, id: _Optional[str] = ..., query: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class PluginServiceDescriptor(_message.Message):
     __slots__ = ("service_id", "service_type", "protocol")

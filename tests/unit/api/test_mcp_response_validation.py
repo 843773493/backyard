@@ -223,7 +223,9 @@ def stored_operation(
     workspace_id, workspace_root = empty_workspace_scope
     store = WorkspaceStateStore(workspace_root=workspace_root)
     owner = McpCatalogOwner(
-        raw_config={"servers": {}},
+        raw_config={"servers": {"server": {
+            "enabled": False, "transport": "streamable_http", "url": "http://localhost/mcp",
+        }}},
         workspace_root=workspace_root,
         event_service=EventChannelService(),
         leases=ExternalResourceLeaseLedger(),
@@ -239,12 +241,14 @@ def stored_operation(
     )
     assert created
     assert isinstance(client.app, FastAPI)
+    assert client.portal is not None
     client.app.dependency_overrides[get_mcp_connection_service] = lambda: service
     try:
+        client.portal.call(owner.start)
         yield client, store, original
     finally:
-        assert client.portal is not None
         client.portal.call(service.close)
+        client.portal.call(owner.shutdown)
         store.close()
 
 

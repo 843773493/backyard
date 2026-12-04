@@ -23,6 +23,23 @@ from app.services.infrastructure.workspace_files.operations import (
 )
 
 
+async def file_operation_events(
+    owner: WorkspaceFileOperations, actor: str, operation_ids: list[str],
+) -> AsyncGenerator[WorkspaceFileChangeBatch, None]:
+    selected = set(operation_ids)
+    async with aclosing(owner.operation_changes.subscribe()) as commits:
+        await anext(commits)
+        owner.require_ready()
+        yield WorkspaceFileChangeBatch(ready=True)
+        async for _, changes in commits:
+            owner.require_ready()
+            if changes is None:
+                yield WorkspaceFileChangeBatch(overflow=True)
+            elif changed := tuple(operation_id for identity, operation_id in changes
+                                  if identity == actor and operation_id in selected):
+                yield WorkspaceFileChangeBatch(operation_ids=changed)
+
+
 async def file_events(
     owner: WorkspaceFileOperations,
     watcher: WorkspaceFileWatchService,
@@ -71,8 +88,9 @@ async def file_events(
         pending_ready = asyncio.create_task(ready.wait())
         try:
             await asyncio.wait({pending_watch, pending_ready}, return_when=asyncio.FIRST_COMPLETED)
-            if pending_watch.done():
-                pending_watch.result()
+            if pending_watch.done() and (batch := pending_watch.result()).error is not None:
+                yield batch
+                return
             yield WorkspaceFileChangeBatch(ready=True, invalidated_roots=scope)
             while True:
                 done, _ = await asyncio.wait({pending_watch, pending_commit}, return_when=asyncio.FIRST_COMPLETED)

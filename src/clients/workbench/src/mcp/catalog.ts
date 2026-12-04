@@ -45,17 +45,35 @@ export class WorkspaceMcpCatalog {
     if (!enabled) { this.observation?.abort(); this.observation = undefined; return; }
     if (this.observation || this.controller.signal.aborted) return;
     const controller = this.observation = new AbortController();
-    void watchMcpCatalog(0, this.target, controller.signal, catalog => {
-      if (controller.signal.aborted) return;
-      ++this.generation;
-      this.snapshot = { ...this.snapshot, catalog, error: undefined }; this.changed();
-    }, operations => {
-      if (controller.signal.aborted) return;
-      ++this.generation;
-      this.snapshot = { ...this.snapshot, operations: operations.data, error: undefined }; this.changed();
+    void watchMcpCatalog(0, this.target, controller.signal, {
+      servers: catalog => {
+        if (controller.signal.aborted) return;
+        ++this.generation;
+        const visible = new Set(catalog.data.map(server => server.server_id));
+        this.snapshot = { ...this.snapshot, catalog, error: undefined,
+          operations: this.snapshot.operations.filter(operation => visible.has(operation.server_id)) };
+        this.changed();
+      },
+      operations: ({ data }) => {
+        if (controller.signal.aborted) return;
+        ++this.generation;
+        this.snapshot = { ...this.snapshot, operations: data.filter(operation => this.server(operation.server_id)), error: undefined };
+        this.changed();
+      },
+      operation: ({ data }) => {
+        if (!controller.signal.aborted && data) this.updateOperation(data);
+      },
     }).catch(error => {
       if (!controller.signal.aborted) { this.snapshot = { ...this.snapshot, error }; this.changed(); }
     });
+  }
+
+  private updateOperation(operation: McpConnectionOperationDTO): void {
+    if (!this.server(operation.server_id)) return;
+    ++this.generation;
+    this.snapshot = { ...this.snapshot, error: undefined,
+      operations: [operation, ...this.snapshot.operations.filter(item => item.server_id !== operation.server_id)] };
+    this.changed();
   }
 
   server(serverId: string): McpServerDTO | undefined { return this.snapshot.catalog?.data.find(server => server.server_id === serverId); }
@@ -111,10 +129,7 @@ export class WorkspaceMcpCatalog {
       } else {
         result = await submitMcpOperation(0, this.target, serverId, action, this.controller.signal);
       }
-      if (!this.controller.signal.aborted) {
-        this.snapshot = { ...this.snapshot, operations: [result, ...this.snapshot.operations.filter(item => item.server_id !== serverId)], error: undefined };
-        this.changed();
-      }
+      if (!this.controller.signal.aborted && this.operation(serverId) === operation) this.updateOperation(result);
     } catch (error) {
       failure = error;
       if (!this.controller.signal.aborted) {
@@ -124,11 +139,19 @@ export class WorkspaceMcpCatalog {
     }
     try {
       if (this.controller.signal.aborted) throw new CancellationError();
-      // 写入前的读取可继续收尾，但不能越过操作代次发布；失败同样重取唯一 owner。
-      try { await this.reading?.promise; }
-      catch (error) { failure = failure === undefined ? error : new AggregateError([failure, error], t('workbench.mcp.operationAndReadFailed')); }
-      try { await this.refresh(); }
-      catch (error) { failure = failure === undefined ? error : new AggregateError([failure, error], t('workbench.mcp.operationAndRefreshFailed')); }
+      // 成功回执和目录事件各自收敛；失败才向原 owner 对账。
+      if (failure !== undefined) {
+        try {
+          await this.reading?.promise;
+        } catch (error) {
+          failure = new AggregateError([failure, error], t('workbench.mcp.operationAndReadFailed'));
+        }
+        try {
+          await this.refresh();
+        } catch (error) {
+          failure = new AggregateError([failure, error], t('workbench.mcp.operationAndRefreshFailed'));
+        }
+      }
       if (this.controller.signal.aborted) throw new CancellationError();
     } finally {
       this.busy = false;

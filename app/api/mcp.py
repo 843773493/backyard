@@ -23,6 +23,7 @@ from app.core.trace_middleware import get_current_gateway_id
 from app.schemas.internal_v2.mcp import (
     McpAuthorizationCallbackDTO,
     McpAuthorizationResponseDTO,
+    McpConnectionOperationDTO,
     McpConnectionOperationListResponseDTO,
     McpConnectionOperationResponseDTO,
     McpConnectionRequestDTO,
@@ -36,6 +37,7 @@ from app.schemas.internal_v2.mcp import (
 from app.schemas.internal_v2.sse import event_responses
 from app.services.infrastructure.config.state import ConfigConflictError
 from app.services.infrastructure.mcp import McpCatalogOwner, McpCatalogRelistError
+from app.services.infrastructure.mcp.catalog_owner import McpManagementSnapshot
 from app.services.infrastructure.mcp.connection_service import McpConnectionService
 
 router = APIRouter(prefix="/mcp", tags=["mcp"])
@@ -84,11 +86,10 @@ async def list_mcp_servers(
             await owner.relist_servers_without_notifications()
         except McpCatalogRelistError as error:
             raise HTTPException(status_code=503, detail=str(error)) from error
-    return _catalog_response(owner, service, request_id, check_errors=not refresh)
+    return _catalog_response(owner.management_snapshot(), service, request_id, check_errors=not refresh)
 
 
-def _catalog_response(owner: McpCatalogOwner, service: McpConnectionService, request_id: str, *, check_errors: bool = False) -> McpServerListResponseDTO:
-    snapshot = owner.management_snapshot()
+def _catalog_response(snapshot: McpManagementSnapshot, service: McpConnectionService, request_id: str, *, check_errors: bool = False) -> McpServerListResponseDTO:
     if check_errors:
         errors = [server.last_relist_error for server in snapshot.servers if server.last_relist_error]
         if errors:
@@ -121,30 +122,32 @@ def _catalog_response(owner: McpCatalogOwner, service: McpConnectionService, req
 
 
 @router.get("/events", response_class=StreamingResponse, responses=event_responses(
-    "MCP 目录与连接操作完整快照", {"servers": McpServerListResponseDTO, "operations": McpConnectionOperationListResponseDTO},
-    models={model.__name__: model for model in (McpServerListResponseDTO, McpConnectionOperationListResponseDTO)},
+    "MCP 目录、连接操作基线与单连接变更",
+    {"servers": McpServerListResponseDTO, "operations": McpConnectionOperationListResponseDTO,
+     "operation": McpConnectionOperationResponseDTO},
 ))
 async def mcp_events(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
-    owner: Annotated[McpCatalogOwner, Depends(get_mcp_catalog_owner)],
     service: Annotated[McpConnectionService, Depends(get_mcp_connection_service)],
 ):
-    return StreamingResponse(_stream_mcp_events(owner, service, request_id), media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS)
+    return StreamingResponse(_stream_mcp_events(service, request_id), media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS)
 
 
-async def _stream_mcp_events(owner: McpCatalogOwner, service: McpConnectionService, request_id: str):
+async def _stream_mcp_events(service: McpConnectionService, request_id: str):
+    target = _target(service)
     async with aclosing(stream_events_with_heartbeat(
         service.changes(), heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS, close_source_on_exit=True,
     )) as changes:
         async for change in changes:
             if isinstance(change, str):
                 yield change
-                continue
-            catalog = _catalog_response(owner, service, request_id)
-            operations = McpConnectionOperationListResponseDTO(data=service.list_operations(), request_id=request_id, target=_target(service))
-            yield encode_event('servers', catalog)
-            yield encode_event('operations', operations)
+            elif isinstance(change, McpManagementSnapshot):
+                yield encode_event("servers", _catalog_response(change, service, request_id))
+            elif isinstance(change, McpConnectionOperationDTO):
+                yield encode_event("operation", McpConnectionOperationResponseDTO(data=change, request_id=request_id, target=target))
+            else:
+                yield encode_event("operations", McpConnectionOperationListResponseDTO(data=change, request_id=request_id, target=target))
 
 
 @contextmanager

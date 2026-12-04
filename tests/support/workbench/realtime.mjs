@@ -29,3 +29,13 @@ export function observeRealtime(page, { subscribe = () => {}, headers = () => {}
   page.on('websocket', listen);
   return { active, dispose() { page.off('websocket', listen); } };
 }
+
+/** 在页面初始化前登记，保留真实 IndexedDB 事务，只记录待办读次数。 */
+export function countFileIntentReads() {
+  globalThis.fileIntentReads = 0;
+  const transaction = IDBDatabase.prototype.transaction;
+  IDBDatabase.prototype.transaction = function (stores, mode, options) {
+    if (this.name === 'boxteam-workspace-file-intents' && mode === 'readonly') globalThis.fileIntentReads++;
+    return transaction.call(this, stores, mode, options);
+  };
+}

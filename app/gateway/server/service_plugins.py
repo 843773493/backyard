@@ -37,6 +37,8 @@ from app.gateway.proxy_upstream import (
     TARGET_GATEWAY_ID_HEADER,
     UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS,
     UpstreamResponseBody,
+    budgeted_realtime_response,
+    forward_realtime_body,
     parse_target_gateway_id,
     send_upstream_request,
 )
@@ -50,7 +52,7 @@ from app.gateway.server.management_routes import (
     management_gateway_route,
 )
 from app.gateway.server.service_plugin_proxy import (
-    _PluginSnapshotResponse,
+    plugin_events_response,
     plugin_gateway_route,
 )
 from app.schemas.canonical_params import CanonicalWorkspaceId
@@ -392,19 +394,19 @@ async def _installed_package_events(payload: PluginConfigurationSchemasRequest |
                                                close_source_on_exit=True)
         else:
             client = request.app.state.streaming_http_client
-            upstream = client.build_request("POST", remote.url, headers=remote.headers,
+            upstream = client.build_request("POST", remote.url, headers={**remote.headers, "Accept-Encoding": "identity"},
                 json=payload.model_dump(mode="json", exclude={"gateway_connection_id"}), timeout=None)
             response = await send_upstream_request(client, upstream,
                 response_headers_timeout_seconds=UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS)
             body = UpstreamResponseBody(response)
-            if response.is_error:
-                await response.aread()
+            response = await budgeted_realtime_response(response)
+            if not response.is_success:
                 raise relay_http_error(response, gateway_id=payload.gateway_id, request_id=get_request_id(request))
             if (response.headers.get("X-Request-ID") != get_request_id(request)
                 or response.headers.get("content-type", "").split(";", 1)[0] != "application/x-ndjson"):
                 raise ValueError("插件安装事件的请求身份或协议不符")
-            source, stopped = body, remote.stopped
-        result = _PluginSnapshotResponse(source, request=request, auth=auth, stopped=stopped,
+            source, stopped = forward_realtime_body(body), remote.stopped
+        result = plugin_events_response(source, request=request, auth=auth, stopped=stopped,
             close=references.close, body=body, capabilities=(capability,))
         handed_off = True
         return result
@@ -624,19 +626,19 @@ async def runtime_status_events(payload: PluginTarget, request: Request,
                 close_source_on_exit=True)
         else:
             client = request.app.state.streaming_http_client
-            upstream = client.build_request("POST", remote.url, headers=remote.headers,
+            upstream = client.build_request("POST", remote.url, headers={**remote.headers, "Accept-Encoding": "identity"},
                 json=payload.model_dump(mode="json", exclude={"gateway_connection_id"}), timeout=None)
             response = await send_upstream_request(client, upstream,
                 response_headers_timeout_seconds=UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS)
             body = UpstreamResponseBody(response)
-            if response.is_error:
-                await response.aread()
+            response = await budgeted_realtime_response(response)
+            if not response.is_success:
                 raise relay_http_error(response, gateway_id=payload.gateway_id, request_id=get_request_id(request))
             if (response.headers.get("X-Request-ID") != get_request_id(request)
                 or response.headers.get("content-type", "").split(";", 1)[0] != "application/x-ndjson"):
                 raise ValueError("插件运行状态流的请求身份或协议不符")
-            source, stopped = body, remote.stopped
-        result = _PluginSnapshotResponse(source, request=request, auth=auth, stopped=stopped,
+            source, stopped = forward_realtime_body(body), remote.stopped
+        result = plugin_events_response(source, request=request, auth=auth, stopped=stopped,
             close=references.close, body=body, capabilities=("service_plugin_runtime_manage",))
         handed_off = True
         return result

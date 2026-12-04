@@ -179,6 +179,44 @@ def _wait_for_owner_revision(
     raise TimeoutError(f"Workspace owner 未递增 Terminal owner_revision: resource_id={resource_id}")
 
 
+def _assert_terminal_observation_recovers(
+    client: httpx.Client,
+    socket,
+    *,
+    workspace_id: str,
+    package_version: str,
+    resource_id: str,
+    artifacts: Path,
+) -> None:
+    path = f"/api/gateway/service-plugins/{PACKAGE_ID}/{PLUGIN_ID}/services/http/api/terminals/events"
+    headers = {"X-BoxTeam-Workspace-Id": workspace_id, "X-BoxTeam-Resource-Owner": "workspace-terminal",
+               "X-Request-ID": "terminal-observation-peer"}
+    with client.stream("GET", path, headers=headers, params={"workspace_id": workspace_id,
+                       "package_version": package_version}, timeout=15) as response:
+        response.raise_for_status()
+        events = (json.loads(line) for line in response.iter_lines())
+        assert next(events)["data"] == {"resource_ids": None}
+        (artifacts / "fill-terminal-observation-buffer").touch()
+        socket.send(json.dumps({"type": "resize", "cols": 111, "rows": 35}))
+        assert any(resource_id in (event.get("data", {}).get("resource_ids") or ()) for event in events)
+        trace = artifacts / "terminal-observation-pressure.ndjson"
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            records = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+            pressure = next((item for item in records if item["event"] == "pressure"), None)
+            if pressure and any(item["event"] == "close" and item["id"] == pressure["id"] for item in records) and any(
+                item["event"] == "open" and not item["peer"] and item["id"] > pressure["id"] for item in records
+            ):
+                assert not any(item["event"] == "close" and item["peer"] for item in records)
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail(f"Backend 未恢复原 Terminal 观察: {trace}")
+        marker = f"terminal-observation-recovered-{time.time_ns()}"
+        socket.send(json.dumps({"type": "input", "data": f"printf '{marker}\\n'\n"}))
+        receive_terminal_output(socket, marker)
+
+
 def test_terminal_package_runs_through_gateway_owner_and_exact_instance_routes(
     request: pytest.FixtureRequest,
     unused_tcp_port: int,
@@ -216,12 +254,17 @@ def test_terminal_package_runs_through_gateway_owner_and_exact_instance_routes(
     gateway_home = context.boxteam_home_for_node(request.node.nodeid)
     package_version = prepared_developer_tools_package.name
     seed_developer_tools_package(prepared_developer_tools_package, gateway_home)
+    pressure_preload = project_root / "tests/integration/gateway/terminal_observation_pressure.mjs"
     gateway = start_gateway_process(
         workspace_root=gateway_workspace,
         default_backend_url=None,
         port=unused_tcp_port,
         boxteam_home=gateway_home,
         artifacts_dir=context.artifacts_dir,
+        extra_env={
+            "NODE_OPTIONS": (os.environ.get("NODE_OPTIONS", "") + " --import=" + pressure_preload.as_uri()).strip(),
+            "BOXTEAM_TEST_TERMINAL_OBSERVATION_DIR": str(context.artifacts_dir),
+        },
     )
     try:
         with httpx.Client(
@@ -343,6 +386,10 @@ def test_terminal_package_runs_through_gateway_owner_and_exact_instance_routes(
                 socket.send(json.dumps({"type": "input", "data": f"printf '{marker}\\n'\n"}))
                 output = receive_terminal_output(socket, marker)
                 assert output["terminalId"] == resource["resource_id"]
+                _assert_terminal_observation_recovers(
+                    client, socket, workspace_id=workspace_id, package_version=package_version,
+                    resource_id=resource["resource_id"], artifacts=context.artifacts_dir,
+                )
 
                 def connect_thread(thread):
                     current = _json(client.get(

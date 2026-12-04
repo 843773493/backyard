@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import secrets
+import threading
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable, Iterable
 from dataclasses import asdict, dataclass, field
 from functools import partial
 from pathlib import Path
@@ -15,19 +17,30 @@ from urllib.parse import parse_qs, urlparse
 from boxteam_plugin_sdk.failures import failure_message
 from boxteam_plugin_sdk.lifecycle import LifetimeScope
 
+from app.core.failures import report_failure
 from app.domain.itemized.hashing import sha256_jcs
 from app.schemas.internal_v2.mcp import (
     McpAuthorizationDTO,
     McpConnectionOperationDTO,
     McpConnectionRequestDTO,
 )
-from app.services.infrastructure.mcp.catalog_owner import McpCatalogOwner
+from app.services.infrastructure.events.event_channel_service import (
+    EventChannelService,
+    EventChannelSpec,
+    channel_name,
+)
+from app.services.infrastructure.mcp.catalog_owner import (
+    McpCatalogOwner,
+    McpManagementSnapshot,
+)
 from app.services.infrastructure.mcp.oauth import McpOAuthProvider
 from app.services.infrastructure.mcp.operation_store import McpConnectionOperationStore
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 
 _OPERATION_TIMEOUT_SECONDS = 300
 _CANCEL_WAIT_SECONDS = 30
+logger = logging.getLogger(__name__)
+_ManagementBaseline = tuple[int, McpManagementSnapshot, list[McpConnectionOperationDTO]]
 
 
 class McpConnectionSummary(TypedDict):
@@ -55,6 +68,11 @@ class McpConnectionService:
         self._tasks: dict[str, asyncio.Future[object]] = {}
         self._authorizations: dict[str, _Authorization] = {}
         self._changed = asyncio.Event()
+        self._management = EventChannelService().ensure_channel(EventChannelSpec(
+            name=channel_name("mcp.management", "workspace"), max_queue_size=64,
+        ))
+        self._stop_catalog_observer: Callable[[], None] | None = None
+        self._baseline_read: asyncio.Task[_ManagementBaseline] | None = None
         self._started = False
 
     @property
@@ -88,30 +106,117 @@ class McpConnectionService:
         """真实受保护状态入口；不构造假授权链接或返回 SDK 的敏感地址。"""
         return f"/api/v1/workspaces/{self._workspace_id}/mcp/connection-operations/{operation.operation_id}"
 
-    def list_operations(self) -> list[McpConnectionOperationDTO]:
-        return self._store.latest()
+    def list_operations(self, server_ids: Iterable[str] | None = None) -> list[McpConnectionOperationDTO]:
+        ids = self._owner.server_ids() if server_ids is None else server_ids
+        return self._store.latest(self._connection_id(server_id) for server_id in sorted(ids))
 
-    async def changes(self) -> AsyncIterator[None]:
-        """复用目录 publication 与操作通知；先监听再读快照，空闲时不查询。"""
-        catalog_changed = asyncio.Event()
+    def _subscribe_catalog(self) -> Callable[[], None]:
         loop = asyncio.get_running_loop()
-        unsubscribe = self._owner.subscribe_publication(
-            lambda _: loop.call_soon_threadsafe(catalog_changed.set),
-        )
-        try:
-            while True:
-                operation_changed = self._changed
-                catalog_changed.clear()
-                yield None
-                tasks = [asyncio.create_task(notification.wait()) for notification in (catalog_changed, operation_changed)]
-                try:
-                    await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-                finally:
-                    for task in tasks:
-                        task.cancel()
-                    await asyncio.gather(*tasks, return_exceptions=True)
-        finally:
+        lock = threading.Lock()
+        scheduled = False
+        closed = False
+        visible = set(self._owner.server_ids())
+
+        def publish() -> None:
+            nonlocal scheduled, visible
+            with lock:
+                scheduled = False
+                if closed:
+                    return
+            try:
+                snapshot = self._owner.management_snapshot()
+                current = {server.server_id for server in snapshot.servers}
+                added = self.list_operations(current - visible) if current - visible else ()
+            except Exception as error:  # noqa: BLE001 - 已提交目录的投影失败走原订阅补读。
+                report_failure(error, detail="读取新纳入 MCP 目录的连接操作失败", diagnostic_logger=logger)
+                self._management.publish(False)
+            else:
+                self._management.publish(snapshot)
+                for operation in added:
+                    self._management.publish(operation)
+                visible = current
+
+        def on_publication(_) -> None:
+            nonlocal scheduled
+            with lock:
+                if not closed and not scheduled:
+                    loop.call_soon_threadsafe(publish)
+                    scheduled = True
+
+        unsubscribe = self._owner.subscribe_publication(on_publication)
+
+        def stop() -> None:
+            nonlocal closed
+            with lock:
+                closed = True
             unsubscribe()
+
+        return stop
+
+    async def _management_baseline(self) -> _ManagementBaseline:
+        pending = self._baseline_read
+        if pending is None:
+            async def read() -> _ManagementBaseline:
+                sequence = self._management.last_sequence
+                catalog = self._owner.management_snapshot()
+                return sequence, catalog, self.list_operations(server.server_id for server in catalog.servers)
+
+            def release(task: asyncio.Task[_ManagementBaseline]) -> None:
+                self._baseline_read = None
+                if not task.cancelled():
+                    task.exception()
+
+            pending = self._baseline_read = asyncio.create_task(read())
+            pending.add_done_callback(release)
+        return await asyncio.shield(pending)
+
+    async def changes(self) -> AsyncIterator[McpManagementSnapshot | list[McpConnectionOperationDTO] | McpConnectionOperationDTO]:
+        """先登记后读取基线；目录和连接分别交接已提交投影。"""
+        subscription = self._management.subscribe(label="mcp-management")
+        try:
+            if self._stop_catalog_observer is None:
+                self._stop_catalog_observer = self._subscribe_catalog()
+            while True:
+                baseline_sequence, catalog, operations = await self._management_baseline()
+                yield catalog
+                yield operations
+                while True:
+                    batch = tuple(item for item in (await subscription.next(), *subscription.pending())
+                                  if item.sequence > baseline_sequence)
+                    if any(item.gap or item.event is False for item in batch):
+                        break
+                    for item in batch:
+                        if isinstance(item.event, McpManagementSnapshot):
+                            if item.event == catalog:
+                                continue
+                            catalog = item.event
+                        yield item.event
+        finally:
+            self._management.unsubscribe(subscription)
+            if not self._management.subscriber_ids and self._stop_catalog_observer is not None:
+                self._stop_catalog_observer()
+                self._stop_catalog_observer = None
+
+    def _operation_changed(self, operation: McpConnectionOperationDTO) -> None:
+        self._changed.set()
+        self._changed = asyncio.Event()
+        if not self._management.subscriber_ids:
+            return
+        # 迟到的清理结果仍可按 operation_id 查证，不能覆盖同一连接新受理的意图。
+        try:
+            if operation.server_id not in self._owner.server_ids():
+                return
+            latest = self._store.latest((operation.connection_id,))
+        except Exception as error:  # noqa: BLE001 - 已提交操作仍可按原身份查询。
+            report_failure(error, detail="读取 MCP 连接操作观察投影失败", diagnostic_logger=logger)
+            self._management.publish(False)
+        else:
+            if latest and latest[0].operation_id == operation.operation_id:
+                self._management.publish(latest[0])
+
+    def _record_cleanup_failure(self, operation_id: str, error_code: str, *, error_message: str | None = None) -> None:
+        operation = self._store.record_cleanup_failure(operation_id, error_code, error_message=error_message)
+        self._operation_changed(operation)
 
     def start(self) -> None:
         """只对账遗留操作；不恢复旧 socket，不自动重放授权交换。"""
@@ -165,8 +270,7 @@ class McpConnectionService:
             action=request.action, configuration_ref=configuration_ref, deadline=time.time() + _OPERATION_TIMEOUT_SECONDS,
         )
         if created:
-            self._changed.set()
-            self._changed = asyncio.Event()
+            self._operation_changed(operation)
             task = self._scope.start_task(
                 partial(self._run, operation), label=operation.operation_id,
             )
@@ -181,8 +285,7 @@ class McpConnectionService:
 
     def _advance(self, operation_id: str, *, status: str, stage: str, error_code: str | None = None, error_message: str | None = None) -> McpConnectionOperationDTO:
         operation = self._store.advance(operation_id, status=status, stage=stage, error_code=error_code, error_message=error_message)
-        self._changed.set()
-        self._changed = asyncio.Event()
+        self._operation_changed(operation)
         return operation
 
     def _admit(self, operation_id: str) -> None:
@@ -246,15 +349,15 @@ class McpConnectionService:
             # 原 owner 用取消的 cause 交付清理失败；asyncio.timeout 会再包一层。
             cancellation = error if cancelled else error.__cause__
             if isinstance(cancellation, asyncio.CancelledError) and cancellation.__cause__ is not None:
-                self._store.record_cleanup_failure(identity, type(cancellation.__cause__).__name__,
-                                                   error_message=failure_message(cancellation.__cause__))
+                self._record_cleanup_failure(identity, type(cancellation.__cause__).__name__,
+                                             error_message=failure_message(cancellation.__cause__))
                 raise RuntimeError("MCP 连接操作清理未完成，请检查该操作状态") from error
             if cancelled:
                 raise
         except Exception as error:  # noqa: BLE001 - 原操作保留安全原因；OAuth 私有正文由原授权边界排除。
             current = self._store.get(identity)
             if current.status in {"cancelled", "expired"}:
-                self._store.record_cleanup_failure(identity, type(error).__name__, error_message=failure_message(error))
+                self._record_cleanup_failure(identity, type(error).__name__, error_message=failure_message(error))
                 raise RuntimeError("MCP 连接操作清理未完成，请检查该操作状态") from None
             self._advance(identity, status="failed", stage=current.stage, error_code=type(error).__name__,
                           error_message=failure_message(error))
@@ -326,7 +429,7 @@ class McpConnectionService:
             # TODO(5.4)：同步回调阻塞事件循环的隔离仍归原 owner，本预算只限制异步观察。
             done, _ = await asyncio.wait((task,), timeout=_CANCEL_WAIT_SECONDS)
             if not done:
-                self._store.record_cleanup_failure(operation.operation_id, "cleanup_wait_timeout")
+                self._record_cleanup_failure(operation.operation_id, "cleanup_wait_timeout")
                 raise TimeoutError(
                     f"MCP 连接操作清理等待超过 30 秒: operation_id={operation.operation_id}"
                 )

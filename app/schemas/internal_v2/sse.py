@@ -29,6 +29,7 @@ from app.schemas.internal_v2.llm_probe import (
 )
 from app.schemas.internal_v2.mcp import (
     McpConnectionOperationListResponseDTO,
+    McpConnectionOperationResponseDTO,
     McpServerListResponseDTO,
 )
 from app.schemas.internal_v2.message import ExecutionSteerReceiptDTO
@@ -43,6 +44,7 @@ from app.schemas.internal_v2.session import (
     ThreadSelectionDTO,
 )
 from app.schemas.internal_v2.session_navigation.operations import NavigationSnapshotDTO
+from app.schemas.internal_v2.tool_test import ToolTestRunDTO, ToolTestUnconfirmedDTO
 from app.schemas.internal_v2.trace import TraceEventDTO
 from app.schemas.internal_v2.user_question import UserQuestionSummaryDTO
 from app.schemas.internal_v2.workspace import WorkspaceFileChangeBatchDTO
@@ -69,6 +71,7 @@ SSE_EVENT_MODELS: dict[str, type[BaseModel]] = {
         PendingRequestListDTO,
         McpServerListResponseDTO,
         McpConnectionOperationListResponseDTO,
+        McpConnectionOperationResponseDTO,
         TraceEventDTO,
         NavigationSnapshotDTO,
         WorkspaceResourceChangesDTO,
@@ -82,6 +85,8 @@ SSE_EVENT_MODELS: dict[str, type[BaseModel]] = {
         LlmTestStartDTO,
         LlmTestDeltaDTO,
         LlmTestResultDTO,
+        ToolTestRunDTO,
+        ToolTestUnconfirmedDTO,
         PluginCommandSnapshotDTO,
         PluginConfigurationSchemasDTO,
         PluginInventoryResultDTO,

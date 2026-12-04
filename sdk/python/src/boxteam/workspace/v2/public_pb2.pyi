@@ -6121,16 +6121,18 @@ class WorkspaceDefaultModelPlanUpdateRequest(_message.Message):
     def __init__(self, model_plan_id: _Optional[str] = ...) -> None: ...
 
 class WorkspaceFileChangeBatchDTO(_message.Message):
-    __slots__ = ("changes", "overflow", "directories", "invalidated_roots")
+    __slots__ = ("changes", "overflow", "directories", "invalidated_roots", "operation_ids")
     CHANGES_FIELD_NUMBER: _ClassVar[int]
     OVERFLOW_FIELD_NUMBER: _ClassVar[int]
     DIRECTORIES_FIELD_NUMBER: _ClassVar[int]
     INVALIDATED_ROOTS_FIELD_NUMBER: _ClassVar[int]
+    OPERATION_IDS_FIELD_NUMBER: _ClassVar[int]
     changes: _containers.RepeatedCompositeFieldContainer[WorkspaceFileChangeDTO]
     overflow: bool
     directories: _containers.RepeatedCompositeFieldContainer[WorkspaceDirectoryRevisionDTO]
     invalidated_roots: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, changes: _Optional[_Iterable[_Union[WorkspaceFileChangeDTO, _Mapping]]] = ..., overflow: _Optional[bool] = ..., directories: _Optional[_Iterable[_Union[WorkspaceDirectoryRevisionDTO, _Mapping]]] = ..., invalidated_roots: _Optional[_Iterable[str]] = ...) -> None: ...
+    operation_ids: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, changes: _Optional[_Iterable[_Union[WorkspaceFileChangeDTO, _Mapping]]] = ..., overflow: _Optional[bool] = ..., directories: _Optional[_Iterable[_Union[WorkspaceDirectoryRevisionDTO, _Mapping]]] = ..., invalidated_roots: _Optional[_Iterable[str]] = ..., operation_ids: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class WorkspaceFileChangeDTO(_message.Message):
     __slots__ = ("kind", "path")
@@ -6357,10 +6359,14 @@ class WorkspaceFileUpdateRequest(_message.Message):
     def __init__(self, content: _Optional[str] = ..., expected_revision: _Optional[str] = ...) -> None: ...
 
 class WorkspaceFileWatchRequest(_message.Message):
-    __slots__ = ("paths",)
+    __slots__ = ("paths", "operation_ids", "expected_workspace_id")
     PATHS_FIELD_NUMBER: _ClassVar[int]
+    OPERATION_IDS_FIELD_NUMBER: _ClassVar[int]
+    EXPECTED_WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
     paths: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, paths: _Optional[_Iterable[str]] = ...) -> None: ...
+    operation_ids: _containers.RepeatedScalarFieldContainer[str]
+    expected_workspace_id: str
+    def __init__(self, paths: _Optional[_Iterable[str]] = ..., operation_ids: _Optional[_Iterable[str]] = ..., expected_workspace_id: _Optional[str] = ...) -> None: ...
 
 class WorkspaceIndexRebuildDTO(_message.Message):
     __slots__ = ("status", "job_id")

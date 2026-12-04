@@ -3663,6 +3663,7 @@ message WorkspaceFileChangeBatchDTO {
   bool overflow = 2;
   repeated WorkspaceDirectoryRevisionDTO directories = 3;
   repeated string invalidated_roots = 5;
+  repeated string operation_ids = 7;
 }
 
 message WorkspaceFileChangeDTO {
@@ -3799,9 +3800,9 @@ message WorkspaceFileWatchRequest {
   reserved 2;
   reserved "after_event_id";
   repeated string paths = 1;
+  repeated string operation_ids = 3;
+  string expected_workspace_id = 4;
 }
-
-// 每个逻辑观察者保留独立的 source、恢复游标和生命周期。
 
 message WorkspaceIndexRebuildDTO {
   string status = 1;

@@ -55,6 +55,11 @@ export declare type WorkspaceFileChangeBatch = Message<"boxteam.workspace.v2.Wor
    * @generated from field: repeated string invalidated_roots = 5;
    */
   invalidatedRoots: string[];
+
+  /**
+   * @generated from field: repeated string operation_ids = 7;
+   */
+  operationIds: string[];
 };
 
 /**

@@ -8,20 +8,119 @@ import hashlib
 import json
 import time
 
-import httpx
 import pytest
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.sync.client import connect
 
+from app.gateway.protocol.realtime import REALTIME_MAX_SUBSCRIPTIONS
 from app.schemas.gateway.service_plugin import PluginSlotStatusDTO
-from tests.harness.python.run_context import TestRunContext
-from tests.support.service_plugin_stream_probe import install_stream_plugin
+from tests.support.service_plugin_stream_probe import (
+    OBSERVATION_BASE,
+    install_stream_plugin,
+    plugin_realtime_socket,
+    receive_observation,
+    subscribe_plugin_observation,
+)
+
+
+def test_declared_observation_uses_one_stream_and_releases_retired_instance(
+    plugin_control_gateway,
+) -> None:
+    client, context, _ = plugin_control_gateway
+    slot = install_stream_plugin(client, context)
+    assert slot.instance is not None
+    instance_id = slot.instance.instance_id
+    forbidden = {
+        "/state/snapshot": 404, "/missing/events": 404, "/state/events?package_version=1.0.0": 422,
+        "/state/events?binding=legacy": 422, "/state/events?mode=undeclared": 422,
+        "/probe/events?mode=" + "x" * 513: 422,
+    }
+    for suffix, status in forbidden.items():
+        response = client.get(OBSERVATION_BASE + suffix)
+        assert response.status_code == status, response.text
+    assert client.post(OBSERVATION_BASE + "/state/events").status_code == 404
+    mismatched = client.get(OBSERVATION_BASE + "/state/events",
+        headers={"X-BoxTeam-Workspace-Id": "b9963253-ccac-4fcd-81fb-5d4dca670f4d"})
+    assert mismatched.status_code == 422, mismatched.text
+    unavailable = client.get(OBSERVATION_BASE + "/probe/events?mode=unavailable",
+        headers={"X-Request-ID": "observation-retry-original"})
+    assert unavailable.status_code == 503 and unavailable.text == "observation temporarily unavailable"
+    assert unavailable.headers["Retry-After"] == "1"
+    assert unavailable.headers["X-Request-ID"] == "observation-retry-original"
+    assert not {"x-local-token", "set-cookie"} & set(unavailable.headers)
+    instance_path = f"/api/gateway/service-plugins/stream.probe/streams/instances/{instance_id}/services/events"
+    with plugin_realtime_socket(client) as observer, plugin_realtime_socket(client) as sibling:
+        subscribe_plugin_observation(observer, 1, "/probe/events?mode=hold")
+        assert receive_observation(observer)["status"] == 200
+        subscribe_plugin_observation(sibling, 1, "/state/events")
+        assert receive_observation(sibling)["status"] == 200
+        assert receive_observation(sibling)["event"] == "snapshot"
+        client.post(instance_path + "/stream/advance?package_version=1.0.0").raise_for_status()
+        initial = receive_observation(observer)
+        concurrent = receive_observation(observer)
+        assert (initial["event"], initial["data"]["revision"]) == ("snapshot", 0)
+        assert (concurrent["event"], concurrent["data"]["revision"]) == ("changed", 1)
+        assert receive_observation(sibling)["data"]["revision"] == 1
+
+        subscribe_plugin_observation(observer, 2, "/probe/events?mode=oversize")
+        assert receive_observation(observer)["status"] == 200
+        oversized = receive_observation(observer)
+        assert (oversized["type"], oversized["subscription_id"], oversized["status"]) == ("error", 2, 422)
+        assert "JSON 行超出字节预算" in json.dumps(oversized, ensure_ascii=False)
+        client.post(instance_path + "/stream/advance?package_version=1.0.0").raise_for_status()
+        assert receive_observation(observer)["data"]["revision"] == 2
+        assert receive_observation(sibling)["data"]["revision"] == 2
+
+        subscribe_plugin_observation(sibling, 2, "/probe/events?mode=hold")
+        assert receive_observation(sibling)["status"] == 200
+        replacement = PluginSlotStatusDTO.model_validate(client.post("/api/gateway/service-plugins/restart", json={
+            "gateway_id": slot.gateway_id, "package_id": "stream.probe", "package_version": "1.0.0",
+            "plugin_id": "streams", "revision": slot.revision,
+        }).raise_for_status().json()["data"])
+        assert replacement.instance is not None and replacement.instance.instance_id != instance_id
+        assert receive_observation(observer)["status"] == 503
+        retired = [receive_observation(sibling), receive_observation(sibling)]
+        assert {frame["subscription_id"] for frame in retired} == {1, 2}
+        assert all(frame["type"] == "error" and frame["status"] == 503 for frame in retired)
+        subscribe_plugin_observation(sibling, 3, "/state/events")
+        assert receive_observation(sibling)["status"] == 200
+        baseline = receive_observation(sibling)
+        assert baseline["data"]["instance_id"] == replacement.instance.instance_id
+        assert baseline["data"]["revision"] == 0
+
+    current = instance_path.replace(instance_id, replacement.instance.instance_id)
+    with plugin_realtime_socket(client) as saturated:
+        for identity in range(1, REALTIME_MAX_SUBSCRIPTIONS + 1):
+            subscribe_plugin_observation(saturated, identity, "/state/events")
+            assert receive_observation(saturated)["status"] == 200
+            assert receive_observation(saturated)["event"] == "snapshot"
+        overflow = REALTIME_MAX_SUBSCRIPTIONS + 1
+        subscribe_plugin_observation(saturated, overflow, "/state/events")
+        rejected = receive_observation(saturated)
+        assert (rejected["subscription_id"], rejected["status"]) == (overflow, 429)
+        saturated.send(json.dumps({"type": "unsubscribe", "subscription_id": 1}))
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            active = client.get(current + "/stream/state?package_version=1.0.0").raise_for_status().json()["observations"]
+            if active == REALTIME_MAX_SUBSCRIPTIONS - 1:
+                break
+            time.sleep(0.02)
+        assert active == REALTIME_MAX_SUBSCRIPTIONS - 1
+        subscribe_plugin_observation(saturated, overflow + 1, "/state/events")
+        assert receive_observation(saturated)["status"] == 200
+        assert receive_observation(saturated)["event"] == "snapshot"
+
+    (context.artifacts_dir / "plugin-observation.json").write_text(
+        json.dumps({"initial": initial, "concurrent_update": concurrent, "oversized": oversized,
+                    "retired": retired, "replacement": baseline, "admission": rejected}, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
 
 
 def test_service_streams_remain_bound_and_retire_with_original_instance(
-    plugin_gateway: tuple[httpx.Client, TestRunContext],
+    plugin_control_gateway,
 ) -> None:
-    client, context = plugin_gateway
+    client, context, _ = plugin_control_gateway
     slot = install_stream_plugin(client, context)
     assert slot.instance is not None
     gateway_id = slot.gateway_id

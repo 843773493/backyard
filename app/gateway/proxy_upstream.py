@@ -30,6 +30,7 @@ from app.core.failures import HTTP_FAILURE_HEADER, mark_http_failure
 from app.core.identifier import validate_gateway_id
 from app.gateway.protocol.realtime import (
     REALTIME_MAX_ERROR_BYTES,
+    REALTIME_MAX_LINE_BYTES,
     REALTIME_STALL_SECONDS,
     REALTIME_TERMINAL_EVENT,
     RealtimeLines,
@@ -264,9 +265,10 @@ async def budgeted_realtime_response(response: httpx.Response) -> httpx.Response
     return httpx.Response(response.status_code, headers=response.headers, content=bytes(body))
 
 
-async def forward_realtime_body(body: UpstreamResponseBody) -> AsyncIterator[bytes]:
-    """联邦中继在交付前分帧，原目标的明确终止帧继续沿原流送出。"""
-    lines = RealtimeLines()
+async def forward_realtime_body(body: UpstreamResponseBody, *,
+                                line_limit: int = REALTIME_MAX_LINE_BYTES) -> AsyncIterator[bytes]:
+    """中继在交付前分帧，原目标的明确终止帧继续沿原流送出。"""
+    lines = RealtimeLines(line_limit)
     try:
         async with aclosing(body.__aiter__()) as chunks:
             async for chunk in chunks:
@@ -278,6 +280,8 @@ async def forward_realtime_body(body: UpstreamResponseBody) -> AsyncIterator[byt
         lines.finish()
     except ValueError as error:
         yield encode_event(REALTIME_TERMINAL_EVENT, {"status": 422, "message": str(error)}).encode()
+    except httpx.ReadTimeout:
+        yield encode_event(REALTIME_TERMINAL_EVENT, {"status": 504, "message": "实时订阅上游停止交付"}).encode()
 
 
 def build_upstream_url(

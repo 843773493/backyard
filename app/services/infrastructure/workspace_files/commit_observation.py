@@ -97,7 +97,13 @@ class CommittedFileChanges(Generic[Key]):
         with self._lock:
             batch = self._take()
         if batch != ():
-            self._channel.publish(_Batch(batch))
+            try:
+                self._channel.publish(_Batch(batch))
+            except Exception:
+                # 已提交的版本由订阅者从原账本补读。
+                with self._lock:
+                    self._failure += 1
+                logger.exception("文件变化投递失败: channel=%s", self._channel.name)
 
     async def subscribe(self) -> AsyncIterator[tuple[int, tuple[Key, ...] | None]]:
         subscriber = self._channel.subscribe(label=self._channel.name)

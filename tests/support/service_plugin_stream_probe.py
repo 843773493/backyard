@@ -5,14 +5,47 @@ from __future__ import annotations
 import hashlib
 import json
 import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import commentjson
 import httpx
+from websockets.sync.client import ClientConnection, connect
 
 from app.schemas.gateway.service_plugin import PluginSlotStatusDTO
 from tests.harness.python.run_context import TestRunContext
 from tests.support.plugin_package import install_plugin, native_plugin_target
+
+OBSERVATION_BASE = "/api/gateway/service-plugins/stream.probe/streams/services/events/observations"
+
+
+@contextmanager
+def plugin_realtime_socket(client: httpx.Client) -> Iterator[ClientConnection]:
+    url = str(client.base_url).replace("http:", "ws:").rstrip("/") + "/api/gateway/realtime"
+    with connect(url, open_timeout=10, close_timeout=3) as socket:
+        socket.send(json.dumps({"type": "auth", "token": client.headers["X-Local-Token"]}))
+        assert json.loads(socket.recv(timeout=5))["type"] == "ready"
+        yield socket
+
+
+def subscribe_plugin_observation(socket: ClientConnection, identity: int, suffix: str,
+                                 headers: dict[str, str] | None = None) -> None:
+    socket.send(json.dumps({"type": "subscribe", "subscription_id": identity,
+        "path": OBSERVATION_BASE + suffix, "headers": headers or {}}))
+
+
+def receive_observation(socket: ClientConnection) -> dict:
+    while True:
+        raw = socket.recv(timeout=10)
+        assert isinstance(raw, str)
+        frame = json.loads(raw)
+        if frame["type"] in {"event", "heartbeat"}:
+            socket.send(json.dumps({"type": "ack", "subscription_id": frame["subscription_id"],
+                "consumed_bytes": len(raw.encode())}))
+        if frame["type"] != "heartbeat":
+            return frame
+
 
 STREAM_PLUGIN_SOURCE = '''
 import gzip, json, os, sys
@@ -22,10 +55,15 @@ from fastapi.responses import Response, StreamingResponse
 import asyncio, uvicorn
 from boxteam_plugin_sdk.logging import configure_application_logging
 from boxteam_plugin_sdk.commands import plugin_command_router
+from app.api.event_stream import EVENT_HEARTBEAT_INTERVAL_SECONDS, stream_events_with_heartbeat
 configure_application_logging(service='stream-probe')
 identity = json.loads(os.environ['BOXTEAM_PLUGIN_INSTANCE'])
 app = FastAPI()
 stream_state = {'active': False, 'sent': 0, 'cancelled': 0}
+observation_revision = 0
+observation_changed = asyncio.Event()
+observation_count = 0
+observation_padding = ''
 @app.middleware('http')
 async def token(request, call_next):
     if request.headers.get('X-Local-Token') != os.environ['BOXTEAM_RUNTIME_CONTROL_TOKEN']:
@@ -34,7 +72,52 @@ async def token(request, call_next):
     return await call_next(request)
 @app.get('/services/events/stream/state')
 async def stream_status():
-    return dict(stream_state)
+    return {**stream_state, 'observations': observation_count}
+@app.post('/services/events/stream/advance')
+async def advance(padded: bool = False):
+    global observation_revision, observation_changed, observation_padding
+    observation_padding = 'x' * 57344 if padded else ''
+    observation_revision += 1
+    observation_changed.set()
+    observation_changed = asyncio.Event()
+    return {'revision': observation_revision}
+@app.get('/services/events/observations/state/events')
+@app.get('/services/events/observations/probe/events')
+async def observations(request: Request):
+    global observation_count
+    mode = request.query_params.get('mode')
+    if mode == 'unavailable':
+        return Response('observation temporarily unavailable', status_code=503, headers={
+            'Retry-After': '1', 'X-Local-Token': 'must-not-leak', 'Set-Cookie': 'must-not-leak'})
+    revision, changed = observation_revision, observation_changed
+    def frame(event, revision):
+        data = {'instance_id': identity['instance_id'], 'revision': revision,
+                'actor': request.headers.get('X-BoxTeam-Observation-Actor')}
+        if observation_padding:
+            data['padding'] = observation_padding
+        return (json.dumps({'type': 'event', 'event': event, 'data': data}) + '\\n').encode()
+    async def data():
+        global observation_count
+        pending = changed
+        observation_count += 1
+        try:
+            if mode == 'oversize':
+                yield b'{"type":"event","event":"snapshot","data":"' + b'x' * 32768
+                await asyncio.sleep(0.05)
+                yield b'x' * 32768
+                return
+            if mode == 'hold':
+                await pending.wait()
+            yield frame('snapshot', revision)
+            while True:
+                await pending.wait()
+                current, pending = observation_revision, observation_changed
+                yield frame('changed', current)
+        finally:
+            observation_count -= 1
+    return StreamingResponse(stream_events_with_heartbeat(data(),
+        heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS, close_source_on_exit=True),
+        media_type='application/x-ndjson')
 async def shutdown(): server.should_exit = True
 app.include_router(plugin_command_router({}, shutdown=shutdown))
 @app.get('/services/events/stream')
@@ -101,7 +184,8 @@ def install_stream_plugin(client: httpx.Client, context: TestRunContext) -> Plug
             "entrypoint": ["server.py"], "management_protocol_version": 1,
             "requires": [{"extension_point": "services", "version": 1}],
             "contributes": {"services": [
-                {"service_id": "events", "service_type": "terminal", "protocol": "http"},
+                {"service_id": "events", "service_type": "terminal", "protocol": "http",
+                    "observations": [{"id": "state"}, {"id": "probe", "query": ["mode"]}]},
                 {"service_id": "socket", "service_type": "terminal", "protocol": "websocket"}]}}]}
     archive_path: Path = context.artifacts_dir / "stream-probe.zip"
     with zipfile.ZipFile(archive_path, "w") as archive:

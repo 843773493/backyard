@@ -70,7 +70,7 @@ def state_sync_web_assets(request: pytest.FixtureRequest) -> Path:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scope", ["goal_catalog", "messages", "queue_configuration", "archive"])
+@pytest.mark.parametrize("scope", ["goal_catalog", "messages", "queue_configuration", "archive", "file_route"])
 async def test_cross_end_state_sync_through_two_gateways(
     request: pytest.FixtureRequest, state_sync_web_assets: Path, scope: str,
 ) -> None:
@@ -127,12 +127,13 @@ async def test_cross_end_state_sync_through_two_gateways(
                 "BOXTEAM_SYNC_SECONDARY_URL": f"http://127.0.0.1:{secondary.gateway.port}",
                 "BOXTEAM_SYNC_TARGET_GATEWAY": target.gateway_id,
                 "BOXTEAM_SYNC_WORKSPACE": target.workspace_id,
+                "BOXTEAM_SYNC_WORKSPACE_PATH": str(target.workspace),
                 "BOXTEAM_SYNC_ARTIFACTS": str(context.artifacts_dir),
                 "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
             }
             command = [
                 sys.executable, str(context.project_root / "app/runtime/posix_job.py"),
-                "--memory-limit-kb", "4194304", "--timeout-seconds", "360" if scope == "archive" else "240", "--",
+                "--memory-limit-kb", "4194304", "--timeout-seconds", "360" if scope in {"archive", "file_route"} else "240", "--",
                 "bun", "tests/integration/clients/web/cross_end_state_sync.mjs",
             ]
             log = context.artifacts_dir / "browser.log"
@@ -150,6 +151,29 @@ async def test_cross_end_state_sync_through_two_gateways(
             assert completed.returncode == 0, log.read_text(encoding="utf-8")
             result = json.loads((context.artifacts_dir / "state-sync.json").read_text(encoding="utf-8"))
             assert result["status"] == "passed", result
+            if scope == "file_route":
+                evidence = result["fileRoute"]
+                assert evidence["reopened"] and evidence["otherSubscriptionUnchanged"], evidence
+                idle_windows = result["fileRouteIdle"]
+                assert [window["split"] for window in idle_windows] == [False, True]
+                backend_log = context.artifacts_dir / "backend-b/c3-backend.stderr.log"
+                observations = [
+                    line for line in backend_log.read_text(encoding="utf-8").splitlines()
+                    if "logger=uvicorn.access" in line and any(
+                        endpoint in line for endpoint in ("/health", "/diagnostic", "/runtime-check", "/api/v1/workspace/files")
+                    )
+                ]
+                for window in idle_windows:
+                    window["backendRequests"] = [
+                        line for line in observations if window["startedAt"] <= line[:24] <= window["finishedAt"]
+                    ]
+                (context.artifacts_dir / "file-idle-observations.json").write_text(
+                    json.dumps(idle_windows, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
+                )
+                assert all(
+                    not any("/api/v1/workspace/files" in line for line in window["backendRequests"])
+                    for window in idle_windows
+                ), idle_windows
             if scope not in {"goal_catalog", "archive"}:
                 return
             measurements = {
@@ -157,6 +181,8 @@ async def test_cross_end_state_sync_through_two_gateways(
                     "first": samples["first"],
                     "warm": distribution([sample["ms"] for sample in samples["warm"]]),
                     "bytes": [sample["bytes"] for sample in samples["warm"]],
+                    "requests": [{key: sample[key] for key in ("ms", "bytes", "requestId", "status")}
+                                 for sample in samples["warm"]],
                 }
                 for endpoint, samples in result["samples"].items()
             }
@@ -165,6 +191,8 @@ async def test_cross_end_state_sync_through_two_gateways(
                 measurements["navigation"] = {
                     "first": result["navigation"][0],
                     "warm": distribution([sample["ms"] for sample in result["navigation"][1:]]),
+                    "directory_warm": distribution([sample["directoryMs"] for sample in result["navigation"][1:]]),
+                    "composer_warm": distribution([sample["composerMs"] for sample in result["navigation"][1:]]),
                     "samples": result["navigation"],
                     "boundary": "关闭编辑器→工作区列表→当前工作区→目录页→真实点击会话→可编辑Composer；localhost SSH联邦完整耗时",
                 }
@@ -173,6 +201,9 @@ async def test_cross_end_state_sync_through_two_gateways(
             )
             for endpoint, measured in measurements.items():
                 if endpoint == "navigation":
+                    assert measured["directory_warm"]["p95_ms"] <= 1000, measured
+                    assert measured["directory_warm"]["max_ms"] <= 2000, measured
+                    assert max(sample["composerMs"] for sample in measured["samples"]) <= 2000, measured
                     assert measured["warm"]["p95_ms"] <= 1000, measured
                     assert measured["warm"]["max_ms"] <= 2000, measured
                 else:

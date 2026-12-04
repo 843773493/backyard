@@ -18,6 +18,7 @@ from app.abstractions.workspace_resources import ResourceChanges
 from app.core.failures import mark_public_failure
 from app.core.workspace_identity import validate_workspace_id
 from app.gateway.auth import get_gateway_local_token
+from app.gateway.protocol.realtime import REALTIME_TERMINAL_EVENT
 from app.protocol.codecs.terminal import (
     terminal_session_to_json,
     terminal_session_to_proto,
@@ -144,6 +145,12 @@ class TerminalManagerClient:
                         raise self._protocol_error("changes.event", event)
                     if event.get("type") == "heartbeat":
                         continue
+                    if event.get("type") == "event" and event.get("event") == REALTIME_TERMINAL_EVENT:
+                        detail = event.get("data")
+                        if not isinstance(detail, dict) or not isinstance(detail.get("status"), int):
+                            raise self._protocol_error("changes.error", event)
+                        raise TerminalRequestError(method="GET", path=path, status=detail["status"],
+                            response_body=str(detail.get("message")))
                     if event.get("type") != "event" or event.get("event") != "terminals_changed":
                         raise self._protocol_error("changes.event", event)
                     data = event.get("data")

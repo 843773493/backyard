@@ -15,7 +15,13 @@ from websockets.sync.client import connect
 from app.gateway.credentials import FederationCredentialStore
 from app.gateway.federation.ports import principal_ref_for_gateway
 from app.gateway.proxy_upstream import TARGET_GATEWAY_ID_HEADER
-from tests.support.service_plugin_stream_probe import install_stream_plugin
+from tests.support.service_plugin_stream_probe import (
+    OBSERVATION_BASE,
+    install_stream_plugin,
+    plugin_realtime_socket,
+    receive_observation,
+    subscribe_plugin_observation,
+)
 from tests.support.target_gateway_network import TargetGatewayNetwork
 
 
@@ -63,6 +69,10 @@ def test_federated_services_use_native_instance_and_revoke_idle_streams(
     with pytest.raises(InvalidStatus) as nested_handshake:
         connect(nested_url, additional_headers=nested_headers, open_timeout=5)
     assert nested_handshake.value.response.status_code == 403
+    for suffix, expected in (("/unknown/events", 404), ("/state/snapshot", 404),
+                             ("/state/events?mode=outside-declaration", 422)):
+        denied = local.get(OBSERVATION_BASE + suffix, headers=headers)
+        assert denied.status_code == expected, denied.text
 
     def revoke() -> None:
         source_path = "/api/gateway/config/sources/gateway_mutable_override"
@@ -79,7 +89,22 @@ def test_federated_services_use_native_instance_and_revoke_idle_streams(
 
     socket_url = str(local.base_url).replace("http:", "ws:").rstrip("/") + base + "/socket/echo?package_version=1.0.0&marker=relay"
     socket_headers = {**headers, "X-Local-Token": local.headers["X-Local-Token"], "X-Request-ID": "plugin-relay-stream"}
-    with connect(socket_url, additional_headers=socket_headers, open_timeout=10, close_timeout=3) as socket:
+    with (plugin_realtime_socket(local) as observation,
+          connect(socket_url, additional_headers=socket_headers, open_timeout=10, close_timeout=3) as socket):
+        subscribe_plugin_observation(observation, 1, "/state/events", headers)
+        assert receive_observation(observation)["status"] == 200
+        baseline = receive_observation(observation)
+        assert baseline["event"] == "snapshot"
+        assert baseline["data"] == {"instance_id": instance_id, "revision": 0, "actor": gateway_a}
+        subscribe_plugin_observation(observation, 4, "/probe/events?mode=oversize", headers)
+        assert receive_observation(observation)["status"] == 200
+        rejected = receive_observation(observation)
+        assert (rejected["type"], rejected["subscription_id"], rejected["status"]) == ("error", 4, 422)
+        assert "JSON 行超出字节预算" in rejected["message"]
+        native.post(base + "/events/stream/advance?package_version=1.0.0").raise_for_status()
+        assert receive_observation(observation)["data"]["revision"] == 1
+        subscribe_plugin_observation(observation, 2, "/probe/events?mode=hold", headers)
+        assert receive_observation(observation)["status"] == 200
         receipt = json.loads(socket.recv(timeout=5))
         assert receipt == {"instance_id": instance_id, "request_id": "plugin-relay-stream", "query": "marker=relay"}
         for message in ("远端文本🙂", b"\x00\xff\x01"):
@@ -99,6 +124,11 @@ def test_federated_services_use_native_instance_and_revoke_idle_streams(
                 with pytest.raises(StopIteration):
                     next(lines)
                 publication.result(timeout=20)
+                revoked = [receive_observation(observation), receive_observation(observation)]
+                assert {frame["subscription_id"] for frame in revoked} == {1, 2}
+                assert all(frame["type"] == "error" and frame["status"] == 403 for frame in revoked)
+                subscribe_plugin_observation(observation, 3, "/state/events", headers)
+                assert receive_observation(observation)["status"] == 403
     denied = local.post(path, headers=headers, content=b"revoked")
     assert denied.status_code == 403 and "read" in denied.text
     with pytest.raises(InvalidStatus) as handshake:
@@ -110,6 +140,7 @@ def test_federated_services_use_native_instance_and_revoke_idle_streams(
     (network.context.artifacts_dir / "federated-plugin-streams.json").write_text(json.dumps({
         "gateway_ids": [gateway_a, gateway_b], "instance_id": instance_id,
         "websocket": receipt, "revoked_http_status": denied.status_code,
+        "observation_baseline": baseline, "revoked_observations": revoked,
         "revoked_handshake_status": handshake.value.response.status_code,
         "native_instance_unchanged": True, "local_installation_empty": True,
         "transport_boundary": topology["transport_boundary"],

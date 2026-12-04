@@ -72,14 +72,16 @@ async def test_watch_failure_publishes_original_error_and_releases_subscribers(
         assert batch.changes == () and not batch.overflow
         assert batch.error is not None
         assert "PermissionError" in batch.error and f"errno={errno.EACCES}" in batch.error
-        assert str(root) not in batch.error
+        assert str(root) in batch.error and "原监听拒绝" in batch.error
         broken_logging, blocked = watch_diagnostic_sink
         assert str(blocked) not in batch.error
         if broken_logging:
             assert "diagnostic_sink_error=NotADirectoryError" in batch.error
             assert str(blocked) in "\n".join(failure.__notes__)
-        errors = [record.exc_info[1] for record in caplog.records if record.exc_info]
-        assert errors == [failure]
+        logged, = [record.getMessage() for record in caplog.records
+                   if record.name == "app.core.failures" and record.levelno == logging.ERROR]
+        assert "stage=workspace-file-watch" in logged
+        assert f"PermissionError: {failure}" in logged
         assert stream_closed.is_set()
         await stream.aclose()
         assert service._watchers == {}

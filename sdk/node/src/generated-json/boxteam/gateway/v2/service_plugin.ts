@@ -23,6 +23,13 @@ export interface PluginServiceContribution {
   service_type: string;
   protocol: string;
   ui?: PluginServiceUi | undefined;
+  observations: PluginServiceObservation[];
+}
+
+/** 只读端点固定为 observations/{id}/events，首个业务事件交付现态。 */
+export interface PluginServiceObservation {
+  id: string;
+  query: string[];
 }
 
 /** 运行握手只携带服务路由；展示声明由宿主从包中读取。 */
@@ -543,7 +550,7 @@ export const PluginExtensionRequirement: MessageFns<PluginExtensionRequirement> 
 };
 
 function createBasePluginServiceContribution(): PluginServiceContribution {
-  return { service_id: "", service_type: "", protocol: "", ui: undefined };
+  return { service_id: "", service_type: "", protocol: "", ui: undefined, observations: [] };
 }
 
 export const PluginServiceContribution: MessageFns<PluginServiceContribution> = {
@@ -553,6 +560,9 @@ export const PluginServiceContribution: MessageFns<PluginServiceContribution> = 
       service_type: isSet(object.service_type) ? globalThis.String(object.service_type) : "",
       protocol: isSet(object.protocol) ? globalThis.String(object.protocol) : "",
       ui: isSet(object.ui) ? PluginServiceUi.fromJSON(object.ui) : undefined,
+      observations: globalThis.Array.isArray(object?.observations)
+        ? object.observations.map((e: any) => PluginServiceObservation.fromJSON(e))
+        : [],
     };
   },
 
@@ -570,6 +580,9 @@ export const PluginServiceContribution: MessageFns<PluginServiceContribution> = 
     if (message.ui !== undefined) {
       obj.ui = PluginServiceUi.toJSON(message.ui);
     }
+    if (message.observations?.length) {
+      obj.observations = message.observations.map((e) => PluginServiceObservation.toJSON(e));
+    }
     return obj;
   },
 
@@ -582,6 +595,43 @@ export const PluginServiceContribution: MessageFns<PluginServiceContribution> = 
     message.service_type = object.service_type ?? "";
     message.protocol = object.protocol ?? "";
     message.ui = (object.ui !== undefined && object.ui !== null) ? PluginServiceUi.fromPartial(object.ui) : undefined;
+    message.observations = object.observations?.map((e) => PluginServiceObservation.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBasePluginServiceObservation(): PluginServiceObservation {
+  return { id: "", query: [] };
+}
+
+export const PluginServiceObservation: MessageFns<PluginServiceObservation> = {
+  fromJSON(object: any): PluginServiceObservation {
+    return {
+      id: isSet(object.id) ? globalThis.String(object.id) : "",
+      query: globalThis.Array.isArray(object?.query)
+        ? object.query.map((e: any) => globalThis.String(e))
+        : [],
+    };
+  },
+
+  toJSON(message: PluginServiceObservation): unknown {
+    const obj: any = {};
+    if (message.id !== "") {
+      obj.id = message.id;
+    }
+    if (message.query?.length) {
+      obj.query = message.query;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginServiceObservation>, I>>(base?: I): PluginServiceObservation {
+    return PluginServiceObservation.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginServiceObservation>, I>>(object: I): PluginServiceObservation {
+    const message = createBasePluginServiceObservation();
+    message.id = object.id ?? "";
+    message.query = object.query?.map((e) => e) || [];
     return message;
   },
 };

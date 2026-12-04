@@ -3742,6 +3742,7 @@ export interface WorkspaceFileChangeBatchDTO {
   overflow: boolean;
   directories: WorkspaceDirectoryRevisionDTO[];
   invalidated_roots: string[];
+  operation_ids: string[];
 }
 
 export interface WorkspaceFileChangeDTO {
@@ -3876,6 +3877,8 @@ export interface WorkspaceFileUpdateRequest {
 
 export interface WorkspaceFileWatchRequest {
   paths: string[];
+  operation_ids: string[];
+  expected_workspace_id: string;
 }
 
 export interface WorkspaceIndexRebuildDTO {
@@ -28047,7 +28050,7 @@ export const WorkspaceDefaultModelPlanUpdateRequest: MessageFns<WorkspaceDefault
 };
 
 function createBaseWorkspaceFileChangeBatchDTO(): WorkspaceFileChangeBatchDTO {
-  return { changes: [], overflow: false, directories: [], invalidated_roots: [] };
+  return { changes: [], overflow: false, directories: [], invalidated_roots: [], operation_ids: [] };
 }
 
 export const WorkspaceFileChangeBatchDTO: MessageFns<WorkspaceFileChangeBatchDTO> = {
@@ -28062,6 +28065,9 @@ export const WorkspaceFileChangeBatchDTO: MessageFns<WorkspaceFileChangeBatchDTO
         : [],
       invalidated_roots: globalThis.Array.isArray(object?.invalidated_roots)
         ? object.invalidated_roots.map((e: any) => globalThis.String(e))
+        : [],
+      operation_ids: globalThis.Array.isArray(object?.operation_ids)
+        ? object.operation_ids.map((e: any) => globalThis.String(e))
         : [],
     };
   },
@@ -28080,6 +28086,9 @@ export const WorkspaceFileChangeBatchDTO: MessageFns<WorkspaceFileChangeBatchDTO
     if (message.invalidated_roots?.length) {
       obj.invalidated_roots = message.invalidated_roots;
     }
+    if (message.operation_ids?.length) {
+      obj.operation_ids = message.operation_ids;
+    }
     return obj;
   },
 
@@ -28092,6 +28101,7 @@ export const WorkspaceFileChangeBatchDTO: MessageFns<WorkspaceFileChangeBatchDTO
     message.overflow = object.overflow ?? false;
     message.directories = object.directories?.map((e) => WorkspaceDirectoryRevisionDTO.fromPartial(e)) || [];
     message.invalidated_roots = object.invalidated_roots?.map((e) => e) || [];
+    message.operation_ids = object.operation_ids?.map((e) => e) || [];
     return message;
   },
 };
@@ -28991,18 +29001,32 @@ export const WorkspaceFileUpdateRequest: MessageFns<WorkspaceFileUpdateRequest> 
 };
 
 function createBaseWorkspaceFileWatchRequest(): WorkspaceFileWatchRequest {
-  return { paths: [] };
+  return { paths: [], operation_ids: [], expected_workspace_id: "" };
 }
 
 export const WorkspaceFileWatchRequest: MessageFns<WorkspaceFileWatchRequest> = {
   fromJSON(object: any): WorkspaceFileWatchRequest {
-    return { paths: globalThis.Array.isArray(object?.paths) ? object.paths.map((e: any) => globalThis.String(e)) : [] };
+    return {
+      paths: globalThis.Array.isArray(object?.paths)
+        ? object.paths.map((e: any) => globalThis.String(e))
+        : [],
+      operation_ids: globalThis.Array.isArray(object?.operation_ids)
+        ? object.operation_ids.map((e: any) => globalThis.String(e))
+        : [],
+      expected_workspace_id: isSet(object.expected_workspace_id) ? globalThis.String(object.expected_workspace_id) : "",
+    };
   },
 
   toJSON(message: WorkspaceFileWatchRequest): unknown {
     const obj: any = {};
     if (message.paths?.length) {
       obj.paths = message.paths;
+    }
+    if (message.operation_ids?.length) {
+      obj.operation_ids = message.operation_ids;
+    }
+    if (message.expected_workspace_id !== "") {
+      obj.expected_workspace_id = message.expected_workspace_id;
     }
     return obj;
   },
@@ -29013,6 +29037,8 @@ export const WorkspaceFileWatchRequest: MessageFns<WorkspaceFileWatchRequest> = 
   fromPartial<I extends Exact<DeepPartial<WorkspaceFileWatchRequest>, I>>(object: I): WorkspaceFileWatchRequest {
     const message = createBaseWorkspaceFileWatchRequest();
     message.paths = object.paths?.map((e) => e) || [];
+    message.operation_ids = object.operation_ids?.map((e) => e) || [];
+    message.expected_workspace_id = object.expected_workspace_id ?? "";
     return message;
   },
 };

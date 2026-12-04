@@ -198,11 +198,11 @@ export async function uploadWorkspaceFileEntries(
 }
 
 export async function getWorkspaceFileOperations(port: number, operationIds: readonly string[], workspaceId: string,
-  backendWorkspaceId: string): Promise<WorkspaceFileOperationStatus> {
+  backendWorkspaceId: string, signal?: AbortSignal): Promise<WorkspaceFileOperationStatus> {
   const query = new URLSearchParams({ expected_workspace_id: backendWorkspaceId });
   for (const operationId of operationIds) query.append("operation_id", operationId);
   return unwrapApiData(await requestJson<APIResponse<WorkspaceFileOperationStatus>>(port,
-    `/api/v1/workspace/files/operations?${query}`, { headers: workspaceHeader(workspaceId) }));
+    `/api/v1/workspace/files/operations?${query}`, { headers: workspaceHeader(workspaceId), signal }));
 }
 
 export interface WorkspaceFileDownloadRequest {

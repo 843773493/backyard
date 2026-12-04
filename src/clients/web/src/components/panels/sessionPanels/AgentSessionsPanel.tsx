@@ -1,6 +1,6 @@
 import { formatNumber, t } from '../../../../../shared/core/i18n/index.js';
 import { gatewayWorkspaceKey } from "../../../api/workspaceIdentity";
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AddManagedGatewayWorkspaceRequest,
   GatewayWorkspace,
@@ -200,6 +200,7 @@ export default function AgentSessionsPanel({
   } | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [workspaceAddOpen, setWorkspaceAddOpen] = useState(false);
+  const openWorkspaceAdd = useCallback(() => setWorkspaceAddOpen(true), []);
   const [searchQuery, setSearchQuery] = useState('');
   const searchInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -231,13 +232,12 @@ export default function AgentSessionsPanel({
     onActionsChange({
       createSession: () => onCreateSession(),
       search: () => { setSearchOpen(true); searchInput.current?.focus(); },
-      addWorkspace: () => setWorkspaceAddOpen(true),
-      newWorkspaceFolder: () => { setSearchOpen(false); setSearchQuery(''); tree().newWorkspaceFolder(); },
+      addWorkspace: openWorkspaceAdd,
       refresh: () => tree().refresh(),
       collapseAll: () => tree().collapseAll(),
     });
     return () => onActionsChange();
-  }, [onActionsChange, onCreateSession]);
+  }, [onActionsChange, onCreateSession, openWorkspaceAdd]);
   const filteredSessions = useMemo(() => {
     const normalizedQuery = searchQuery.trim().toLocaleLowerCase();
     const matchingSessions = sessions.filter((session) => {
@@ -375,124 +375,116 @@ export default function AgentSessionsPanel({
             </div>
           ) : null}
 
-          {gatewayWorkspaces.length > 0 ? (
-            <React.Suspense fallback={null}>
-              <SessionResourceExplorer
-                onActionsChange={actions => { treeActions.current = actions; }}
-                catalogReveal={catalogReveal}
-                apiPort={apiPort}
-                workspaces={gatewayWorkspaces}
-                activeWorkspaceId={activeGatewayWorkspaceId}
-                currentSessionId={currentSessionId}
-                currentSessionWorkspaceId={currentSessionWorkspaceId}
-                selectedSessionKey={selectedSessionKey}
-                searchOpen={searchOpen}
-                searchQuery={searchQuery}
-                workspaceSwitching={workspaceSwitching}
-                removingWorkspaceIds={removingGatewayWorkspaceIds}
-                onActivateWorkspace={onActivateWorkspace}
-                onSetWorkspaceParent={onSetWorkspaceParent}
-                onRefreshWorkspaceSessions={onRefreshWorkspaceSessions}
-                onCreateCatalogSession={createCatalogSession}
-                onSessionFolderDeleted={onSessionFolderDeleted}
-                catalogRefreshVersions={catalogRefreshVersions}
-                sessionCatalogOutboxRuntime={sessionCatalogOutboxRuntime}
-                sessionCatalogOutboxSnapshot={sessionCatalogOutboxSnapshot}
-                onSelectSession={onSelectWorkspaceSession}
-                onCloseSearch={() => { setSearchOpen(false); setSearchQuery(''); }}
-                onPinSession={onPinSession}
-                onStatusChange={onStatusChange}
-                onOpenDiagnostic={onOpenDiagnostic}
-                onOpenWorkspaceMenu={openWorkspaceMenu}
-                onOpenSessionMenu={openSessionMenu}
-                activeJobIdsBySession={activeJobIdsBySession}
-                unreadSessionKeys={unreadSessionKeys}
-                onRequestAddWorkspace={() => setWorkspaceAddOpen(true)}
-                onOpenConnectionManager={onOpenGatewayControl}
-                onReconnectWorkspace={onReconnectWorkspace}
-                onManageBackend={onManageBackend}
-              />
-            </React.Suspense>
-          ) : null}
+          <React.Suspense fallback={null}>
+            <SessionResourceExplorer
+              onActionsChange={actions => { treeActions.current = actions; }}
+              catalogReveal={catalogReveal}
+              apiPort={apiPort}
+              workspaces={gatewayWorkspaces}
+              activeWorkspaceId={activeGatewayWorkspaceId}
+              currentSessionId={currentSessionId}
+              currentSessionWorkspaceId={currentSessionWorkspaceId}
+              selectedSessionKey={selectedSessionKey}
+              searchOpen={searchOpen}
+              searchQuery={searchQuery}
+              workspaceSwitching={workspaceSwitching}
+              removingWorkspaceIds={removingGatewayWorkspaceIds}
+              onActivateWorkspace={onActivateWorkspace}
+              onSetWorkspaceParent={onSetWorkspaceParent}
+              onRefreshWorkspaceSessions={onRefreshWorkspaceSessions}
+              onCreateCatalogSession={createCatalogSession}
+              onSessionFolderDeleted={onSessionFolderDeleted}
+              catalogRefreshVersions={catalogRefreshVersions}
+              sessionCatalogOutboxRuntime={sessionCatalogOutboxRuntime}
+              sessionCatalogOutboxSnapshot={sessionCatalogOutboxSnapshot}
+              onSelectSession={onSelectWorkspaceSession}
+              onCloseSearch={() => { setSearchOpen(false); setSearchQuery(''); }}
+              onPinSession={onPinSession}
+              onStatusChange={onStatusChange}
+              onOpenDiagnostic={onOpenDiagnostic}
+              onOpenWorkspaceMenu={openWorkspaceMenu}
+              onOpenSessionMenu={openSessionMenu}
+              activeJobIdsBySession={activeJobIdsBySession}
+              unreadSessionKeys={unreadSessionKeys}
+              onRequestAddWorkspace={openWorkspaceAdd}
+              onOpenConnectionManager={onOpenGatewayControl}
+              onReconnectWorkspace={onReconnectWorkspace}
+              onManageBackend={onManageBackend}
+            />
+          </React.Suspense>
 
-          {gatewayWorkspaces.length === 0 ? (
+          {gatewayWorkspaces.length === 0 && matchingSessionCount > 0 ? (
             <section className="agent-sessions-section agent-sessions-list-section">
-            {matchingSessionCount === 0 && gatewayWorkspaces.length === 0 ? (
-              <div className="empty-state small">{t('navigation.sessions.empty')}</div>
-            ) : (
-              <>
-                {sessionSections.map((section) => {
-                  const collapsed = collapsedSectionIds.has(section.id);
-                  return (
-                    <section className="agent-sessions-session-section" key={section.id}>
-                      <button
-                        type="button"
-                        className={`agent-sessions-section-title${collapsed ? ' collapsed' : ''}`}
-                        aria-expanded={!collapsed}
-                        onClick={() => toggleSessionSection(section.id)}
-                      >
-                        <span
-                          className={`codicon agent-sessions-section-chevron codicon-chevron-${collapsed ? "right" : "down"}`}
-                          aria-hidden="true"
+              {sessionSections.map((section) => {
+                const collapsed = collapsedSectionIds.has(section.id);
+                return (
+                  <section className="agent-sessions-session-section" key={section.id}>
+                    <button
+                      type="button"
+                      className={`agent-sessions-section-title${collapsed ? ' collapsed' : ''}`}
+                      aria-expanded={!collapsed}
+                      onClick={() => toggleSessionSection(section.id)}
+                    >
+                      <span
+                        className={`codicon agent-sessions-section-chevron codicon-chevron-${collapsed ? "right" : "down"}`}
+                        aria-hidden="true"
+                      />
+                      <span className="agent-sessions-section-label">{section.label}</span>
+                    </button>
+                    {!collapsed ? (
+                      <>
+                        <AgentSessionsSessionTree
+                          sessions={section.sessions}
+                          sortMode={sortMode}
+                          currentSessionId={currentSessionId}
+                          active
+                          workspaceId={
+                            activeGatewayWorkspaceId
+                          }
+                          activeJobIdsBySession={activeJobIdsBySession}
+                          unreadSessionKeys={unreadSessionKeys}
+                          treeId={`section:${section.id}`}
+                          collapsedSessionIds={collapsedSessionIds}
+                          showAllRoots={expandedRootTreeIds.has(
+                            `section:${section.id}`,
+                          )}
+                          onSelectSession={onSelectSession}
+                          onToggleSession={toggleSession}
+                          onToggleShowAllRoots={toggleRootList}
+                          onOpenMenu={(session, x, y) =>
+                            openSessionMenu(
+                              session,
+                              activeGatewayWorkspaceId ?? (() => { throw new Error(t('navigation.sessions.menuOwnerMissing')); })(),
+                              x,
+                              y,
+                            )
+                          }
                         />
-                        <span className="agent-sessions-section-label">{section.label}</span>
-                      </button>
-                      {!collapsed ? (
-                        <>
-                          <AgentSessionsSessionTree
-                            sessions={section.sessions}
-                            sortMode={sortMode}
-                            currentSessionId={currentSessionId}
-                            active
-                            workspaceId={
-                              activeGatewayWorkspaceId
-                            }
-                            activeJobIdsBySession={activeJobIdsBySession}
-                            unreadSessionKeys={unreadSessionKeys}
-                            treeId={`section:${section.id}`}
-                            collapsedSessionIds={collapsedSessionIds}
-                            showAllRoots={expandedRootTreeIds.has(
-                              `section:${section.id}`,
-                            )}
-                            onSelectSession={onSelectSession}
-                            onToggleSession={toggleSession}
-                            onToggleShowAllRoots={toggleRootList}
-                            onOpenMenu={(session, x, y) =>
-                              openSessionMenu(
-                                session,
-                                activeGatewayWorkspaceId ?? (() => { throw new Error(t('navigation.sessions.menuOwnerMissing')); })(),
-                                x,
-                                y,
-                              )
-                            }
-                          />
-                          {groupingMode === 'workspace' && section.showMoreCount > 0 ? (
-                            <button
-                              type="button"
-                              className="session-show-more-button"
-                              onClick={() => toggleWorkspaceGroupCapping(false)}
-                            >
-                              {t('navigation.sessions.showAllRemaining', formatNumber(section.showMoreCount))}
-                            </button>
-                          ) : null}
-                          {groupingMode === 'workspace' &&
-                          !workspaceGroupCapped &&
-                          section.totalCount > WORKSPACE_SECTION_RECENT_LIMIT ? (
-                            <button
-                              type="button"
-                              className="session-show-more-button"
-                              onClick={() => toggleWorkspaceGroupCapping(true)}
-                            >
-                              {t('navigation.filter.recentOnly')}
-                            </button>
-                          ) : null}
-                        </>
-                      ) : null}
-                    </section>
-                  );
-                })}
-              </>
-            )}
+                        {groupingMode === 'workspace' && section.showMoreCount > 0 ? (
+                          <button
+                            type="button"
+                            className="session-show-more-button"
+                            onClick={() => toggleWorkspaceGroupCapping(false)}
+                          >
+                            {t('navigation.sessions.showAllRemaining', formatNumber(section.showMoreCount))}
+                          </button>
+                        ) : null}
+                        {groupingMode === 'workspace' &&
+                        !workspaceGroupCapped &&
+                        section.totalCount > WORKSPACE_SECTION_RECENT_LIMIT ? (
+                          <button
+                            type="button"
+                            className="session-show-more-button"
+                            onClick={() => toggleWorkspaceGroupCapping(true)}
+                          >
+                            {t('navigation.filter.recentOnly')}
+                          </button>
+                        ) : null}
+                      </>
+                    ) : null}
+                  </section>
+                );
+              })}
             </section>
           ) : null}
         </div>

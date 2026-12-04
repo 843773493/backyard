@@ -989,7 +989,7 @@ class GatewayDirectoryEntryDTO(_message.Message):
     def __init__(self, name: _Optional[str] = ..., path: _Optional[str] = ...) -> None: ...
 
 class GatewayDirectoryListDTO(_message.Message):
-    __slots__ = ("path", "parent_path", "home_path", "entries", "truncated", "limit", "name")
+    __slots__ = ("path", "parent_path", "home_path", "entries", "truncated", "limit", "name", "volumes")
     PATH_FIELD_NUMBER: _ClassVar[int]
     PARENT_PATH_FIELD_NUMBER: _ClassVar[int]
     HOME_PATH_FIELD_NUMBER: _ClassVar[int]
@@ -997,6 +997,7 @@ class GatewayDirectoryListDTO(_message.Message):
     TRUNCATED_FIELD_NUMBER: _ClassVar[int]
     LIMIT_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
+    VOLUMES_FIELD_NUMBER: _ClassVar[int]
     path: str
     parent_path: str
     home_path: str
@@ -1004,7 +1005,8 @@ class GatewayDirectoryListDTO(_message.Message):
     truncated: bool
     limit: int
     name: str
-    def __init__(self, path: _Optional[str] = ..., parent_path: _Optional[str] = ..., home_path: _Optional[str] = ..., entries: _Optional[_Iterable[_Union[GatewayDirectoryEntryDTO, _Mapping]]] = ..., truncated: _Optional[bool] = ..., limit: _Optional[int] = ..., name: _Optional[str] = ...) -> None: ...
+    volumes: _containers.RepeatedCompositeFieldContainer[GatewayDirectoryEntryDTO]
+    def __init__(self, path: _Optional[str] = ..., parent_path: _Optional[str] = ..., home_path: _Optional[str] = ..., entries: _Optional[_Iterable[_Union[GatewayDirectoryEntryDTO, _Mapping]]] = ..., truncated: _Optional[bool] = ..., limit: _Optional[int] = ..., name: _Optional[str] = ..., volumes: _Optional[_Iterable[_Union[GatewayDirectoryEntryDTO, _Mapping]]] = ...) -> None: ...
 
 class WorkspaceIdentityMappingDTO(_message.Message):
     __slots__ = ("legacy_workspace_id", "gateway_id", "workspace_id")

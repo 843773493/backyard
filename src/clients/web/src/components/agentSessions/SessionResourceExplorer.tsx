@@ -41,7 +41,6 @@ import { useCatalogReveal, type CatalogRevealRequest } from "../../hooks/session
 
 export interface SessionResourceExplorerActions {
   refresh: () => void;
-  newWorkspaceFolder: () => void;
   collapseAll: () => void;
 }
 
@@ -225,9 +224,6 @@ export default function SessionResourceExplorer({
   useEffect(() => {
     onActionsChange?.({
       refresh: refreshResourceTreeInBackground,
-      newWorkspaceFolder: () => {
-        setWorkspaceFolderEditor({ mode: 'create', nodeId: null, parentNodeId: null, value: t('navigation.folder.newName') });
-      },
       collapseAll: explorer.collapseAll,
     });
     return () => onActionsChange?.();
@@ -1018,7 +1014,6 @@ export default function SessionResourceExplorer({
           const rect = event.currentTarget.getBoundingClientRect();
           setFolderMenu(null);
           setWorkspaceFolderMenu({ nodeId: null, parentNodeId: null, name: t('navigation.workspace.root'), x: rect.left, y: rect.top });
-          refreshWorkspaceNavigationInBackground();
         }}
         onDragOver={(event) => handleDragOver(event, { kind: "navigation_root" })}
         onDragEnter={(event) => handleDragOver(event, { kind: "navigation_root" })}
@@ -1037,7 +1032,6 @@ export default function SessionResourceExplorer({
             x: event.clientX,
             y: event.clientY,
           });
-          refreshWorkspaceNavigationInBackground();
         }}
       >
         {workspaceFolderEditor?.mode === "create" && workspaceFolderEditor.parentNodeId === null
@@ -1061,6 +1055,7 @@ export default function SessionResourceExplorer({
         onClose: () => setWorkspaceFolderPicker(null),
       } : undefined}
       canCreateInSessionFolder={!!folderMenu && !workspaceSwitching && sessionCreationReady(folderMenu.workspaceId)}
+      onRequestAddWorkspace={onRequestAddWorkspace}
       onCreateCatalogSession={onCreateCatalogSession}
       onSessionFolderDeleted={onSessionFolderDeleted}
       onStatusChange={onStatusChange}

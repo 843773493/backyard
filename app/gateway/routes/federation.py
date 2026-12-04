@@ -37,6 +37,7 @@ from app.gateway.routes._shared import (
     _directory_listing,
     _gateway_root,
     _managed_workspace_list,
+    directory_failure_detail,
     get_gateway_config_reload_service,
     get_registry,
     get_workspace_runtime_controller,
@@ -277,18 +278,23 @@ async def list_federation_directories(
     base_path: str | None = Query(default=None),
     _: object = Depends(verify_federation_token),
     request_id: str = Depends(get_request_id),
+    filesystem_root: bool = False,
+    show_hidden: bool = True,
 ):
     try:
-        listing = await _directory_listing(request, path, limit=limit, base_path=base_path)
+        listing = await _directory_listing(
+            request, path, limit=limit, base_path=base_path,
+            filesystem_root=filesystem_root, show_hidden=show_hidden,
+        )
     except ValueError as error:
-        raise HTTPException(status_code=400, detail=failure_detail(error, stage="directory_browse", label="目录浏览失败")) from error
+        raise HTTPException(status_code=400, detail=directory_failure_detail(error)) from error
     except FileNotFoundError as error:
-        raise HTTPException(status_code=404, detail=failure_detail(error, stage="directory_browse", label="目录浏览失败")) from error
+        raise HTTPException(status_code=404, detail=directory_failure_detail(error)) from error
     except PermissionError as error:
-        raise HTTPException(status_code=403, detail=failure_detail(error, stage="directory_browse", label="目录浏览失败")) from error
+        raise HTTPException(status_code=403, detail=directory_failure_detail(error)) from error
     except OSError as error:
         raise HTTPException(
             status_code=400,
-            detail=failure_detail(error, stage="directory_browse", label="目录浏览失败"),
+            detail=directory_failure_detail(error),
         ) from error
     return APIResponse(data=listing, request_id=request_id)

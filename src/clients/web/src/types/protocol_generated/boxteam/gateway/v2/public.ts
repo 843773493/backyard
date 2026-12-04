@@ -595,6 +595,7 @@ export interface GatewayDirectoryListDTO {
   truncated?: boolean | undefined;
   limit: number;
   name: string;
+  volumes: GatewayDirectoryEntryDTO[];
 }
 
 export interface WorkspaceIdentityMappingDTO {
@@ -4908,7 +4909,16 @@ export const GatewayDirectoryEntryDTO: MessageFns<GatewayDirectoryEntryDTO> = {
 };
 
 function createBaseGatewayDirectoryListDTO(): GatewayDirectoryListDTO {
-  return { path: "", parent_path: undefined, home_path: "", entries: [], truncated: undefined, limit: 0, name: "" };
+  return {
+    path: "",
+    parent_path: undefined,
+    home_path: "",
+    entries: [],
+    truncated: undefined,
+    limit: 0,
+    name: "",
+    volumes: [],
+  };
 }
 
 export const GatewayDirectoryListDTO: MessageFns<GatewayDirectoryListDTO> = {
@@ -4923,6 +4933,9 @@ export const GatewayDirectoryListDTO: MessageFns<GatewayDirectoryListDTO> = {
       truncated: isSet(object.truncated) ? globalThis.Boolean(object.truncated) : undefined,
       limit: isSet(object.limit) ? globalThis.Number(object.limit) : 0,
       name: isSet(object.name) ? globalThis.String(object.name) : "",
+      volumes: globalThis.Array.isArray(object?.volumes)
+        ? object.volumes.map((e: any) => GatewayDirectoryEntryDTO.fromJSON(e))
+        : [],
     };
   },
 
@@ -4949,6 +4962,9 @@ export const GatewayDirectoryListDTO: MessageFns<GatewayDirectoryListDTO> = {
     if (message.name !== "") {
       obj.name = message.name;
     }
+    if (message.volumes?.length) {
+      obj.volumes = message.volumes.map((e) => GatewayDirectoryEntryDTO.toJSON(e));
+    }
     return obj;
   },
 
@@ -4964,6 +4980,7 @@ export const GatewayDirectoryListDTO: MessageFns<GatewayDirectoryListDTO> = {
     message.truncated = object.truncated ?? undefined;
     message.limit = object.limit ?? 0;
     message.name = object.name ?? "";
+    message.volumes = object.volumes?.map((e) => GatewayDirectoryEntryDTO.fromPartial(e)) || [];
     return message;
   },
 };

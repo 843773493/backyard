@@ -34,6 +34,14 @@ def gateway_directory_request(tmp_path: Path):
 
 
 @pytest.fixture
+def directory_registration_request(gateway_directory_request: Request) -> Request:
+    # HTTP 测试只验证路径解析和注册交接，实际后端启动由对应浏览器用例验证。
+    gateway_directory_request.app.state.gateway_config_reload = object()
+    gateway_directory_request.app.state.service_plugins = object()
+    return gateway_directory_request
+
+
+@pytest.fixture
 def directory_root(tmp_path: Path) -> Path:
     root = tmp_path / "目录 % Ω"
     root.mkdir()
@@ -105,7 +113,11 @@ async def test_directory_failure_keeps_status_original_diagnostic_and_same_targe
             assert "diagnostic_sink_error=RuntimeError" in response.json()["detail"]
             assert any("directory diagnostic sink failed" in note for note in primary.__notes__)
         else:
-            assert any(record.exc_info and record.exc_info[1] is primary for record in caplog.records)
+            assert any(
+                record.name == "app.core.failures"
+                and (native_location in record.getMessage() or repr(native_location) in record.getMessage())
+                for record in caplog.records
+            )
         monkeypatch.setattr(_shared, name, original)
         recovered = await client.get(
             f"/api/gateway/{endpoint}", params={"path": str(directory_root)}, headers={"X-Request-ID": "req_directory_retry"},
@@ -163,6 +175,28 @@ async def test_directory_uri_native_and_relative_input_share_target_owner(
     state.close()
     gateway_directory_request.app.state.gateway_state = GatewayStateStore(path=state_path)
     assert resolve_management_directory(gateway_directory_request, listing.path) == directory_root
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["local-directories", "federation/directories"])
+async def test_directory_browser_returns_system_root_and_filters_hidden_before_limit(
+    directory_http_app: FastAPI, gateway_directory_request: Request, directory_root: Path, endpoint: str,
+) -> None:
+    (directory_root / ".hidden").mkdir()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=directory_http_app), base_url="http://gateway") as client:
+        url = f"/api/gateway/{endpoint}"
+        response = await client.get(url, params={"path": str(directory_root), "show_hidden": "false", "limit": 2})
+        assert response.status_code == 200, response.text
+        folder = response.json()["data"]
+        assert [entry["name"] for entry in folder["entries"]] == ["alpha", "Zulu"]
+        assert not folder["truncated"]
+
+        response = await client.get(url, params={"filesystem_root": "true", "base_path": folder["path"], "limit": 1})
+        assert response.status_code == 200, response.text
+        root = response.json()["data"]
+        assert root["parent_path"] is None
+        assert resolve_management_directory(gateway_directory_request, root["path"]) == Path(directory_root.anchor)
+        assert str(directory_root) not in response.text
 
 
 @pytest.mark.asyncio
@@ -240,12 +274,14 @@ async def test_remote_gateway_directory_browser_delegates_to_federation_api(
     response = await list_local_directories(
         request=gateway_directory_request, path=r"C:\projects", base_path=uri, limit=25,
         gateway_connection_id="rgw_remote", _="local-token", request_id="req_remote_directory",
+        show_hidden=False, filesystem_root=True,
         registry=FakeRegistry(),  # type: ignore[arg-type]
     )
     assert response.data == GatewayDirectoryListDTO.model_validate(data)
     assert request_remote.await_args.kwargs["path"].startswith("/api/gateway/federation/directories?")
     assert parse_qs(urlsplit(request_remote.await_args.kwargs["path"]).query) == {
         "path": [r"C:\projects"], "base_path": [uri], "limit": ["25"],
+        "filesystem_root": ["true"], "show_hidden": ["false"],
     }
     assert request_remote.await_args.kwargs["request_id"] == "req_remote_directory"
 
@@ -257,7 +293,7 @@ def test_directory_receipt_rejects_native_response_paths() -> None:
 
 @pytest.mark.asyncio
 async def test_registration_http_consumes_selected_directory_uri(
-    gateway_directory_request: Request, directory_root: Path, monkeypatch: pytest.MonkeyPatch,
+    directory_registration_request: Request, directory_root: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import httpx
     from boxteam_plugin_sdk.http import get_request_id
@@ -266,8 +302,8 @@ async def test_registration_http_consumes_selected_directory_uri(
     from app.gateway.routes._shared import get_registry
     from app.gateway.routes.workspaces_lifecycle import router
 
-    listing = await _directory_listing(gateway_directory_request, str(directory_root), limit=120)
-    app = gateway_directory_request.app
+    listing = await _directory_listing(directory_registration_request, str(directory_root), limit=120)
+    app = directory_registration_request.app
     registry = AsyncMock()
     registry.active_workspace_dto = None
     registry.list_dtos.return_value = []
@@ -290,7 +326,7 @@ async def test_registration_http_consumes_selected_directory_uri(
         assert create.await_count == 1
         gone = directory_root / "gone"
         gone.mkdir()
-        selected = await _directory_listing(gateway_directory_request, str(gone), limit=120)
+        selected = await _directory_listing(directory_registration_request, str(gone), limit=120)
         gone.rmdir()
         failed = await client.post("/api/gateway/workspaces/local", json={"root_path": selected.path})
         assert failed.status_code == 400 and str(directory_root) not in failed.text
@@ -300,7 +336,7 @@ async def test_registration_http_consumes_selected_directory_uri(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("federated", [False, True])
 async def test_managed_registration_http_uses_target_directory_binding(
-    gateway_directory_request: Request, directory_root: Path, monkeypatch: pytest.MonkeyPatch, federated: bool,
+    directory_registration_request: Request, directory_root: Path, monkeypatch: pytest.MonkeyPatch, federated: bool,
 ) -> None:
     import httpx
     from boxteam_plugin_sdk.http import get_request_id
@@ -311,9 +347,9 @@ async def test_managed_registration_http_uses_target_directory_binding(
     from app.gateway.server.port_forwarding import get_port_forward_manager
     from app.schemas.gateway.workspaces import GatewayManagedWorkspaceListDTO
 
-    listing = await _directory_listing(gateway_directory_request, str(directory_root), limit=120)
+    listing = await _directory_listing(directory_registration_request, str(directory_root), limit=120)
     module = federation if federated else workspaces_managed
-    app = gateway_directory_request.app
+    app = directory_registration_request.app
     app.include_router(module.router)
     app.dependency_overrides[verify_gateway_token] = lambda: "local-token"
     app.dependency_overrides[verify_federation_token] = lambda: "federation-token"
@@ -340,15 +376,17 @@ async def test_managed_registration_http_uses_target_directory_binding(
         monkeypatch.setattr(module, "create_direct_managed_workspace", create_direct_managed_workspace)
         gone = directory_root / "gone"
         gone.mkdir()
-        selected = await _directory_listing(gateway_directory_request, str(gone), limit=120)
+        selected = await _directory_listing(directory_registration_request, str(gone), limit=120)
         gone.rmdir()
         for value in (str(gone), selected.path):
             failed = await client.post(path, json={"root_path": value, "create_directory": False})
             assert failed.status_code == 400, failed.text
-            assert failed.json()["detail"] == "工作区创建失败: stage=workspace_create, error=FileNotFoundError, errno=None"
+            assert failed.json()["detail"] == (
+                "工作区创建失败: stage=workspace_create, error=FileNotFoundError, errno=None, reason=所选工作区目录不存在"
+            )
             assert str(directory_root) not in failed.text
         gone.write_text("目录在选中后被替换为文件", encoding="utf-8")
         failed = await client.post(path, json={"root_path": selected.path, "create_directory": False})
         assert failed.status_code == 400, failed.text
-        assert failed.json()["detail"] == "工作区创建失败: stage=workspace_create, error=ValueError"
+        assert failed.json()["detail"] == "工作区创建失败: stage=workspace_create, error=ValueError, reason=所选工作区资源不是目录"
         assert str(directory_root) not in failed.text

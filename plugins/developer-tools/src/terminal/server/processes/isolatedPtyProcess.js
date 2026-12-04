@@ -52,6 +52,7 @@ export class IsolatedPtyProcess {
     }
     this.workerState = "starting";
     const workerProcess = fork(workerPath(), [], {
+      windowsHide: true,
       stdio: ["ignore", "ignore", "ignore", "ipc"],
     });
     this.workerProcess = workerProcess;

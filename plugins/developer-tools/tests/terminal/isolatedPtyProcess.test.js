@@ -10,7 +10,7 @@ async function createReadyWorker(t) {
   const worker = Object.assign(new EventEmitter(), { pid: 41001, connected: true });
   worker.send = t.mock.fn();
   worker.kill = t.mock.fn(() => true);
-  t.mock.method(childProcess, "fork", () => worker);
+  const forkWorker = t.mock.method(childProcess, "fork", () => worker);
   syncBuiltinESMExports();
   t.mock.timers.enable({ apis: ["setTimeout"] });
   t.after(() => {
@@ -25,6 +25,7 @@ async function createReadyWorker(t) {
   worker.emit("message", { type: "processIdentity", pid: 42001, identity: null });
   worker.emit("message", { type: "ready", pid: 42001 });
   assert.deepEqual(await startup, { pid: 42001 });
+  assert.equal(forkWorker.mock.calls[0].arguments[2].windowsHide, true);
   return { isolated, worker };
 }
 

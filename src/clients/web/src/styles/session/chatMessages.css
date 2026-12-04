@@ -232,9 +232,12 @@
 
 .chat-response-bubble {
   box-sizing: border-box;
+  max-width: 100%;
+}
+
+.chat-output-content {
   align-self: flex-start;
   width: fit-content;
-  max-width: 100%;
 }
 
 .transcript-preview-image {
@@ -709,24 +712,6 @@
   color: inherit;
 }
 
-.chat-markdown.is-streaming::after {
-  display: inline-block;
-  width: 5px;
-  height: 14px;
-  margin-left: 3px;
-  border-radius: 2px;
-  background: currentColor;
-  vertical-align: -2px;
-  content: "";
-  animation: chat-stream-cursor 1s steps(1, end) infinite;
-}
-
-@keyframes chat-stream-cursor {
-  50% {
-    opacity: 0.2;
-  }
-}
-
 .chat-thinking {
   min-width: 0;
   color: var(--bt-text-muted);
@@ -794,6 +779,23 @@
   border-left: 1px solid var(--bt-border);
   color: var(--bt-text-muted);
   font-size: var(--bt-font-size-small);
+}
+
+/* 流式正文在过程内时也使用外层消息列，结算后能保持宽度和左边缘。 */
+.chat-turn-activity > .chat-thinking-body {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) 12px;
+  margin: 4px 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.chat-turn-activity > .chat-thinking-body > * {
+  grid-column: 2;
+}
+
+.chat-turn-activity > .chat-thinking-body > .chat-response-text {
+  grid-column: 1 / -1;
 }
 
 .chat-tool-row {
@@ -1140,12 +1142,6 @@
   .chat-tool-preview,
   .chat-working-detail:not([role="alert"]) {
     display: none;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .chat-markdown.is-streaming::after {
-    animation: none;
   }
 }
 

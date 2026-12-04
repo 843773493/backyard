@@ -80,6 +80,7 @@ interface SessionResourceOverlaysProps {
     onClose: () => void;
   };
   canCreateInSessionFolder: boolean;
+  onRequestAddWorkspace: () => void;
   onCreateCatalogSession: (workspaceId: string, locationName: string, parentNodeId?: string) => void;
   onSessionFolderDeleted: (
     workspaceId: string,
@@ -101,6 +102,7 @@ export default function SessionResourceOverlays({
   explorer,
   workspaceFolderPicker,
   canCreateInSessionFolder,
+  onRequestAddWorkspace,
   onCreateCatalogSession,
   onSessionFolderDeleted,
   onStatusChange,
@@ -137,6 +139,7 @@ export default function SessionResourceOverlays({
         point={workspaceFolderMenu}
         placement="bottom-start"
         offset={2}
+        manageFocus
         onClose={() => setWorkspaceFolderMenu(null)}
       >
         <div
@@ -144,6 +147,15 @@ export default function SessionResourceOverlays({
           role="menu"
           onPointerDown={(event) => event.stopPropagation()}
         >
+          {!workspaceFolderMenu.nodeId ? (
+            <button type="button" role="menuitem" onClick={() => {
+              setWorkspaceFolderMenu(null);
+              onRequestAddWorkspace();
+            }}>
+              <span className="codicon codicon-new-folder agent-sessions-menu-item-icon" aria-hidden="true" />
+              <span className="agent-sessions-menu-item-label">{t('navigation.workspace.add')}</span>
+            </button>
+          ) : null}
           <button type="button" role="menuitem" onClick={() => {
             const target = workspaceFolderMenu;
             setWorkspaceFolderMenu(null);

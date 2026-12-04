@@ -217,6 +217,7 @@ async def test_gateway_directory_selector_registers_uri_after_native_input_and_r
         workspace_root=directory / "alpha 工程%",
         template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
     )
+    (directory / ".隐藏目录").mkdir(exist_ok=True)
     # 新工作区不能沿用模板固定 UUID；由实际注册 owner 创建独立身份。
     workspace_identity_path(target).unlink()
     install_test_workspace_config(

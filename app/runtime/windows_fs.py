@@ -50,6 +50,13 @@ def _native_errors(path: Path | None = None) -> Iterator[None]:
         raise OSError(error.winerror, error.strerror, str(path) if path is not None else None, error.winerror) from error
 
 
+def logical_drive_roots() -> list[Path]:
+    import win32api
+
+    with _native_errors():
+        return [Path(root) for root in win32api.GetLogicalDriveStrings().split("\x00") if root]
+
+
 def file_identity(descriptor: int) -> tuple[str, str]:
     """以原生卷序列号和文件索引核验持有的文件，与 Node fstat 共用同一表示。"""
     if sys.platform != "win32":

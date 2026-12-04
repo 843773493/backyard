@@ -674,6 +674,7 @@ export async function browseGatewayLocalDirectories(
   path?: string | null,
   gatewayConnectionId?: string | null,
   basePath?: string | null,
+  options?: { filesystemRoot?: boolean; showHidden?: boolean },
 ): Promise<GatewayDirectoryList> {
   const query = new URLSearchParams();
   if (path?.trim()) {
@@ -683,6 +684,8 @@ export async function browseGatewayLocalDirectories(
     query.set("gateway_connection_id", gatewayConnectionId);
   }
   if (basePath) query.set("base_path", basePath);
+  if (options?.filesystemRoot) query.set("filesystem_root", "true");
+  if (options?.showHidden === false) query.set("show_hidden", "false");
   const suffix = query.toString();
   const requestPath = `/api/gateway/local-directories${suffix ? `?${suffix}` : ""}`;
   const requestListing = async () =>

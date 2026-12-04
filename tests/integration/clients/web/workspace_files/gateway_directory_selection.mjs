@@ -28,7 +28,10 @@ try {
         assert.equal(body.request_id, response.headers()["x-request-id"]);
         assert.ok(body.request_id);
         assert.ok(!JSON.stringify(body).includes(fixture.directory), "目录选择响应泄露真实路径");
-        assert.equal(response.status(), 200, JSON.stringify(body));
+        if (response.status() !== 200) {
+          exchanges.push({ request: response.request().url(), status: response.status(), body });
+          return;
+        }
         const { data } = body;
         assert.ok(data.path.startsWith("boxteam://gateway/"));
         assert.ok(data.home_path.startsWith("boxteam://gateway/"));
@@ -39,51 +42,96 @@ try {
     }
   });
   await page.goto(new URL("/", process.env.BOXTEAM_BROWSER_BASE_URL).href, { waitUntil: "domcontentloaded" });
-  await expect(page.locator("#workbench .monaco-workbench")).toBeVisible();
-  const openDialog = async () => {
-    await page.getByRole("button", { name: "添加工作区", exact: true }).first().click();
-    await page.getByRole("button").filter({ hasText: "当前电脑" }).click();
-    await page.getByLabel("目录地址", { exact: true }).waitFor();
-    await expect(page.getByLabel("目录地址", { exact: true })).toBeEnabled();
-    await expect(page.getByLabel("目录地址", { exact: true })).toHaveValue(/^boxteam:\/\//);
-  };
+  await expect(page.locator("#workbench .monaco-workbench")).toBeVisible({ timeout: 30_000 });
+  const tree = page.getByTestId("workspace-navigation-root-drop-target");
   const dialog = page.getByRole("dialog", { name: "选择工作区文件夹" });
-  const address = page.getByLabel("目录地址", { exact: true });
-  const loaded = async (name) => {
-    await dialog.locator(".workspace-add-selection-summary strong").filter({ hasText: name }).waitFor();
-    assert.ok(!(await address.isDisabled()));
+  const address = dialog.getByRole("textbox", { name: "目录地址" });
+  const add = dialog.getByRole("button", { name: "添加工作区", exact: true });
+  const close = dialog.getByRole("button", { name: "关闭", exact: true });
+  const openFolderBrowser = async () => {
+    await page.getByRole("button", { name: "当前电脑", exact: true }).click();
+    await expect(add).toBeEnabled();
+    await expect(address).toHaveValue("");
   };
-  const enter = async (text, name) => {
-    await address.fill(text);
+  const loaded = async (name) => {
+    await expect(dialog.getByRole("heading", { name, exact: true })).toBeVisible();
+    await expect(add).toBeEnabled();
+  };
+  const enter = async (path, name) => {
+    await address.fill(path);
     await address.press("Enter");
     await loaded(name);
+    await expect(address).toHaveValue("");
   };
-  await openDialog();
+
+  const sessionHeader = page.locator(".pane-header").filter({ has: page.getByText("会话", { exact: true }) });
+  await sessionHeader.hover();
+  const toolbar = page.getByRole("toolbar", { name: "会话操作", exact: true });
+  await expect(toolbar.getByRole("button", { name: "新建会话", exact: true })).toHaveCount(0);
+  await expect(toolbar.getByRole("button", { name: "新建工作区文件夹", exact: true })).toHaveCount(0);
+  await toolbar.getByRole("button", { name: "添加工作区", exact: true }).click();
+  await openFolderBrowser();
+  const rootRead = page.waitForResponse(response => new URL(response.url()).searchParams.has("filesystem_root"));
+  await dialog.getByRole("button", { name: "系统根目录", exact: true }).click();
+  const systemRoot = (await (await rootRead).json()).data;
+  assert.equal(systemRoot.parent_path, null);
+  await loaded(systemRoot.name);
+  await expect(dialog.getByRole("button", { name: "返回上级目录", exact: true })).toBeDisabled();
+
+  const fixtureRead = page.waitForResponse(response => new URL(response.url()).searchParams.get("path") === fixture.directory + "/");
   await enter(fixture.directory + "/", fixture.directory_name);
-  const rootUri = await address.inputValue();
+  const rootUri = (await (await fixtureRead).json()).data.path;
   await enter(".", fixture.directory_name);
-  assert.equal(await address.inputValue(), rootUri, "相对当前目录被误当成目录名搜索");
   await address.fill("no-matching-directory");
   await address.press("Enter");
-  await dialog.getByText("当前目录下没有子目录", { exact: true }).waitFor();
-  assert.ok(await dialog.getByRole("button", { name: "添加工作区", exact: true }).isDisabled(), "搜索失败仍允许注册父目录");
+  await expect(dialog.getByRole("alert")).toContainText("所选目录不存在");
+  await expect(add).toBeDisabled();
   await enter(rootUri, fixture.directory_name);
-  await enter("alpha", fixture.target_name);
-  const targetUri = await address.inputValue();
-  assert.ok(targetUri.startsWith("boxteam://gateway/"));
-  await dialog.getByRole("button", { name: "返回上级目录", exact: true }).click();
-  await loaded(fixture.directory_name);
-  assert.equal(await address.inputValue(), rootUri);
-  await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+  await close.click();
+
   await page.reload({ waitUntil: "domcontentloaded" });
-  await openDialog();
-  await enter(targetUri, fixture.target_name);
+  await expect(tree).toBeVisible({ timeout: 30_000 });
+  await page.setViewportSize({ width: 480, height: 740 });
+  await expect(page.locator(".part.sidebar")).toBeHidden();
+  await page.getByRole("tab", { name: /^资源管理器/ }).click();
+  await expect(tree).toBeVisible({ timeout: 30_000 });
+  const treeBox = await tree.boundingBox();
+  assert.ok(treeBox && treeBox.height > 47);
+  await tree.click({ button: "right", position: { x: 16, y: Math.floor(treeBox.height) - 12 } });
+  await page.getByRole("menuitem", { name: "添加工作区", exact: true }).click();
+  await openFolderBrowser();
+  await enter(rootUri, fixture.directory_name);
+  const folders = dialog.locator(".workspace-add-folders");
+  await expect(folders.getByRole("button", { name: ".隐藏目录", exact: true })).toHaveCount(0);
+  const hidden = dialog.getByRole("checkbox", { name: "显示隐藏目录" });
+  await hidden.check();
+  await expect(folders.getByRole("button", { name: ".隐藏目录", exact: true })).toBeVisible();
+  await hidden.uncheck();
+
+  await expect(add).toBeVisible();
+  await expect(folders.getByRole("button", { name: fixture.target_name, exact: true })).toBeVisible();
+  await dialog.screenshot({ path: dirname(output) + "/directory-picker.png", animations: "disabled" });
+  const colors = () => dialog.evaluate(element => {
+    const style = getComputedStyle(element);
+    return [style.backgroundColor, style.color];
+  });
+  const originalColors = await colors();
+  const toggleTheme = () => page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.toggleLightDarkThemes"));
+  await toggleTheme();
+  await expect.poll(colors).not.toEqual(originalColors);
+  await expect(add).toBeVisible();
+  await dialog.screenshot({ path: dirname(output) + "/directory-picker-alternate-theme.png", animations: "disabled" });
+  await toggleTheme();
+  await address.focus();
+  await folders.getByRole("button", { name: fixture.target_name, exact: true }).click();
+  await loaded(fixture.target_name);
   await dialog.getByRole("button", { name: "返回上级目录", exact: true }).click();
   await loaded(fixture.directory_name);
-  // 地址栏失焦不能触发旧目录重载，覆盖刚选中的子目录。
-  await address.focus();
-  await dialog.locator(".workspace-add-directory-select").filter({ hasText: fixture.target_name }).click();
+  const targetRead = page.waitForResponse(response => new URL(response.url()).pathname === "/api/gateway/local-directories");
+  await folders.getByRole("button", { name: fixture.target_name, exact: true }).press("Enter");
   await loaded(fixture.target_name);
+  const targetUri = (await (await targetRead).json()).data.path;
+  assert.equal(await address.inputValue(), "");
   const created = page.waitForResponse((response) => response.request().method() === "POST"
     && new URL(response.url()).pathname === "/api/gateway/managed-workspaces", { timeout: 120_000 });
   await dialog.getByRole("button", { name: "添加工作区", exact: true }).click();

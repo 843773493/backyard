@@ -42,6 +42,7 @@ from app.gateway.registry import (
 from app.gateway.remote_gateway import register_remote_gateway
 from app.gateway.routes._shared import (
     _directory_listing,
+    directory_failure_detail,
     get_registry,
     get_workspace_runtime_controller,
     resolve_management_directory,
@@ -95,12 +96,16 @@ async def list_local_directories(
     _: str = Depends(verify_gateway_token),
     request_id: str = Depends(get_request_id),
     registry: GatewayWorkspaceRegistry = Depends(get_registry),
+    filesystem_root: bool = False,
+    show_hidden: bool = True,
 ):
     if gateway_connection_id is not None:
         query = urlencode(
             {
                 **({"path": path} if path is not None else {}),
                 **({"base_path": base_path} if base_path is not None else {}),
+                **({"filesystem_root": "true"} if filesystem_root else {}),
+                **({"show_hidden": "false"} if not show_hidden else {}),
                 "limit": limit,
             }
         )
@@ -114,32 +119,35 @@ async def list_local_directories(
             )
             listing = GatewayDirectoryListDTO.model_validate(remote_data)
         except LookupError as error:
-            raise HTTPException(status_code=404, detail=failure_detail(error, stage="directory_browse", label="目录浏览失败")) from error
+            raise HTTPException(status_code=404, detail=directory_failure_detail(error)) from error
         except httpx.HTTPStatusError as error:
             status_code = error.response.status_code
             raise HTTPException(
                 status_code=status_code if 400 <= status_code < 500 else 502,
-                detail=failure_detail(error, stage="directory_browse", label="目录浏览失败"),
+                detail=directory_failure_detail(error),
             ) from error
         except (PermissionError, RuntimeError, httpx.HTTPError) as error:
-            raise HTTPException(status_code=502, detail=failure_detail(error, stage="directory_browse", label="目录浏览失败")) from error
+            raise HTTPException(status_code=502, detail=directory_failure_detail(error)) from error
         return APIResponse(data=listing, request_id=request_id)
 
     try:
-        listing = await _directory_listing(request, path, limit=limit, base_path=base_path)
+        listing = await _directory_listing(
+            request, path, limit=limit, base_path=base_path,
+            filesystem_root=filesystem_root, show_hidden=show_hidden,
+        )
     except ValueError as error:
-        raise HTTPException(status_code=400, detail=failure_detail(error, stage="directory_browse", label="目录浏览失败")) from error
+        raise HTTPException(status_code=400, detail=directory_failure_detail(error)) from error
     except FileNotFoundError as error:
-        raise HTTPException(status_code=404, detail=failure_detail(error, stage="directory_browse", label="目录浏览失败")) from error
+        raise HTTPException(status_code=404, detail=directory_failure_detail(error)) from error
     except PermissionError as error:
         raise HTTPException(
             status_code=403,
-            detail=failure_detail(error, stage="directory_browse", label="目录浏览失败"),
+            detail=directory_failure_detail(error),
         ) from error
     except OSError as error:
         raise HTTPException(
             status_code=400,
-            detail=failure_detail(error, stage="directory_browse", label="目录浏览失败"),
+            detail=directory_failure_detail(error),
         ) from error
     return APIResponse(data=listing, request_id=request_id)
 

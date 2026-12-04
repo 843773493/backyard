@@ -125,6 +125,7 @@ export async function renderFolderMenu(folderMenu: {
   await act(async () => {
     tree = create(
       <SessionResourceOverlays
+        onRequestAddWorkspace={() => undefined}
         workspaceFolderMenu={null}
         setWorkspaceFolderMenu={() => undefined}
         setWorkspaceFolderEditor={() => undefined}

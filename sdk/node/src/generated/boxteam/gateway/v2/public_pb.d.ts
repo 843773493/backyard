@@ -2551,6 +2551,11 @@ export declare type GatewayDirectoryListDTO = Message<"boxteam.gateway.v2.Gatewa
    * @generated from field: string name = 7;
    */
   name: string;
+
+  /**
+   * @generated from field: repeated boxteam.gateway.v2.GatewayDirectoryEntryDTO volumes = 8;
+   */
+  volumes: GatewayDirectoryEntryDTO[];
 };
 
 /**

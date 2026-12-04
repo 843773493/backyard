@@ -28,5 +28,6 @@ class GatewayDirectoryListDTO(BaseModel):
     parent_path: DirectoryUri | None = None
     home_path: DirectoryUri
     entries: list[GatewayDirectoryEntryDTO] = Field(default_factory=list)
+    volumes: list[GatewayDirectoryEntryDTO] = Field(default_factory=list)
     truncated: bool = False
     limit: int

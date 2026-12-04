@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import stat
 from heapq import nsmallest
 from itertools import chain, islice
 from pathlib import Path
@@ -15,7 +16,7 @@ from fastapi import (
 )
 
 from app.core.exceptions import ForbiddenError
-from app.core.failures import failure_detail
+from app.core.failures import failure_detail, mark_public_failure
 from app.core.path_utils import (
     get_gateway_root,
     is_resource_uri_input,
@@ -30,6 +31,7 @@ from app.gateway.managed_workspaces import list_direct_managed_workspaces
 from app.gateway.proxy_upstream import TARGET_GATEWAY_ID_HEADER, parse_target_gateway_id
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceKey
 from app.gateway.runtime.controller import GatewayWorkspaceRuntimeController
+from app.runtime.windows_fs import logical_drive_roots
 from app.schemas.gateway.directory import (
     GatewayDirectoryEntryDTO,
     GatewayDirectoryListDTO,
@@ -121,12 +123,15 @@ def _management_directory_uri(request: Request, root: Path) -> str:
 def _scan_local_directories(
     root_path: Path,
     limit: int,
+    *,
+    show_hidden: bool = True,
 ) -> tuple[list[Path], bool]:
     with os.scandir(root_path) as directory_iterator:
         candidate_directories = (
             entry
             for entry in directory_iterator
             if entry.is_dir(follow_symlinks=False)
+            and (show_hidden or not _is_hidden_directory(entry))
         )
         initial_directories = list(
             islice(candidate_directories, _DIRECTORY_FULL_SORT_THRESHOLD + 1)
@@ -141,12 +146,33 @@ def _scan_local_directories(
                 chain(initial_directories, candidate_directories),
                 key=_directory_entry_sort_key,
             )
-    entries = [Path(entry.path).resolve() for entry in directories[:limit]]
+    entries = [Path(entry.path) for entry in directories[:limit]]
     return entries, len(directories) > limit
+
+
+def _is_hidden_directory(entry: os.DirEntry[str]) -> bool:
+    return entry.name.startswith(".") or (
+        os.name == "nt"
+        and bool(entry.stat(follow_symlinks=False).st_file_attributes
+                 & (stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM))
+    )
 
 
 def _directory_entry_sort_key(entry: os.DirEntry[str]) -> tuple[str, str]:
     return entry.name.lower(), entry.name
+
+
+def directory_failure_detail(error: Exception, *, stage: str = "directory_browse") -> str:
+    # 浏览器只接收目录绑定；原生路径仍保留在 Gateway 的诊断中。
+    if isinstance(error, PermissionError):
+        message = "目标设备拒绝访问目录"
+    elif isinstance(error, FileNotFoundError):
+        message = "所选目录不存在"
+    elif isinstance(error, ValueError):
+        message = "路径无效，或不属于所选设备"
+    else:
+        message = "无法读取目标设备上的目录"
+    return failure_detail(mark_public_failure(error, message), stage=stage, label="目录浏览失败")
 
 
 async def _directory_listing(
@@ -155,25 +181,36 @@ async def _directory_listing(
     *,
     limit: int,
     base_path: str | None = None,
+    filesystem_root: bool = False,
+    show_hidden: bool = True,
 ) -> GatewayDirectoryListDTO:
     def collect() -> GatewayDirectoryListDTO:
-        root = resolve_management_directory(request, raw_path or str(Path.home()), base_path=base_path)
+        home = Path.home().resolve()
+        if filesystem_root:
+            location = resolve_management_directory(request, base_path) if base_path else home
+            root = Path(location.anchor)
+        else:
+            root = resolve_management_directory(request, raw_path or str(home), base_path=base_path)
         if not root.exists():
             raise HTTPException(400, "所选目录不存在")
         if not root.is_dir():
             raise HTTPException(400, "所选资源不是目录")
         try:
-            entries, truncated = _scan_local_directories(root, limit)
+            entries, truncated = _scan_local_directories(root, limit, show_hidden=show_hidden)
+            volumes = logical_drive_roots() if os.name == "nt" and root.parent == root else []
         except OSError as error:
             raise HTTPException(403 if isinstance(error, PermissionError) else 400,
-                                failure_detail(error, stage="directory_scan", label="目录枚举失败")) from error
+                                directory_failure_detail(error, stage="directory_scan")) from error
+        drive_label = root.drive if len(root.drive) == 2 else ""
         return GatewayDirectoryListDTO(
-            name=root.name or "文件系统根目录",
+            name=root.name or drive_label or "文件系统根目录",
             path=_management_directory_uri(request, root),
             parent_path=_management_directory_uri(request, root.parent) if root.parent != root else None,
-            home_path=_management_directory_uri(request, Path.home().resolve()),
-            entries=[GatewayDirectoryEntryDTO(name=entry.name, path=_management_directory_uri(request, entry))
+            home_path=_management_directory_uri(request, home),
+            entries=[GatewayDirectoryEntryDTO(name=entry.name, path=_management_directory_uri(request, entry.resolve()))
                      for entry in entries],
+            volumes=[GatewayDirectoryEntryDTO(name=volume.drive, path=_management_directory_uri(request, volume))
+                     for volume in volumes if volume != root],
             truncated=truncated, limit=limit,
         )
 

@@ -224,9 +224,9 @@ export function ResponsePart({
   }
   if (item.kind === "aggregated_text" && item.partKind === "markdown") {
     return (
-      <div {...nodeAttributes(item.responseSources?.[0] ? responseNode(item.responseSources[0]) : nodeKey({ kind: "stream", id: item.id }), parentNode)}><MarkdownContent
+      <div className="chat-response-text" {...nodeAttributes(item.responseSources?.[0] ? responseNode(item.responseSources[0]) : nodeKey({ kind: "stream", id: item.id }), parentNode)}><MarkdownContent
         value={item.text}
-        className={`chat-response-bubble${item.active ? " is-streaming" : ""}`}
+        className="chat-response-bubble"
         streaming={item.active}
         preview="tail"
         responseSources={item.responseSources ? JSON.stringify(item.responseSources) : undefined}

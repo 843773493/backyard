@@ -55,7 +55,9 @@ try {
   const addDialog = page.getByRole('dialog', { name: '选择工作区所在设备', exact: true });
   const directories = page.getByRole('dialog', { name: '选择工作区文件夹', exact: true });
   const chooseDirectory = async (device, root) => {
-    await page.getByRole('button', { name: '添加工作区', exact: true }).click();
+    await page.locator('.pane-header').filter({ has: page.getByText('会话', { exact: true }) }).hover();
+    await page.getByRole('toolbar', { name: '会话操作', exact: true })
+      .getByRole('button', { name: '添加工作区', exact: true }).click();
     await addDialog.getByRole('button').filter({ hasText: device }).click();
     const address = directories.getByRole('textbox', { name: '目录地址', exact: true });
     await expect(address).toBeEnabled();

@@ -90,23 +90,23 @@ export class ArchivedSessionsPane extends ViewPane {
   }
 }
 
-// 原生标题工具栏和右键菜单共用命令；树内不再重复绘制标题或操作行。
-for (const [action, titleKey, icon, primary] of [
-  ['createSession', 'navigation.sessions.new', Codicon.newFile, true],
-  ['newWorkspaceFolder', 'navigation.workspace.newFolder', Codicon.newFolder, true],
-  ['search', 'navigation.search.sessions', Codicon.search, true],
-  ['addWorkspace', 'navigation.workspace.add', Codicon.add, false],
-  ['refresh', 'navigation.catalog.refresh', Codicon.refresh, false],
-  ['collapseAll', 'navigation.filter.collapseAll', Codicon.collapseAll, false],
-] as const) {
+const navigationActions = [
+  ['createSession', 'navigation.sessions.new', Codicon.newFile, null],
+  ['addWorkspace', 'navigation.workspace.add', Codicon.newFolder, 'navigation'],
+  ['search', 'navigation.search.sessions', Codicon.search, 'navigation'],
+  ['refresh', 'navigation.catalog.refresh', Codicon.refresh, '1_sessions'],
+  ['collapseAll', 'navigation.filter.collapseAll', Codicon.collapseAll, '1_sessions'],
+] as const;
+
+for (const [order, [action, titleKey, icon, group]] of navigationActions.entries()) {
   registerAction2(class extends Action2 {
     constructor() {
       super({ id: `boxteam.sessions.${action}`, title: t(titleKey), icon,
-        menu: [MenuId.ViewTitle, MenuId.ViewTitleContext].map(id => ({ id,
+        menu: group ? [MenuId.ViewTitle, MenuId.ViewTitleContext].map(id => ({ id,
           when: ContextKeyExpr.equals('view', 'boxteam.sessions'),
-          group: id === MenuId.ViewTitle && primary ? 'navigation' : '1_sessions',
-          order: ['createSession', 'newWorkspaceFolder', 'search', 'addWorkspace', 'refresh', 'collapseAll'].indexOf(action),
-        })),
+          group: id === MenuId.ViewTitle ? group : '1_sessions',
+          order,
+        })) : undefined,
       });
     }
     async run(accessor: ServicesAccessor): Promise<void> {

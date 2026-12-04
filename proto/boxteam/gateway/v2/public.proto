@@ -591,6 +591,7 @@ message GatewayDirectoryListDTO {
   optional bool truncated = 5;
   int64 limit = 6;
   string name = 7;
+  repeated GatewayDirectoryEntryDTO volumes = 8;
 }
 
 message WorkspaceIdentityMappingDTO {

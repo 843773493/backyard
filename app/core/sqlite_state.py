@@ -29,6 +29,18 @@ def load_sql(package: str, resource: str) -> str:
     return files(package).joinpath(resource).read_text(encoding="utf-8")
 
 
+def backup_sqlite_for_upgrade(path: Path, version: int) -> Path:
+    """调用方持写事务期间，备份原库及已提交的 WAL。"""
+    backup = path.with_name(f"{path.name}.v{version}-{uuid4().hex}.bak")
+    native_io_path(backup).touch(mode=0o600, exist_ok=False)
+    with (closing(sqlite3.connect(sqlite_file_uri(path) + "?mode=ro", uri=True)) as source,
+          closing(sqlite3.connect(sqlite_file_uri(backup), uri=True)) as target):
+        source.backup(target)
+    fsync_file(backup)
+    fsync_directory(backup.parent)
+    return backup
+
+
 def _execute_migration_sql(connection: sqlite3.Connection, script: str) -> None:
     # executescript 会隐式提交；使用 SQLite 自身的语句边界识别保留外层事务。
     pending: list[str] = []
@@ -465,16 +477,7 @@ class SQLiteStateDatabase:
                 if current and self._allow_shared_processes:
                     raise RuntimeError("SQLite 旧结构不能在新旧服务共享运行时升级；请沿 Launcher 正常停止并重启服务")
                 try:
-                    backup = None
-                    if current:
-                        backup = self.path.with_name(f"{self.path.name}.v{current}-{uuid4().hex}.bak")
-                        native_io_path(backup).touch(mode=0o600, exist_ok=False)
-                        # 独立只读连接取得已提交 WAL；当前写事务阻止备份后出现新写入。
-                        with (closing(sqlite3.connect(sqlite_file_uri(self.path) + "?mode=ro", uri=True)) as source,
-                              closing(sqlite3.connect(sqlite_file_uri(backup), uri=True)) as target):
-                            source.backup(target)
-                        fsync_file(backup)
-                        fsync_directory(backup.parent)
+                    backup = backup_sqlite_for_upgrade(self.path, current) if current else None
                     for version, migration in enumerate(self._migrations, start=1):
                         if version <= current:
                             continue

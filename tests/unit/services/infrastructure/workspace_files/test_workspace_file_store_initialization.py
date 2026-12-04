@@ -49,7 +49,7 @@ def initialization_case(tmp_path, monkeypatch):
             connection.close()
 
 
-@pytest.mark.parametrize("failure", ["version", "development_v4", "missing_table", "owner", "invalid_database", "sql_asset"])
+@pytest.mark.parametrize("failure", ["version", "incomplete_v4", "missing_table", "owner", "invalid_database", "sql_asset"])
 def test_initialization_failure_closes_connection_without_gc_and_allows_repair(
     initialization_case, monkeypatch, caplog, failure,
 ):
@@ -63,10 +63,8 @@ def test_initialization_failure_closes_connection_without_gc_and_allows_repair(
         with closing(case.connect(case.path, isolation_level=None)) as connection:
             if failure == "version":
                 connection.execute("PRAGMA user_version=99")
-            elif failure == "development_v4":
+            elif failure == "incomplete_v4":
                 connection.execute("PRAGMA user_version=4")
-                connection.execute("CREATE TABLE events (event_id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL)")
-                connection.execute("INSERT INTO events(payload) VALUES ('original-event')")
             elif failure == "missing_table":
                 connection.execute("DROP TABLE operations")
             else:

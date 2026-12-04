@@ -152,7 +152,7 @@ async def test_upload_crash_resumes_original_operation_and_retains_external_effe
 
 
 @pytest.mark.parametrize("old_version", [3, 4])
-async def test_unregistered_file_database_is_rejected_without_changes(recovery_case, old_version):
+async def test_file_database_upgrade_preserves_original_transfer(recovery_case, old_version):
     _, workspace, config = recovery_case
     service = WorkspaceService(config_service=config, workspace_root=workspace)
     await service.start()
@@ -184,11 +184,28 @@ async def test_unregistered_file_database_is_rejected_without_changes(recovery_c
         connection.execute(f"PRAGMA user_version={old_version}")
     before = database.read_bytes()
 
-    with pytest.raises(RuntimeError, match=f"原库保留.*version={old_version}"):
-        WorkspaceFileStore(workspace, owner.workspace_id)
-    assert database.read_bytes() == before
+    original = database
+    if old_version == 3:
+        with pytest.raises(RuntimeError, match="原库保留.*version=3"):
+            WorkspaceFileStore(workspace, owner.workspace_id)
+        assert database.read_bytes() == before
+    else:
+        recovered = WorkspaceService(config_service=config, workspace_root=workspace)
+        await recovered.start()
+        try:
+            current = recovered.file_operations.upload_receiver.get(operation_id, "local")
+            assert current.receipt == receipt
+            assert current.payload["transfer"]["files"][0]["path"] == "existing.txt"
+            with closing(sqlite3.connect(database)) as connection:
+                assert connection.execute("PRAGMA user_version").fetchone() == (5,)
+                assert connection.execute("SELECT name FROM sqlite_schema WHERE name='events'").fetchone() is None
+        finally:
+            await recovered.stop()
+            recovered.close()
+        original, = database.parent.glob("workspace-files.sqlite.v4-*.bak")
+
     assert (stage_root / operation_id / "owner.json").read_bytes() == marker
-    with closing(sqlite3.connect(database)) as connection:
+    with closing(sqlite3.connect(original)) as connection:
         assert connection.execute("SELECT operation_id,state,queue_seq FROM operations").fetchall() == [
             (receipt.operation_id, "receiving", receipt.queue_seq),
         ]

@@ -14,11 +14,18 @@ from pathlib import Path
 from threading import RLock
 from typing import Annotated, Literal
 
+import portalocker
 from pydantic import ValidationError
 
 from app.core.atomic_fs import native_io_path
 from app.core.hashing import sha256_hex
-from app.core.sqlite_state import load_sql, sqlite_file_uri, validate_sqlite_path_budget
+from app.core.session_lifecycle_gate import OperationHolderGate
+from app.core.sqlite_state import (
+    backup_sqlite_for_upgrade,
+    load_sql,
+    sqlite_file_uri,
+    validate_sqlite_path_budget,
+)
 from app.schemas.internal_v2.session_navigation.operations import (
     validate_operation_id,
 )
@@ -42,6 +49,7 @@ WORKSPACE_FILES_SCHEMA_VERSION: Annotated[
 ] = 5
 _TRANSFER_ITEM_BYTES = 128 * 1024
 _TRANSFER_PAGE_BYTES = 2 * 1024 * 1024
+_TRANSFER_INDEXES = ("file_transfers_recent.sql", "file_transfers_actor_recent.sql")
 
 
 def canonical_json(value: object) -> str:
@@ -129,7 +137,9 @@ class WorkspaceFileStore:
                 self._db.row_factory = sqlite3.Row
                 version = self._db.execute("PRAGMA user_version").fetchone()[0]
                 fresh = version == 0 and not self._db.execute("SELECT 1 FROM sqlite_master WHERE type='table'").fetchone()
-                if not fresh and version != WORKSPACE_FILES_SCHEMA_VERSION:
+                if version == 4:
+                    self._upgrade_v4(workspace)
+                elif not fresh and version != WORKSPACE_FILES_SCHEMA_VERSION:
                     raise RuntimeError(f"文件导航库 schema 不受支持，原库保留: {identity}, version={version}")
                 self._db.execute("PRAGMA journal_mode=WAL")
                 self._db.execute("PRAGMA synchronous=FULL")
@@ -143,8 +153,8 @@ class WorkspaceFileStore:
                         db.execute(load_sql(__package__, "migrations/operations.sql"))
                         db.execute(load_sql(__package__, "migrations/file_operations_pending.sql"))
                         db.execute(load_sql(__package__, "migrations/file_operations_cleanup.sql"))
-                        db.execute(load_sql(__package__, "migrations/file_transfers_recent.sql"))
-                        db.execute(load_sql(__package__, "migrations/file_transfers_actor_recent.sql"))
+                        for asset in _TRANSFER_INDEXES:
+                            db.execute(load_sql(__package__, f"migrations/{asset}"))
                         db.execute(f"PRAGMA user_version={WORKSPACE_FILES_SCHEMA_VERSION}")
                 self._require_layout()
             except (OSError, sqlite3.Error, RuntimeError) as error:
@@ -161,9 +171,35 @@ class WorkspaceFileStore:
                 raise projected from error
             construction.pop_all()
 
-    def _require_layout(self) -> None:
+    # boxteam.migrations:workspace.files.sqlite:4:5
+    def _upgrade_v4(self, workspace: Path) -> None:
+        # TODO：0.0.43 工作区使用 v4；该来源退出受支持升级范围后移除此步骤。
+        holder = OperationHolderGate(workspace / ".boxteam/sessions", namespace="workspace_files")
+        path = holder.lock_for(self.workspace_id).path
+        native_io_path(path.parent).mkdir(parents=True, exist_ok=True)
+        native_io_path(path).touch(mode=0o600, exist_ok=True)
+        try:
+            with portalocker.Lock(native_io_path(path), mode="r+b", timeout=0), self.transaction() as db:
+                version = db.execute("PRAGMA user_version").fetchone()[0]
+                if version == WORKSPACE_FILES_SCHEMA_VERSION:
+                    return
+                if version != 4:
+                    raise RuntimeError(f"文件导航库来源版本已改变，原库保留: workspace_id={self.workspace_id}, version={version}")
+                self._require_layout("events")
+                backup = backup_sqlite_for_upgrade(self.path, version)
+                db.execute(load_sql(__package__, "migrations/v4_sqlite_to_v5_sqlite.sql"))
+                for asset in _TRANSFER_INDEXES:
+                    db.execute(load_sql(__package__, f"migrations/{asset}"))
+                if tuple(row[0] for row in db.execute("PRAGMA integrity_check")) != ("ok",):
+                    logger.error("文件导航库升级校验失败，原件备份: %s", backup)
+                    raise RuntimeError(f"文件导航库升级校验失败: workspace_id={self.workspace_id}")
+                db.execute(f"PRAGMA user_version={WORKSPACE_FILES_SCHEMA_VERSION}")
+        except portalocker.AlreadyLocked as error:
+            raise RuntimeError("文件导航库 v4 仍由旧运行实例持有，须先停止原实例再升级") from error
+
+    def _require_layout(self, *additional_tables: str) -> None:
         tables = {row[0] for row in self._db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if not {"owner", "directories", "operations"}.issubset(tables):
+        if not {"owner", "directories", "operations", *additional_tables}.issubset(tables):
             raise RuntimeError(f"文件导航库缺少权威表，不重建: workspace_id={self.workspace_id}")
         rows = [row[0] for row in self._db.execute("SELECT workspace_id FROM owner")]
         if rows != [self.workspace_id]:

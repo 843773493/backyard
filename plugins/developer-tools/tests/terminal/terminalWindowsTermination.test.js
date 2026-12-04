@@ -19,7 +19,7 @@ function observeWindowsTermination(scenario) {
     const pid = scenario === "invalid" ? 0 : 32109;
     const launchError = new Error("taskkill不存在");
     launchError.code = "ENOENT";
-    const toolError = Object.assign(new Error("taskkill失败"), {
+    const toolError = Object.assign(new Error("taskkill失败\\nAccess is denied\\n"), {
       code: 5, signal: null, stderr: "Access is denied",
     });
     const signalError = Object.assign(new Error("taskkill被终止"), {

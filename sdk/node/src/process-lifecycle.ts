@@ -10,10 +10,10 @@ import { execFile } from "node:child_process";
 import { readFile, readdir } from "node:fs/promises";
 import { win32 } from "node:path";
 import { promisify } from "node:util";
-import { boundedFailureText, failureMessage, formatFailureDiagnostic } from "./failures.js";
+import { boundedFailureText, DIAGNOSTIC_BYTES, failureMessage, formatFailureDiagnostic } from "./failures.js";
 import { createRuntimeLogger } from "./logging.js";
 
-type ProcessOperationFailure = Error & { code?: string | number; signal?: string | null; killed?: boolean };
+type ProcessOperationFailure = Error & { code?: string | number; signal?: string | null; killed?: boolean; stderr?: string };
 interface ProcessIdentity { pid: number; processSessionId?: number | string | null; processStartTime?: number | string | null }
 
 const TERMINATION_GRACE_MS = 1500;
@@ -23,9 +23,17 @@ const logger = createRuntimeLogger("process", "process.lifecycle");
 
 function processOperationError(stage: string, primary: ProcessOperationFailure, { pid = null, processSessionId = null, signal = primary.signal ?? "none" }: { pid?: number | null; processSessionId?: number | string | null; signal?: string | null } = {}, cause: unknown = primary) {
   const code = primary.code ?? "none";
-  const message = boundedFailureText(`进程操作失败: stage=${stage}, pid=${pid}, process_session_id=${processSessionId}, type=${primary.name}, code=${code}, signal=${signal}, reason=${failureMessage(primary)}`);
+  // execFile 可能把原 stderr 追加到 message；公开原因保留摘要，原输出进入有界诊断。
+  const stderr = primary.stderr?.trim();
+  const summary = primary.message.trimEnd();
+  const reason = stderr && summary.endsWith(`\n${stderr}`)
+    ? summary.slice(0, -stderr.length).trimEnd()
+    : failureMessage(primary);
+  const message = boundedFailureText(`进程操作失败: stage=${stage}, pid=${pid}, process_session_id=${processSessionId}, type=${primary.name}, code=${code}, signal=${signal}, reason=${reason}`);
   try {
-    logger.error(`[process] ${message}`, formatFailureDiagnostic(cause, { maxBytes: 65536 - new TextEncoder().encode(message).byteLength - 16 }));
+    const output = stderr && !primary.message.includes(stderr) ? boundedFailureText(`stderr: ${stderr}\n`) : "";
+    const maxBytes = DIAGNOSTIC_BYTES - Buffer.byteLength(message) - Buffer.byteLength(output) - 16;
+    logger.error(`[process] ${message}`, output + formatFailureDiagnostic(cause, { maxBytes }));
   } catch (diagnosticError) {
     cause = new AggregateError([cause, diagnosticError], "进程操作与诊断输出均失败", { cause });
   }

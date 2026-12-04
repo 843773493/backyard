@@ -159,7 +159,7 @@ function observeNativeFailure(scenario, failSink = false) {
     } else {
       assert(failure);
       assert.match(failure.message, /^进程操作失败:/);
-      assert(!failure.message.includes("/private/"));
+      assert(failure.message.includes(privatePath));
       assert.equal(failure.code, scenario === "parse" ? undefined : primary.code);
       if (scenario.endsWith("probe-after")) {
         const combined = failSink ? failure.cause.errors[0] : failure.cause;
@@ -169,7 +169,7 @@ function observeNativeFailure(scenario, failSink = false) {
         assert.equal(combined.errors[0], primary);
         const probe = combined.errors[1];
         assert.equal(probe.code, "EIO");
-        assert(!probe.message.includes("/private/"));
+        assert(probe.message.includes("/private/process-probe"));
         if (failSink) {
           assert.deepEqual(failure.cause.errors, [combined, diagnostic]);
           assert.equal(failure.cause.cause, combined);
@@ -194,7 +194,7 @@ function observeNativeFailure(scenario, failSink = false) {
 
 for (const scenario of ["read", "parse", "scan", "signal", "probe", "posix-read", "posix-scan", "taskkill-spawn", "taskkill-exit", "taskkill-timeout", "posix-probe-after", "taskkill-probe-after"]) {
   for (const failSink of [false, true]) {
-    test(`原生${scenario}失败保留原因且日志${failSink ? "失败" : "正常"}不公开位置`, () => {
+    test(`原生${scenario}失败保留原因和位置，诊断写入${failSink ? "失败" : "正常"}`, () => {
       const observed = observeNativeFailure(scenario, failSink);
       assert.equal(observed.failed, true);
       assert.deepEqual(observed.signals, scenario === "signal" ? [[32109, "SIGTERM"]] : []);

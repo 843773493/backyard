@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Callable, Iterable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
+from contextlib import aclosing
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 import boxteam_plugin_sdk.lifecycle as _sdk_lifecycle
@@ -23,9 +24,17 @@ from starlette.responses import ContentStream, StreamingResponse
 from starlette.types import Receive, Scope, Send
 from websockets.asyncio.client import ClientConnection
 
+from app.api.event_stream import encode_event
 from app.core.async_channel import close_channel
 from app.core.failures import HTTP_FAILURE_HEADER, mark_http_failure
 from app.core.identifier import validate_gateway_id
+from app.gateway.protocol.realtime import (
+    REALTIME_MAX_ERROR_BYTES,
+    REALTIME_STALL_SECONDS,
+    REALTIME_TERMINAL_EVENT,
+    RealtimeLines,
+    realtime_frame,
+)
 
 __all__ = [
     "GATEWAY_PROXY_DROPPED_HEADERS",
@@ -237,6 +246,40 @@ class UpstreamResponseBody:
         await _sdk_lifecycle.run_cleanup_shielded(lambda: close_task)
 
 
+async def budgeted_realtime_response(response: httpx.Response) -> httpx.Response:
+    """已打开的流在每跳限制编码和拒绝正文；原响应仍由调用方结清。"""
+    if response.headers.get("content-encoding", "identity").lower() != "identity":
+        raise HTTPException(422, "实时订阅上游返回了未经约定的内容编码")
+    if response.is_success:
+        return response
+    body = bytearray()
+    try:
+        async with asyncio.timeout(REALTIME_STALL_SECONDS):
+            async for chunk in response.aiter_bytes():
+                if len(body) + len(chunk) > REALTIME_MAX_ERROR_BYTES:
+                    raise HTTPException(422, "实时订阅错误正文超出字节预算")
+                body.extend(chunk)
+    except TimeoutError as error:
+        raise HTTPException(504, "实时订阅错误正文读取超时") from error
+    return httpx.Response(response.status_code, headers=response.headers, content=bytes(body))
+
+
+async def forward_realtime_body(body: UpstreamResponseBody) -> AsyncIterator[bytes]:
+    """联邦中继在交付前分帧，原目标的明确终止帧继续沿原流送出。"""
+    lines = RealtimeLines()
+    try:
+        async with aclosing(body.__aiter__()) as chunks:
+            async for chunk in chunks:
+                for line in lines.feed(chunk):
+                    terminal = realtime_frame(line).get("event") == REALTIME_TERMINAL_EVENT
+                    yield line + b"\n"
+                    if terminal:
+                        return
+        lines.finish()
+    except ValueError as error:
+        yield encode_event(REALTIME_TERMINAL_EVENT, {"status": 422, "message": str(error)}).encode()
+
+
 def build_upstream_url(
     base_url: str,
     fixed_segments: tuple[str, ...],
@@ -319,14 +362,16 @@ async def relay_websocket_client_to_upstream(
 
 
 async def relay_websocket_upstream_to_client(
-    websocket: WebSocket, upstream: ClientConnection,
+    websocket: WebSocket, upstream: ClientConnection, *, send_timeout: float | None = None,
 ) -> None:
     try:
         async for message in upstream:
-            if isinstance(message, str):
-                await websocket.send_text(message)
-            else:
-                await websocket.send_bytes(message)
+            send = websocket.send_text if isinstance(message, str) else websocket.send_bytes
+            if send_timeout is None:
+                await send(message)
+                continue
+            async with asyncio.timeout(send_timeout):
+                await send(message)
     finally:
         if upstream.close_code is not None:
             # 保留原服务的撤权／握手失败语义；保留码不能作为wire关闭帧发送。
@@ -339,35 +384,68 @@ class ProxyStreamingResponse(StreamingResponse):
 
     def __init__(self, content: ContentStream, status_code: int = 200, headers: Mapping[str, str] | None = None,
                  media_type: str | None = None, background: BackgroundTask | None = None,
-                 *, stopped: asyncio.Event | None = None) -> None:
+                 *, stopped: asyncio.Event | None = None,
+                 invalidation: Callable[[], Awaitable[bytes]] | None = None,
+                 close: Callable[[], Awaitable[None]] | None = None) -> None:
         super().__init__(content, status_code=status_code, headers=headers, media_type=media_type, background=background)
         self._stopped = stopped
+        self._invalidation = invalidation
+        self._close = close
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         try:
-            if self._stopped is None:
+            if self._stopped is None and self._invalidation is None:
                 await super().__call__(scope, receive, send)
             else:
                 serving = asyncio.current_task()
+                assert serving is not None
                 stop_token = object()
+                terminal = b""
+                started = completed = False
+
+                async def write(message) -> None:
+                    nonlocal started, completed
+                    async with asyncio.timeout(REALTIME_STALL_SECONDS):
+                        await send(message)
+                    started |= message["type"] == "http.response.start"
+                    completed |= message["type"] == "http.response.body" and not message.get("more_body", False)
 
                 async def watch() -> None:
-                    await self._stopped.wait()
+                    nonlocal terminal
+                    if self._invalidation is not None:
+                        terminal = await self._invalidation()
+                    else:
+                        assert self._stopped is not None
+                        await self._stopped.wait()
+                        terminal = encode_event(REALTIME_TERMINAL_EVENT, {
+                            "status": 503, "message": "原 Gateway 路由已退役",
+                        }).encode()
                     if not serving.cancelling():
                         serving.cancel(stop_token)
 
                 watcher = asyncio.create_task(watch())
                 try:
-                    await super().__call__(scope, receive, send)
+                    await super().__call__(scope, receive, write)
                 except asyncio.CancelledError as error:
                     # 只结束本租约发起的关闭；外部取消沿原调用栈及原异常继续传播。
                     if error.args != (stop_token,):
                         raise
                     serving.uncancel()
+                    if terminal and not completed:
+                        if not started:
+                            await write({"type": "http.response.start", "status": self.status_code,
+                                         "headers": self.raw_headers})
+                        await write({"type": "http.response.body", "body": terminal, "more_body": False})
                 finally:
                     watcher.cancel()
                     async def settle() -> None:
                         await asyncio.gather(watcher, return_exceptions=True)
                     await _sdk_lifecycle.run_cleanup_shielded(settle)
         finally:
-            await _sdk_lifecycle.run_cleanup_shielded(self.body_iterator.aclose)
+            async def cleanup() -> None:
+                try:
+                    await self.body_iterator.aclose()
+                finally:
+                    if self._close is not None:
+                        await self._close()
+            await _sdk_lifecycle.run_cleanup_shielded(cleanup)

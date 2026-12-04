@@ -11,7 +11,9 @@ from fastapi.responses import StreamingResponse
 from google.protobuf import json_format
 from pydantic import ValidationError
 
+from app.abstractions.job_service import JobServiceProtocol
 from app.api.deps import (
+    get_job_service,
     get_message_stream_store,
     get_session_service,
     verify_local_token,
@@ -221,6 +223,7 @@ async def stream_message_events(
     request_id: str = Depends(get_request_id),
     thread_id: str = Depends(_message_stream_thread),
     store: MessageStreamStore = Depends(get_message_stream_store),  # noqa: B008
+    jobs: JobServiceProtocol = Depends(get_job_service),  # noqa: B008
 ):
     cursor = _parse_after_seq(after_seq, last_event_id)
     try:
@@ -233,6 +236,16 @@ async def stream_message_events(
     except (KeyError, NotFoundError) as error:
         # 会话不存在由 catalog 解析器抛 KeyError，不能落成无上下文 500。
         raise not_found_http_error(error) from error
+    except MessageStreamNotFoundError as error:
+        if turn_stream_id is None:
+            active = await jobs.thread_control_snapshot(session_id, thread_id)
+            if active.job_id is not None and active.turn_id == turn_id and (
+                execution_id is None or active.execution_id == execution_id
+            ):
+                raise HTTPException(503, detail={
+                    "code": "message_stream_not_ready", "message": "已受理执行的消息流尚未建立",
+                }) from error
+        raise HTTPException(404, detail=str(error)) from error
     except (MessageStreamError, FileNotFoundError) as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
 

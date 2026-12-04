@@ -27,13 +27,15 @@ from app.gateway.federation.policy import require_federation_capability
 from app.gateway.proxy_upstream import (
     UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS,
     UpstreamResponseBody,
+    budgeted_realtime_response,
+    forward_realtime_body,
     send_upstream_request,
 )
 from app.gateway.server.management_routes import (
     check_management_route,
     management_gateway_route,
 )
-from app.gateway.server.service_plugin_proxy import _PluginSnapshotResponse
+from app.gateway.server.service_plugin_proxy import plugin_events_response
 from app.gateway.server.service_plugins import relay_http_error
 from app.schemas.gateway.channels import (
     ChannelAccountMutationRequest,
@@ -262,7 +264,7 @@ async def events(
             upstream = client.build_request(
                 "POST",
                 route.base_url + request.url.path,
-                headers=route.headers,
+                headers={**route.headers, "Accept-Encoding": "identity"},
                 json=content,
                 timeout=None,
             )
@@ -272,8 +274,8 @@ async def events(
                 response_headers_timeout_seconds=UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS,
             )
             body = UpstreamResponseBody(response)
-            if response.is_error:
-                await response.aread()
+            response = await budgeted_realtime_response(response)
+            if not response.is_success:
                 raise relay_http_error(
                     response,
                     gateway_id=payload.target.gateway_id,
@@ -285,8 +287,8 @@ async def events(
                 != "application/x-ndjson"
             ):
                 raise ValueError("远端通道事件流的请求身份或协议不符")
-            source, stopped = body, route.stopped
-        result = _PluginSnapshotResponse(
+            source, stopped = forward_realtime_body(body), route.stopped
+        result = plugin_events_response(
             source,
             request=request,
             auth=auth,

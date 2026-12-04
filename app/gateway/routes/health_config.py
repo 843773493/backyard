@@ -54,6 +54,8 @@ from app.gateway.proxy_upstream import (
     TARGET_GATEWAY_ID_HEADER,
     ProxyStreamingResponse,
     UpstreamResponseBody,
+    budgeted_realtime_response,
+    forward_realtime_body,
     parse_target_gateway_id,
 )
 from app.gateway.registry import GatewayWorkspaceRegistry
@@ -194,17 +196,18 @@ async def _relay_gateway_config(
             stream=stream,
         )
         body = UpstreamResponseBody(response, on_close=references.close)
+        if stream:
+            response = await budgeted_realtime_response(response)
         headers = {name: response.headers[name] for name in ("content-type", "x-request-id", "cache-control", "x-accel-buffering")
                    if name in response.headers}
         if stream and response.is_success:
             if (response.headers.get("x-request-id") != request_id
                     or response.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/x-ndjson"):
                 raise HTTPException(status_code=502, detail="远端配置事件流的 request_id 或媒体类型不匹配")
-            result = ProxyStreamingResponse(body, media_type="application/x-ndjson", headers=headers, stopped=route.stopped)
+            result = ProxyStreamingResponse(forward_realtime_body(body), media_type="application/x-ndjson",
+                headers=headers, stopped=route.stopped, close=body.aclose)
             handed_off = True
             return result
-        if stream:
-            await response.aread()
         if response.is_success:
             try:
                 envelope = response.json()

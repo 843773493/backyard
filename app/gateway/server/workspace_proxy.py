@@ -50,6 +50,7 @@ from app.gateway.credentials import FederationCredentialStore
 from app.gateway.federation.errors import FederationError
 from app.gateway.federation.messages import FEDERATION_DEADLINE_SECONDS
 from app.gateway.federation.policy import (
+    FederationPolicyStore,
     federation_capability_allowed,
     require_federation_capability,
 )
@@ -57,12 +58,19 @@ from app.gateway.protocol.proxy import (
     is_realtime_subscription_path,
     proxy_target_to_proto,
 )
+from app.gateway.protocol.realtime import (
+    REALTIME_STALL_SECONDS,
+    REALTIME_TERMINAL_EVENT,
+    RealtimeLines,
+    realtime_frame,
+)
 from app.gateway.proxy_upstream import (
     GATEWAY_PROXY_DROPPED_HEADERS,
     TARGET_GATEWAY_ID_HEADER,
     UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS,
     ProxyStreamingResponse,
     UpstreamResponseBody,
+    budgeted_realtime_response,
     build_upstream_url,
     close_upstream_response,
     filter_hop_by_hop_headers,
@@ -123,7 +131,6 @@ PROXY_ONLY_DROPPED_HEADERS = GATEWAY_PROXY_DROPPED_HEADERS | {
     COPY_PARTY_PASSWORD_HEADER,
 }
 MESSAGE_STREAM_AVAILABILITY_RETRY_DELAYS_SECONDS = (0.05,)
-MESSAGE_STREAM_RETRY_DELAYS_SECONDS = (0.05, 0.25, 0.75)
 WORKSPACE_RUNTIME_READY_WAIT_SECONDS = 120.0
 DOWNLOAD_PATH = "workspace/files/download"
 
@@ -180,18 +187,6 @@ def _is_retryable_message_stream_availability(
     return method in {"GET", "HEAD"} and path.endswith(
         "/message-streams/availability"
     )
-
-
-def _is_retryable_message_stream(
-    method: str,
-    path: str,
-) -> bool:
-    """在 Turn 的流资源刚创建时，隐藏一次短暂的上游 404。"""
-    return method == "GET" and path.endswith("/message-stream")
-
-
-
-
 
 
 def _navigation_actor(auth: GatewayAuthContext | None) -> str | None:
@@ -269,53 +264,88 @@ async def _stream_proxy_response(
     can_disclose: Callable[[], bool] | None = None,
 ) -> AsyncIterator[bytes]:
     ndjson = response.headers.get("content-type", "").split(";", 1)[0] == EVENT_MEDIA_TYPE
-    remainder = b""
+    lines = RealtimeLines() if ndjson else None
     iterator = response.aiter_bytes()
     next_chunk = asyncio.create_task(anext(iterator))
-    route_changed = asyncio.create_task(route_lease.invalidated.wait())
+    # NDJSON 使用响应 owner 的失效监听，覆盖读取及下游背压。有限 SSE 保留原路由信号。
+    route_changed = asyncio.create_task(route_lease.invalidated.wait()) if lines is None else None
     try:
         while True:
-            wait_tasks = {next_chunk, route_changed}
-            completed, _ = await asyncio.wait(
-                wait_tasks,
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-            if route_changed in completed:
-                if not ndjson:
+            if route_changed is not None:
+                completed, _ = await asyncio.wait(
+                    (next_chunk, route_changed), return_when=asyncio.FIRST_COMPLETED,
+                )
+                if route_changed in completed:
                     yield b": gateway-route-invalidated\n\n"
-                return
+                    return
             try:
-                chunk = next_chunk.result()
+                if ndjson:
+                    async with asyncio.timeout(REALTIME_STALL_SECONDS):
+                        chunk = await next_chunk
+                else:
+                    chunk = await next_chunk
             except StopAsyncIteration:
-                if remainder:
-                    raise ValueError("实时订阅源在未完成 JSON 行时结束") from None
+                if lines is not None:
+                    lines.finish()
                 return
             if can_disclose is not None and not can_disclose():
                 error = SseErrorDTO(message="目标 Gateway 已撤销此订阅的读取权限")
                 if ndjson:
-                    yield encode_event("error", error).encode()
+                    yield _stream_terminal(403, error.message)
                 else:
-                    # 有限 SSE 请求流仍按原协议发送失败事件。
                     yield f"\n\nevent: error\ndata: {error.model_dump_json()}\n\n".encode()
                 return
-            if ndjson and can_disclose is not None:
-                # 撤权时丢弃尚未披露的残行，不能把错误拼进半个 JSON 对象。
-                complete, separator, remainder = (remainder + chunk).rpartition(b"\n")
-                if separator:
-                    yield complete + separator
+            if lines is not None:
+                for line in lines.feed(chunk):
+                    terminal = realtime_frame(line).get("event") == REALTIME_TERMINAL_EVENT
+                    yield line + b"\n"
+                    if terminal:
+                        return
             else:
                 yield chunk
             next_chunk = asyncio.create_task(anext(iterator))
+    except ValueError as error:
+        if lines is None:
+            raise
+        yield _stream_terminal(422, str(error))
+    except TimeoutError:
+        if lines is None:
+            raise
+        yield _stream_terminal(504, "工作区实时订阅上游停止交付")
     finally:
-        for task in (next_chunk, route_changed):
-            if task is None:
-                continue
+        pending_tasks = [task for task in (next_chunk, route_changed) if task is not None]
+        for task in pending_tasks:
             if not task.done():
                 task.cancel()
-        pending_tasks = [next_chunk, route_changed]
-        await run_cleanup_shielded(
-            partial(close_upstream_response, response, pending_tasks, on_close)
-        )
+        await run_cleanup_shielded(partial(close_upstream_response, response, pending_tasks, on_close))
+
+
+def _stream_terminal(status: int, message: str) -> bytes:
+    return encode_event(REALTIME_TERMINAL_EVENT, {"status": status, "message": message}).encode()
+
+
+async def _stream_invalidation(request: Request, lease: WorkspaceRouteLease,
+                               can_disclose: Callable[[], bool] | None) -> bytes:
+    if can_disclose is None:
+        await lease.invalidated.wait()
+    else:
+        store: FederationPolicyStore = request.app.state.federation_policy_store
+        retired = asyncio.create_task(lease.invalidated.wait())
+        try:
+            while not lease.invalidated.is_set():
+                changed = store.changed
+                if not can_disclose():
+                    return _stream_terminal(403, "目标 Gateway 已撤销此订阅的读取权限")
+                policy = asyncio.create_task(changed.wait())
+                try:
+                    await asyncio.wait((retired, policy), return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    policy.cancel()
+                    await asyncio.gather(policy, return_exceptions=True)
+        finally:
+            retired.cancel()
+            await asyncio.gather(retired, return_exceptions=True)
+    return _stream_terminal(503, "原工作区路由已退役")
 
 
 async def _wait_for_workspace_runtime(
@@ -431,8 +461,10 @@ async def _proxy_workspace_request(
     )
     file_transfer = segments[:3] == ["workspace", "files", "transfers"]
     file_observation = segments == ["workspace", "files", "events"]
-    if file_observation and auth is not None:
-        require_federation_capability(request, auth, "read")
+    file_receipt = segments == ["workspace", "files", "operations"]
+    file_mutation = segments[:2] == ["workspace", "files"] and segments[2:] in (["entries"], ["copy"], ["paste"])
+    if auth is not None and (file_observation or file_receipt or file_mutation):
+        require_federation_capability(request, auth, "file_write" if file_mutation else "read")
     if file_download and auth is not None:
         require_federation_capability(request, auth, "read")
     attachment_source = file_transfer and segments[3:] == ["attachments", "from-file"]
@@ -461,6 +493,7 @@ async def _proxy_workspace_request(
     large_transfer_request = upload_chunk or (
         file_transfer and request.method == "POST" and len(segments) == 5 and segments[4] == "complete"
     )
+    realtime_route = is_realtime_subscription_path(request.method, "/api/v1/" + path.lstrip("/"))
     upstream_timeout = UPLOAD_LONG_REQUEST_SECONDS if large_transfer_request else UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS
     client = _http_client(
         request,
@@ -480,7 +513,7 @@ async def _proxy_workspace_request(
     # 只为需要按主体对账的归档和目录操作注入本跳已认证的身份。
     navigation_actor = (
         _navigation_actor(auth)
-        if file_transfer or (request.method, path) in {
+        if file_transfer or file_observation or file_receipt or file_mutation or (request.method, path) in {
             ("POST", "session-catalog/operations:enqueue"),
             ("GET", "session-catalog/operations"),
         }
@@ -492,15 +525,7 @@ async def _proxy_workspace_request(
         request.method,
         path,
     )
-    retry_message_stream = _is_retryable_message_stream(request.method, path)
-    retry_upstream = retry_availability or retry_message_stream
-    retry_delays = (
-        MESSAGE_STREAM_RETRY_DELAYS_SECONDS
-        if retry_message_stream
-        else MESSAGE_STREAM_AVAILABILITY_RETRY_DELAYS_SECONDS
-        if retry_availability
-        else ()
-    )
+    retry_delays = MESSAGE_STREAM_AVAILABILITY_RETRY_DELAYS_SECONDS if retry_availability else ()
     catalog_read = request.method == "GET" and (
         segments in (["session-catalog", "children"], ["session-catalog", "roots"], ["session-catalog", "export"])
         or len(segments) == 3 and segments[:2] == ["session-catalog", "breadcrumb"]
@@ -650,6 +675,8 @@ async def _proxy_workspace_request(
             if request_body is not None:
                 # typed 请求已由路由 owner 重写，长度必须属于重写后的 UTF-8 字节。
                 _set_authoritative_header(headers, "Content-Length", str(len(request_body)))
+            if realtime_route:
+                _set_authoritative_header(headers, "Accept-Encoding", "identity")
             if navigation_deadline_at is not None:
                 from app.services.infrastructure.resource_platform.sources.resource_navigation import (
                     NAVIGATION_DEADLINE_HEADER,
@@ -679,23 +706,12 @@ async def _proxy_workspace_request(
                     # availability 是小型 JSON。提前消费响应体，才能在连接于响应头
                     # 之后断开时仍在 Gateway 内重试，而不是把网络错误暴露给浏览器。
                     await response.aread()
-                if (
-                    retry_message_stream
-                    and response.status_code == 404
-                    and attempt < len(retry_delays)
-                ):
-                    # 首次订阅可能早于 AgentExecutionService 的 store.open()。
-                    # 关闭并在 Gateway 内重试，避免把可恢复的创建窗口作为浏览器
-                    # 控制台 404 暴露出来。
-                    await response.aclose()
-                    response = None
-                    continue
                 break
             except httpx.RequestError as error:
                 if response is not None:
                     await response.aclose()
                     response = None
-                if retry_upstream and attempt < len(retry_delays):
+                if retry_availability and attempt < len(retry_delays):
                     continue
                 logger.exception(
                     "Gateway 工作区上游请求失败: request_id=%s, workspace_id=%s, "
@@ -711,7 +727,7 @@ async def _proxy_workspace_request(
                     ),
                 ) from error
             except TimeoutError as error:
-                if retry_upstream and attempt < len(retry_delays):
+                if retry_availability and attempt < len(retry_delays):
                     continue
                 logger.exception(
                     "Gateway 工作区上游响应头等待超时: request_id=%s, workspace_id=%s, "
@@ -734,6 +750,11 @@ async def _proxy_workspace_request(
             )
         media_type = response.headers.get("content-type")
         event_stream = bool(media_type and media_type.split(";", 1)[0] in {"text/event-stream", "application/x-ndjson"})
+        if realtime_route:
+            checked = await budgeted_realtime_response(response)
+            if not checked.is_success:
+                return Response(content=checked.content, status_code=checked.status_code,
+                                headers=_response_headers(checked), media_type=media_type)
         if configuration_request and not event_stream:
             try:
                 body = await response.aread()
@@ -759,29 +780,26 @@ async def _proxy_workspace_request(
                 "X-BoxTeam-Route-Revision",
                 route_lease.token,
             )
-            release_route_reference()
-            route_lease = registry.acquire_route_reference(
-                route_workspace_id,
-                streaming=True, gateway_connection_id=connection_id,
-            )
+            registry.promote_route_reference(route_lease)
             reference_streaming = True
-            route_reference_released = False
+            can_disclose = None
+            if auth is not None and auth.kind == "federation":
+                can_disclose = partial(federation_capability_allowed, request, auth,
+                                       "configuration_read" if configuration_request else "read")
+            ndjson = media_type.split(";", 1)[0] == EVENT_MEDIA_TYPE
             route_reference_handed_off = True
             return ProxyStreamingResponse(
                 _stream_proxy_response(
                     response,
                     route_lease,
                     release_route_reference,
-                    (
-                        partial(federation_capability_allowed, request, auth, "configuration_read")
-                        if configuration_request and auth is not None else
-                        partial(federation_capability_allowed, request, auth, "read")
-                        if (file_transfer or file_observation) and auth is not None else None
-                    ),
+                    can_disclose,
                 ),
                 status_code=response.status_code,
                 media_type=media_type,
                 headers=headers,
+                invalidation=partial(_stream_invalidation, request, route_lease, can_disclose) if ndjson else None,
+                close=partial(close_upstream_response, response, (), release_route_reference),
             )
         if retry_availability:
             body = response.content
@@ -1086,7 +1104,7 @@ async def proxy_node_debug_dap(
                 await websocket.accept(subprotocol=upstream.subprotocol)
                 await run_channel(
                     relay_websocket_client_to_upstream(websocket, upstream),
-                    relay_websocket_upstream_to_client(websocket, upstream),
+                    relay_websocket_upstream_to_client(websocket, upstream, send_timeout=10),
                 )
 
         async def watch_access() -> None:
@@ -1137,6 +1155,14 @@ async def proxy_node_debug_dap(
         ))
     except (ConnectionClosed, WebSocketDisconnect):
         await close_channel(websocket)
+    except TimeoutError:
+        if websocket.application_state == WebSocketState.CONNECTING:
+            await websocket.send_denial_response(JSONResponse(status_code=504, content={
+                "detail": "Debug DAP Backend 连接超时", "request_id": get_request_id(websocket),
+            }))
+        else:
+            async with asyncio.timeout(2):
+                await close_channel(websocket, code=1013, reason="dap_observer_stalled")
     except Exception:
         logger.exception("Debug DAP Backend 连接失败: request_id=%s run_id=%s",
             get_request_id(websocket), run_id)

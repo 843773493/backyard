@@ -13,6 +13,10 @@ from fastapi.testclient import TestClient
 
 from app.api.event_stream import encode_event
 from app.core.trace_middleware import TraceMiddleware
+from app.gateway.protocol.realtime import (
+    REALTIME_MAX_ERROR_BYTES,
+    REALTIME_MAX_LINE_BYTES,
+)
 from app.gateway.proxy_upstream import ProxyStreamingResponse
 from app.gateway.server import realtime as api
 
@@ -32,6 +36,8 @@ def realtime_client(monkeypatch):
         calls.append((after, x_boxteam_workspace_id, request.state.request_id))
         if after == 410:
             raise HTTPException(410, detail={"code": "cursor_gone"})
+        if after == 413:
+            raise HTTPException(413, detail="x" * REALTIME_MAX_ERROR_BYTES)
 
         async def generate():
             try:
@@ -52,8 +58,12 @@ def realtime_client(monkeypatch):
                 elif after == 25:
                     yield b'{"type":"event","event":"changed","id":25,"data":{}}\n'
                     return
-                elif after == 999:
-                    for seq in range(2):
+                elif after == 26:
+                    # 任一分片都不足以触发单行上限，累计输入必须在解码前被拒绝。
+                    yield b" " * (REALTIME_MAX_LINE_BYTES // 2)
+                    yield b" " * (REALTIME_MAX_LINE_BYTES // 2)
+                elif after in (998, 999):
+                    for seq in range(after - 997):
                         yield encode_event("changed", {"text": "大" * api._WINDOW_BYTES}, id=seq).encode()
                 else:
                     yield encode_event("changed", {}, id=after + 1).encode()
@@ -126,6 +136,26 @@ def test_http_failure_preserves_status_and_other_subscription(realtime_client):
         socket.receive_json()
 
 
+@pytest.mark.parametrize(("after", "reason"), [
+    (26, "JSON 行超出字节预算"),
+    (413, "错误正文超出字节预算"),
+])
+def test_oversized_workspace_response_releases_only_originating_subscription(realtime_client, after, reason):
+    client, calls, _ = realtime_client
+    with authenticate(client) as socket:
+        socket.send_json({"type": "auth", "token": "test-token"})
+        socket.receive_json()
+        subscribe(socket, 1, after)
+        if after == 26:
+            assert socket.receive_json()["status"] == 200
+        failed = socket.receive_json()
+        assert (failed["type"], failed["status"], failed["subscription_id"]) == ("error", 422, 1)
+        assert failed["request_id"] == calls[0][2] and reason in failed["message"]
+        subscribe(socket, 2, 8)
+        assert socket.receive_json()["status"] == 200
+        assert socket.receive_json()["id"] == "9"
+
+
 @pytest.mark.parametrize(("status", "error_type"), [
     (500, "RuntimeError"), (502, "RemoteProtocolError"), (504, "ReadTimeout"),
 ])
@@ -183,6 +213,53 @@ def test_slow_large_subscription_does_not_block_control_or_other_stream(realtime
         assert socket.receive_json()['subscription_id'] == 3
         assert socket.receive_json()['subscription_id'] == 3
     assert set(closed) == {999, 3, 4}
+
+
+def test_connection_budget_is_reused_after_ack_and_unsubscribe(realtime_client, monkeypatch):
+    client, _, _ = realtime_client
+    monkeypatch.setattr(api, "REALTIME_MAX_CONNECTION_BYTES", 8 * api._WINDOW_BYTES)
+    with authenticate(client) as socket:
+        socket.send_json({"type": "auth", "token": "test-token"})
+        socket.receive_json()
+        subscribe(socket, 1, 998)
+        assert socket.receive_json()["status"] == 200
+        sent = len(socket.receive_text().encode("utf-8"))
+        assert sent > api._WINDOW_BYTES
+        subscribe(socket, 2, 998)
+        assert socket.receive_json()["status"] == 200
+        rejected = socket.receive_json()
+        assert (rejected["subscription_id"], rejected["status"]) == (2, 503)
+        subscribe(socket, 3, 3)
+        assert socket.receive_json()["subscription_id"] == 3
+        assert socket.receive_json()["id"] == "4"
+
+        socket.send_json({"type": "ack", "subscription_id": 1, "consumed_bytes": sent})
+        subscribe(socket, 4, 998)
+        assert socket.receive_json()["status"] == 200
+        assert json.loads(socket.receive_text())["subscription_id"] == 4
+        socket.send_json({"type": "unsubscribe", "subscription_id": 4})
+        subscribe(socket, 5, 5)
+        assert socket.receive_json()["subscription_id"] == 5
+        assert socket.receive_json()["id"] == "6"
+        subscribe(socket, 6, 998)
+        assert socket.receive_json()["status"] == 200
+        assert json.loads(socket.receive_text())["subscription_id"] == 6
+
+
+def test_connection_admission_precedes_opening_upstream(realtime_client, monkeypatch):
+    client, calls, _ = realtime_client
+    monkeypatch.setattr(api, "REALTIME_MAX_SUBSCRIPTIONS", 2)
+    with authenticate(client) as socket:
+        socket.send_json({"type": "auth", "token": "test-token"})
+        socket.receive_json()
+        for identity in (1, 2):
+            subscribe(socket, identity, identity)
+            assert socket.receive_json()["status"] == 200
+            assert socket.receive_json()["subscription_id"] == identity
+        subscribe(socket, 3, 3)
+        rejected = socket.receive_json()
+        assert (rejected["subscription_id"], rejected["status"]) == (3, 429)
+        assert [call[0] for call in calls] == [1, 2]
 
 
 def test_slow_unsubscribe_cleanup_keeps_other_control_frames_live(realtime_client):

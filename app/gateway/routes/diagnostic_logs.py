@@ -38,6 +38,8 @@ from app.gateway.proxy_upstream import (
     TARGET_GATEWAY_ID_HEADER,
     ProxyStreamingResponse,
     UpstreamResponseBody,
+    budgeted_realtime_response,
+    forward_realtime_body,
     parse_target_gateway_id,
     send_upstream_request,
 )
@@ -111,14 +113,17 @@ async def stream_log(
             params = urlencode({key: value for key, value in request.query_params.items() if key != "gateway_connection_id"})
             client = request.app.state.streaming_http_client
             response = await send_upstream_request(client,
-                client.build_request("GET", route.base_url + request.url.path + "?" + params, headers=route.headers))
+                client.build_request("GET", route.base_url + request.url.path + "?" + params,
+                                     headers={**route.headers, "Accept-Encoding": "identity"}))
             body = UpstreamResponseBody(response, on_close=references.pop_all().close)
             try:
-                if response.status_code in (401, 403):
-                    raise HTTPException(response.status_code, "目标 Gateway 拒绝读取运行日志")
-                response.raise_for_status()
-                return ProxyStreamingResponse(body, media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS,
-                                              stopped=route.stopped)
+                response = await budgeted_realtime_response(response)
+                if not response.is_success:
+                    raise HTTPException(response.status_code, "目标 Gateway 拒绝或无法提供运行日志流")
+                if response.headers.get("content-type", "").partition(";")[0] != "application/x-ndjson":
+                    raise HTTPException(422, "运行日志上游必须返回 NDJSON")
+                return ProxyStreamingResponse(forward_realtime_body(body), media_type="application/x-ndjson",
+                    headers=EVENT_NO_CACHE_HEADERS, stopped=route.stopped, close=body.aclose)
             except BaseException:
                 await body.aclose()
                 raise

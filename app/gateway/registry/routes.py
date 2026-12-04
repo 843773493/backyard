@@ -211,6 +211,13 @@ class RegistryRoutesMixin:
                 target_connection_id
             )
         return lease
+    def promote_route_reference(self, lease: WorkspaceRouteLease) -> None:
+        """已打开上游的普通引用转成长流，保留原代次及连接引用。"""
+        key = (lease.gateway_id, lease.workspace_id)
+        requests, streams = self._route_reference_counts.get(key, (0, 0))
+        if requests == 0:
+            raise RuntimeError(f"Gateway 路由引用不存在: {key}")
+        self._route_reference_counts[key] = (requests - 1, streams + 1)
     def release_route_reference(
         self,
         workspace_id: WorkspaceSelector,

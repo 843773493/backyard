@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import cast
@@ -12,7 +13,7 @@ from starlette.requests import Request
 from starlette.responses import Response, StreamingResponse
 
 from app.gateway.auth import GatewayAuthContext
-from app.gateway.proxy_upstream import UpstreamResponseBody
+from app.gateway.proxy_upstream import ProxyStreamingResponse, UpstreamResponseBody
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.runtime.workspace import WorkspaceRuntime
 from app.gateway.server import workspace_proxy as workspace_proxy_module
@@ -20,6 +21,7 @@ from app.gateway.server.workspace_proxy import (
     _http_client,
     _is_streaming_workspace_path,
     _proxy_workspace_request,
+    _stream_invalidation,
     _stream_proxy_response,
 )
 from tests.support.gateway_managed_backends import ProcessProbe
@@ -261,12 +263,8 @@ async def test_rewritten_body_uses_actual_content_length(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("media_type", ["text/event-stream", "application/x-ndjson"])
-async def test_event_proxy_ends_immediately_when_route_is_invalidated(
-    registry: GatewayWorkspaceRegistry, media_type: str,
-) -> None:
+async def test_sse_proxy_ends_immediately_when_route_is_invalidated(registry: GatewayWorkspaceRegistry) -> None:
     response = _StreamingResponse()
-    response.headers["content-type"] = media_type
     lease = registry.route_lease(WORKSPACE_ID)
     stream = _stream_proxy_response(
         cast(httpx.Response, response),
@@ -274,16 +272,52 @@ async def test_event_proxy_ends_immediately_when_route_is_invalidated(
         None,
     )
 
-    heartbeat = b'{"type":"heartbeat"}\n' if media_type == "application/x-ndjson" else b": heartbeat\n\n"
+    heartbeat = b": heartbeat\n\n"
     await response.chunks.put(heartbeat)
     assert await asyncio.wait_for(anext(stream), timeout=0.2) == heartbeat
 
     registry.invalidate_route(WORKSPACE_ID)
-    if media_type == "text/event-stream":
-        assert await asyncio.wait_for(anext(stream), timeout=0.2) == b": gateway-route-invalidated\n\n"
+    terminal = await asyncio.wait_for(anext(stream), timeout=0.2)
+    assert terminal == b": gateway-route-invalidated\n\n"
     with pytest.raises(StopAsyncIteration):
         await asyncio.wait_for(anext(stream), timeout=0.2)
     assert response.closed is True
+
+
+@pytest.mark.asyncio
+async def test_ndjson_invalidation_interrupts_pending_write_and_releases_lease(
+    registry: GatewayWorkspaceRegistry,
+) -> None:
+    upstream = _StreamingResponse()
+    upstream.headers["content-type"] = "application/x-ndjson"
+    lease = registry.acquire_route_reference(WORKSPACE_ID, streaming=True)
+    request = Request({"type": "http"})
+    stream = ProxyStreamingResponse(
+        _stream_proxy_response(cast(httpx.Response, upstream), lease,
+                               lambda: registry.release_route_reference(WORKSPACE_ID, streaming=True)),
+        media_type="application/x-ndjson", invalidation=lambda: _stream_invalidation(request, lease, None),
+    )
+    pending = asyncio.Event()
+    messages = []
+
+    async def send(message):
+        if message.get("more_body"):
+            pending.set()
+            await asyncio.Future()
+        messages.append(message)
+
+    async def receive():
+        await asyncio.Future()
+
+    await upstream.chunks.put(b'{"type":"heartbeat"}\n')
+    serving = asyncio.create_task(stream({"type": "http", "asgi": {"spec_version": "2.3"}}, receive, send))
+    await asyncio.wait_for(pending.wait(), timeout=1)
+    registry.invalidate_route(WORKSPACE_ID)
+    await asyncio.wait_for(serving, timeout=1)
+    start, terminal = messages
+    assert start["status"] == 200 and terminal["more_body"] is False
+    assert json.loads(terminal["body"])["data"]["status"] == 503
+    assert upstream.closed and registry.route_reference_counts(WORKSPACE_ID) == (0, 0)
 
 
 @pytest.mark.asyncio
@@ -477,7 +511,7 @@ async def test_message_stream_availability_retries_after_upstream_connection_cha
 
 
 @pytest.mark.asyncio
-async def test_message_stream_hides_initial_upstream_404_until_stream_is_created(
+async def test_message_stream_preserves_missing_response_without_proxy_retry(
     registry: GatewayWorkspaceRegistry,
 ) -> None:
     application = FastAPI()
@@ -530,15 +564,12 @@ async def test_message_stream_hides_initial_upstream_404_until_stream_is_created
             auth=None,
             include_credentials=False,
         )
-        body = b"".join([chunk async for chunk in response.body_iterator])
     finally:
         await client.aclose()
 
-    assert isinstance(response, StreamingResponse)
-    assert response.status_code == 200
-    assert body == b": stream-ready\n\n"
+    assert response.status_code == 404
+    assert response.body == b"stream not ready"
     assert calls == [
-        "http://127.0.0.1:41001/api/v1/sessions/ses_1/turns/job_1/message-stream?after_seq=0",
         "http://127.0.0.1:41001/api/v1/sessions/ses_1/turns/job_1/message-stream?after_seq=0",
     ]
 
@@ -902,9 +933,29 @@ async def test_configuration_proxy_rejects_truncated_record_without_disclosure(
 ) -> None:
     response = httpx.Response(200, headers={"content-type": "application/x-ndjson"},
                               content=b'{"type":"event","data":{"secret":"unfinished')
-    delivered = []
-    with pytest.raises(ValueError, match="未完成 JSON"):
-        async for chunk in _stream_proxy_response(response, registry.route_lease(WORKSPACE_ID),
-                                                  can_disclose=lambda: True):
-            delivered.append(chunk)
-    assert delivered == [] and response.is_closed
+    terminal, = [chunk async for chunk in _stream_proxy_response(
+        response, registry.route_lease(WORKSPACE_ID), can_disclose=lambda: True,
+    )]
+    assert json.loads(terminal)["data"]["status"] == 422
+    assert "未完成 JSON" in terminal.decode()
+    assert b"secret" not in terminal and response.is_closed
+
+
+@pytest.mark.asyncio
+async def test_workspace_observation_stall_releases_route(
+    registry: GatewayWorkspaceRegistry, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(workspace_proxy_module, "REALTIME_STALL_SECONDS", 0.01)
+    upstream = _StreamingResponse()
+    upstream.headers["content-type"] = "application/x-ndjson"
+    upstream.chunks.put_nowait(b'{"type":"heartbeat"}\n')
+    lease = registry.acquire_route_reference(WORKSPACE_ID, streaming=True)
+    delivered = [chunk async for chunk in _stream_proxy_response(
+        cast(httpx.Response, upstream), lease,
+        lambda: registry.release_route_reference(WORKSPACE_ID, streaming=True),
+    )]
+
+    heartbeat, terminal = map(json.loads, delivered)
+    assert heartbeat == {"type": "heartbeat"}
+    assert terminal["data"]["status"] == 504
+    assert upstream.closed and registry.route_reference_counts(WORKSPACE_ID) == (0, 0)

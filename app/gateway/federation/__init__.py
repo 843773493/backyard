@@ -387,6 +387,8 @@ async def send_remote_gateway_management(
         headers["Content-Type"] = content_type
     if last_event_id is not None:
         headers["Last-Event-ID"] = last_event_id
+    if stream:
+        headers["Accept-Encoding"] = "identity"
     client = httpx.AsyncClient(timeout=httpx.Timeout(timeout_seconds, read=None if stream else timeout_seconds),
                                trust_env=False, verify=httpx.create_ssl_context(trust_env=True))
     response: httpx.Response | None = None

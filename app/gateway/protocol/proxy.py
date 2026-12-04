@@ -9,11 +9,19 @@ _STREAM_PATHS = {
     "GET": re.compile(r"(?:/api/v1/(?:workspaces/[^/]+/)?(?:session-catalog/(?:events/stream|snapshot/events)|resources/events|persistent-tasks/events|mcp/events|config/events/stream|jobs/control/events|workspace/files/transfers/events|debug/node/events|sessions/[^/]+/(?:traces/stream|child-threads/events|resources/events|threads/[^/]+/(?:questions|history|compaction)/events|turns/[^/]+/message-stream))|/api/gateway/(?:config/events/stream|diagnostics/logs/stream|management/gateways/events))"),
     "POST": re.compile(r"(?:/api/v1/(?:workspaces/[^/]+/)?workspace/files/events|/api/gateway/(?:service-plugins/(?:status|commands|configuration-schemas|inventory)|channels)/events)"),
 }
+_PLUGIN_OBSERVATION_STREAM = re.compile(
+    r"/api/gateway/service-plugins/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/services/[A-Za-z0-9._-]+"
+    r"/observations/[a-z][a-z0-9_-]{0,63}/events",
+)
+
+
+def is_plugin_observation_stream(method: str, path: str) -> bool:
+    return method == "GET" and _PLUGIN_OBSERVATION_STREAM.fullmatch(path) is not None
 
 
 def is_realtime_subscription_path(method: str, path: str) -> bool:
     pattern = _STREAM_PATHS.get(method)
-    return pattern is not None and pattern.fullmatch(path) is not None
+    return (pattern is not None and pattern.fullmatch(path) is not None) or is_plugin_observation_stream(method, path)
 
 
 def proxy_target_to_proto(

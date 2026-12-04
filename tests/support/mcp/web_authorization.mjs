@@ -103,23 +103,38 @@ try {
   async function mcpPanel() {
     stage = "open-main-mcp-panel";
     // 先展开面板，由实际标题栏的选择器切换范围。
+    const firstRequest = requests.length;
     await page.evaluate(() => globalThis.workbench.commands.executeCommand("boxteam.mcp.focus", { preserveFocus: true }));
     const panel = page.locator(".part.panel .mcp-servers-list").filter({ visible: true });
     await expect(panel).toBeVisible();
     const scope = page.locator('.part.panel .boxteam-panel-scope');
-    const quick = page.locator('.quick-input-widget');
-    const pick = async (name, identity) => {
-      await scope.and(page.getByRole('button', { name })).click();
-      await expect(quick).toBeVisible();
-      const entry = quick.locator('.monaco-list-row').filter({ hasText: identity });
-      await expect(entry).toHaveCount(1);
-      await entry.click();
-      await expect(quick).not.toBeVisible();
+    const menu = page.locator('.context-view .monaco-menu:visible');
+    const pick = async (name, label) => {
+      const trigger = scope.and(page.getByRole('button', { name }));
+      await expect(trigger).toHaveAttribute('aria-expanded', 'true');
+      await menu.getByText(label, { exact: true }).click({ delay: 150 });
+      await expect(menu).toBeHidden();
     };
     if (initialization.owner.gateway_id !== initialization.relayGatewayId) {
-      await pick(/^选择面板目标/, initialization.owner.gateway_id);
+      const target = scope.and(page.getByRole('button', { name: /^选择面板目标/ }));
+      const [directory] = await Promise.all([
+        page.waitForResponse(response => new URL(response.url()).pathname === '/api/gateway/management/gateways'),
+        target.click(),
+      ]);
+      const { data } = await directory.json();
+      const destination = data.items.find(item => item.gateway_id === initialization.owner.gateway_id);
+      assert(destination);
+      const label = data.items.filter(item => item.name === destination.name).length > 1
+        ? `${destination.name} · ${destination.gateway_connection_id ?? destination.gateway_id}` : destination.name;
+      await pick(/^选择面板目标/, label);
     }
-    await pick(/^选择面板工作区/, fixture.workspaceId);
+    await scope.and(page.getByRole('button', { name: /^选择面板工作区/ })).click();
+    const items = initialization.results.find(item => item.url === '/api/gateway/workspaces').body.data.items;
+    const name = initialization.owner.name;
+    await pick(/^选择面板工作区/, items.filter(item => item.gateway_id === initialization.owner.gateway_id && item.name === name).length > 1
+      ? `${name} · ${fixture.workspaceId}` : name);
+    await expect(thread).toBeVisible();
+    assert(!requests.slice(firstRequest).some(({ url }) => /^\/api\/gateway\/workspaces\/[^/]+\/activate$/.test(url.pathname)));
     return panel;
   }
   function serverRow(panel, name) {
@@ -221,6 +236,8 @@ try {
       disconnectVerified: true, siblingReady: true, noPageErrors: errors.length === 0,
     }, null, 2));
   } else if (fixture.mode === "authorize") {
+    const panel = await mcpPanel();
+    await expect(serverRow(panel, "secure")).toBeVisible();
     const jobId = await send("发现 secure 工具并发起工作区连接，等待用户授权。");
     const managementPromise = page.waitForEvent("popup");
     await thread.getByRole("link", { name: "查看此工作区的 MCP 授权与连接状态" }).first().click({ timeout: 60000 });
@@ -253,7 +270,6 @@ try {
     if (!popup.isClosed()) await popup.waitForEvent("close", { timeout: 30000 });
     await expect(details).toContainText("连接可用", { timeout: 30000 });
     // 面板与独立入口读取同一后端事实，原版布局持久化在当前浏览器。
-    const panel = await mcpPanel();
     stage = "main-panel-shares-ready-owner";
     await expect(serverRow(panel, "secure")).toContainText("连接可用");
     // 原列表命令和底部入口必须指向同一服务，选项沿原 Quick Input 呈现。

@@ -1406,13 +1406,14 @@ scenario('凭据失效保留各管理目标并取消在途选择，页面 Gatewa
     } },
   };
   const flow = new Function(...Object.keys(environment), ts.transpile(code, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None })
-    + '\nreturn { managementGateway, onDidChangeExtensionManagementTarget, onDidChangePanelManagementTarget };')(...Object.values(environment));
+    + '\nreturn { managementGateway, selectManagementTarget, onDidChangeExtensionManagementTarget, onDidChangePanelManagementTarget };')(...Object.values(environment));
   const subscriptions = [flow.onDidChangeExtensionManagementTarget(() => changes.push('extensions')),
     flow.onDidChangePanelManagementTarget(() => changes.push('panel'))];
   const quick = { pick: async (items, _options, token) => delayedPick ? delayedPick(items, token) : items[0] };
   const accessor = { get: () => quick };
   try {
     for (const action of actions) await action.run(accessor);
+    flow.selectManagementTarget('panel', remote);
     for (const scope of ['extensions', 'settings', 'panel']) expect(flow.managementGateway(scope)).toEqual(remote);
     changes.length = 0;
     auth.fire();

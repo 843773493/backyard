@@ -46,13 +46,24 @@ export async function verifyNativeOutput(page, owner, result, logs) {
   };
   await execute('boxteam.output.focus');
   await expect(panel.locator('.output-view .monaco-editor')).toBeVisible();
-  await panel.locator(':scope > .title').getByRole('button', { name: /选择面板工作区/ }).click();
+  const targetPicker = panel.getByRole('button', { name: /^选择面板目标/ });
+  const workspacePicker = panel.getByRole('button', { name: /^选择面板工作区/ });
+  const menu = page.locator('.context-view .monaco-menu:visible');
+  await targetPicker.press('Enter');
+  await expect(targetPicker).toHaveAttribute('aria-expanded', 'true');
+  await expect(menu.getByText('本地', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+  await expect(targetPicker).toBeFocused();
+  await workspacePicker.click();
+  await expect(workspacePicker).toHaveAttribute('aria-expanded', 'true');
   const scoped = page.waitForResponse(response => {
     const url = new URL(response.url());
     return url.pathname === '/api/gateway/diagnostics/logs' && url.searchParams.get('workspace_id') === owner.workspaceId
       && !url.searchParams.has('log_id');
   });
-  await page.locator('.quick-input-widget .monaco-list-row').filter({ hasText: owner.workspaceId }).click();
+  await menu.getByText(owner.workspaceName, { exact: true }).click({ delay: 150 });
+  await expect(menu).toBeHidden();
   const response = await scoped;
   const body = await response.json();
   expect(response.status()).toBe(200);

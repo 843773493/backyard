@@ -137,6 +137,7 @@ async def test_workspace_metadata_without_root_initializes_real_web(
         **os.environ,
         "BOXTEAM_BROWSER_BASE_URL": metadata_frontend,
         "BOXTEAM_BROWSER_FIXTURE": json.dumps({"workspaceId": active["workspace_id"], "gatewayId": active["gateway_id"],
+            "workspaceName": active["name"],
             "nativeDirectory": {"sessionId": session_id, "threadId": thread_id, "rootUri": root_uri, "fileName": external_file.name,
                                 "content": "未注册目录原正文\n", "edited": "浏览器修改后的未注册目录正文 Ω\n"}}),
         "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),

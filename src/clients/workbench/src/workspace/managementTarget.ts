@@ -20,7 +20,6 @@ const selecting = new Map<ManagementScope, AbortController>();
 const workspaceSelections = new Map<string, string>();
 export const selectExtensionManagementTargetCommand = 'boxteam.extensions.selectTarget';
 export const selectSettingsManagementTargetCommand = 'boxteam.settings.selectTarget';
-export const selectPanelManagementTargetCommand = 'boxteam.panel.selectTarget';
 const extensionManagementChanged = new Emitter<void>();
 export const onDidChangeExtensionManagementTarget = extensionManagementChanged.event;
 
@@ -119,7 +118,7 @@ export function managementTargetDisplayName(target: ManagementTarget | undefined
   return target.name;
 }
 
-export async function pickManagementTarget(quickInput: IQuickInputService, scope: ManagementScope,
+export async function pickManagementTarget(quickInput: IQuickInputService, scope: Exclude<ManagementScope, 'panel'>,
   targets: readonly ManagementTarget[], current: ManagementTarget, token: CancellationToken): Promise<ManagementTarget | undefined> {
   const picked = await quickInput.pick(targets.map(target => ({
     label: managementTargetDisplayName(target), tooltip: managementTargetDisplayName(target),
@@ -129,9 +128,9 @@ export async function pickManagementTarget(quickInput: IQuickInputService, scope
   return picked?.target;
 }
 
-for (const scope of ['extensions', 'settings', 'panel'] as const) registerAction2(class extends Action2 {
+for (const scope of ['extensions', 'settings'] as const) registerAction2(class extends Action2 {
   constructor() {
-    super({ id: scope === 'extensions' ? selectExtensionManagementTargetCommand : scope === 'panel' ? selectPanelManagementTargetCommand : selectSettingsManagementTargetCommand,
+    super({ id: scope === 'extensions' ? selectExtensionManagementTargetCommand : selectSettingsManagementTargetCommand,
       title: managementTargetActionTitle(scope), f1: true });
   }
   async run(accessor: ServicesAccessor): Promise<ManagementTarget | undefined> {
@@ -159,12 +158,11 @@ for (const scope of ['extensions', 'settings', 'panel'] as const) registerAction
   }
 });
 
-function managementTargetActionKey(scope: ManagementScope): 'workbench.managementTarget.selectExtensions' | 'workbench.panel.selectTarget' | 'workbench.managementTarget.selectSettings' {
-  return scope === 'extensions' ? 'workbench.managementTarget.selectExtensions'
-    : scope === 'panel' ? 'workbench.panel.selectTarget' : 'workbench.managementTarget.selectSettings';
+function managementTargetActionKey(scope: Exclude<ManagementScope, 'panel'>): 'workbench.managementTarget.selectExtensions' | 'workbench.managementTarget.selectSettings' {
+  return scope === 'extensions' ? 'workbench.managementTarget.selectExtensions' : 'workbench.managementTarget.selectSettings';
 }
 
-function managementTargetActionTitle(scope: ManagementScope): { value: string; original: string } {
+function managementTargetActionTitle(scope: Exclude<ManagementScope, 'panel'>): { value: string; original: string } {
   const key = managementTargetActionKey(scope);
   return { value: t(key), original: actionTitles[key] };
 }

@@ -52,8 +52,8 @@ const SOFT_PROTECTION_LEASE_MS = 5 * 60_000;
 const PROTECTION_INSPECTION_RETRY_MS = 5_000;
 const STREAM_RELAX_DELAY_MS = 5_000;
 const STREAM_PROFILES = Object.freeze({
-  interactive: Object.freeze({ quality: 65 }),
-  relaxed: Object.freeze({ quality: 50 }),
+  interactive: Object.freeze({ quality: 65, everyNthFrame: 2 }),
+  relaxed: Object.freeze({ quality: 50, everyNthFrame: 5 }),
 });
 
 function navigationFailure({ browserId, pageId, requestedUrl, actualUrl, stage, error }) {
@@ -1152,9 +1152,11 @@ export class BrowserSession extends EventEmitter {
     }
     const context = this.context;
     const cdpSession = await context.newCDPSession(page);
-    await cdpSession.send("Page.enable");
-    await cdpSession.send("Runtime.enable");
-    await cdpSession.send("Network.enable");
+    await Promise.all([
+      cdpSession.send("Page.enable"),
+      cdpSession.send("Runtime.enable"),
+      cdpSession.send("Network.enable"),
+    ]);
     const entry = {
       pageId,
       page,
@@ -1989,6 +1991,7 @@ export class BrowserSession extends EventEmitter {
     await this.sendResourceCommand({ pageId: this.activePageId, cdpSession: this.cdpSession }, "Page.startScreencast", {
       format: "jpeg",
       quality: settings.quality,
+      everyNthFrame: settings.everyNthFrame,
       maxWidth: this.record.viewport?.width || DEFAULT_VIEWPORT.width,
       maxHeight: this.record.viewport?.height || DEFAULT_VIEWPORT.height,
     });

@@ -367,10 +367,9 @@ async def browser_plugin_gateway(
 ) -> AsyncIterator[DeveloperToolsGateway]:
     workspace_root = Path(integration_workspace_root_path).resolve()
     run = TestRunContext.from_test_file(Path(request.node.fspath)).prepare()
-    artifacts = run.run_root / "artifacts"
-    artifacts.mkdir(parents=True, exist_ok=True)
+    artifacts = run.artifacts_dir
     gateway_port = integration_ports_for_file(Path(request.node.fspath)).port(60)
-    home = run.boxteam_home_for_node("browser-resource-performance")
+    home = run.boxteam_home_for_node(request.node.nodeid)
     async with developer_tools_gateway_for_workspace(
         workspace_root,
         artifacts,

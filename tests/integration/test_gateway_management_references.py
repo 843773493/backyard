@@ -9,6 +9,7 @@ import pytest
 
 from app.gateway.federation import RemoteGatewayConnection
 from app.gateway.registry import GatewayWorkspaceRegistry
+from app.gateway.registry.core import RemoteGatewayReference
 from app.gateway.runtime.workspace import WorkspaceRuntime
 from tests.support.gateway_managed_backends import ProcessProbe
 
@@ -44,10 +45,11 @@ def test_management_reference_retains_connection_without_workspaces(
     registry = management_registry
     runtime, process = tunnel
     registry.upsert_remote_gateway(connection, runtime=runtime)
-    assert registry.acquire_remote_gateway_reference(CONNECTION) == "http://remote.test"
+    reference = registry.acquire_remote_gateway_reference(CONNECTION)
+    assert reference.base_url == "http://remote.test"
     with pytest.raises(RuntimeError, match="管理请求引用"):
         registry.remove_remote_gateway(CONNECTION)
-    registry.release_remote_gateway_reference(CONNECTION)
+    registry.release_remote_gateway_reference(reference)
     assert registry.remote_gateway_connection(CONNECTION) == connection
     assert registry.remote_gateway_url(CONNECTION) == "http://remote.test"
     assert not process.closed
@@ -62,18 +64,20 @@ def test_last_management_reference_closes_only_retired_tunnel(
     registry = management_registry
     original, process = tunnel
     registry.upsert_remote_gateway(connection, runtime=original)
-    registry.acquire_remote_gateway_reference(CONNECTION)
-    registry.acquire_remote_gateway_reference(CONNECTION)
+    first = registry.acquire_remote_gateway_reference(CONNECTION)
+    second = registry.acquire_remote_gateway_reference(CONNECTION)
     replacement = WorkspaceRuntime(service_urls={"workspace_api": "http://replacement.test"})
     registry.upsert_remote_gateway(connection, runtime=replacement)
+    current = registry.acquire_remote_gateway_reference(CONNECTION)
     assert not process.closed
-    registry.release_remote_gateway_reference(CONNECTION)
+    registry.release_remote_gateway_reference(first)
     assert not process.closed
-    registry.release_remote_gateway_reference(CONNECTION)
+    registry.release_remote_gateway_reference(second)
     assert process.events == ["terminate:ssh_tunnel", "close:ssh_tunnel"]
     assert registry.remote_gateway_url(CONNECTION) == "http://replacement.test"
     with pytest.raises(RuntimeError, match="重复释放"):
-        registry.release_remote_gateway_reference(CONNECTION)
+        registry.release_remote_gateway_reference(second)
+    registry.release_remote_gateway_reference(current)
 
 
 def test_batch_promotion_keeps_occupied_retired_tunnel_until_release(
@@ -84,7 +88,7 @@ def test_batch_promotion_keeps_occupied_retired_tunnel_until_release(
     original, process = tunnel
     configured = replace(connection, source_owner="config")
     registry.upsert_remote_gateway(configured, runtime=original)
-    registry.acquire_remote_gateway_reference(CONNECTION)
+    reference = registry.acquire_remote_gateway_reference(CONNECTION)
     replacement = WorkspaceRuntime(service_urls={"workspace_api": "http://replacement.test"})
     batch = registry.apply_remote_projection_batch(
         connections=(configured,), runtimes={CONNECTION: replacement},
@@ -92,7 +96,7 @@ def test_batch_promotion_keeps_occupied_retired_tunnel_until_release(
     )
     batch.promote()
     assert batch.finished and not process.closed
-    registry.release_remote_gateway_reference(CONNECTION)
+    registry.release_remote_gateway_reference(reference)
     assert process.events == ["terminate:ssh_tunnel", "close:ssh_tunnel"]
     assert registry.remote_gateway_url(CONNECTION) == "http://replacement.test"
 
@@ -112,7 +116,8 @@ def test_batch_rollback_retains_inflight_staged_and_retired_tunnels(
         connections=(configured,), runtimes={CONNECTION: staged},
         projections={CONNECTION: ()}, defer_retiring_runtimes=True,
     )
-    assert registry.acquire_remote_gateway_reference(CONNECTION) == "http://staged.test"
+    reference = registry.acquire_remote_gateway_reference(CONNECTION)
+    assert reference.base_url == "http://staged.test"
     replaced_process = ProcessProbe("replacement_tunnel")
     if replace_staged:
         registry.upsert_remote_gateway(configured, runtime=WorkspaceRuntime(
@@ -120,8 +125,10 @@ def test_batch_rollback_retains_inflight_staged_and_retired_tunnels(
         ))
     batch.rollback()
     assert batch.finished and registry.remote_gateway_url(CONNECTION) == "http://remote.test"
-    assert not original_process.closed and not staged_process.closed and not replaced_process.closed
-    registry.release_remote_gateway_reference(CONNECTION)
+    assert not original_process.closed and not staged_process.closed
+    if replace_staged:
+        assert replaced_process.events == ["terminate:replacement_tunnel", "close:replacement_tunnel"]
+    registry.release_remote_gateway_reference(reference)
     assert staged_process.events == ["terminate:staged_tunnel", "close:staged_tunnel"]
     if replace_staged:
         assert replaced_process.events == ["terminate:replacement_tunnel", "close:replacement_tunnel"]
@@ -138,14 +145,14 @@ def test_request_release_preserves_previous_runtime_until_batch_decision(
     original, original_process = tunnel
     configured = replace(connection, source_owner="config")
     registry.upsert_remote_gateway(configured, runtime=original)
-    registry.acquire_remote_gateway_reference(CONNECTION)
+    reference = registry.acquire_remote_gateway_reference(CONNECTION)
     staged_process = ProcessProbe("staged_tunnel")
     staged = WorkspaceRuntime(service_urls={"workspace_api": "http://staged.test"}, processes={"ssh_tunnel": staged_process})
     batch = registry.apply_remote_projection_batch(
         connections=(configured,), runtimes={CONNECTION: staged},
         projections={CONNECTION: ()}, defer_retiring_runtimes=True,
     )
-    registry.release_remote_gateway_reference(CONNECTION)
+    registry.release_remote_gateway_reference(reference)
     assert not original_process.closed and not staged_process.closed
     if decision == "promote":
         batch.promote()
@@ -174,4 +181,4 @@ def test_unavailable_connection_never_acquires_reference(
     with pytest.raises((LookupError, RuntimeError)):
         registry.acquire_remote_gateway_reference(CONNECTION)
     with pytest.raises(RuntimeError, match="重复释放"):
-        registry.release_remote_gateway_reference(CONNECTION)
+        registry.release_remote_gateway_reference(RemoteGatewayReference(CONNECTION, runtime))

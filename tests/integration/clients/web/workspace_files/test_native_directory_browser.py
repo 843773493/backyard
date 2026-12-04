@@ -14,7 +14,6 @@ from pathlib import Path
 import pytest
 
 from app.core.resource_uri import file_uri_child, file_uri_root, parse_resource_uri
-from app.core.workspace_identity import workspace_identity_path
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - 显式导入模块级正式产物装具
@@ -212,17 +211,17 @@ async def test_chat_file_references_preserve_native_and_uri_targets(communicatio
 @pytest.mark.asyncio
 async def test_gateway_directory_selector_registers_uri_after_native_input_and_reload(communication_case):
     case = communication_case
-    directory = case.workspace.parent / "选择 目录% Ω"
+    # 跟随通信装具每轮重建的工作区，避免上轮新建的目录跳过本轮创建流程。
+    directory = case.workspace / "选择 目录% Ω"
     target = prepare_default_test_workspace(
         workspace_root=directory / "alpha 工程%",
         template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
+        fresh_identity=True,
     )
     (directory / ".隐藏目录").mkdir(exist_ok=True)
     (directory / "普通文件.txt").write_text("目录选择中不能提交普通文件", encoding="utf-8")
     missing = directory / "新建项目" / "子 工程%"
     assert not missing.parent.exists()
-    # 新工作区不能沿用模板固定 UUID；由实际注册 owner 创建独立身份。
-    workspace_identity_path(target).unlink()
     install_test_workspace_config(
         workspace_root=target, config_path=case.workspace / ".boxteam/workspace.jsonc",
         schema_path=case.workspace / ".boxteam/workspace_schema.jsonc",

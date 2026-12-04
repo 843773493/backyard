@@ -997,7 +997,10 @@ def test_rollout_preserves_langchain_invalid_tool_calls_field(
         assert assistant_records[1]["payload"]["invalid_tool_calls"][0]["id"] == (
             "call-invalid"
         )
-        assert all(record["format_version"] == 3 for record in records)
+        assert all(
+            record["format_version"] == storage_version.ROLLOUT_FORMAT_VERSION
+            for record in records
+        )
         assert all(record["record_type"] == "item" for record in records)
         assert all(
             "message" not in record and "role" not in record for record in records
@@ -2882,10 +2885,10 @@ def test_application_container_exposes_one_checkpoint_entrypoint(
         checkpointer._storage
         is not other_container.message_service._checkpointer._storage
     )
-    assert (
-        container.session_subagent_service._parent_session_reader
-        is container.session_service
-    )
+    initial_execution = container.thread_initial_execution_service
+    assert container.session_subagent_service._thread_creation_factory is initial_execution._factory
+    assert initial_execution._saver is checkpointer
+    assert container.terminal_completion_notification_service._saver is checkpointer
     assert (
         container.terminal_completion_notification_service._session_orchestrator
         is container.session_orchestrator

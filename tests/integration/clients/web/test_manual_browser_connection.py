@@ -153,8 +153,7 @@ async def test_manual_browser_creation_attaches_and_accepts_first_navigation(
         }
         assert browser_result["transition"]["badge"] in {"正在初始化", "连接中"}
         assert browser_result["final"]["badge"].startswith("已连接")
-        assert "新建浏览器成功" in browser_result["final"]["parentNotice"]
-        assert "正在" not in browser_result["final"]["parentNotice"]
+        assert browser_result["final"]["parentNotice"] == "浏览器创建成功，已在当前会话标签内打开"
         assert browser_result["final"]["focusedElement"] == "address-input"
         assert browser_result["final"]["submittedDuringInitialization"] is True
         assert browser_result["final"]["firstNavigationTitle"] == "Manual Ready"

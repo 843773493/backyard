@@ -83,6 +83,8 @@ export async function createWorkspaceBrowser(
   return unwrapApiData(await requestJson<APIResponse<WorkspaceResourceDTO>>(
     port, "/api/v1/resources/browsers", {
       method: "POST", headers: workspaceHeader(workspaceId),
+      // 原 Browser owner 等待冷启动最多 30 秒，保留返回创建回执的时间。
+      timeoutMs: 35_000,
       body: JSON.stringify({
         session_id: thread.session_id, thread_id: thread.thread_id, retention_scope: retentionScope,
         title: "用户浏览器", url: "about:blank", viewport: { width: 1280, height: 800 },

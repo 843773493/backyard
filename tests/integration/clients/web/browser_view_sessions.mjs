@@ -5,6 +5,7 @@ import { expect } from "playwright/test";
 import { TestRunContext } from "../../../harness/js/run-context.mjs";
 import { gatewayWorkspaceKey } from "../../../../src/clients/web/src/api/workspaceIdentity.ts";
 import { browserViewKey } from "../../../../src/clients/web/src/state/browserViewStore.ts";
+import { SESSION_VIEW_PROJECTION_VERSION } from "../../../../src/clients/web/src/state/sessionViewState.ts";
 import { newOperationId } from "../../../support/operation_ids.mjs";
 
 function required(name) {
@@ -119,7 +120,7 @@ async function assertRestored(thread, saved) {
   await expect(thread.getByRole("button", { name: "切换会话资源", exact: true })).toHaveAttribute("aria-expanded", "true");
   await expect(thread.getByRole("tab", { name: "更改", exact: true })).toHaveAttribute("aria-selected", "true");
   const scroller = thread.locator(".chat-virtual-list");
-  assert.equal(saved.projection_version, 2);
+  assert.equal(saved.projection_version, SESSION_VIEW_PROJECTION_VERSION);
   assert.ok(saved.reading_anchor?.node_key);
   await waitUntil(() => scroller.evaluate((element, anchor) => {
     const node = [...element.querySelectorAll('[data-transcript-node]')]
@@ -235,9 +236,9 @@ try {
   await threadA.getByRole("button", { name: "切换会话资源", exact: true }).click();
   await threadA.getByRole("tab", { name: "更改", exact: true }).click();
   const scroller = threadA.locator(".chat-virtual-list");
+  // 资源列重排后以用户仍可见的最新回合为基准。
+  await expect(scroller.locator('.chat-turn[data-turn-id="job-0008"]')).toBeInViewport();
   await scroller.hover();
-  // 资源列展开会改变聊天宽度；以重排后真实尾部为滚轮基准。
-  await waitUntil(async () => await scroller.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop) < 2, "资源列重排后的聊天尾部");
   const before = await scroller.evaluate(node => node.scrollTop);
   scrollMeasurements.push({ phase: "before-wheel", ...await scroller.evaluate(node => ({ top: node.scrollTop, height: node.scrollHeight, viewport: node.clientHeight })) });
   assert.ok(before > 20, "装具必须产生真实可滚动聊天内容");
@@ -386,7 +387,7 @@ try {
   await expect(readThread).toContainText("后台完成通知已生成。");
   await expect(pageB.getByRole("region", { name: "跨工作区搜索结果", exact: true })
     .getByRole("status", { name: "会话有未读结果", exact: true })).toHaveCount(0);
-  await pageB.getByRole("button", { name: "搜索会话", exact: true }).click();
+  await pageB.getByRole("searchbox", { name: "查找会话", exact: true }).press("Escape");
   await expect(pageB.locator(`button[data-session-id="${unopenedSessionId}"]`)).toBeVisible();
   await expect(pageB.locator(`button[data-session-id="${unopenedSessionId}"]`)
     .locator("..")

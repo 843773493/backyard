@@ -120,8 +120,7 @@ try {
 
   const target = new URL("/", baseUrl);
   await page.goto(target.href, { waitUntil: "domcontentloaded", timeout: 30_000 });
-  await page.reload({ waitUntil: "domcontentloaded" });
-  await expect(page.locator("#workbench .monaco-workbench")).toBeVisible();
+  await expect(page.locator("#workbench .monaco-workbench")).toBeVisible({ timeout: 30_000 });
   await page.locator(`button[data-session-id="${fixture.sessionId}"]`).dblclick();
   const thread = page.locator(`section.boxteam-thread[data-workspace-id="${fixture.workspaceId}"][data-session-id="${fixture.sessionId}"][data-thread-id="${fixture.threadId}"]`);
   await expect(thread).toBeVisible();
@@ -133,7 +132,7 @@ try {
   const createResponsePromise = page.waitForResponse(
     (response) => response.request().method() === "POST"
       && response.url().includes("/api/v1/resources/browsers"),
-    { timeout: 30_000 },
+    { timeout: 40_000 },
   );
   page.on("popup", () => { result.popup_count += 1; });
   await page.getByRole("menuitem", { name: /新建浏览器/ }).click();
@@ -224,9 +223,7 @@ try {
   };
   assertCondition(result.final.badge.includes("已连接"), `首次导航后连接状态异常: ${result.final.badge}`);
   assertCondition(
-    result.final.parentNotice.includes("新建浏览器成功")
-      // “运行与连接中查看”含“连接中”子串，处理中判定只看“正在”。
-      && !result.final.parentNotice.includes("正在"),
+    result.final.parentNotice === "浏览器创建成功，已在当前会话标签内打开",
     `浏览器可用后父页面提示异常: ${result.final.parentNotice}`,
   );
   assertCondition(delayedInitialSnapshot, "测试未命中浏览器初始化快照请求，过渡态断言无效");

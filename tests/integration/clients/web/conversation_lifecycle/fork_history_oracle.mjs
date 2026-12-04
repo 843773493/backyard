@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { digestJcsJson } from "../../../../fixtures/itemized/verify_hash_vectors.mjs";
 
-export function freezeForkCanonicalItems(rows, members) {
+export function freezeForkCanonicalItems(rows, members, rolloutFormatVersion) {
   assert.equal(rows.length, members.length);
   const byId = new Map(members.map(member => [member.item_id, member]));
   return rows.map(({ bytes }) => {
     const item = JSON.parse(bytes);
-    assert.equal(item.format_version, 2);
+    assert.equal(item.format_version, rolloutFormatVersion, "canonical 原件版本必须与 rollout 索引一致");
     assert.equal(item.record_type, "item");
     const member = byId.get(item.item_id);
     assert.ok(member, "canonical 原件必须属于冻结 view");

@@ -280,6 +280,12 @@ async def open_communication_triad(
             gateway, client, gateway_id, installation = gateway_nodes[name]
             workspace_id = backends[name].workspace_id
             if installation is not None:
+                # 装具在 Gateway 之外启动 Backend，且空绑定启动不会自行通知插件交接。
+                refresh = await client.post(
+                    f"/api/internal/service-plugins/workspaces/{workspace_id}/refresh",
+                    json={"bindings": []},
+                )
+                refresh.raise_for_status()
                 await enable_developer_tools_plugins(
                     client, gateway_id=gateway_id, workspace_id=workspace_id,
                     package_version=installation.name, plugin_ids=("browser",),

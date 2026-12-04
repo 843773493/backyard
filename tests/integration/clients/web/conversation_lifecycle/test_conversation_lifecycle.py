@@ -18,11 +18,13 @@ import httpx
 import pytest
 
 from app.core.path_utils import get_session_path_resolver
+from app.core.text_diff import apply_source_unified_diff
 from app.domain.itemized.hashing import sha256_jcs
 from app.gateway.runtime.process_lifecycle import ManagedProcess
 from app.services.business.session_context_query.resources import session_resource_uri
 from app.testing.model_stream import load_model_stream_config
 from tests.harness.python.run_context import TestRunContext
+from tests.harness.python.web_workbench import source_workbench_assets
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - 正式工作台构建装具
 )
@@ -30,6 +32,7 @@ from tests.support.communication.federation import (
     CommunicationNode,
     open_communication_triad,
 )
+from tests.support.developer_tools import DEVELOPER_TOOLS_PACKAGE_ID
 from tests.support.e2e_control.harness import E2ETestControlHarness
 from tests.support.mcp.plugin_lifecycle import (
     _publish as publish_mcp_plugin,
@@ -50,6 +53,11 @@ from tests.support.workspaces import (
 )
 
 SECTION8_NODE_PORT_OFFSETS = (0, 10, 40)
+
+
+@pytest.fixture(scope="module")
+def section8_web_assets(request: pytest.FixtureRequest) -> Path:
+    return source_workbench_assets(request, os.getenv("BOXTEAM_SOURCE_WEB_ASSETS"))
 
 
 def _section8_mcp_plugin_package(path: Path, server_id: str, prepared_package: Path) -> str:
@@ -203,7 +211,8 @@ async def section8_product_nodes(
     request: pytest.FixtureRequest, section8_context: TestRunContext, section8_runtime: Path,
     section8_control: E2ETestControlHarness, integration_workspace_root_path: str,
     integration_workspace_config_path: str, section8_model_stream_runtime_config_path: str,
-    web_workbench_assets: Path,
+    section8_web_assets: Path,
+    section8_selection_contract: dict[str, object],
     section8_mcp_catalogs: dict[str, dict[str, Path]],
     section8_ports: TestFilePorts,
     prepared_developer_tools_package: Path,
@@ -213,6 +222,9 @@ async def section8_product_nodes(
     """唯一产品 owner 的三工作区；真实 SSH/channel，模型沿显式回放 transport。"""
     project = Path.cwd().resolve()
     context = section8_context
+    selected = section8_selection_contract["selected"]
+    assert isinstance(selected, list)
+    transcript_focus = set(selected) <= {"basic_chat", "message_stream_after20"}
     context.artifacts_dir.mkdir(parents=True, exist_ok=True)
     phase_path = section8_context.artifacts_dir / "basic-chat-tool-loop-phases.log"
     with phase_path.open("a") as phase_output:
@@ -249,7 +261,7 @@ async def section8_product_nodes(
 
     async with open_communication_triad(
         context, prepare, ports=section8_ports, node_port_offsets=SECTION8_NODE_PORT_OFFSETS,
-        browser_plugin_nodes=("a", "b", "c"),
+        browser_plugin_nodes=() if transcript_focus else ("a", "b", "c"),
         prepared_developer_tools_package=prepared_developer_tools_package,
         gateway_runtime_root=section8_runtime / "gateways",
         backend_asgi_app="tests.support.e2e_control.backend_app:app",
@@ -260,10 +272,10 @@ async def section8_product_nodes(
             "LITELLM_LOCAL_MODEL_COST_MAP": "true",
         },
         gateway_environment={
-            "BOXTEAM_WEB_ASSETS": str(web_workbench_assets),
+            "BOXTEAM_WEB_ASSETS": str(section8_web_assets),
         },
     ) as nodes:
-        for name in ("a", "c"):
+        for name in (() if transcript_focus else ("a", "c")):
             node = nodes[name]
             node.client.headers.update({
                 "X-BoxTeam-Target-Gateway-Id": node.gateway_id,
@@ -271,7 +283,10 @@ async def section8_product_nodes(
                 "X-BoxTeam-Workspace-Id": node.workspace_id,
             })
             packages: dict[str, str] = {}
-            runtime_entries = []
+            runtime_entries = [{
+                "package_id": DEVELOPER_TOOLS_PACKAGE_ID, "package_version": prepared_developer_tools_package.name,
+                "plugin_id": "browser", "enabled": True,
+            }]
             plugin_values = {}
             mcp_servers = {}
             for server, catalog in section8_mcp_catalogs[name].items():
@@ -285,7 +300,7 @@ async def section8_product_nodes(
                                         "plugin_id": "stdio", "enabled": True})
                 plugin_values[package_id] = {"stdio": {
                     "command": sys.executable,
-                    "args": [str(project / "tests/support/e2e_control/mcp_stdio_server.py"),
+                    "args": ["-m", "tests.support.e2e_control.mcp_stdio_server",
                              "--catalog", str(catalog), *(["--notifications"] if server == "notify" else [])],
                     "cwd": str(project), "env": section8_control.environment,
                 }}
@@ -492,7 +507,7 @@ async def test_conversation_lifecycle_through_real_workbench(
             and response["messageStreamId"]
             for response in message_stream_responses
             if response["status"] == 200
-        ), "SSE 成功响应只记录 headers 与 target，不读取流 body"
+        ), "有限 NDJSON 续读成功时，诊断观察只记录 headers 与 target"
         assert all(
             response.get("bodyBytes", 0) <= 4096
             for response in message_stream_responses
@@ -504,6 +519,22 @@ async def test_conversation_lifecycle_through_real_workbench(
         assert isinstance(selected, list)
         assert result["focusedScenarios"] == requested
         assert set(result["section8"]) == set(selected)
+        for scenario in ("mcp_turn", "mcp_model_call"):
+            if scenario not in selected:
+                continue
+            discovery = result["section8"][scenario]["recoveredDiscovery"]
+            content = ""
+            revision = None
+            for frame in discovery["guidanceFrames"]:
+                if frame["representation"] == "unified_diff":
+                    assert revision is not None and frame["base_revision"] == revision
+                    content = apply_source_unified_diff(content, frame["body"])
+                else:
+                    assert frame["representation"] == "full"
+                    content = frame["body"]
+                revision = sha256_jcs({"content": content})
+                assert frame["revision"] == revision
+            assert content == discovery["frozenGuidance"], "真实 Provider 请求必须重建同次冻结的完整指引"
         if "navigation_optimism" in selected:
             navigation = result["section8"]["navigation_optimism"]
             isolation = navigation["isolation"]
@@ -884,7 +915,7 @@ async def test_conversation_lifecycle_through_real_workbench(
         assert len({connection["documentId"] for connection in trace_connections}) == 2
         for connection in trace_connections:
             assert connection["status"] == 200
-            assert connection["requestId"] and connection["cdpRequestId"]
+            assert connection["requestId"] and connection["transportId"]
             assert connection["workspaceHeader"] == workspace_id
             assert connection["targetGatewayHeader"] == gateway_id
             subscription, = (
@@ -894,7 +925,10 @@ async def test_conversation_lifecycle_through_real_workbench(
             assert subscription["kind"] == "session_trace"
             assert subscription["session_id"] == result["sessionId"]
             assert subscription["subscription_id"] in connection["connectedSubscriptions"]
-        for connection in result["basicStreamConnections"]["message"]:
+        transcript_connections = result["basicStreamConnections"]["message"]
+        assert len({connection["documentId"] for connection in transcript_connections}) == 2
+        for connection in transcript_connections:
+            assert connection["requestId"] and connection["transport"] == "websocket"
             assert connection["sessionId"] == result["sessionId"]
             assert connection["threadId"] == result["threadId"]
             assert connection["workspaceHeader"] == workspace_id

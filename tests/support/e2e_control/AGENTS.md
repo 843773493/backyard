@@ -10,6 +10,7 @@ e2e_control/
 ├── tool_observations.py   真实 canonical 工具提交的无绑定观测实现
 ├── communication_backend_app.py  在同一受控Backend安装通信故障及真实工具提交观测
 ├── gateway_app.py         连接受控 Backend ASGI app 的真实 Gateway app
+├── mcp_stdio_server.py    通过真实 stdio 暴露可控外部工具目录与通知
 └── browser_client.mjs     浏览器端控制客户端、fork deadline 状态机和 watchdog 协议客户端
 ```
 

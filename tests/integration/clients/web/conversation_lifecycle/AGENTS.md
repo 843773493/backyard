@@ -30,6 +30,7 @@ Section 8 完整会话生命周期的唯一 Python owner、浏览器驱动和独
 - copy 请求页在重启后须恢复存活观察目标，按 Session、Thread 和过滤范围匹配真实 connected；仅当重启前已接受的 source DELETE 在同页完成原 journal、目录／聊天宿主和原版 Tab 释放证明后，才验证该精确 source Trace 释放。关页与最终错误审计共用同一归属检查，不能用删除证明豁免其它存活订阅。
 - 重启期间工具审批轮询的 502 须精确绑定 source Session／Thread、原页面和实际 Gateway 回执；目录对账通知按真实响应头的 request_id 消费已通过网络审计的同页 snapshot／events／navigation-events 或精确 Session GET 响应，不能重复消费或按文案、时间猜配并发请求。
 - copy 请求页面先等待原版 `code/didRestoreEditors`；重启前绑定实际 Thread EditorPane 的工作区、Session 和 Thread owner，并将原版 Tab 的 Thread basename 唯一关联到真实成功的 bootstrap 回执，冻结尚未挂载的恢复标签身份。回执须核同 Gateway origin、路由、业务工作区、Session／Thread 与 request_id；歧义、缺失回执或身份错配必须失败，不得仅凭失败 URL 放行未知 Session。成功 bootstrap 原件随失败诊断保留。
+- 历史回归在刷新前等待原生编辑器恢复完成，并通过工作台的 `prepareToClose()` 提交展示态。刷新后的历史继续通过同一产品入口完整核对。
 - 删除证明须等待当前文档的所属 Tab、聊天宿主和在途会话读取收敛；分类强制同页面和文档，不得借用另页或前一文档的证明。附件 copy 页面与前台页同时观察 source 删除时，各自在关页前以同一原操作重新核 journal／终态、DOM／标签和读取收敛；这不证明后续文档恢复正确。
 - 删除证明的响应正文采集须位于最后一次在途读取检查之前；正文等待期间新到达的读取必须排空后再冻结证明时间，不能把仍在途的响应归入已完成证明。
 - 删除排空重启前关闭的文档，须在原文档中以成功 bootstrap 核原版 Tab 的完整 owner，并冻结同一删除 journal 的 Session 集合；终态后再结合该文档真实 pagehide→close 回执证明释放。只归因关闭前的精确拒绝响应，不借重开文档的 DOM 证明，不接受仍存活文档或其它删除 batch。
@@ -38,7 +39,7 @@ Section 8 完整会话生命周期的唯一 Python owner、浏览器驱动和独
 - Python 的 consoleIndex 总审计必须纳入浏览器返回的原版关闭日志类别，并保持每条原始错误恰好归类一次的完整索引断言；不能漏算已有类别，也不能忽略未归类错误。
 - console 观察器会改变浏览器报告的调用位置，必须同步采集首个真实调用帧，按同文档紧邻序列恢复来源资源及行列并保留 observerLocation 原件；不得猜测来源 URL。无法解析的来源须明确留下 callSiteError，不能用关闭类别放行。真实 Chromium 对照检查应核有无观察器时所有错误正文及原位置完全相同。
 - 同文档并发旧历史读取可以由一个在途 bootstrap 校准：bootstrap 请求不得早于被拒读取的发出，其成功响应不得早于拒绝响应，后继 tail 必须在 bootstrap 成功后发出；仍须同工作区／Session／Thread、epoch、request_id 和刷新前完整 DOM 证明。不按延迟容差豁免，也不能借用其它文档或 Thread；失败回执保留 live／导航证明和活动检查快照。
-- MCP 激活按现行 v3 冻结 lineage、完整成员摘要和精确连接代际核执行身份；503 核完整公开回执，并以同一 request_id 的真实 Backend 日志核原始 RPC 拒绝，不要求公开出口复制远端自由正文。
+- MCP 激活按现行 v3 冻结 lineage、完整成员摘要和精确连接代际核执行身份；503 核结构化公开回执，并以同一 request_id 的真实 Backend 日志核原始 RPC 拒绝。
 - 团队拒绝分别核对 Job 的公开 I/O 失败和原工具调用的公开 tool-execution 失败；两层均以同一准入 request_id 的唯一日志核精确 Thread 原始拒绝，保留 failed Job／Turn、canonical 工具身份、无 final_text 和跨 Session 零副作用断言。
 - 通信删除的 discovery 拒绝分别核 builtin 工具失败和 Job 的 path／status／code／request_id；精确目标 Session 与完整原始响应必须从同一准入 request_id 的唯一 Backend 日志核对。extension read 的 ToolException 保留业务说明，不能套用 builtin 失败格式；删除观察仍核原持久页、失败终态、无后继调用和零副作用。
 - 导航故障注入的原版通知按原操作 ID、完整后端回执及 request_id、页面／文档和真实通知 DOM 归因；本地 abort 还核无后端入队、无 outbox／目录节点。repair 通知必须绑定持久失败回执与同一删除 journal 的实际恢复；删除后的 404／409 及对应通知必须有原 HTTP 正文和删除完成、真实 DOM 消失的后续证据。每条原始错误恰好分类一次，未知错误及重复通知仍失败。

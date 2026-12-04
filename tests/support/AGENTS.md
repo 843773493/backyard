@@ -67,6 +67,7 @@
 │   ├── e2e_control/backend_app.py            注入测试控制入口的Workspace ASGI
 │   ├── e2e_control/tool_observations.py      真实 canonical 工具提交观测
 │   ├── e2e_control/communication_backend_app.py  同一受控Backend的通信故障观测组合
+│   ├── e2e_control/mcp_stdio_server.py       受控外部 MCP 目录、通知及调用屏障
 │   └── e2e_control/gateway_app.py            将托管后端绑定到测试ASGI的Gateway入口
 ├── model_stream/                          流式模型回放与故障执行
 │   ├── config.py                           provider配置、回放生命周期与运行参数

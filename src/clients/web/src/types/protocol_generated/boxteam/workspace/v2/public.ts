@@ -3741,9 +3741,7 @@ export interface WorkspaceFileChangeBatchDTO {
   changes: WorkspaceFileChangeDTO[];
   overflow: boolean;
   directories: WorkspaceDirectoryRevisionDTO[];
-  event_id: number;
   invalidated_roots: string[];
-  snapshots: WorkspaceFileListDTO[];
 }
 
 export interface WorkspaceFileChangeDTO {
@@ -3878,7 +3876,6 @@ export interface WorkspaceFileUpdateRequest {
 
 export interface WorkspaceFileWatchRequest {
   paths: string[];
-  after_event_id?: number | undefined;
 }
 
 export interface WorkspaceIndexRebuildDTO {
@@ -28050,7 +28047,7 @@ export const WorkspaceDefaultModelPlanUpdateRequest: MessageFns<WorkspaceDefault
 };
 
 function createBaseWorkspaceFileChangeBatchDTO(): WorkspaceFileChangeBatchDTO {
-  return { changes: [], overflow: false, directories: [], event_id: 0, invalidated_roots: [], snapshots: [] };
+  return { changes: [], overflow: false, directories: [], invalidated_roots: [] };
 }
 
 export const WorkspaceFileChangeBatchDTO: MessageFns<WorkspaceFileChangeBatchDTO> = {
@@ -28063,12 +28060,8 @@ export const WorkspaceFileChangeBatchDTO: MessageFns<WorkspaceFileChangeBatchDTO
       directories: globalThis.Array.isArray(object?.directories)
         ? object.directories.map((e: any) => WorkspaceDirectoryRevisionDTO.fromJSON(e))
         : [],
-      event_id: isSet(object.event_id) ? globalThis.Number(object.event_id) : 0,
       invalidated_roots: globalThis.Array.isArray(object?.invalidated_roots)
         ? object.invalidated_roots.map((e: any) => globalThis.String(e))
-        : [],
-      snapshots: globalThis.Array.isArray(object?.snapshots)
-        ? object.snapshots.map((e: any) => WorkspaceFileListDTO.fromJSON(e))
         : [],
     };
   },
@@ -28084,14 +28077,8 @@ export const WorkspaceFileChangeBatchDTO: MessageFns<WorkspaceFileChangeBatchDTO
     if (message.directories?.length) {
       obj.directories = message.directories.map((e) => WorkspaceDirectoryRevisionDTO.toJSON(e));
     }
-    if (message.event_id !== 0) {
-      obj.event_id = Math.round(message.event_id);
-    }
     if (message.invalidated_roots?.length) {
       obj.invalidated_roots = message.invalidated_roots;
-    }
-    if (message.snapshots?.length) {
-      obj.snapshots = message.snapshots.map((e) => WorkspaceFileListDTO.toJSON(e));
     }
     return obj;
   },
@@ -28104,9 +28091,7 @@ export const WorkspaceFileChangeBatchDTO: MessageFns<WorkspaceFileChangeBatchDTO
     message.changes = object.changes?.map((e) => WorkspaceFileChangeDTO.fromPartial(e)) || [];
     message.overflow = object.overflow ?? false;
     message.directories = object.directories?.map((e) => WorkspaceDirectoryRevisionDTO.fromPartial(e)) || [];
-    message.event_id = object.event_id ?? 0;
     message.invalidated_roots = object.invalidated_roots?.map((e) => e) || [];
-    message.snapshots = object.snapshots?.map((e) => WorkspaceFileListDTO.fromPartial(e)) || [];
     return message;
   },
 };
@@ -29006,26 +28991,18 @@ export const WorkspaceFileUpdateRequest: MessageFns<WorkspaceFileUpdateRequest> 
 };
 
 function createBaseWorkspaceFileWatchRequest(): WorkspaceFileWatchRequest {
-  return { paths: [], after_event_id: undefined };
+  return { paths: [] };
 }
 
 export const WorkspaceFileWatchRequest: MessageFns<WorkspaceFileWatchRequest> = {
   fromJSON(object: any): WorkspaceFileWatchRequest {
-    return {
-      paths: globalThis.Array.isArray(object?.paths)
-        ? object.paths.map((e: any) => globalThis.String(e))
-        : [],
-      after_event_id: isSet(object.after_event_id) ? globalThis.Number(object.after_event_id) : undefined,
-    };
+    return { paths: globalThis.Array.isArray(object?.paths) ? object.paths.map((e: any) => globalThis.String(e)) : [] };
   },
 
   toJSON(message: WorkspaceFileWatchRequest): unknown {
     const obj: any = {};
     if (message.paths?.length) {
       obj.paths = message.paths;
-    }
-    if (message.after_event_id !== undefined) {
-      obj.after_event_id = Math.round(message.after_event_id);
     }
     return obj;
   },
@@ -29036,7 +29013,6 @@ export const WorkspaceFileWatchRequest: MessageFns<WorkspaceFileWatchRequest> = 
   fromPartial<I extends Exact<DeepPartial<WorkspaceFileWatchRequest>, I>>(object: I): WorkspaceFileWatchRequest {
     const message = createBaseWorkspaceFileWatchRequest();
     message.paths = object.paths?.map((e) => e) || [];
-    message.after_event_id = object.after_event_id ?? undefined;
     return message;
   },
 };

@@ -1,8 +1,5 @@
 import type { WorkspaceFileStreamBatch } from "../../types/backend";
-import {
-
-  defineRealtimeEvent,
-} from "../../../../../shared/realtime.js";
+import { defineRealtimeEvent } from "../../../../../shared/realtime.js";
 import { REALTIME_IDLE_TIMEOUT_MS } from "./realtimeIdleTimeout";
 import {
   validateSseError,
@@ -17,43 +14,20 @@ export async function streamWorkspaceFileEvents(
   options?: {
     workspaceId?: string | null;
     onBatch?: (batch: WorkspaceFileStreamBatch) => void;
-    onConnected?: () => void;
+    onReady?: (roots: readonly string[]) => void;
     signal?: AbortSignal;
-    afterEventId?: number;
   },
 ): Promise<void> {
-  let afterEventId = options?.afterEventId;
-  await consumeRealtimeSubscription(port, () => ({ path: '/api/v1/workspace/files/events', method: 'POST', headers: workspaceHeader(options?.workspaceId), body: JSON.stringify({ paths: [...paths], after_event_id: afterEventId }) }), {
+  await consumeRealtimeSubscription(port, () => ({ path: '/api/v1/workspace/files/events', method: 'POST', headers: workspaceHeader(options?.workspaceId), body: JSON.stringify({ paths }) }), {
     signal: options?.signal,
     idleTimeoutMs: REALTIME_IDLE_TIMEOUT_MS,
     idleTimeoutError: (timeoutMs) => new Error(
       `文件监听流超过 ${timeoutMs}ms 未收到任何数据`,
     ),
-    onConnected: (headers) => {
-      const cursor = headers.get("X-Workspace-File-Cursor");
-      const value = Number(cursor);
-      if (cursor === null || !Number.isSafeInteger(value) || value < 0) {
-        throw new Error(`文件观察者连接缺少有效持久游标: ${cursor}`);
-      }
-      afterEventId = value;
-      options?.onConnected?.();
-    },
     events: {
-      changes: defineRealtimeEvent(
-        (data, frame) => validateWorkspaceFileChangeBatch(
-          data,
-        ),
-        (batch) => {
-          options?.onBatch?.(batch);
-          afterEventId = Math.max(afterEventId ?? 0, batch.event_id);
-        },
-      ),
-      error: defineRealtimeEvent(
-        (data, frame) => validateSseError(data),
-        (error) => {
-          throw new Error(error.message);
-        },
-      ),
+      ready: defineRealtimeEvent(validateWorkspaceFileChangeBatch, batch => options?.onReady?.(batch.invalidated_roots)),
+      changes: defineRealtimeEvent(validateWorkspaceFileChangeBatch, batch => options?.onBatch?.(batch)),
+      error: defineRealtimeEvent(validateSseError, error => { throw new Error(error.message); }),
     },
   });
 }

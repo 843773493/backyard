@@ -10,7 +10,6 @@ from pydantic import (
 
 from app.schemas.internal_v2.workspace_file_operations import (
     WorkspaceDirectoryRevisionDTO,
-    WorkspaceFileListDTO,
     WorkspaceFileMutationIntentDTO,
     WorkspaceFileURI,
 )
@@ -106,7 +105,6 @@ class WorkspaceFileCopyRequest(BaseModel):
 
 class WorkspaceFileWatchRequest(BaseModel):
     paths: list[str] = Field(default_factory=list, max_length=100)
-    after_event_id: int | None = Field(default=None, ge=0)
 
 
 class WorkspaceFileChangeDTO(BaseModel):
@@ -118,9 +116,7 @@ class WorkspaceFileChangeBatchDTO(BaseModel):
     changes: list[WorkspaceFileChangeDTO]
     overflow: bool
     directories: list[WorkspaceDirectoryRevisionDTO] = Field(default_factory=list)
-    event_id: int = Field(default=0, ge=0)
     invalidated_roots: list[WorkspaceFileURI] = Field(default_factory=list)
-    snapshots: list[WorkspaceFileListDTO] = Field(default_factory=list)
 
 
 class WorkspaceFileRevealDTO(BaseModel):

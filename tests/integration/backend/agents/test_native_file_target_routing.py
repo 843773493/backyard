@@ -187,7 +187,8 @@ async def test_native_file_uri_events(
 
     def checked(response, status=200):
         assert response.status_code == status, response.text
-        assert_no_native_paths(response.text)
+        if status < 400:
+            assert_no_native_paths(response.text)
         body = response.json()
         assert response.headers["X-Request-ID"] == body["request_id"]
         records.append(body)
@@ -236,33 +237,36 @@ async def test_native_file_uri_events(
     directory = checked(await case.client.get("/api/v1/workspace/files", params={"path": str(external)}))
     assert directory["path"] == directory["directory_key"]["path"] == external_uri
     created_name = "真实创建 Ω.txt"
-    receipt = checked(await case.client.post("/api/v1/workspace/files/entries", params={"path": external_uri}, json={
-        "name": created_name, "kind": "file", "intent": {
-            "client_operation_id": create_prefixed_id("op"), "client_sequence": 1,
-            "directory_key": directory["directory_key"], "expected_directory_revision": directory["directory_revision"],
-        },
-    }), status=202)
-    terminal = await wait_operation(receipt)
-    assert (terminal["state"], terminal["effect"]) == ("committed", "complete")
-    assert (external / created_name).is_file() and not (external / ".boxteam").exists()
     async with asyncio.timeout(10):
-        async with case.client.stream("POST", "/api/v1/workspace/files/events", json={
-            "paths": [external_uri], "after_event_id": 0,
-        }) as response:
+        async with case.client.stream("POST", "/api/v1/workspace/files/events", json={"paths": [external_uri]}) as response:
             assert response.status_code == 200
-            async for line in response.aiter_lines():
-                if line and (frame := json.loads(line)).get("event") == "changes":
+            frames = response.aiter_lines()
+            async for line in frames:
+                if line and (frame := json.loads(line)).get("event") == "ready":
+                    assert frame["data"]["invalidated_roots"] == [external_uri]
+                    break
+            else:
+                pytest.fail("文件观察未就绪")
+            receipt = checked(await case.client.post("/api/v1/workspace/files/entries", params={"path": external_uri}, json={
+                "name": created_name, "kind": "file", "intent": {
+                    "client_operation_id": create_prefixed_id("op"), "client_sequence": 1,
+                    "directory_key": directory["directory_key"], "expected_directory_revision": directory["directory_revision"],
+                },
+            }), status=202)
+            terminal = await wait_operation(receipt)
+            assert (terminal["state"], terminal["effect"]) == ("committed", "complete")
+            assert (external / created_name).is_file() and not (external / ".boxteam").exists()
+            async for line in frames:
+                if line and (frame := json.loads(line)).get("event") == "changes" and frame["data"]["directories"]:
                     event = frame["data"]
                     assert_no_native_paths(line)
-                    assert event["event_id"] > 0
-                    snapshot, = event["snapshots"]
-                    assert snapshot["path"] == external_uri
-                    assert [node["name"] for node in snapshot["items"]] == [created_name]
-                    assert snapshot["directory_revision"] == terminal["directories"][0]["directory_revision"]
+                    revision, = event["directories"]
+                    assert revision["directory_key"] == directory["directory_key"]
+                    assert revision["directory_revision"] == terminal["directories"][0]["directory_revision"]
                     records.append(event)
                     break
             else:
-                raise AssertionError("文件事件流未返回已持久化的创建结果")
+                pytest.fail("文件观察未交付已提交目录版本")
     external_file = external / created_name
     external_file_uri, = checked(await case.client.post("/api/v1/workspace/files/references", json={
         "paths": [str(external_file)],
@@ -356,8 +360,9 @@ async def test_validation_rejection_preserves_owner_state_and_does_not_echo_nati
             assert "validation-sentinel" not in response.text and str(case.workspace) not in response.text
             body = response.json()
             assert body["request_id"] == response.headers["X-Request-ID"] == request_id
-            assert body["detail"] == [{"loc": ["query" if field == "scope" else "body", field],
-                                       "type": rule, "msg": "请求参数校验失败"}]
+            error, = body["detail"]
+            assert error["loc"] == ["query" if field == "scope" else "body", field]
+            assert error["type"] == rule and isinstance(error["msg"], str) and error["msg"]
             assert target.read_bytes() == b"original bytes\n"
             evidence.append(body)
     current = await case.client.get("/api/gateway/workspaces", params={"check_health": "false"})

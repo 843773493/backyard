@@ -15841,19 +15841,9 @@ export declare type WorkspaceFileChangeBatchDTO = Message<"boxteam.workspace.v2.
   directories: WorkspaceDirectoryRevisionDTO[];
 
   /**
-   * @generated from field: int64 event_id = 4;
-   */
-  eventId: bigint;
-
-  /**
    * @generated from field: repeated string invalidated_roots = 5;
    */
   invalidatedRoots: string[];
-
-  /**
-   * @generated from field: repeated boxteam.workspace.v2.WorkspaceFileListDTO snapshots = 6;
-   */
-  snapshots: WorkspaceFileListDTO[];
 };
 
 /**
@@ -16448,11 +16438,6 @@ export declare type WorkspaceFileWatchRequest = Message<"boxteam.workspace.v2.Wo
    * @generated from field: repeated string paths = 1;
    */
   paths: string[];
-
-  /**
-   * @generated from field: optional int64 after_event_id = 2;
-   */
-  afterEventId?: bigint | undefined;
 };
 
 /**

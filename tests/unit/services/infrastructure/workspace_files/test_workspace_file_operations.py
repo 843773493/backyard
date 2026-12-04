@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
+from contextlib import aclosing
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -80,16 +82,17 @@ async def terminal(case, receipt):
 
 async def test_transfer_observers_share_sql_reads_and_idle_wait(file_case):
     case = file_case
-    cursor = case.owner.store.latest_event_id()
     reads = []
     database = case.owner.store._db
-    database.set_trace_callback(lambda sql: reads.append(sql) if "json_type(payload,'$.transfer_actor')" in sql else None)
-    subscriptions = [(await file_transfer_events(case.service, "local", cursor)).body_iterator for _ in range(2)]
+    database.set_trace_callback(lambda sql: reads.append(sql) if "json_type(payload,'$.transfer')" in sql else None)
+    subscriptions = [(await file_transfer_events(case.service, "local")).body_iterator for _ in range(2)]
+    async with asyncio.timeout(2):
+        for frame in await asyncio.gather(*(anext(source) for source in subscriptions)):
+            assert '"event":"snapshot_begin"' in frame
+        for frame in await asyncio.gather(*(anext(source) for source in subscriptions)):
+            assert '"event":"snapshot_end"' in frame
     consumers = [asyncio.create_task(anext(source)) for source in subscriptions]
     try:
-        async with asyncio.timeout(2):
-            while not reads:
-                await asyncio.sleep(0.005)
         await asyncio.sleep(0.1)
         assert len(reads) == 1 and all(not consumer.done() for consumer in consumers)
         command = await intent(case)
@@ -107,6 +110,77 @@ async def test_transfer_observers_share_sql_reads_and_idle_wait(file_case):
         await asyncio.gather(*consumers, return_exceptions=True)
         for source in subscriptions:
             await source.aclose()
+    assert case.owner.upload_receiver._observed_records is None
+
+
+async def test_transfer_commit_handoff_failure_refreshes_without_another_commit(file_case, monkeypatch):
+    case = file_case
+    owner = case.owner
+    command = await intent(case)
+    start = WorkspaceUploadStart(intent=command, client_id=uuid4().hex,
+                                 files=[{"path": "handoff.txt", "size": 0, "hashes": []}])
+    source = (await file_transfer_events(case.service, "local")).body_iterator
+    async with aclosing(source), asyncio.timeout(6):
+        assert json.loads(await anext(source))["event"] == "snapshot_begin"
+        assert json.loads(await anext(source))["event"] == "snapshot_end"
+        with owner.store.transaction() as db:
+            db.execute("CREATE TEMP TRIGGER test_abort_transfer BEFORE UPDATE OF receipt ON operations "
+                       "BEGIN SELECT RAISE(ABORT, 'test rollback'); END")
+        with pytest.raises(sqlite3.IntegrityError, match="test rollback"):
+            await owner.upload_receiver.begin("target", "workspace", start, "local")
+        assert owner.store.transfer_snapshot("local")["items"] == []
+        assert owner.transfer_changes.generation == (0, 0)
+        with owner.store.transaction() as db:
+            db.execute("DROP TRIGGER test_abort_transfer")
+
+        loop = asyncio.get_running_loop()
+        original = loop.call_soon_threadsafe
+
+        def broken_handoff(callback, *args, **kwargs):
+            if callback == owner.transfer_changes._arm:
+                raise RuntimeError("test handoff lost")
+            return original(callback, *args, **kwargs)
+
+        monkeypatch.setattr(loop, "call_soon_threadsafe", broken_handoff)
+        next_frame = asyncio.create_task(anext(source))
+        await asyncio.sleep(0)
+        accepted = await owner.upload_receiver.begin("target", "workspace", start, "local")
+        assert accepted.operation_id == command.client_operation_id
+        assert json.loads(await next_frame)["event"] == "snapshot_begin"
+        recovered = json.loads(await anext(source))
+        assert recovered["event"] == "snapshot_item"
+        assert recovered["data"]["receipt"]["operation_id"] == accepted.operation_id
+        assert recovered["data"]["receipt"]["receipt_revision"] == accepted.receipt_revision
+        assert json.loads(await anext(source))["event"] == "snapshot_end"
+
+
+async def test_recent_transfers_read_low_hit_actor_without_scanning_history(file_case):
+    receiver = file_case.owner.upload_receiver
+    owner = file_case.owner
+    actor = "federation:observed"
+    start = WorkspaceUploadStart(intent=await intent(file_case), client_id=uuid4().hex,
+                                 files=[{"path": "visible.txt", "size": 0, "hashes": []}])
+    receipt = await receiver.begin("target", "workspace", start, actor)
+    # 用无权查看的最小行制造低命中历史。可见记录通过原受理入口写入。
+    with owner.store.transaction() as db:
+        db.execute("""
+            WITH RECURSIVE history(n) AS (
+                VALUES(1) UNION ALL SELECT n+1 FROM history WHERE n<20000
+            )
+            INSERT INTO operations(operation_id, actor, request_hash, payload, payload_hash, state, steps, steps_hash, receipt)
+            SELECT printf('op_%032x', n), 'federation:other', '', '{"transfer":{}}', '', 'committed', '[]', '', '{}'
+            FROM history
+        """)
+    steps = []
+    owner.store._db.set_progress_handler(lambda: steps.append(1) or 0, 50)
+    try:
+        snapshot = owner.store.transfer_snapshot(actor)
+        before = owner.store.transfer_snapshot(actor, receipt.queue_seq)
+    finally:
+        owner.store._db.set_progress_handler(None, 0)
+    assert [item["receipt"]["operation_id"] for item in snapshot["items"]] == [receipt.operation_id]
+    assert before == {"items": [], "before": None}
+    assert len(steps) < 10
 
 
 @pytest.mark.parametrize(("outcome", "state"), [("absent", "rejected"), ("published", "committed")])
@@ -176,7 +250,7 @@ async def test_durable_202_original_id_replay_and_terminal_directory_version(fil
         listing = await case.service.list_files(path="target")
         assert [item.name for item in listing.items] == ["中文 空格.txt"]
         assert listing.directory_revision == next(value.directory_revision for value in result.directories if value.directory_key.path == listing.path)
-        assert case.owner.store.events(0)[-1]["directories"]
+        assert result.snapshots and result.directories
     finally:
         release.set()
 
@@ -608,7 +682,6 @@ async def test_unverified_effect_stops_worker_without_cleanup_or_successor_execu
         assert frozen.token > 0 and case.owner._incoming_path(frozen).is_dir()
         assert all(case.owner._stage_root(frozen, index).is_dir() for index in range(len(frozen.steps)))
         assert case.owner.store.cleanup_pending() == ()
-        assert not any(value.get("operation_id") == accepted.operation_id for value in case.owner.store.events(0))
         assert case.owner.store.get(successor.operation_id, "local").state == "queued"
         assert not (case.workspace / "other/never.txt").exists()
         assert (case.workspace / "target/unknown.bin").read_bytes() == b"external replacement"

@@ -20,6 +20,8 @@ from app.core.shielded_cleanup import run_sync_shielded
 
 _Changes = set[tuple[Change, str]]
 _Message = tuple[Literal["batch", "error", "stopped"], int, _Changes | BaseException | None]
+_MAX_BATCH_CHANGES = 512
+_MAX_BATCH_PATH_BYTES = 128 * 1024
 
 
 def _restore_native_error(args: tuple[object, ...], attributes: dict[str, object]) -> WatchfilesRustInternalError:
@@ -47,7 +49,10 @@ def _serve(connection: Connection) -> None:
     def observe(token: int, root: Path, options: dict[str, object], stop: Event) -> None:
         try:
             for changes in watch(root, stop_event=stop, **options):
-                send(("batch", token, changes))
+                # 在进入跨进程缓冲前用单个缺口替代过大的原生批次。
+                overflow = (len(changes) > _MAX_BATCH_CHANGES or
+                            sum(len(path.encode("utf-8", errors="surrogatepass")) for _, path in changes) > _MAX_BATCH_PATH_BYTES)
+                send(("batch", token, None if overflow else changes))
         except BaseException as error:  # noqa: BLE001 - 把原生错误交回原监听 owner。
             error.add_note(f"原生文件监听：root={root}\n" + traceback.format_exc())
             send(("error", token, error))
@@ -138,7 +143,7 @@ class FileWatchRuntime:
                     await queue.put(("error", token, failure))
                     await queue.put(("stopped", token, None))
 
-    async def watch(self, root: Path, **options: object) -> AsyncIterator[_Changes]:
+    async def watch(self, root: Path, **options: object) -> AsyncIterator[_Changes | None]:
         await self._start()
         self._next_token += 1
         token = self._next_token
@@ -154,7 +159,7 @@ class FileWatchRuntime:
                     return
                 if kind == "error":
                     raise cast(BaseException, payload)
-                yield cast(_Changes, payload)
+                yield cast(_Changes | None, payload)
         finally:
             async def release() -> None:
                 if not stopped:

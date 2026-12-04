@@ -77,15 +77,18 @@ export function useAttachmentUpload({
     const controller = new AbortController();
     const checked = new Set<string>();
     return (() => {
-      const update = (items: readonly FileTransferView[]) => {
+      const update = (items: readonly FileTransferView[], snapshot: boolean, changedId?: string) => {
+        if (snapshot) checked.clear();
         for (const attachment of currentAttachments.current) {
           const transfer = attachment.transfer;
-          if (!transfer || scope.removed.has(attachment.file_id)) continue;
+          if (!transfer || scope.removed.has(attachment.file_id) || changedId && changedId !== attachment.file_id) continue;
           const view = items.find(item => item.receipt.operation_id === attachment.file_id);
           const receipt = view?.receipt;
           if (receipt && isAttachmentTransfer(receipt) && view) {
             const file = view.files[0];
-            const percent = file && file.size > 0 ? Math.floor(100 * file.confirmed / file.size) : 0;
+            const size = view.summary?.total ?? file?.size ?? 0;
+            const confirmed = view.summary?.confirmed ?? file?.confirmed ?? 0;
+            const percent = size > 0 ? Math.floor(100 * confirmed / size) : 0;
             if (scope.progress.get(attachment.file_id) !== percent) {
               scope.progress.set(attachment.file_id, percent);
               renderProgress();
@@ -96,12 +99,14 @@ export function useAttachmentUpload({
             }
           }
           // 草稿引用只为当前卡片读取，在快照补读或交付时各读取一次。
-          if (scope.pending.has(attachment.file_id)) continue;
+          if (scope.pending.has(attachment.file_id) || !view && !snapshot) continue;
           const revision = `${attachment.file_id}/${receipt?.receipt_revision ?? "snapshot"}`;
           if (checked.has(revision)) continue;
           checked.add(revision);
           void getAttachmentTransfer(apiPort, workspaceId, attachment.file_id, transfer.resultKey, controller.signal)
-            .then(result => applyReceipt(attachment, result))
+            .then(result => {
+              if (!controller.signal.aborted) applyReceipt(attachment, result);
+            })
             .catch(error => {
               if (controller.signal.aborted || scope.removed.has(attachment.file_id)) return;
               setUploadState(attachment.file_id, "failed");
@@ -109,7 +114,13 @@ export function useAttachmentUpload({
             });
         }
       };
-      const release = observeWorkspaceFileTransfers(apiPort, workspaceId, { update, error: error => setError(errorMessage(error)) });
+      const release = observeWorkspaceFileTransfers(apiPort, workspaceId, {
+        update, outsidePage: item => update([item], false, item.receipt.operation_id), error: error => {
+        controller.abort();
+        scope.progress.clear();
+        renderProgress();
+        setError(errorMessage(error));
+      } });
       return () => { controller.abort(); release(); };
     })();
   }, [apiPort, workspaceId, scope, observing]);

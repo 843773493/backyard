@@ -15,7 +15,7 @@ from google.protobuf.descriptor import FileDescriptor
 from google.protobuf.descriptor_pb2 import FieldDescriptorProto, FileDescriptorSet
 from jsonschema import ValidationError, validate
 
-from app.protocol.openapi import SSE_JSON_DESCRIPTORS
+from app.protocol.openapi import SSE_JSON_DESCRIPTORS, _runtime_service_projection
 from app.protocol.schema import assert_public_schema
 from app.schemas.internal_v2.persistent_task import TaskConditionDTO
 from app.schemas.internal_v2.sse import SSE_EVENT_MODELS
@@ -25,7 +25,7 @@ from app.schemas.internal_v2.sse import SSE_EVENT_MODELS
 def test_same_shape_public_schema_matches_descriptor_and_keeps_business_constraints(name: str) -> None:
     schema = SSE_EVENT_MODELS[name].model_json_schema(mode="serialization")
     original = deepcopy(schema)
-    assert_public_schema(schema, SSE_JSON_DESCRIPTORS[name])
+    assert_public_schema(schema, SSE_JSON_DESCRIPTORS[name], message_adapter=_runtime_service_projection)
     assert schema == original
     if name == "SseErrorDTO":
         with pytest.raises(ValidationError):
@@ -41,7 +41,7 @@ def test_public_schema_rejects_nested_field_and_type_drift(mutation: str) -> Non
     elif mutation == "extra":
         schema["properties"]["unexpected"] = {"type": "string"}
     elif mutation == "scalar":
-        schema["properties"]["event_id"]["type"] = "string"
+        schema["properties"]["overflow"]["type"] = "string"
     elif mutation == "container":
         schema["properties"]["changes"] = {"type": "object"}
     else:
@@ -98,9 +98,11 @@ def test_export_checks_fresh_proto_descriptor_before_publishing(
     descriptor_set = tmp_path / "fresh.binpb"
     descriptor_set.write_bytes(bundle.SerializeToString())
     output = tmp_path / "generated"
+    # 文件节点只经列表和操作回执公开，目录观察已不再内嵌列表。
+    command = (["scripts.export_openapi_snapshot", "--validate-only"] if message_name == "WorkspaceFileNodeDTO"
+               else ["scripts.export_sse_runtime_schemas", "--output-root", str(output)])
     result = subprocess.run(
-        [sys.executable, "-m", "scripts.export_sse_runtime_schemas", "--output-root", str(output),
-         "--descriptor-set", str(descriptor_set)],
+        [sys.executable, "-m", *command, "--descriptor-set", str(descriptor_set)],
         capture_output=True, text=True, timeout=15, check=False,
     )
     assert result.returncode != 0 and "new_public_field" in result.stderr

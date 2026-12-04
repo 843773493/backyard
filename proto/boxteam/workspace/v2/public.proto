@@ -3657,12 +3657,12 @@ message WorkspaceDefaultModelPlanUpdateRequest {
 }
 
 message WorkspaceFileChangeBatchDTO {
+  reserved 4, 6;
+  reserved "event_id", "snapshots";
   repeated WorkspaceFileChangeDTO changes = 1;
   bool overflow = 2;
   repeated WorkspaceDirectoryRevisionDTO directories = 3;
-  int64 event_id = 4;
   repeated string invalidated_roots = 5;
-  repeated WorkspaceFileListDTO snapshots = 6;
 }
 
 message WorkspaceFileChangeDTO {
@@ -3796,8 +3796,9 @@ message WorkspaceFileUpdateRequest {
 }
 
 message WorkspaceFileWatchRequest {
+  reserved 2;
+  reserved "after_event_id";
   repeated string paths = 1;
-  optional int64 after_event_id = 2;
 }
 
 // 每个逻辑观察者保留独立的 source、恢复游标和生命周期。

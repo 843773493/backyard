@@ -784,9 +784,8 @@ export type WorkspaceInfo = Omit<WorkspaceProtocol.WorkspaceDTO, "project_type" 
 export type WorkspaceFileContent = Omit<WorkspaceProtocol.WorkspaceFileContentDTO, "modified_at"> & {
   modified_at?: string | null;
 };
-export type WorkspaceFileStreamBatch = Omit<WorkspaceProtocol.WorkspaceFileChangeBatchDTO, "directories" | "snapshots"> & {
+export type WorkspaceFileStreamBatch = Omit<WorkspaceProtocol.WorkspaceFileChangeBatchDTO, "directories"> & {
   directories: WorkspaceDirectoryRevision[];
-  snapshots: WorkspaceFileList[];
 };
 export type WorkspaceFileStreamChange = WorkspaceProtocol.WorkspaceFileChangeDTO;
 export type WorkspaceFileList = Omit<WorkspaceProtocol.WorkspaceFileListDTO, "items" | "truncated" | "limit" | "next_cursor" | "directory_key"> & {

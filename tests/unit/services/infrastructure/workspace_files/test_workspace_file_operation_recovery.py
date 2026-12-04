@@ -14,7 +14,6 @@ from uuid import uuid4
 
 import pytest
 
-from app.core.session_lifecycle_gate import OperationHolderGate
 from app.core.workspace_upload_paths import upload_staging_root
 from app.schemas.internal_v2.workspace_file_operations import (
     WorkspaceFileMutationIntentDTO,
@@ -144,7 +143,7 @@ async def test_upload_crash_resumes_original_operation_and_retains_external_effe
         assert [item.name for item in listing.items] == ["a.txt", "b.txt"]
         assert listing.directory_revision == next(value.directory_revision for value in receipt.directories if value.directory_key.path == listing.path)
         assert owner.store.pending() == () and owner.store.cleanup_pending() == ()
-        assert owner.store.events(0)[-1]["operation_id"] == operation_id
+        assert receipt.snapshots and receipt.directories
         assert list(upload_staging_root(workspace).iterdir()) == []
         assert not list((workspace / "target").glob(".boxteam-file-*"))
     finally:
@@ -152,7 +151,8 @@ async def test_upload_crash_resumes_original_operation_and_retains_external_effe
         service.close()
 
 
-async def test_v3_transfer_records_resume_in_v4_without_new_identity(recovery_case):
+@pytest.mark.parametrize("old_version", [3, 4])
+async def test_unregistered_file_database_is_rejected_without_changes(recovery_case, old_version):
     _, workspace, config = recovery_case
     service = WorkspaceService(config_service=config, workspace_root=workspace)
     await service.start()
@@ -163,7 +163,7 @@ async def test_v3_transfer_records_resume_in_v4_without_new_identity(recovery_ca
         listing = await service.list_files(path="target")
         intent = WorkspaceFileMutationIntentDTO(client_operation_id=operation_id, client_sequence=1,
             directory_key=listing.directory_key, expected_directory_revision=listing.directory_revision)
-        content = b"v3 pending transfer"
+        content = b"pending transfer"
         files = [WorkspaceUploadFile(path="existing.txt", size=len(content), hashes=[wire_chunk_hash(content)])]
         receipt = await owner.upload_receiver.begin("target", "workspace",
             WorkspaceUploadStart(intent=intent, client_id=uuid4().hex, files=files), "local")
@@ -175,32 +175,21 @@ async def test_v3_transfer_records_resume_in_v4_without_new_identity(recovery_ca
 
     database = workspace / ".boxteam/navigation/workspace-files.sqlite"
     with closing(sqlite3.connect(database)) as connection, connection:
-        # v3 的 operations 表与 v4 只差 domain 列；保留旧接收记录和原暂存。
-        connection.execute("ALTER TABLE operations DROP COLUMN domain")
-        connection.execute("PRAGMA user_version=3")
+        connection.execute("DROP INDEX file_transfers_recent")
+        connection.execute("DROP INDEX file_transfers_actor_recent")
+        if old_version == 3:
+            connection.execute("ALTER TABLE operations DROP COLUMN domain")
+        connection.execute("CREATE TABLE events (event_id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL)")
+        connection.execute("INSERT INTO events(payload) VALUES ('{}')")
+        connection.execute(f"PRAGMA user_version={old_version}")
+    before = database.read_bytes()
 
-    holder = OperationHolderGate(workspace / ".boxteam/sessions", namespace="workspace_files")
-    async with holder.lock_for(owner.workspace_id):
-        with pytest.raises(RuntimeError, match="仍由旧运行实例持有"):
-            WorkspaceFileStore(workspace, owner.workspace_id)
-        assert not list(database.parent.glob(f"{database.name}.v3-*.bak"))
-
-    recovered = WorkspaceService(config_service=config, workspace_root=workspace)
-    await recovered.start()
-    try:
-        record = recovered.file_operations.upload_receiver.get(operation_id, "local")
-        assert record.receipt.operation_id == receipt.operation_id
-        assert record.receipt.queue_seq == receipt.queue_seq
-        assert record.state == "receiving"
-        assert (stage_root / operation_id / "owner.json").read_bytes() == marker
-        assert await recovered.list_files(path="target") == listing
-        backup, = database.parent.glob(f"{database.name}.v3-*.bak")
-        with closing(sqlite3.connect(backup)) as previous:
-            assert previous.execute("PRAGMA user_version").fetchone() == (3,)
-            assert previous.execute("SELECT operation_id, state FROM operations").fetchall() == [(operation_id, "receiving")]
-        # 当前版本重复打开沿原账本，保留唯一一次升级产生的备份。
-        with closing(WorkspaceFileStore(workspace, owner.workspace_id)):
-            assert tuple(database.parent.glob(f"{database.name}.v3-*.bak")) == (backup,)
-    finally:
-        await recovered.stop()
-        recovered.close()
+    with pytest.raises(RuntimeError, match=f"原库保留.*version={old_version}"):
+        WorkspaceFileStore(workspace, owner.workspace_id)
+    assert database.read_bytes() == before
+    assert (stage_root / operation_id / "owner.json").read_bytes() == marker
+    with closing(sqlite3.connect(database)) as connection:
+        assert connection.execute("SELECT operation_id,state,queue_seq FROM operations").fetchall() == [
+            (receipt.operation_id, "receiving", receipt.queue_seq),
+        ]
+        assert connection.execute("SELECT count(*) FROM events").fetchone() == (1,)

@@ -7,7 +7,6 @@ import os
 import secrets
 import shutil
 import time
-from collections import OrderedDict
 from collections.abc import AsyncIterator
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING
@@ -35,7 +34,6 @@ from app.services.infrastructure.file_transfers.content import (
     UploadIntegrityError,
 )
 from app.services.infrastructure.file_transfers.reception import (
-    PROGRESS_EVENT_INTERVAL_SECONDS,
     UPLOAD_LIFETIME_SECONDS,
     PartProgress,
     claim_sender,
@@ -76,9 +74,10 @@ class WorkspaceUploadReceiver:
         self.attachment_transfers = WorkspaceAttachmentTransfers(self, attachments)
         # 固定规模的锁覆盖认领、分片、取消、恢复和接收→发布的交接。
         self._locks = tuple(asyncio.Lock() for _ in range(64))
-        self._event_lock = asyncio.Lock()
-        self._event_generation: asyncio.Event | None = None
-        self._event_batches: OrderedDict[int, list[tuple[int, str, dict]]] = OrderedDict()
+        self._observation_lock = asyncio.Lock()
+        self._observed_sequence = 0
+        self._observed_records: list[tuple[str, dict]] | None = None
+        self._snapshot_reads: dict[tuple[str, tuple[int, int]], asyncio.Task[dict]] = {}
 
     def lock(self, operation_id: str) -> asyncio.Lock:
         return self._locks[hash(operation_id) % len(self._locks)]
@@ -255,13 +254,13 @@ class WorkspaceUploadReceiver:
         await run_sync_shielded(self._update_progress, record, index, handle, missing)
 
     def _update_receiving(self, record: TransferRecord, *, state, payload: dict, error_detail: str | None = None,
-                          error_code: str | None = None, emit_event: bool = True):
+                          error_code: str | None = None):
         if isinstance(record, AttachmentTransferRecord):
             receipt = record.receipt.model_copy(update={"state": state, "receipt_revision": record.receipt.receipt_revision + 1,
                                                         "error_detail": error_detail, "error_code": error_code})
-            return self.owner.store.update_attachment_transfer(record, receipt, payload, emit_event=emit_event)
+            return self.owner.store.update_attachment_transfer(record, receipt, payload)
         return self.owner.store.update_receiving(record, state=state, payload=payload, error_detail=error_detail,
-                                                 error_code=error_code, emit_event=emit_event)
+                                                 error_code=error_code)
 
     def _update_progress(self, record: TransferRecord, index: int, handle: str | None, missing: list[str]) -> None:
         transfer = record.payload["transfer"]
@@ -269,12 +268,8 @@ class WorkspaceUploadReceiver:
         part = {**old.get(str(index), {}), "handle": handle, "missing": missing}
         if old.get(str(index)) == part:
             return
-        now = time.time()
-        last = transfer.get("progress_event_at", 0)
-        emit = not missing or now - last >= PROGRESS_EVENT_INTERVAL_SECONDS
         self._update_receiving(
-            record, state="receiving", emit_event=emit,
-            payload=self._with_transfer(record, progress={**old, str(index): part}, progress_event_at=now if emit else last),
+            record, state="receiving", payload=self._with_transfer(record, progress={**old, str(index): part}),
         )
 
     def request_pause(self, record: TransferRecord):
@@ -341,16 +336,32 @@ class WorkspaceUploadReceiver:
                 record = self.owner.store.get_attachment_transfer(operation_id, actor)
                 await run_sync_shielded(self._cleanup, record)
 
-    async def event_batch(self, after: int, changed: asyncio.Event):
-        async with self._event_lock:
-            if self._event_generation is not changed:
-                self._event_batches.clear()
-                self._event_generation = changed
-            if after not in self._event_batches:
-                self._event_batches[after] = await run_sync_shielded(self.owner.store.transfer_events, after)
-                if len(self._event_batches) > 64:
-                    self._event_batches.popitem(last=False)
-            return self._event_batches[after]
+    async def observation_snapshot(self, actor: str) -> dict:
+        key = (actor, self.owner.transfer_changes.generation)
+        task = self._snapshot_reads.get(key)
+        if task is None:
+            task = asyncio.create_task(run_sync_shielded(self.owner.store.transfer_snapshot, actor))
+            self._snapshot_reads[key] = task
+            task.add_done_callback(lambda completed: self._finish_snapshot(key, completed))
+        return await asyncio.shield(task)
+
+    def _finish_snapshot(self, key: tuple[str, tuple[int, int]], task: asyncio.Task[dict]) -> None:
+        del self._snapshot_reads[key]
+        if not task.cancelled():
+            task.exception()
+
+    async def observed_changes(self, sequence: int, operation_ids: tuple[str, ...]) -> list[tuple[str, dict]] | None:
+        async with self._observation_lock:
+            if sequence < self._observed_sequence:
+                return None
+            if sequence > self._observed_sequence:
+                self._observed_records = await run_sync_shielded(self.owner.store.transfer_changes, operation_ids)
+                self._observed_sequence = sequence
+            return self._observed_records
+
+    def release_observation(self) -> None:
+        if not self.owner.transfer_changes.has_subscribers:
+            self._observed_records = None
 
     def _reset_part(self, record: TransferRecord, index: int, part: UploadPart, detail: str | None) -> None:
         progress = record.payload["transfer"]["progress"]

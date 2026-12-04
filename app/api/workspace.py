@@ -118,6 +118,7 @@ async def resolve_workspace_file_references(
     responses=event_responses(
         "文件变更事件流",
         {
+            "ready": WorkspaceFileChangeBatchDTO,
             "changes": WorkspaceFileChangeBatchDTO,
             "error": SseErrorDTO,
         },
@@ -133,10 +134,6 @@ async def stream_workspace_file_events(
     workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
 ):
     try:
-        cursor = payload.after_event_id
-        if cursor is None:
-            cursor = await asyncio.to_thread(workspace_service.file_operations.store.latest_event_id)
-            payload = payload.model_copy(update={"after_event_id": cursor})
         source = await asyncio.to_thread(open_workspace_file_events, payload, watch_service, workspace_service)
     except (OSError, RuntimeError) as error:
         detail = report_failure(error, detail=failure_detail(error, stage="workspace-files-open", label="文件订阅失败"))
@@ -144,7 +141,7 @@ async def stream_workspace_file_events(
     return StreamingResponse(
         source,
         media_type="application/x-ndjson",
-        headers={**EVENT_NO_CACHE_HEADERS, "X-Workspace-File-Cursor": str(cursor)},
+        headers=EVENT_NO_CACHE_HEADERS,
     )
 
 
@@ -154,15 +151,20 @@ def open_workspace_file_events(
     workspace_service: WorkspaceService,
 ) -> AsyncIterator[str]:
     try:
-        references = {workspace_service.file_paths.workspace: workspace_service.file_paths.workspace_uri}
+        references = {}
         watch_paths = []
-        for value in payload.paths:
-            native, uri = workspace_service.file_paths.resolve(value, materialize=False, require_directory=True)
+        include_workspace = False
+        for value in payload.paths or [""]:
+            native, uri = workspace_service.file_paths.resolve(value, allow_empty=True, materialize=False, require_directory=True)
             references[native] = uri
             # 附件 locator 位于原工作区 watcher 内；工作副本释放不使订阅失效。
             if parse_resource_uri(uri).kind != "attachments":
                 watch_paths.append(str(native))
-        roots = watch_service.resolve_watch_roots(watch_paths)
+            else:
+                include_workspace = True
+        roots = watch_service.resolve_watch_roots(
+            watch_paths, include_workspace=include_workspace,
+        )
     except ValidationError:
         raise
     except FileNotFoundError as error:
@@ -178,9 +180,7 @@ def open_workspace_file_events(
                 {
                     "overflow": batch.overflow,
                     "directories": [item.model_dump() for item in batch.directories],
-                    "event_id": batch.event_id,
                     "invalidated_roots": list(batch.invalidated_roots),
-                    "snapshots": [item.model_dump() for item in batch.snapshots],
                     "changes": [
                         {"kind": change.kind, "path": change.path}
                         for change in batch.changes
@@ -188,13 +188,13 @@ def open_workspace_file_events(
                 }
             )
         )
-        return encode_event("changes", data)
+        return encode_event("ready" if batch.ready else "changes", data)
 
     async def generate():
         try:
             async with aclosing(
                 stream_events_with_heartbeat(
-                    file_events(workspace_service.file_operations, watch_service, roots, payload.after_event_id, references),
+                    file_events(workspace_service.file_operations, watch_service, roots, references),
                     heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS,
                     close_source_on_exit=True,
                 )

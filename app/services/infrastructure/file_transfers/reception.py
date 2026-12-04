@@ -16,7 +16,6 @@ from app.services.infrastructure.file_transfers.up2k import (
 )
 
 UPLOAD_LIFETIME_SECONDS = 12 * 3600
-PROGRESS_EVENT_INTERVAL_SECONDS = 1
 
 
 class ReceptionConflictError(RuntimeError):

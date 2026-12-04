@@ -15,7 +15,6 @@ from watchfiles.filters import DefaultFilter
 from app.core.failures import failure_detail
 from app.schemas.internal_v2.workspace_file_operations import (
     WorkspaceDirectoryRevisionDTO,
-    WorkspaceFileListDTO,
 )
 from app.services.infrastructure.workspace_files.watch_runtime import FileWatchRuntime
 
@@ -44,9 +43,8 @@ class WorkspaceFileChangeBatch:
     overflow: bool = False
     error: str | None = None
     directories: tuple[WorkspaceDirectoryRevisionDTO, ...] = ()
-    event_id: int = 0
     invalidated_roots: tuple[str, ...] = ()
-    snapshots: tuple[WorkspaceFileListDTO, ...] = ()
+    ready: bool = False
 
 
 WorkspaceFileChangeFilter = Callable[[WorkspaceFileChange], bool]
@@ -71,8 +69,8 @@ class WorkspaceFileWatchService:
         self._closing = False
         self._runtime = FileWatchRuntime()
 
-    def resolve_watch_roots(self, extra_paths: Iterable[str]) -> tuple[Path, ...]:
-        candidates = [self._workspace_root]
+    def resolve_watch_roots(self, extra_paths: Iterable[str], *, include_workspace: bool = True) -> tuple[Path, ...]:
+        candidates = [self._workspace_root] if include_workspace else []
         for value in extra_paths:
             candidate = Path(value).expanduser()
             if not candidate.is_absolute():
@@ -115,6 +113,7 @@ class WorkspaceFileWatchService:
         include_internal_paths: bool = False,
         recursive: bool = True,
         change_filter: WorkspaceFileChangeFilter | None = None,
+        ready: asyncio.Event | None = None,
     ) -> AsyncGenerator[WorkspaceFileChangeBatch, None]:
         queue: asyncio.Queue[WorkspaceFileChangeBatch] = asyncio.Queue(
             maxsize=FILE_WATCH_QUEUE_SIZE,
@@ -127,6 +126,9 @@ class WorkspaceFileWatchService:
             change_filter=change_filter,
         )
         try:
+            if ready is not None:
+                await self.wait_until_ready(roots, recursive=recursive, change_filter=change_filter)
+                ready.set()
             while True:
                 yield await queue.get()
         finally:
@@ -307,6 +309,9 @@ class WorkspaceFileWatchService:
                 if first_iteration:
                     ready.set()
                     first_iteration = False
+                if raw_changes is None:
+                    self._publish(subscribers, WorkspaceFileChangeBatch(overflow=True))
+                    continue
                 changes = tuple(
                     WorkspaceFileChange(
                         kind=self._change_kind(change),

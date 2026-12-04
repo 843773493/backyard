@@ -16,20 +16,16 @@ class WorkspaceFileChange(_message.Message):
     def __init__(self, kind: _Optional[str] = ..., path: _Optional[str] = ...) -> None: ...
 
 class WorkspaceFileChangeBatch(_message.Message):
-    __slots__ = ("changes", "overflow", "directories", "event_id", "invalidated_roots", "snapshots")
+    __slots__ = ("changes", "overflow", "directories", "invalidated_roots")
     CHANGES_FIELD_NUMBER: _ClassVar[int]
     OVERFLOW_FIELD_NUMBER: _ClassVar[int]
     DIRECTORIES_FIELD_NUMBER: _ClassVar[int]
-    EVENT_ID_FIELD_NUMBER: _ClassVar[int]
     INVALIDATED_ROOTS_FIELD_NUMBER: _ClassVar[int]
-    SNAPSHOTS_FIELD_NUMBER: _ClassVar[int]
     changes: _containers.RepeatedCompositeFieldContainer[WorkspaceFileChange]
     overflow: bool
     directories: _containers.RepeatedCompositeFieldContainer[_public_pb2.WorkspaceDirectoryRevisionDTO]
-    event_id: int
     invalidated_roots: _containers.RepeatedScalarFieldContainer[str]
-    snapshots: _containers.RepeatedCompositeFieldContainer[_public_pb2.WorkspaceFileListDTO]
-    def __init__(self, changes: _Optional[_Iterable[_Union[WorkspaceFileChange, _Mapping]]] = ..., overflow: _Optional[bool] = ..., directories: _Optional[_Iterable[_Union[_public_pb2.WorkspaceDirectoryRevisionDTO, _Mapping]]] = ..., event_id: _Optional[int] = ..., invalidated_roots: _Optional[_Iterable[str]] = ..., snapshots: _Optional[_Iterable[_Union[_public_pb2.WorkspaceFileListDTO, _Mapping]]] = ...) -> None: ...
+    def __init__(self, changes: _Optional[_Iterable[_Union[WorkspaceFileChange, _Mapping]]] = ..., overflow: _Optional[bool] = ..., directories: _Optional[_Iterable[_Union[_public_pb2.WorkspaceDirectoryRevisionDTO, _Mapping]]] = ..., invalidated_roots: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class SseError(_message.Message):
     __slots__ = ("message",)

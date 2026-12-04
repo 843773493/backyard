@@ -440,10 +440,10 @@ class WorkspaceFiles implements IFileSystemProviderWithFileReadWriteCapability, 
     await streamWorkspaceFileEvents(0, [source.root], {
       workspaceId: workspaceKey, signal,
       // 首次注册不是文件变化；连接重建可能漏掉事件，届时才重新核实已打开资源。
-      onConnected: () => { if (connected) invalidate(); connected = true; },
+      onReady: () => { if (connected) invalidate(); connected = true; },
       onBatch: batch => {
         if (signal.aborted) return;
-        if (batch.overflow) { invalidate(); return; }
+        if (batch.overflow || batch.invalidated_roots.length) { invalidate(); return; }
         const watched = [...watch.resources.values()];
         const changes = batch.changes.flatMap(change => {
           // 原观察通道也可覆盖默认工作区；仅接收本次明确根的事件。

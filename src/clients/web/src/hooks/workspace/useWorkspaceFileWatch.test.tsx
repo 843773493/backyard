@@ -62,8 +62,8 @@ describe("useWorkspaceFileWatch 共享恢复", () => {
 
     expect(streamSpy).toHaveBeenCalledTimes(1);
     act(() => {
-      observed?.onConnected?.();
-      observed?.onConnected?.();
+      observed?.onReady?.([]);
+      observed?.onReady?.([]);
     });
     expect(statuses).toHaveLength(1);
     expect(statuses[0]).toContain("恢复");

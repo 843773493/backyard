@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
 import {
   registerWorkspaceObservation,
@@ -32,7 +32,6 @@ export function useWorkspaceFileWatch({
 }: UseWorkspaceFileWatchOptions): void {
   const observationState = useWorkspaceObservationState(workspaceId);
   const pathKey = JSON.stringify([...new Set(paths)].sort());
-  const cursor = useRef<{ scope: string; eventId: number | undefined }>({ scope: "", eventId: undefined });
 
   useEffect(() => {
     if (!active || observationState.paused) {
@@ -41,29 +40,26 @@ export function useWorkspaceFileWatch({
     const controller = new AbortController();
     const unregisterObservation = registerWorkspaceObservation(workspaceId, controller);
     const watchPaths = JSON.parse(pathKey) as string[];
-    const cursorScope = `${port}:${workspaceId}:${pathKey}`;
-    if (cursor.current.scope !== cursorScope) cursor.current = { scope: cursorScope, eventId: undefined };
-
     const handleBatch = (batch: WorkspaceFileStreamBatch) => {
-      cursor.current.eventId = Math.max(cursor.current.eventId ?? 0, batch.event_id);
       if (batch.overflow) {
         onOverflow(batch.invalidated_roots);
         onStatusChange(t("fileTree.watch.overflow"));
         return;
       }
-      dispatchWorkspaceFileChanges(workspaceId, batch.changes, batch.directories, batch.snapshots);
+      if (batch.invalidated_roots.length) onOverflow(batch.invalidated_roots);
+      dispatchWorkspaceFileChanges(workspaceId, batch.changes, batch.directories);
     };
 
     let connected = false;
     const connect = async (): Promise<void> => {
       if (controller.signal.aborted) return;
       try {
-        await streamWorkspaceFileEvents(port, watchPaths, {
+        await streamWorkspaceFileEvents(port, ["", ...watchPaths], {
           workspaceId,
-          afterEventId: cursor.current.eventId,
           signal: controller.signal,
           onBatch: handleBatch,
-          onConnected: () => {
+          onReady: roots => {
+            onOverflow(roots);
             if (connected) onStatusChange(t("fileTree.watch.recovered"));
             connected = true;
           },

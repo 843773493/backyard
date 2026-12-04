@@ -56,7 +56,7 @@ describe("Backend 动作期间本页观察流生命周期", () => {
     const stream = spyOn(api, "streamWorkspaceFileEvents").mockImplementation(async (_port, _paths, options) => {
       const signal = options!.signal!;
       controllers.push(signal);
-      options?.onConnected?.();
+      options?.onReady?.([]);
       if (signal.aborted) return;
       await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
     });

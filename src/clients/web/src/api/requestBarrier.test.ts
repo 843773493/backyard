@@ -124,7 +124,7 @@ function installRotatingCredentialBackend(options: {
 
 const emptySseStream = () => new Response('{"type":"heartbeat"}\n', {
   status: 200,
-  headers: { "content-type": "application/x-ndjson", "X-Workspace-File-Cursor": "0", "X-Message-Stream-ID": "stream_message_test" },
+  headers: { "content-type": "application/x-ndjson", "X-Message-Stream-ID": "stream_message_test" },
 });
 
 describe("统一请求屏障 requestGatewayResponse", () => {

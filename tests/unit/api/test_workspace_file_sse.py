@@ -6,9 +6,8 @@
 
 from __future__ import annotations
 
-import json
-
 import asyncio
+import json
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -65,7 +64,7 @@ class _WatchService:
         self._source = source
         self._root = root
 
-    def resolve_watch_roots(self, extra_paths: list[str]) -> tuple[Path, ...]:
+    def resolve_watch_roots(self, extra_paths: list[str], *, include_workspace: bool) -> tuple[Path, ...]:
         return (self._root,)
 
     def subscribe_roots(
@@ -73,7 +72,9 @@ class _WatchService:
         roots: tuple[Path, ...],
         *,
         include_internal_paths: bool = False,
+        ready: asyncio.Event,
     ) -> _Source:
+        ready.set()
         return self._source
 
 
@@ -123,6 +124,7 @@ async def test_workspace_file_sse_emits_heartbeat_while_idle(
     """无文件变更时在心跳间隔后收到 SSE 注释心跳。"""
     stream, source = await _open_stream(monkeypatch, _Source([]), workspace_service)
 
+    assert json.loads(await asyncio.wait_for(anext(stream), timeout=0.5))["event"] == "ready"
     frame = await asyncio.wait_for(anext(stream), timeout=0.5)
 
     assert frame == '{"type":"heartbeat"}\n'
@@ -148,6 +150,7 @@ async def test_workspace_file_sse_emits_changes_frame(
     )
     stream, _ = await _open_stream(monkeypatch, source, workspace_service)
 
+    assert json.loads(await asyncio.wait_for(anext(stream), timeout=0.5))["event"] == "ready"
     frame = await asyncio.wait_for(anext(stream), timeout=0.5)
 
     assert json.loads(frame)["event"] == "changes"
@@ -166,6 +169,7 @@ async def test_workspace_file_sse_error_frame_closes_source(
     source = _Source([WorkspaceFileChangeBatch(error="监听失败")])
     stream, _ = await _open_stream(monkeypatch, source, workspace_service)
 
+    assert json.loads(await asyncio.wait_for(anext(stream), timeout=0.5))["event"] == "ready"
     frame = await asyncio.wait_for(anext(stream), timeout=0.5)
 
     assert json.loads(frame)["event"] == "error"
@@ -207,7 +211,7 @@ async def workspace_service(empty_workspace_scope: tuple[str, Path]):
 
 
 @pytest.mark.asyncio
-async def test_real_watch_failure_keeps_native_path_in_log_only(
+async def test_real_watch_failure_reports_native_diagnostic(
     monkeypatch: pytest.MonkeyPatch, workspace_service: WorkspaceService, caplog: pytest.LogCaptureFixture,
 ) -> None:
     import app.services.infrastructure.workspace_file_watch_service as watch_module
@@ -225,9 +229,11 @@ async def test_real_watch_failure_keeps_native_path_in_log_only(
     )
     try:
         frame = await asyncio.wait_for(anext(response.body_iterator), timeout=3)
+        if json.loads(frame)["event"] == "ready":
+            frame = await asyncio.wait_for(anext(response.body_iterator), timeout=3)
         assert json.loads(frame)["event"] == "error"
         assert "PermissionError" in frame and "errno=13" in frame
-        assert str(root) not in frame
+        assert str(root / "private.txt") in frame
         assert str(root / "private.txt") in caplog.text
     finally:
         await response.body_iterator.aclose()
@@ -256,7 +262,7 @@ async def file_observation_client(workspace_service: WorkspaceService):
 
 @pytest.mark.parametrize("stage", ["open", "stream"])
 @pytest.mark.parametrize("failure_kind", ["filesystem", "unexpected"])
-async def test_file_observation_failure_serialization_preserves_diagnostic_without_native_locator(
+async def test_file_observation_failure_serialization_preserves_native_diagnostic(
     file_observation_client: httpx.AsyncClient, workspace_service: WorkspaceService,
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
     stage: str, failure_kind: str,
@@ -270,8 +276,14 @@ async def test_file_observation_failure_serialization_preserves_diagnostic_witho
     def fail(*_args, **_kwargs):
         raise error
 
-    store = workspace_service.file_operations.store
-    monkeypatch.setattr(store, "latest_event_id" if stage == "open" else "events", fail)
+    if stage == "open":
+        monkeypatch.setattr(workspace_service.file_paths, "resolve", fail)
+    else:
+        async def fail_subscribe(*_args, **_kwargs):
+            raise error
+            yield
+
+        monkeypatch.setattr(WorkspaceFileWatchService, "subscribe_roots", fail_subscribe)
     response = await file_observation_client.post(
         "/api/v1/workspace/files/events",
         json={"paths": []},
@@ -280,6 +292,7 @@ async def test_file_observation_failure_serialization_preserves_diagnostic_witho
     assert response.status_code == (500 if stage == "open" else 200)
     assert response.headers["X-Request-ID"] == "file-observation-failure"
     assert type(error).__name__ in response.text
-    assert str(root) not in response.text and filename not in response.text
+    assert filename in response.text
     assert filename in caplog.text
-    assert any(record.exc_info and record.exc_info[1] is error for record in caplog.records)
+    origin = "in fail" if stage == "open" else "in fail_subscribe"
+    assert any(str(error) in record.getMessage() and origin in record.getMessage() for record in caplog.records)

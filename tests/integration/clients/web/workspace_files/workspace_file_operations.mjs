@@ -269,7 +269,7 @@ try {
       const response = await fetch("/api/v1/workspace/files/events", {
         method: "POST", headers: { "X-BoxTeam-Workspace-Id": owner.workspace_id,
           "X-BoxTeam-Target-Gateway-Id": owner.gateway_id, "Content-Type": "application/json" },
-        body: JSON.stringify({ paths: [], after_event_id: 0 }), signal: controller.signal,
+        body: JSON.stringify({ paths: [] }), signal: controller.signal,
       });
       // 真正消费首个 keepalive，确保 Chromium 已持有流，再取消同一 response。
       const reader = response.body.getReader();
@@ -413,21 +413,20 @@ try {
   assert(lists(afterCold, "gw-files-a", "cold/未展开子树") === 0, "成功不能请求cold子树");
   evidence.cold = { before: beforeCold, after: afterCold };
 
-  const batch = await page.evaluate(async () => {
+  const readyRoots = await page.evaluate(async () => {
     const controller = new AbortController();
-    let result;
+    let roots;
     try {
       await window.api.streamWorkspaceFileEvents(Number(location.port), [], {
-        workspaceId: window.workspaceSelection("gw-files-a"), afterEventId: 0, signal: controller.signal,
-        onBatch: (value) => { result = value; controller.abort(); },
+        workspaceId: window.workspaceSelection("gw-files-a"), signal: controller.signal,
+        onReady: (value) => { roots = value; controller.abort(); },
       });
     } catch (error) { if (error.name !== "AbortError") throw error; }
-    return result;
+    return roots;
   });
-  assert(batch?.event_id > 0 && batch.snapshots.length > 0 && batch.snapshots.every((snapshot) => batch.directories.some((revision) =>
-    JSON.stringify(snapshot.directory_key) === JSON.stringify(revision.directory_key)
-    && snapshot.directory_revision === revision.directory_revision)), "真实SSE必须保留配对父目录快照和durable cursor");
-  evidence.sse = batch;
+  assert(readyRoots?.length === 1 && readyRoots[0] === owners["gw-files-a"].uri,
+    "重新观察只失效当前授权根");
+  evidence.fileWatchReady = readyRoots;
 
   const second = await context.newPage();
   await loadPage(second, base);
@@ -462,7 +461,7 @@ try {
     const response = await fetch(backendUrl + "/api/v1/workspace/files/events", { method: "POST",
       headers: { "X-BoxTeam-Workspace-Id": owners["gw-files-a"].workspace_id,
         "X-BoxTeam-Target-Gateway-Id": owners["gw-files-a"].gateway_id, "Content-Type": "application/json" },
-      body: JSON.stringify({ paths: [], after_event_id: 0 }) });
+      body: JSON.stringify({ paths: [] }) });
     assert(response.ok, "SSE回收样本必须进入生产文件watch入口");
     await response.body.cancel();
   }

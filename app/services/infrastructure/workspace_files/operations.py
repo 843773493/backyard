@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
+from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path, PureWindowsPath
 from threading import RLock
@@ -30,6 +32,9 @@ from app.services.infrastructure.file_transfers.reception import (
 )
 from app.services.infrastructure.workspace_files.attachment_transfers import (
     AttachmentUploadOwner,
+)
+from app.services.infrastructure.workspace_files.commit_observation import (
+    CommittedFileChanges,
 )
 from app.services.infrastructure.workspace_files.filesystem import (
     FileEffectUnverifiedError,
@@ -57,6 +62,8 @@ from app.services.infrastructure.workspace_files.store import (
 
 logger = logging.getLogger(__name__)
 DirectoryObservation = tuple[WorkspaceDirectoryKeyDTO, str, str, bool]
+DirectoryChange = tuple[WorkspaceDirectoryKeyDTO, int, bool]
+_STAGE_NAME = re.compile(r"\.boxteam-file-(op_[0-9a-f]{32})-(\d{1,5})")
 
 
 class WorkspaceFileOperations:
@@ -72,8 +79,9 @@ class WorkspaceFileOperations:
         self.observation_lock = RLock()
         self._resolve, self._validate_name, self._observe = resolve, validate_name, observe
         self.paths = paths
+        self._known_staging: OrderedDict[Path, None] = OrderedDict()
+        self._staging_lock = RLock()
         self.gateway_url = gateway_url
-        self._directory_paths: dict[Path, set[WorkspaceDirectoryKeyDTO]] = {}
         # 一个已验证的 workspace worker 执行原有序意图；所有 scope 别名、源/目标
         # 与祖先链共享此 OS 执行归属，CAS 仍只核受影响目录。
         self._holder = OperationHolderGate(workspace / ".boxteam/sessions", namespace="workspace_files")
@@ -87,18 +95,16 @@ class WorkspaceFileOperations:
         self._incoming = workspace / ".boxteam/navigation/workspace-files-staging"
         self.upload_receiver = WorkspaceUploadReceiver(self, attachment_uploads)
         self.server_sender = WorkspaceServerFileSender(self)
-        self.transfer_changed = asyncio.Event()
-
-    def _notify_transfer(self) -> None:
-        previous, self.transfer_changed = self.transfer_changed, asyncio.Event()
-        previous.set()
+        self.transfer_changes = CommittedFileChanges[str]("transfers")
+        self.directory_changes = CommittedFileChanges[DirectoryChange]("directories", delay=0)
+        self.store.on_transfer_change = self.transfer_changes.offer
 
     async def start(self) -> None:
         if self._worker is not None:
             raise RuntimeError("文件 operation worker 已启动")
         self._stopping = False
-        loop = asyncio.get_running_loop()
-        self.store.on_transfer_change = lambda: loop.call_soon_threadsafe(self._notify_transfer)
+        self.transfer_changes.start()
+        self.directory_changes.start()
         self._ready.clear()
         self.worker_state, self.worker_error = "starting", None
         self._worker = asyncio.create_task(self._run(), name="workspace-file-operations")
@@ -107,6 +113,8 @@ class WorkspaceFileOperations:
         self.require_ready()
 
     def _observe_exit(self, task: asyncio.Task[None]) -> None:
+        self.transfer_changes.stop()
+        self.directory_changes.stop()
         if task.cancelled():
             self.worker_state, self.worker_error = "failed", "文件 operation worker 被意外取消"
         elif (error := task.exception()) is not None:
@@ -147,8 +155,6 @@ class WorkspaceFileOperations:
 
     async def _run(self) -> None:
         async with self._holder.lock_for(self.workspace_id):
-            # URI 在每次恢复时重新取原生绑定，不复制根到业务存储。
-            await asyncio.to_thread(self._restore_directory_paths)
             # 恢复只按原数据库记录与 staging 证明执行；不扫业务树推测操作。
             for operation_id, actor in self.store.cleanup_pending():
                 await asyncio.to_thread(self._cleanup, self.store.get(operation_id, actor))
@@ -191,25 +197,7 @@ class WorkspaceFileOperations:
         root = file_uri_root(display)
         scope = "workspace" if parse_resource_uri(display).scope == "workspace" else "filesystem"
         key = WorkspaceDirectoryKeyDTO(workspace_id=self.workspace_id, scope=scope, root=root, path=display)
-        with self.observation_lock:
-            self._directory_paths.setdefault(target, set()).add(key)
         return key, target
-
-    def _restore_directory_paths(self) -> None:
-        bindings = [(key, self.paths.native(uri, materialize=False)) for key, uri in self.store.observed_directories()]
-        for operation_id, actor in self.store.staging_records():
-            record = self.store.get(operation_id, actor)
-            key = WorkspaceDirectoryKeyDTO.model_validate(record.payload["directory_key"])
-            bindings.append((key, self.paths.native(record.payload["target"])))
-        with self.observation_lock:
-            for key, target in bindings:
-                self._directory_paths.setdefault(target, set()).add(key)
-
-    def observed_directories(self, paths: set[Path], *, removed: set[Path] | None = None):
-        with self.observation_lock:
-            return tuple((key, native) for native, keys in self._directory_paths.items()
-                         if native in paths or any(native == root or native.is_relative_to(root) for root in removed or ())
-                         for key in keys)
 
     def _incoming_path(self, record: FileOperationRecord) -> Path | None:
         name = record.payload["incoming"]
@@ -240,17 +228,30 @@ class WorkspaceFileOperations:
 
     def _stage_root(self, record: FileOperationRecord, index: int) -> Path:
         key = WorkspaceDirectoryKeyDTO.model_validate(record.payload["directory_key"])
-        with self.observation_lock:
-            roots = [path for path, keys in self._directory_paths.items() if key in keys]
-        if len(roots) != 1:
-            raise RuntimeError("原文件 operation 缺少唯一目标目录绑定")
-        target = roots[0] / record.steps[index]["relative_path"]
+        root = self.paths.native(key.path, materialize=False)
+        target = root / record.steps[index]["relative_path"]
         return target.parent / f".boxteam-file-{record.operation_id}-{index}"
+
+    def is_staging_change(self, path: Path) -> bool:
+        for candidate in (path, *path.parents):
+            match = _STAGE_NAME.fullmatch(candidate.name)
+            if match is not None:
+                with self._staging_lock:
+                    if candidate in self._known_staging:
+                        self._known_staging.move_to_end(candidate)
+                        return True
+                    # 极迟的批次也按原操作 ID 和发布步骤核对实际位置。
+                    record = self.store.find_directory_operation(match[1])
+                    index = int(match[2])
+                    if record is not None and index < len(record.steps) and self._stage_root(record, index) == candidate:
+                        self._known_staging[candidate] = None
+                        if len(self._known_staging) > 256:
+                            self._known_staging.popitem(last=False)
+                        return True
+        return False
 
     def observe_directories(self, directories: list[tuple[WorkspaceDirectoryKeyDTO, Path]]):
         with self.observation_lock:
-            for key, path in directories:
-                self._directory_paths.setdefault(path, set()).add(key)
             return self.store.observe([self._observe(key, path, False)[0] for key, path in directories])
 
     @staticmethod
@@ -313,8 +314,6 @@ class WorkspaceFileOperations:
             values.append(data["source_path"])
         # holder 保护正文准备至原 pending operation 持久受理的交接。
         with self.paths.access(*values):
-            with self.observation_lock:
-                self._directory_paths.setdefault(target, set()).add(key)
             payload = self._prepare(kind, key, target, intent, actor, data, incoming, request_hash)
             return self.store.accept(actor=actor, kind=kind, intent=intent, request_hash=request_hash, payload=payload,
                                      receiving=kind == "upload" and "transfer" in payload)
@@ -449,10 +448,6 @@ class WorkspaceFileOperations:
             if entry["source"] is not None and not adopts_upload and self._capture_source(self._source_path(record, entry), entry) != entry["source_proof"]:
                 raise WorkspaceFileOperationConflictError(f"执行前原来源事实已变化: {entry['source']}")
 
-    def staging_roots(self) -> set[Path]:
-        return {self._stage_root(record, index) for operation_id, actor in self.store.staging_records()
-                for record in (self.store.get(operation_id, actor),) for index in range(len(record.steps))}
-
     def _observations(self, record: FileOperationRecord):
         key = WorkspaceDirectoryKeyDTO.model_validate(record.payload["directory_key"])
         root = self.paths.native(record.payload["target"])
@@ -472,19 +467,14 @@ class WorkspaceFileOperations:
             for entry in record.payload["entries"]
         }
         observations, snapshots = [], []
-        aliases = dict(self.observed_directories(paths))
         for path in sorted(paths):
             display = file_uri_child(key.path, *path.relative_to(root).parts)
             directory_key = key.model_copy(update={"path": display})
-            aliases[directory_key] = path
-        for directory_key, real in aliases.items():
-            if real in paths:
-                self._directory_paths.setdefault(real, set()).add(directory_key)
-                # 父目录的 revision 和分页快照来自同一次扫描，不重复观察后覆盖摘要。
-                observation, snapshot = self._observe(directory_key, real, directory_key.path in parents)
-                observations.append(observation)
-                if snapshot is not None:
-                    snapshots.append((directory_key, snapshot))
+            # 父目录的 revision 和分页快照来自同一次扫描。
+            observation, snapshot = self._observe(directory_key, path, display in parents)
+            observations.append(observation)
+            if snapshot is not None:
+                snapshots.append((directory_key, snapshot))
         return observations, snapshots
 
     @staticmethod
@@ -600,7 +590,7 @@ class WorkspaceFileOperations:
             effect = "partial" if any(item["state"] == "published" for item in items) else "none"
             self._settle(record, state="rejected", effect=effect, items=items,
                          error_code="file_operation_conflict" if isinstance(error, WorkspaceFileOperationConflictError) else "file_operation_failed", error_detail=self._error_detail(record, error))
-        # terminal 与目录/outbox 已先持久化；清理失败透明停止 worker，重启只回收原暂存。
+        # terminal 和目录版本已提交。清理失败会停止 worker，重启时只回收原暂存。
         self._cleanup(self.store.get(record.operation_id, record.actor))
 
     def _settle(self, record: FileOperationRecord, **result):
@@ -608,7 +598,11 @@ class WorkspaceFileOperations:
             result.update(state="rejected", effect="partial", error_code="transfer_items_remaining")
         with self.observation_lock:
             observations, snapshots = self._observations(record)
-            return self.store.settle(record, observations=observations, snapshots=snapshots, **result)
+            receipt = self.store.settle(record, observations=observations, snapshots=snapshots, **result)
+        self.directory_changes.offer(*(
+            (value.directory_key, value.directory_revision, value.exists) for value in receipt.directories
+        ))
+        return receipt
 
     @staticmethod
     def _error_detail(record: FileOperationRecord, error: BaseException) -> str:

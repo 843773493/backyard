@@ -191,16 +191,8 @@ def workspace_file_batch() -> dict[str, object]:
     return {
         "changes": [{"kind": "edit", "path": directory + "/%E4%B8%AD.txt"}],
         "overflow": True,
-        "event_id": 2**53 + 19,
         "directories": [{"directory_key": key, "directory_revision": 2**53 + 11, "exists": False}],
         "invalidated_roots": [root],
-        "snapshots": [{
-            "root_path": root, "path": directory,
-            "items": [{"name": "中.txt", "path": directory + "/%E4%B8%AD.txt", "kind": "file",
-                       "has_children": False, "size": 2**53 + 31, "modified_at": None}],
-            "truncated": False, "limit": 500, "next_cursor": None,
-            "directory_key": key, "directory_revision": 2**53 + 13,
-        }],
     }
 
 
@@ -211,20 +203,14 @@ def test_workspace_file_changes_preserve_full_public_shape_through_proto_wire(
     decoded = file_events_pb2.WorkspaceFileChangeBatch.FromString(encoded)
     value = file_change_batch_to_json(decoded)
     assert value == workspace_file_batch
-    assert type(value["event_id"]) is int
     directories = cast(list[dict[str, object]], value["directories"])
     assert type(directories[0]["directory_revision"]) is int
-    snapshots = cast(list[dict[str, object]], value["snapshots"])
-    assert type(snapshots[0]["directory_revision"]) is int
-    items = cast(list[dict[str, object]], snapshots[0]["items"])
-    assert type(items[0]["size"]) is int and items[0]["modified_at"] is None
 
 
 def test_workspace_file_changes_keep_empty_defaults() -> None:
     encoded = file_change_batch_to_proto({"changes": [], "overflow": False}).SerializeToString()
     assert file_change_batch_to_json(file_events_pb2.WorkspaceFileChangeBatch.FromString(encoded)) == {
-        "changes": [], "overflow": False, "directories": [], "event_id": 0,
-        "invalidated_roots": [], "snapshots": [],
+        "changes": [], "overflow": False, "directories": [], "invalidated_roots": [],
     }
 
 
@@ -243,12 +229,10 @@ def test_workspace_file_changes_reject_native_paths_at_both_boundaries(path: str
 
 
 @pytest.mark.parametrize("boundary", ["encode", "decode"])
-@pytest.mark.parametrize("field", ["kind", "event_id"])
-def test_workspace_file_changes_keep_business_validation(field: str, boundary: str) -> None:
+def test_workspace_file_changes_keep_business_validation(boundary: str) -> None:
     root = "boxteam://workspace/019d1b4a-1111-7000-8000-000000000001/resources/files/root"
-    value = {"changes": [{"kind": "rename" if field == "kind" else "edit", "path": root + "/a.txt"}],
-             "overflow": False, "event_id": -1 if field == "event_id" else 1}
-    with pytest.raises(ValueError, match=field):
+    value = {"changes": [{"kind": "rename", "path": root + "/a.txt"}], "overflow": False}
+    with pytest.raises(ValueError, match="kind"):
         if boundary == "encode":
             file_change_batch_to_proto(value)
         else:

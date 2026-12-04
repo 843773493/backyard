@@ -430,6 +430,9 @@ async def _proxy_workspace_request(
         len(segments) == 4 and segments[0] == "sessions" and segments[2:] == ["attachments", "download"]
     )
     file_transfer = segments[:3] == ["workspace", "files", "transfers"]
+    file_observation = segments == ["workspace", "files", "events"]
+    if file_observation and auth is not None:
+        require_federation_capability(request, auth, "read")
     if file_download and auth is not None:
         require_federation_capability(request, auth, "read")
     attachment_source = file_transfer and segments[3:] == ["attachments", "from-file"]
@@ -773,7 +776,7 @@ async def _proxy_workspace_request(
                         partial(federation_capability_allowed, request, auth, "configuration_read")
                         if configuration_request and auth is not None else
                         partial(federation_capability_allowed, request, auth, "read")
-                        if file_transfer and auth is not None else None
+                        if (file_transfer or file_observation) and auth is not None else None
                     ),
                 ),
                 status_code=response.status_code,

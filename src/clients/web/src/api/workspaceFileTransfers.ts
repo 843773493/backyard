@@ -2,6 +2,7 @@ import { sha512 } from "@noble/hashes/sha2.js";
 import { defineRealtimeEvent } from "../../../../shared/realtime.js";
 import { BULK_FILE_OPERATION_TIMEOUT_MS, getApiBaseUrl, requestGatewayResponse, requestJson, unwrapApiData, workspaceHeader } from "./http";
 import { consumeRealtimeSubscription } from "./stream/realtime";
+import { validateSseError } from "../sse/sseRuntimeSchemas";
 import type { WorkspaceUploadEntry } from "./workspaceFilesystem";
 import { gatewayWorkspaceKey, workspaceOwnerFromKey } from "./workspaceIdentity";
 import type { APIResponse, AttachmentRef, WorkspaceFileMutationIntent, WorkspaceFileOperationReceipt } from "../types/backend";
@@ -88,6 +89,11 @@ export interface FileTransferView {
   retry_path: string | null;
   original_paths: string[];
   server_source: string | null;
+  summary?: { title: string; entry_count: number; total: number; confirmed: number };
+}
+
+export function getWorkspaceFileTransferDetails(port: number, workspace: string, operationId: string, signal?: AbortSignal) {
+  return request<FileTransferView & { intent?: WorkspaceFileMutationIntent }>(port, workspace, `/${operationId}/details`, { signal });
 }
 
 export function serverFileSourceOwner(uri: string): string | null {
@@ -107,40 +113,23 @@ export function startServerFileTransfer(port: number, target: string, source: st
 }
 
 export async function resumeServerFileTransfer(port: number, target: string, id: string, retryPath?: string) {
-  const details = await request<FileTransferView & { intent: WorkspaceFileMutationIntent }>(port, target, `/${id}/details`);
-  if (!details.server_source) throw new Error("原传输没有服务器源");
+  const details = await getWorkspaceFileTransferDetails(port, target, id);
+  if (!details.server_source || !details.intent) throw new Error("原传输没有服务器源");
   return startServerFileTransfer(port, target, details.server_source, details.client_id, details.intent,
     true, retryPath ?? details.retry_path);
 }
 
-export function listWorkspaceFileTransfers(port: number, workspace: string, signal?: AbortSignal) {
-  return request<{ items: FileTransferView[]; after: number }>(port, workspace, "", { signal });
-}
-
-export function streamWorkspaceFileTransfers(port: number, workspace: string, after: number,
-  onReceipt: (receipt: FileTransferView) => void, signal: AbortSignal): Promise<void> {
-  return consumeRealtimeSubscription(port, () => ({
-    path: ROOT + "/events?after=" + after, headers: workspaceHeader(workspace),
-  }), {
-    signal,
-    events: {
-      transfer: defineRealtimeEvent((value, frame) => {
-        const event = value as FileTransferView;
-        const cursor = Number(frame.id);
-        if (!event?.receipt || !Array.isArray(event.files) || !Number.isSafeInteger(cursor)) {
-          throw new Error("文件传输事件格式无效");
-        }
-        return { event, cursor };
-      }, ({ event, cursor }) => {
-        onReceipt(event);
-        after = Math.max(after, cursor);
-      }),
-    },
-  });
+function transferView(value: unknown): FileTransferView {
+  const event = value as FileTransferView;
+  if (!event?.receipt || !Array.isArray(event.files) || !Number.isSafeInteger(event.receipt.receipt_revision)) {
+    throw new Error("文件传输事件格式无效");
+  }
+  return event;
 }
 
 type TransferObserver = {
-  update: (items: readonly FileTransferView[]) => void;
+  update: (items: readonly FileTransferView[], snapshot: boolean) => void;
+  outsidePage?: (item: FileTransferView) => void;
   error: (error: unknown) => void;
 };
 
@@ -157,32 +146,64 @@ export function observeWorkspaceFileTransfers(port: number, workspace: string, o
     const current = { controller: new AbortController(), observers: new Set<TransferObserver>(), items: undefined as readonly FileTransferView[] | undefined };
     observations.set(key, current);
     observation = current;
-    const publish = (items: readonly FileTransferView[]) => {
+    const publish = (items: readonly FileTransferView[], snapshot = false) => {
       current.items = items;
-      for (const listener of current.observers) listener.update(items);
+      for (const listener of current.observers) listener.update(items, snapshot);
     };
     const { signal } = current.controller;
-    void listWorkspaceFileTransfers(port, workspace, signal).then(snapshot => {
-      if (signal.aborted) return;
-      publish(snapshot.items);
-      return streamWorkspaceFileTransfers(port, workspace, snapshot.after, event => {
-        const items = current.items ?? [];
-        const prior = items.find(item => item.receipt.operation_id === event.receipt.operation_id);
-        if (prior && prior.receipt.receipt_revision >= event.receipt.receipt_revision) return;
-        const next = items.filter(item => item !== prior);
-        next.push(event);
-        next.sort((left, right) => right.receipt.queue_seq - left.receipt.queue_seq);
-        publish(next.slice(0, 100));
-      }, signal);
+    let page: FileTransferView[] | undefined;
+    let before: number | null = null;
+    void consumeRealtimeSubscription(port, () => {
+      page = undefined;
+      return { path: ROOT + "/events", headers: workspaceHeader(workspace) };
+    }, {
+      signal,
+      events: {
+        error: defineRealtimeEvent(validateSseError, error => { throw new Error(error.message); }),
+        snapshot_begin: defineRealtimeEvent(() => null, () => { page = []; }),
+        snapshot_item: defineRealtimeEvent(transferView, item => {
+          if (!page || page.length >= 100) throw new Error("文件传输现态超出声明范围");
+          page.push(item);
+        }),
+        snapshot_end: defineRealtimeEvent(value => {
+          const boundary = (value as { before?: unknown } | null)?.before;
+          if (boundary === null || typeof boundary === "number" && Number.isSafeInteger(boundary) && boundary > 0) return boundary;
+          throw new Error("文件传输现态页边界无效");
+        }, boundary => {
+          if (!page) throw new Error("文件传输现态未建立");
+          before = boundary;
+          const prior = new Map(current.items?.map(item => [item.receipt.operation_id, item]));
+          publish(page.map(item => {
+            const previous = prior.get(item.receipt.operation_id);
+            return previous && previous.receipt.receipt_revision > item.receipt.receipt_revision ? previous : item;
+          }), true);
+          page = undefined;
+        }),
+        transfer: defineRealtimeEvent(transferView, event => {
+          const items = current.items ?? [];
+          const prior = items.find(item => item.receipt.operation_id === event.receipt.operation_id);
+          if (prior && prior.receipt.receipt_revision >= event.receipt.receipt_revision) return;
+          if (before !== null && event.receipt.queue_seq < before) {
+            for (const listener of current.observers) listener.outsidePage?.(event);
+            return;
+          }
+          const next = items.filter(item => item !== prior);
+          next.push(event);
+          next.sort((left, right) => right.receipt.queue_seq - left.receipt.queue_seq);
+          if (next.indexOf(event) < 100) publish(next.slice(0, 100));
+          else for (const listener of current.observers) listener.outsidePage?.(event);
+        }),
+      },
     }).catch(error => {
       if (signal.aborted) return;
       observations.delete(key);
+      current.items = undefined;
       for (const listener of current.observers) listener.error(error);
     });
   }
   const active = observation;
   active.observers.add(observer);
-  if (active.items) observer.update(active.items);
+  if (active.items) observer.update(active.items, true);
   return () => {
     active.observers.delete(observer);
     if (active.observers.size > 0) return;

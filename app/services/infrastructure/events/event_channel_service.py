@@ -60,6 +60,7 @@ CHANNEL_KINDS: Final[frozenset[str]] = frozenset(
         TASK_LIFECYCLE_CHANNEL_KIND,
         "user.questions",
         "workspace.resources",
+        "workspace.files",
         "job.control",
     }
 )

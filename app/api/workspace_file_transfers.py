@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from hmac import compare_digest
 from typing import Annotated
 
@@ -262,28 +263,35 @@ async def complete_file_transfer(
 
 
 @router.get("")
-async def list_file_transfers(workspace: TransferWorkspace, actor: TransferActor, request_id: TransferRequestId):
-    result = await run_sync_shielded(workspace.file_operations.store.transfer_snapshot, actor)
+async def list_file_transfers(workspace: TransferWorkspace, actor: TransferActor, request_id: TransferRequestId,
+                              before: Annotated[int | None, Query(gt=0)] = None):
+    result = await run_sync_shielded(workspace.file_operations.store.transfer_snapshot, actor, before)
     return APIResponse(data=result, request_id=request_id)
 
 
 @router.get("/events", response_class=StreamingResponse)
-async def file_transfer_events(workspace: TransferWorkspace, actor: TransferActor, after: Annotated[int, Query(ge=0)]):
+async def file_transfer_events(workspace: TransferWorkspace, actor: TransferActor):
     owner = workspace.file_operations
-    if after > await run_sync_shielded(owner.store.latest_event_id):
-        raise HTTPException(409, "文件传输事件游标超过当前记录")
+    receiver = owner.upload_receiver
 
     async def events() -> AsyncIterator[str]:
-        cursor = after
-        while True:
-            changed = owner.transfer_changed
-            batch = await owner.upload_receiver.event_batch(cursor, changed)
-            if not batch:
-                await changed.wait()
-                continue
-            for cursor, source_actor, event in batch:
-                if actor == "local" or source_actor == actor:
-                    yield encode_event("transfer", event, id=cursor)
+        try:
+            async with aclosing(owner.transfer_changes.subscribe()) as source:
+                async for sequence, operation_ids in source:
+                    owner.require_ready()
+                    batch = None if operation_ids is None else await receiver.observed_changes(sequence, operation_ids)
+                    if batch is None:
+                        snapshot = await receiver.observation_snapshot(actor)
+                        yield encode_event("snapshot_begin", None)
+                        for item in snapshot["items"]:
+                            yield encode_event("snapshot_item", item)
+                        yield encode_event("snapshot_end", {"before": snapshot["before"]})
+                        continue
+                    for record_actor, view in batch:
+                        if actor == "local" or record_actor == actor:
+                            yield encode_event("transfer", view)
+        finally:
+            receiver.release_observation()
 
     return StreamingResponse(
         stream_events_with_heartbeat(events(), heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS,

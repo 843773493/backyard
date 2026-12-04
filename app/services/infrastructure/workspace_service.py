@@ -269,12 +269,11 @@ class WorkspaceService:
 
         fingerprint = 0
         count = 0
-        staging = self._file_operations.staging_roots() if self._file_operations is not None else set()
         def observed_entries(directory_entries):
             nonlocal fingerprint, count
             for entry in directory_entries:
                 child = target_path / entry.name
-                if child in staging or is_private(
+                if (self._file_operations is not None and self._file_operations.is_staging_change(child)) or is_private(
                     child, Path(os.path.realpath(child))
                     if os.name == "nt" or entry.is_symlink() else resolved_directory / entry.name,
                 ):

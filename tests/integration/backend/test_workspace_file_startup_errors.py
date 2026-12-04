@@ -66,7 +66,7 @@ async def test_startup_failure_releases_real_connection_before_retrying_same_ser
             if failure == "version":
                 connection.execute("PRAGMA user_version=99")
             elif failure == "missing_table":
-                connection.execute("DROP TABLE events")
+                connection.execute("DROP TABLE directories")
             else:
                 connection.execute("UPDATE owner SET workspace_id=?", (str(case.workspace / "private-owner"),))
     before = case.database.read_bytes()
@@ -113,7 +113,7 @@ async def test_startup_failure_releases_real_connection_before_retrying_same_ser
     assert opened.status_code == 200, opened.text
     assert opened.json()["data"]["content"] == ""
     assert (case.workspace / "recovered.txt").read_bytes() == b""
-    assert case.service.file_operations.store.events(0)[-1]["operation_id"] == operation_id
+    assert receipt["operation_id"] == operation_id and receipt["directories"]
     (case.artifacts / f"{failure}.json").write_text(json.dumps({
         "startup_error": str(error), "request": accepted.json(), "receipt": receipt, "opened": opened.json(),
     }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

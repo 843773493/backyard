@@ -31,13 +31,15 @@ export async function previewComposerFrame({ page, artifacts, sessionId, modelUr
         input: node.querySelector('[data-testid="composer-input"]').getBoundingClientRect().toJSON(),
         leavesWidth: parseFloat(leaves.width), leavesHeight: parseFloat(leaves.height), leavesCenter: parseFloat(leaves.left),
         band: frame.querySelector('.composer-ornament-band').getBoundingClientRect().toJSON(),
+        topEdging: frame.querySelector('.composer-ornament-edging.top').getBoundingClientRect().toJSON(),
         cap: frame.querySelector('.composer-ornament-cap').getBoundingClientRect().toJSON(),
         repeat: getComputedStyle(frame.querySelector('.composer-ornament-body')).backgroundRepeat,
       };
     });
     assert(Math.abs(geometry.leavesWidth / geometry.leavesHeight - 772 / 275) < .01);
     assert(Math.abs(geometry.leavesCenter - geometry.frame.width / 2) < 1);
-    assert(geometry.input.top >= geometry.frame.top + 35, '输入文字必须避开绿植');
+    assert(geometry.input.top >= Math.max(geometry.band.bottom, geometry.topEdging.bottom), '输入文字必须避开顶部藤蔓与细藤边');
+    assert(geometry.input.top - geometry.topEdging.bottom <= 16, '细藤边与输入行之间应保持紧凑');
     assert(Math.abs(geometry.band.width / geometry.frame.width - .8) < .001);
     assert(Math.abs(geometry.cap.width / geometry.cap.height - 180 / 81) < .01);
     // 布局尺寸按 1/64 CSS 像素取整；直接核对高度误差，避免窄图放大比例误差。

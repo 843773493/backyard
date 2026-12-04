@@ -8,22 +8,18 @@ import logging
 import sqlite3
 import time
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from threading import RLock
 from typing import Annotated, Literal
-from uuid import uuid4
 
-import portalocker
 from pydantic import ValidationError
 
-from app.core.atomic_fs import fsync_directory, fsync_file, native_io_path
+from app.core.atomic_fs import native_io_path
 from app.core.hashing import sha256_hex
-from app.core.session_lifecycle_gate import OperationHolderGate
 from app.core.sqlite_state import load_sql, sqlite_file_uri, validate_sqlite_path_budget
 from app.schemas.internal_v2.session_navigation.operations import (
-    NAVIGATION_MUTATION_TERMINAL_STATES,
     validate_operation_id,
 )
 from app.schemas.internal_v2.workspace_file_operations import (
@@ -43,7 +39,9 @@ logger = logging.getLogger(__name__)
 
 WORKSPACE_FILES_SCHEMA_VERSION: Annotated[
     int, "boxteam.version:workspace.files.sqlite", "boxteam.contract-files:migrations/*.sql",
-] = 4
+] = 5
+_TRANSFER_ITEM_BYTES = 128 * 1024
+_TRANSFER_PAGE_BYTES = 2 * 1024 * 1024
 
 
 def canonical_json(value: object) -> str:
@@ -116,7 +114,7 @@ TransferRecord = FileOperationRecord | AttachmentTransferRecord
 
 class WorkspaceFileStore:
     def __init__(self, workspace: Path, workspace_id: str) -> None:
-        self.on_transfer_change: Callable[[], None] | None = None
+        self.on_transfer_change: Callable[[str], None] | None = None
         self.path = workspace / ".boxteam/navigation/workspace-files.sqlite"
         self.workspace_id = workspace_id
         self._lock = RLock()
@@ -128,10 +126,13 @@ class WorkspaceFileStore:
                 self._db = sqlite3.connect(sqlite_file_uri(self.path), uri=True, isolation_level=None, check_same_thread=False)
                 construction.callback(self._db.close)
                 self._db.row_factory = sqlite3.Row
+                version = self._db.execute("PRAGMA user_version").fetchone()[0]
+                fresh = version == 0 and not self._db.execute("SELECT 1 FROM sqlite_master WHERE type='table'").fetchone()
+                if not fresh and version != WORKSPACE_FILES_SCHEMA_VERSION:
+                    raise RuntimeError(f"文件导航库 schema 不受支持，原库保留: {identity}, version={version}")
                 self._db.execute("PRAGMA journal_mode=WAL")
                 self._db.execute("PRAGMA synchronous=FULL")
-                version = self._db.execute("PRAGMA user_version").fetchone()[0]
-                if version == 0 and not self._db.execute("SELECT 1 FROM sqlite_master WHERE type='table'").fetchone():
+                if fresh:
                     with self.transaction() as db:
                         db.execute(load_sql(__package__, "migrations/owner.sql"))
                         db.execute(load_sql(__package__, "migrations/owner_seed.sql"), (workspace_id,))
@@ -141,20 +142,9 @@ class WorkspaceFileStore:
                         db.execute(load_sql(__package__, "migrations/operations.sql"))
                         db.execute(load_sql(__package__, "migrations/file_operations_pending.sql"))
                         db.execute(load_sql(__package__, "migrations/file_operations_cleanup.sql"))
-                        db.execute(load_sql(__package__, "migrations/events.sql"))
+                        db.execute(load_sql(__package__, "migrations/file_transfers_recent.sql"))
+                        db.execute(load_sql(__package__, "migrations/file_transfers_actor_recent.sql"))
                         db.execute(f"PRAGMA user_version={WORKSPACE_FILES_SCHEMA_VERSION}")
-                elif version == 3:
-                    holder = OperationHolderGate(workspace / ".boxteam/sessions", namespace="workspace_files")
-                    lock_path = holder.lock_for(workspace_id).path
-                    lock_path.parent.mkdir(parents=True, exist_ok=True)
-                    lock_path.touch(mode=0o600, exist_ok=True)
-                    try:
-                        with portalocker.Lock(lock_path, mode="r+", timeout=0):
-                            self._upgrade_v3()
-                    except portalocker.AlreadyLocked as error:
-                        raise RuntimeError("文件导航库 v3 仍由旧运行实例持有，须先停止原实例再升级") from error
-                elif version != WORKSPACE_FILES_SCHEMA_VERSION:
-                    raise RuntimeError(f"文件导航库 schema 不受支持: {identity}, version={version}")
                 self._require_layout()
             except (OSError, sqlite3.Error, RuntimeError) as error:
                 logger.exception("文件导航库初始化失败: %s path=%s", identity, self.path)
@@ -170,30 +160,9 @@ class WorkspaceFileStore:
                 raise projected from error
             construction.pop_all()
 
-    def _upgrade_v3(self) -> None:
-        with self.transaction() as db:
-            self._require_layout()
-            version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version == WORKSPACE_FILES_SCHEMA_VERSION:
-                return
-            if version != 3:
-                raise RuntimeError(f"文件导航库 schema 不受支持: workspace_id={self.workspace_id}, version={version}")
-            backup = self.path.with_name(f"{self.path.name}.v3-{uuid4().hex}.bak")
-            native_io_path(backup).touch(mode=0o600, exist_ok=False)
-            # 写事务固定旧账本，独立只读连接将已提交 WAL 一并纳入备份。
-            with (closing(sqlite3.connect(sqlite_file_uri(self.path) + "?mode=ro", uri=True)) as source,
-                  closing(sqlite3.connect(sqlite_file_uri(backup), uri=True)) as target):
-                source.backup(target)
-            fsync_file(backup)
-            fsync_directory(backup.parent)
-            db.execute(load_sql(__package__, "migrations/v3_sqlite_to_v4_sqlite.sql"))
-            if tuple(row[0] for row in db.execute("PRAGMA integrity_check")) != ("ok",):
-                raise RuntimeError(f"文件导航库升级校验失败，原件备份: {backup}")
-            db.execute(f"PRAGMA user_version={WORKSPACE_FILES_SCHEMA_VERSION}")
-
     def _require_layout(self) -> None:
         tables = {row[0] for row in self._db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if not {"owner", "directories", "operations", "events"}.issubset(tables):
+        if not {"owner", "directories", "operations"}.issubset(tables):
             raise RuntimeError(f"文件导航库缺少权威表，不重建: workspace_id={self.workspace_id}")
         rows = [row[0] for row in self._db.execute("SELECT workspace_id FROM owner")]
         if rows != [self.workspace_id]:
@@ -234,11 +203,6 @@ class WorkspaceFileStore:
             results.append(WorkspaceDirectoryRevisionDTO(directory_key=key, directory_revision=revision, exists=present))
         return results
 
-    def observed_directories(self) -> tuple[tuple[WorkspaceDirectoryKeyDTO, str], ...]:
-        with self._lock:
-            rows = self._db.execute("SELECT key,uri FROM directories")
-            return tuple((WorkspaceDirectoryKeyDTO.model_validate(json.loads(row[0])), str(row[1])) for row in rows)
-
     def cleanup_pending(self) -> tuple[tuple[str, str], ...]:
         with self._lock:
             return tuple((str(row[0]), str(row[1])) for row in self._db.execute(
@@ -251,10 +215,11 @@ class WorkspaceFileStore:
                           (record.operation_id, record.token)).rowcount != 1:
                 raise RuntimeError("文件 operation 暂存回收的原 owner/token 已失效")
 
-    def staging_records(self) -> tuple[tuple[str, str], ...]:
+    def find_directory_operation(self, operation_id: str) -> FileOperationRecord | None:
         with self._lock:
-            return tuple((str(row[0]), str(row[1])) for row in self._db.execute(
-                "SELECT operation_id,actor FROM operations WHERE domain='directory' AND cleanup_done=0 ORDER BY queue_seq"))
+            row = self._db.execute("SELECT * FROM operations WHERE operation_id=? AND domain='directory'",
+                                   (operation_id,)).fetchone()
+            return None if row is None else self._decode_directory(row)
 
     def get(self, operation_id: str, actor: str) -> FileOperationRecord:
         validate_operation_id(operation_id)
@@ -339,19 +304,18 @@ class WorkspaceFileStore:
             receipt = AttachmentUploadReceipt(operation_id=operation_id, state=state, receipt_revision=1,
                                               queue_seq=row.lastrowid)
             db.execute("UPDATE operations SET receipt=? WHERE operation_id=?", (receipt.model_dump_json(), operation_id))
-            self._transfer_event(db, actor, payload, receipt)
-            return receipt
+        self._notify_transfer(operation_id)
+        return receipt
 
-    def update_attachment_transfer(self, record: AttachmentTransferRecord, receipt: AttachmentUploadReceipt, payload: dict,
-                                   *, emit_event: bool = True) -> AttachmentUploadReceipt:
+    def update_attachment_transfer(self, record: AttachmentTransferRecord, receipt: AttachmentUploadReceipt,
+                                   payload: dict) -> AttachmentUploadReceipt:
         with self.transaction() as db:
             if db.execute("UPDATE operations SET payload=?,payload_hash=?,state=?,receipt=? "
                           "WHERE operation_id=? AND actor=? AND domain='attachment' AND receipt=?",
                           (canonical_json(payload), digest(payload), receipt.state, receipt.model_dump_json(), record.operation_id,
                            record.actor, record.receipt.model_dump_json())).rowcount != 1:
                 raise WorkspaceFileOperationConflictError("附件传输状态已变更")
-            if emit_event:
-                self._transfer_event(db, record.actor, payload, receipt)
+        self._notify_transfer(record.operation_id)
         return receipt
 
     def get_attachment_transfer(self, operation_id: str, actor: str) -> AttachmentTransferRecord:
@@ -409,15 +373,14 @@ class WorkspaceFileStore:
                 created_path=payload.get("created_path"),
             )
             db.execute("UPDATE operations SET receipt=? WHERE operation_id=?", (receipt.model_dump_json(), intent.client_operation_id))
-            if "transfer" in payload:
-                self._transfer_event(db, actor, payload, receipt)
-            return receipt
+        if "transfer" in payload:
+            self._notify_transfer(receipt.operation_id)
+        return receipt
 
     def update_receiving(self, record: FileOperationRecord, *,
                          state: Literal["receiving", "paused", "queued", "cancelled", "rejected"],
                          payload: dict, error_detail: str | None = None,
-                         error_code: str | None = None,
-                         emit_event: bool = True) -> WorkspaceFileOperationReceiptDTO:
+                         error_code: str | None = None) -> WorkspaceFileOperationReceiptDTO:
         with self.transaction() as db:
             if state == "queued" and payload["transfer"].get("retry_path"):
                 tail = int(db.execute("SELECT MAX(queue_seq) FROM operations").fetchone()[0])
@@ -433,9 +396,8 @@ class WorkspaceFileStore:
                  record.operation_id, record.actor, record.receipt.model_dump_json()),
             ).rowcount != 1:
                 raise WorkspaceFileOperationConflictError("文件接收状态已变更")
-            if emit_event:
-                self._transfer_event(db, record.actor, payload, receipt)
-            return receipt
+        self._notify_transfer(record.operation_id)
+        return receipt
 
     def retry_receiving(self, record: FileOperationRecord, payload: dict) -> FileOperationRecord:
         with self.transaction() as db:
@@ -451,8 +413,9 @@ class WorkspaceFileStore:
                  record.operation_id, record.actor, record.receipt.model_dump_json()),
             ).rowcount != 1:
                 raise WorkspaceFileOperationConflictError("原失败传输的暂存清理尚未完成或任务已变更")
-            self._transfer_event(db, record.actor, payload, receipt)
-            return self.get(record.operation_id, record.actor)
+            result = self.get(record.operation_id, record.actor)
+        self._notify_transfer(record.operation_id)
+        return result
 
     @staticmethod
     def transfer_view(payload: dict, receipt: WorkspaceFileOperationReceiptDTO | AttachmentUploadReceipt) -> dict:
@@ -480,33 +443,77 @@ class WorkspaceFileStore:
                 "original_paths": [item["path"] for item in transfer.get("original_files", transfer["files"])],
                 "server_source": transfer.get("server_source")}
 
-    def _transfer_event(self, db: sqlite3.Connection, actor: str, payload: dict,
-                        receipt: WorkspaceFileOperationReceiptDTO | AttachmentUploadReceipt) -> None:
-        db.execute("INSERT INTO events(payload) VALUES (?)", (canonical_json({
-            "transfer_actor": actor, "transfer": self.transfer_view(payload, receipt),
-        }),))
+    def _notify_transfer(self, operation_id: str) -> None:
         if self.on_transfer_change is not None:
-            self.on_transfer_change()
+            self.on_transfer_change(operation_id)
 
-    def transfer_events(self, after: int) -> list[tuple[int, str, dict]]:
+    def _transfer_projection(self, row: sqlite3.Row) -> tuple[dict, int]:
+        record = self._decode_transfer(row)
+        view = self.transfer_view(record.payload, record.receipt)
+        size = len(canonical_json(view).encode("utf-8"))
+        if size <= _TRANSFER_ITEM_BYTES:
+            return view, size
+        files = view["files"]
+        directories = view["empty_directories"]
+        items = view["receipt"].get("items", [])
+        title = (files[0]["path"] if files else directories[0] if directories
+                 else items[0]["path"] if items else "")
+        # 大批次保留行状态及进度。展开后沿原 ID 取得完整明细。
+        view["summary"] = {
+            "title": title[:256],
+            "entry_count": len(files) + len(directories),
+            "total": sum(item["size"] for item in files),
+            "confirmed": sum(item["confirmed"] for item in files),
+        }
+        view.update(files=[], empty_directories=[], original_paths=[], retry_path=None)
+        if "items" in view["receipt"]:
+            view["receipt"]["items"] = []
+        if detail := view["receipt"].get("error_detail"):
+            view["receipt"]["error_detail"] = detail[:1024]
+        return view, len(canonical_json(view).encode("utf-8"))
+
+    def transfer_changes(self, operations: tuple[str, ...]) -> list[tuple[str, dict]] | None:
         with self._lock:
             rows = self._db.execute(
-                "SELECT event_id,payload FROM events WHERE event_id>? "
-                "AND json_type(payload,'$.transfer_actor') IS NOT NULL ORDER BY event_id LIMIT 100",
-                (after,),
-            ).fetchall()
-            return [(row[0], event["transfer_actor"], event["transfer"]) for row in rows
-                    if (event := json.loads(row[1]))]
+                "SELECT * FROM operations WHERE operation_id IN (" + ",".join("?" for _ in operations) + ") "
+                "AND json_type(payload,'$.transfer') IS NOT NULL ORDER BY queue_seq",
+                operations,
+            )
+            views = []
+            size = 0
+            for row in rows:
+                view, length = self._transfer_projection(row)
+                size += length
+                if size > _TRANSFER_PAGE_BYTES:
+                    return None
+                views.append((row["actor"], view))
+            return views
 
-    def transfer_snapshot(self, actor: str) -> dict:
+    def transfer_snapshot(self, actor: str, before: int | None = None) -> dict:
+        where = ["json_type(payload,'$.transfer') IS NOT NULL"]
+        parameters: list[int | str] = []
+        if actor != "local":
+            where.append("actor=?")
+            parameters.append(actor)
+        if before is not None:
+            where.append("queue_seq<?")
+            parameters.append(before)
         with self._lock:
-            cursor = self.latest_event_id()
             rows = self._db.execute(
-                "SELECT * FROM operations WHERE (?='local' OR actor=?) "
-                "AND json_type(payload,'$.transfer') IS NOT NULL ORDER BY queue_seq DESC LIMIT 100", (actor, actor),
-            ).fetchall()
-            records = [self._decode_transfer(row) for row in rows]
-            return {"after": cursor, "items": [self.transfer_view(value.payload, value.receipt) for value in records]}
+                "SELECT * FROM operations WHERE " + " AND ".join(where) + " ORDER BY queue_seq DESC LIMIT 101",
+                parameters,
+            )
+            items = []
+            size = 0
+            for row in rows:
+                if len(items) == 100:
+                    return {"before": items[-1]["receipt"]["queue_seq"], "items": items}
+                view, length = self._transfer_projection(row)
+                size += length
+                if size > _TRANSFER_PAGE_BYTES and items:
+                    return {"before": items[-1]["receipt"]["queue_seq"], "items": items}
+                items.append(view)
+            return {"before": None, "items": items}
 
     def expired_transfers(self) -> list[tuple[str, str]]:
         with self._lock:
@@ -531,7 +538,10 @@ class WorkspaceFileStore:
                                  (receipt.model_dump_json(), record.operation_id, record.token)).rowcount
             if changed != 1:
                 raise RuntimeError("文件 operation 领取 token CAS 失败")
-            return self.get(record.operation_id, record.actor)
+            result = self.get(record.operation_id, record.actor)
+        if "transfer" in record.payload:
+            self._notify_transfer(record.operation_id)
+        return result
 
     def save_steps(self, record: FileOperationRecord, steps: list[dict]) -> None:
         with self.transaction() as db:
@@ -566,21 +576,6 @@ class WorkspaceFileStore:
             )
             db.execute("UPDATE operations SET state=?,receipt=? WHERE operation_id=?",
                        (state, receipt.model_dump_json(), record.operation_id))
-            if state in NAVIGATION_MUTATION_TERMINAL_STATES:
-                db.execute("INSERT INTO events(payload) VALUES (?)", (canonical_json({
-                    "changes": [], "overflow": False, "directories": [item.model_dump() for item in directories],
-                    "snapshots": [item.model_dump() for item in listings],
-                    "operation_id": record.operation_id, "actor": record.actor}),))
-            if "transfer" in record.payload:
-                self._transfer_event(db, record.actor, record.payload, receipt)
-            return receipt
-
-    def latest_event_id(self) -> int:
-        with self._lock:
-            return int(self._db.execute("SELECT COALESCE(MAX(event_id),0) FROM events").fetchone()[0])
-
-    def events(self, after: int, *, limit: int = 200) -> list[dict]:
-        with self._lock:
-            return [{**json.loads(row[1]), "event_id": int(row[0])} for row in self._db.execute(
-                "SELECT event_id,payload FROM events WHERE event_id>? "
-                "AND json_type(payload,'$.transfer_actor') IS NULL ORDER BY event_id LIMIT ?", (after, limit))]
+        if "transfer" in record.payload:
+            self._notify_transfer(record.operation_id)
+        return receipt

@@ -188,8 +188,9 @@ async def apply_workspace_candidate(workspace_id: CanonicalWorkspaceId, candidat
         if (len({(item.package_id, item.plugin_id) for item in bindings}) != len(bindings)
                 or any(item.workspace_id != workspace_id for item in bindings)):
             raise ValueError("插件候选绑定必须唯一且属于认证工作区")
+        # 整层配置已在 validate 中检查。本次只交付待启动插件的参数。
         request.app.state.service_plugins.validate_bindings(
-            bindings, workspace_id=workspace_id, parameters=candidate.parameters,
+            [candidate.binding], workspace_id=workspace_id, parameters=candidate.parameters,
             delivered=candidate.delivery.values.get_secret_value(),
         )
         parameters = candidate.parameters.get(candidate.binding.package_id, {}).get(candidate.binding.plugin_id, {})

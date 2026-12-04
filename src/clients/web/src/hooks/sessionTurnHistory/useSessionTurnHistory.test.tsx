@@ -615,7 +615,6 @@ describe("useSessionTurnHistory partial bootstrap", () => {
     let bootstrapInFlight = 0;
     let maxBootstrapInFlight = 0;
     let detailCalls = 0;
-    let messageStreamAvailabilityCalls = 0;
     globalThis.fetch = Object.assign(
       async (...args: Parameters<typeof fetch>) => {
         const [input] = args;
@@ -693,7 +692,6 @@ describe("useSessionTurnHistory partial bootstrap", () => {
     expect(bootstrapCalls).toBe(2);
     expect(maxBootstrapInFlight).toBe(1);
     expect(detailCalls).toBe(2);
-    expect(messageStreamAvailabilityCalls).toBe(0);
     expect(timeline?.projectionState).toBe("ready");
     expect(timeline?.projectionEpoch).toBe(2);
     expect(timeline?.turnsById.job_latest.items_view).toBe("full");

@@ -38,6 +38,11 @@ from tests.support.processes.workspace import (
     start_backend_process,
 )
 
+FINAL_RESPONSE = (
+    "浏览器 SSE 工具调用已完成。\n\n"
+    "[查看说明](<README.md#L2>) · [交付报告](<交付 报告.bin>)"
+)
+
 
 @pytest.fixture(scope="module")
 def chat_backend_boxteam_home(request: pytest.FixtureRequest) -> Path:
@@ -176,8 +181,7 @@ async def test_basic_chat_tool_loop_through_real_browser_composer(
                 "index": 0, "id": "call_browser_chat_tool_loop", "type": "function",
                 "function": {"name": "read_file", "arguments": '{"path":"'},
             }]}, {"tool_calls": [{"index": 0, "function": {"arguments": 'README.md"}'}}]}], "tool_calls"),
-            ([{"role": "assistant", "content": "浏览器 SSE 工具调用已完成。\n\n"
-               "[查看说明](<README.md#L2>) · [交付报告](<交付 报告.bin>)"}], "stop"),
+            ([{"role": "assistant", "content": FINAL_RESPONSE}], "stop"),
         ]
         interactions = [build_cassette(
             asset_id="browser-chat-tool-loop", model="browser-chat-tool-loop-stub",
@@ -338,8 +342,10 @@ async def test_basic_chat_tool_loop_through_real_browser_composer(
         assert interrupt_failure["sessionId"] == result["sessionId"]
         assert interrupt_failure["threadId"] == result["threadId"]
         assert interrupt_failure["activeJobId"] == parallel["receipts"][0]["job_id"]
+        assert interrupt_failure["executionId"]
         assert interrupt_failure["interceptions"] == [{
-            "path": f"/api/v1/sessions/{result['sessionId']}/interrupt",
+            "path": "/api/v1/jobs/control", "sessionId": result["sessionId"],
+            "executionId": interrupt_failure["executionId"],
             "threadId": result["threadId"], "gatewayId": gateway_id, "workspaceId": workspace_id,
         }]
         calls = parallel["calls"]
@@ -360,7 +366,7 @@ async def test_basic_chat_tool_loop_through_real_browser_composer(
             # fork 复制 canonical 对话，CSM 在 child 首次执行时独立激活，位置不属于继承前缀。
             assert [message for message in messages if message["role"] in {"assistant", "tool"}] == [
                 assistant, tool_result,
-                {"role": "assistant", "content": [{"text": "浏览器 SSE 工具调用已完成。", "type": "text"}]},
+                {"role": "assistant", "content": [{"text": FINAL_RESPONSE, "type": "text"}]},
             ]
             context_frames = [parse_root_section(message["content"], tag="context_sources") for message in messages
                 if message["role"] == "user" and isinstance(message["content"], str)

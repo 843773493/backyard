@@ -215,7 +215,11 @@ async function verifyClipboardFailure(page, owner, composer) {
       if (command !== "copy") throw new Error(`未声明的剪贴板装具命令：${command}`);
       counts.fallback += 1; return false;
     } });
-    globalThis.clipboardFailureFixture = { counts, restore() {
+    globalThis.clipboardFailureFixture = { counts, acceptDiagnostic() {
+      Object.defineProperty(target, "writeText", { configurable: true, value: async (text) => {
+        this.diagnostic = text;
+      } });
+    }, restore() {
       if (writeDescriptor) Object.defineProperty(target, "writeText", writeDescriptor);
       else delete target.writeText;
       if (copyDescriptor) Object.defineProperty(document, "execCommand", copyDescriptor);
@@ -226,10 +230,18 @@ async function verifyClipboardFailure(page, owner, composer) {
     await sessionRow(page, owner).click({ button: "right" });
     await page.getByRole("menuitem", { name: "复制 ID", exact: true }).click();
     const message = `复制会话 ID 失败 (${workspaceSelectionKey(owner)}/${owner.sessionId}): Clipboard API 失败：${detail}；兼容复制失败：浏览器拒绝复制文本`;
-    await expect(page.locator(".notifications-toasts").getByText(message, { exact: true })).toBeVisible();
-    await expect(composer).toHaveValue(draft);
+    const notice = page.locator(".notifications-toasts .notification-list-item")
+      .filter({ hasText: owner.sessionId });
+    await expect(notice).toBeVisible();
+    await expect(notice).toContainText(`复制会话 ID 失败 (${workspaceSelectionKey(owner)}/${owner.sessionId})`);
     const counts = await page.evaluate(() => ({ ...globalThis.clipboardFailureFixture.counts }));
     expect(counts).toEqual({ write: 1, fallback: 1 });
+    await page.evaluate(() => globalThis.clipboardFailureFixture.acceptDiagnostic());
+    await notice.hover();
+    await notice.getByRole("button", { name: /^(?:More Actions|更多操作)/ }).click();
+    await page.getByRole("menuitem", { name: "复制安全诊断", exact: true }).click();
+    await expect.poll(() => page.evaluate(() => globalThis.clipboardFailureFixture.diagnostic)).toContain(message);
+    await expect(composer).toHaveValue(draft);
     await composer.fill("");
     return { boundary: "浏览器Clipboard API及兼容复制为显式拒绝替身，无业务HTTP替身",
       gatewayId: owner.gatewayId, workspaceId: owner.workspaceId, sessionId: owner.sessionId,
@@ -341,17 +353,22 @@ async function verifyParallelThreads(page, owner, initialJobId) {
 
 async function verifyInterruptFailure(page, owner, main, child, receipt) {
   const detail = "停止被拒绝（显式 HTTP 拒绝装具）";
-  const path = `/api/v1/sessions/${owner.sessionId}/interrupt`;
-  const url = new URL(`${path}?thread_id=${owner.threadId}`, baseUrl).href;
+  const path = "/api/v1/jobs/control";
+  const query = new URLSearchParams({ session_id: owner.sessionId, thread_id: owner.threadId });
+  const url = new URL(`${path}?${query}`, baseUrl).href;
   const interceptions = [];
   let rejectedAt;
   const reject = async route => {
     const request = route.request();
-    expect(request.method()).toBe("POST");
+    if (request.method() !== "POST") return route.fallback();
     expect(request.headers()["x-boxteam-workspace-id"]).toBe(owner.workspaceId);
     expect(request.headers()["x-boxteam-target-gateway-id"]).toBe(owner.gatewayId);
+    const payload = request.postDataJSON();
+    expect(payload).toEqual({ action: "interrupt", expected_execution_id: expect.any(String) });
     rejectedAt = Date.now();
-    interceptions.push({ path, threadId: new URL(request.url()).searchParams.get("thread_id"),
+    const target = new URL(request.url());
+    interceptions.push({ path, sessionId: target.searchParams.get("session_id"), threadId: target.searchParams.get("thread_id"),
+      executionId: payload.expected_execution_id,
       gatewayId: request.headers()["x-boxteam-target-gateway-id"],
       workspaceId: request.headers()["x-boxteam-workspace-id"] });
     await route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ detail }) });
@@ -363,25 +380,35 @@ async function verifyInterruptFailure(page, owner, main, child, receipt) {
     const recovery = page.waitForResponse(response => {
       const request = response.request(), target = new URL(request.url());
       return rejectedAt && request.timing().startTime >= rejectedAt && request.method() === "GET"
-        && target.pathname === `/api/v1/sessions/${owner.sessionId}/pending-requests`
+        && target.pathname === path && target.searchParams.get("session_id") === owner.sessionId
         && target.searchParams.get("thread_id") === owner.threadId
         && hasWorkspaceOwner(request, owner) && response.status() === 200;
     });
-    await main.locator("#interruptButton").click();
+    await main.locator("#interruptButton").click({ button: "right" });
+    await page.getByRole("menu", { name: "执行控制", exact: true })
+      .getByRole("menuitem", { name: "打断当前执行", exact: true }).click();
     const response = await recovery, snapshot = await response.json();
     expect(response.headers()["x-request-id"]).toBe(snapshot.request_id);
     expect(snapshot.request_id).toBeTruthy();
     expect(snapshot.data.session_id).toBe(owner.sessionId);
     expect(snapshot.data.thread_id).toBe(owner.threadId);
-    expect(snapshot.data.active_job_id).toBe(receipt.job_id);
-    await expect(main.getByRole("alert")).toContainText(detail);
+    expect(snapshot.data.job_id).toBe(receipt.job_id);
+    expect(snapshot.data.execution_id).toBe(interceptions[0].executionId);
+    expect(snapshot.data.state).toBe("running");
+    const notices = main.getByRole("button", { name: "提示", exact: true }).and(main.locator("[data-status-section=system]"));
+    await expect(notices).toBeVisible();
+    if (await notices.getAttribute("aria-expanded") !== "true") await notices.click();
+    const notice = main.getByRole("region", { name: "提示", exact: true }).getByRole("listitem")
+      .filter({ hasText: detail });
+    await expect(notice).toBeVisible();
+    await expect(notice.locator("strong")).toHaveText("执行控制失败");
     await expect(child.getByText(detail, { exact: false })).toHaveCount(0);
     await expect(main.locator(webSelectors.composer)).toHaveValue(draft);
     await expect(main.locator("#interruptButton")).toBeVisible();
     expect(interceptions).toHaveLength(1);
-    return { boundary: "仅精确 main Thread 的 interrupt POST 使用409替身；队列重读和双Thread模型执行经过真实Gateway",
+    return { boundary: "仅精确 main Thread 的执行控制 POST 使用409替身；控制重读和双Thread模型执行经过真实Gateway",
       interceptions, requestId: snapshot.request_id, sessionId: snapshot.data.session_id,
-      threadId: snapshot.data.thread_id, activeJobId: snapshot.data.active_job_id,
+      threadId: snapshot.data.thread_id, activeJobId: snapshot.data.job_id, executionId: snapshot.data.execution_id,
       errorVisible: true, errorIsolated: true, draftPreserved: true };
   } finally {
     await page.unroute(url, reject);
@@ -408,6 +435,7 @@ async function verifyNativeFileEditor(page, owner) {
   await row.click();
   await expect(main.locator('[aria-label="文件代码预览区"]:visible')).toContainText("统一测试工作区");
   await expect(tabs).toHaveCount(before);
+  await main.getByRole("button", { name: "返回文件树", exact: true }).click();
   await row.click({ button: "right" });
   await main.getByRole("menuitem", { name: "VS Code", exact: true }).click();
   // 原版 Menu 延迟 100ms 安装 mouseup，防止打开菜单的那次点击误触动作。
@@ -597,7 +625,7 @@ try {
   page.on("pageerror", (error) => pageErrors.push(String(error)));
   observeRealtime(page, { headers(request, response) {
     if (response.status !== 200) return;
-    if (request.path.includes('/traces/stream') || request.path.includes('/message-stream?')) streamResponses.push(request.url);
+    if (request.path.includes('/traces/stream') || request.path.includes('/transcript/events')) streamResponses.push(request.url);
     const match = new URL(request.url).pathname.match(/\/sessions\/([^/]+)\/traces\/stream$/);
     if (match && response.headers['content-type']?.split(';', 1)[0] === 'application/x-ndjson') traceStreams.push({
       session_id: match[1], thread_id: new URL(request.url).searchParams.get('thread_id'),
@@ -709,11 +737,11 @@ try {
 
   result.phase = "message-stream";
   await waitUntil(
-    async () => streamResponses.some((url) => url.includes("/message-stream?")),
+    async () => streamResponses.some((url) => url.includes("/transcript/events")),
     "Turn 消息实时订阅",
   );
   await testControl({ action: "acknowledged", operation_id: heldFinalCall, phase: "model.response_ready" });
-  const liveHeader = turn.locator(".chat-turn-activity > .chat-thinking-toggle");
+  const liveHeader = turn.locator(".chat-turn-activity > .chat-process-header > .chat-thinking-toggle");
   await expect(liveHeader).toHaveAttribute("aria-expanded", "true");
   await expect(turn.getByText(expectedFinalText, { exact: true })).toHaveCount(0);
   const pendingDraft = "这条草稿不能被终态收起清除或抢走焦点";
@@ -757,7 +785,7 @@ try {
   perf.record("end", "ui.send.final_visible", { stage_id: crypto.randomUUID(), status: "passed", inclusive: true,
     elapsed_ns: Math.round((performance.now() - sendStarted) * 1e6) });
   await observer.checkpoint("send.final_visible");
-  const thinkingToggle = turn.locator(".chat-turn-activity > .chat-thinking-toggle");
+  const thinkingToggle = turn.locator(".chat-turn-activity > .chat-process-header > .chat-thinking-toggle");
   await thinkingToggle.waitFor({ state: "visible", timeout: 30_000 });
   await thinkingToggle.click();
   await expect(turn.locator(".chat-activity-group").first()).toBeVisible();
@@ -806,7 +834,7 @@ try {
     composerSendRequest: true,
     sentMessage: sentPayload.message.content,
     traceSubscribed: traceStreams.some(entry => entry.gatewayId === gatewayId && entry.workspaceId === workspaceId && entry.session_id === sessionId),
-    messageSubscribed: streamResponses.some((url) => url.includes("/message-stream?")),
+    messageSubscribed: streamResponses.some((url) => url.includes("/transcript/events")),
     completedToolVisible,
     completedToolText,
     finalTextVisible: true,

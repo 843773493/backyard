@@ -59,7 +59,12 @@ _RUN_SUMMARY = (
     "SELECT run_sequence,run_id,task_id,definition_revision,check_only,phase,trigger_type,"
     "scheduled_for,created_at,updated_at,error,delivery_json,evaluation_json,"
     "json_remove(decision_json,'$.result') AS decision_json,"
-    "json_remove(generation_json,'$.prepared_message') AS generation_json FROM persistent_task_runs "
+    "json_remove(generation_json,'$.prepared_message') AS generation_json "
+)
+# 历史索引也满足排序，显式使用活跃索引防止 SQLite 扫描已结束的运行。
+_PENDING_RUNS = (
+    "FROM persistent_task_runs INDEXED BY persistent_task_run_pending "
+    "WHERE task_id=? AND phase IN ('pending','checking','delivering') ORDER BY run_sequence"
 )
 
 
@@ -393,9 +398,8 @@ class PersistentTaskStore(TaskGoals, TaskProgress):
     def runs(self, task_id: str, *, pending_only: bool = False) -> list[PersistentTaskRunDTO]:
         with closing(self._store.connection()) as connection:
             self._task(connection, task_id)
-            condition = "AND phase IN ('pending','checking','delivering')" if pending_only else ""
-            rows = connection.execute(f"SELECT * FROM persistent_task_runs WHERE task_id=? {condition} ORDER BY run_sequence",
-                                      (task_id,)).fetchall()
+            selection = _PENDING_RUNS if pending_only else "FROM persistent_task_runs WHERE task_id=? ORDER BY run_sequence"
+            rows = connection.execute(f"SELECT * {selection}", (task_id,)).fetchall()
             return [self._run(row) for row in rows]
 
     def _run_summary(self, row: sqlite3.Row) -> PersistentTaskRunSummaryDTO:
@@ -425,7 +429,7 @@ class PersistentTaskStore(TaskGoals, TaskProgress):
                     raise ValueError("运行记录游标不属于当前任务或已不存在")
                 boundary = cursor[0]
             rows = connection.execute(
-                _RUN_SUMMARY + "WHERE task_id=? " + ("AND run_sequence<? " if boundary is not None else "")
+                _RUN_SUMMARY + "FROM persistent_task_runs WHERE task_id=? " + ("AND run_sequence<? " if boundary is not None else "")
                 + "ORDER BY run_sequence DESC LIMIT ?",
                 (task_id, boundary, limit + 1) if boundary is not None else (task_id, limit + 1),
             ).fetchall()
@@ -438,25 +442,21 @@ class PersistentTaskStore(TaskGoals, TaskProgress):
     def run_summary(self, task_id: str, run_id: str) -> PersistentTaskRunSummaryDTO:
         with closing(self._store.connection()) as connection:
             self._task(connection, task_id)
-            row = connection.execute(_RUN_SUMMARY + "WHERE task_id=? AND run_id=?", (task_id, run_id)).fetchone()
+            row = connection.execute(
+                _RUN_SUMMARY + "FROM persistent_task_runs WHERE task_id=? AND run_id=?", (task_id, run_id),
+            ).fetchone()
             if row is None:
                 raise KeyError(f"持久任务运行不存在: {run_id}")
             return self._run_summary(row)
 
     def active_run_summaries(self, task_id: str) -> list[PersistentTaskRunSummaryDTO]:
         with closing(self._store.connection()) as connection:
-            rows = connection.execute(
-                _RUN_SUMMARY + "WHERE task_id=? AND phase IN ('pending','checking','delivering') ORDER BY run_sequence",
-                (task_id,),
-            ).fetchall()
+            rows = connection.execute(_RUN_SUMMARY + _PENDING_RUNS, (task_id,)).fetchall()
             return [self._run_summary(row) for row in rows]
 
     def pending_phase(self, task_id: str) -> TaskRunPhase | None:
         with closing(self._store.connection()) as connection:
-            row = connection.execute(
-                "SELECT phase FROM persistent_task_runs WHERE task_id=? AND phase IN ('pending','checking','delivering') "
-                "ORDER BY run_sequence LIMIT 1", (task_id,),
-            ).fetchone()
+            row = connection.execute("SELECT phase " + _PENDING_RUNS + " LIMIT 1", (task_id,)).fetchone()
             return row[0] if row is not None else None
 
     def run(self, task_id: str, run_id: str) -> PersistentTaskRunDTO:

@@ -133,7 +133,7 @@ class ExecutionQueueService:
     async def dispatch(self, session_id: str, thread_id: str, job_id: str) -> tuple[ExecutionQueueDispatch, int]:
         def read() -> tuple[ExecutionQueueDispatch, int]:
             target = self._owner.execution_queue_dispatch(session_id, thread_id, job_id)
-            return target, target.revision + self._revision_sum(session_id, exclude_thread=thread_id)
+            return target, target.revision
 
         return await run_sync_shielded(read)
 
@@ -175,14 +175,15 @@ class ExecutionQueueService:
         await run_sync_shielded(self._owner.resume_execution_queue, session_id, thread_id,
                                 pause_id=pause_id, continuation_job_id=continuation_job_id)
 
-    async def snapshot_version(self, session_id: str) -> int:
+    async def snapshot_version(self, session_id: str, *, thread_id: str | None = None) -> int:
+        if thread_id is not None:
+            with self._access(session_id, thread_id, "read_revision"):
+                return await asyncio.to_thread(self._owner.execution_queue_revision, session_id, thread_id)
         return await asyncio.to_thread(self._revision_sum, session_id)
 
-    def _revision_sum(self, session_id: str, *, exclude_thread: str | None = None) -> int:
+    def _revision_sum(self, session_id: str) -> int:
         revision = 0
         for owner in self._owners(session_id):
-            if owner.thread_id == exclude_thread:
-                continue
             with self._access(owner.session_id, owner.thread_id, "read_revision"):
                 revision += self._owner.execution_queue_revision(owner.session_id, owner.thread_id)
         return revision
@@ -272,7 +273,7 @@ class ExecutionQueueService:
             if target is None:
                 with self._access(session_id, thread_id, "read_control"):
                     target = self._owner.execution_queue_snapshot(session_id, thread_id, validate_inputs=True)
-            return target.records, target.revision, target.revision + self._revision_sum(session_id, exclude_thread=thread_id)
+            return target.records, target.revision, target.revision
 
         records, revision, version = await run_sync_shielded(read)
         queued = [record for record in records if record.phase == "queued"]

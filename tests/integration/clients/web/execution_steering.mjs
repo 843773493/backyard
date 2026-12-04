@@ -3,6 +3,7 @@ import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../harness/js/run-context.mjs';
 import { planChatCalls, testControl } from '../../../support/e2e_control/browser_client.mjs';
+import { observeRealtime } from '../../../support/workbench/realtime.mjs';
 import { confirmContentCategories } from './quick_access/default_interactions.mjs';
 
 const required = name => { if (!process.env[name]) throw new Error(`缺少 ${name}`); return process.env[name]; };
@@ -16,8 +17,18 @@ try {
   run.addCleanup('steer-browser', () => browser.close());
   const contexts = await Promise.all([browser.newContext(), browser.newContext()]);
   const pages = await Promise.all(contexts.map(context => context.newPage()));
+  const controlEvents = [];
   page = pages[0];
-  for (const target of pages) {
+  function observeControl(target, index) {
+    const monitor = observeRealtime(target, { data(request, frame) {
+      if (new URL(request.url).pathname.endsWith('/jobs/control/events') && frame.type === 'event' && frame.event === 'control') {
+        controlEvents.push({ client: index, thread: frame.data.thread_id, state: frame.data.state });
+      }
+    } });
+    run.addCleanup(`steer-control-observer-${index}`, monitor.dispose);
+  }
+  for (const [index, target] of pages.entries()) {
+    observeControl(target, index);
     target.on('pageerror', error => result.pageErrors.push(String(error)));
     target.on('request', request => {
       const { pathname } = new URL(request.url());
@@ -314,6 +325,36 @@ try {
   expect(Math.max(...samples.map(item => item.bytes))).toBeLessThanOrEqual(512 * 1024);
   expect(result.warmReceipts.p95).toBeLessThanOrEqual(500);
   expect(result.warmReceipts.max).toBeLessThanOrEqual(1500);
+
+  result.phase = 'thread-scope';
+  const control = `/api/v1/jobs/control?session_id=${session.session_id}&thread_id=${thread}`;
+  const sessionRoot = `/api/v1/sessions/${session.session_id}`;
+  const point = await api(`${sessionRoot}/fork-source-point`);
+  const child = await api(`${sessionRoot}/fork-context`, {
+    idempotency_key: 'execution-control-other-thread', source_uri: point.source_uri,
+    source_view_id: point.source_view_id, source_view_revision: point.source_view_revision,
+    anchor_item_id: point.anchor_item_id, target_container_uri: point.child_container_uri,
+    mode: 'view_prefix_fork', creation_kind: 'new_child_thread',
+  });
+  const childContext = await browser.newContext();
+  const childPage = await childContext.newPage();
+  observeControl(childPage, 2);
+  await childPage.goto(required('BOXTEAM_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
+  await expect(childPage.getByTestId(`workspace-node-${JSON.stringify([result.owner.gateway_id, result.owner.workspace_id])}`))
+    .toBeVisible({ timeout: 30_000 });
+  await childPage.evaluate(uri => globalThis.workbench.commands.executeCommand('_workbench.open', uri),
+    uri.replace(/[^/]+$/, child.thread_id));
+  const childPane = childPage.locator(`section.boxteam-thread[data-session-id="${session.session_id}"][data-thread-id="${child.thread_id}"]`);
+  await expect(childPane.getByTestId('composer-input')).toBeEditable();
+  await expect.poll(() => controlEvents.some(item => item.client === 2 && item.thread === child.thread_id && item.state === 'idle')).toBe(true);
+  const start = controlEvents.length;
+  expect((await api(control, { action: 'pause', expected_execution_id: null })).state).toBe('paused');
+  await expect.poll(() => controlEvents.slice(start).some(item => item.client === 1 && item.thread === thread && item.state === 'paused')).toBe(true);
+  await childContext.close();
+  expect((await api(control, { action: 'resume', expected_execution_id: null })).state).toBe('idle');
+  await expect.poll(() => controlEvents.slice(start).some(item => item.client === 1 && item.thread === thread && item.state === 'idle')).toBe(true);
+  expect(controlEvents.slice(start).filter(item => item.thread === child.thread_id)).toEqual([]);
+  result.threadScope = { main: thread, child: child.thread_id, events: controlEvents.slice(start) };
   result.phase = 'complete';
 } catch (error) {
   failure = error;

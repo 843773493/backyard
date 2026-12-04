@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import sqlite3
+from contextlib import AsyncExitStack, aclosing, nullcontext
 from datetime import UTC, datetime
+from unittest.mock import AsyncMock, call
 
 import pytest
 from langchain_core.runnables import RunnableLambda
@@ -56,6 +58,42 @@ class DummyTask:
     def cancel(self) -> None:
         self.cancel_called = True
         self._done = True
+
+
+async def test_execution_observation_shares_one_projection_per_affected_thread(
+    job_service_factory, session_lifecycle_guard, monkeypatch,
+) -> None:
+    service = create_job_service(session_lifecycle_guard, job_service_factory=job_service_factory)
+    session = "session_observation"
+    main, sibling = job_fixture_thread_id(session), job_fixture_thread_id("observation_sibling")
+    pending = AsyncMock(wraps=service._pending_requests.list)
+    monkeypatch.setattr(service._pending_requests, "list", pending)
+    read_receipt = AsyncMock(side_effect=AssertionError("空闲 Thread 不应读取补充输入回执"))
+
+    async with AsyncExitStack() as stack, asyncio.timeout(3):
+        observers = [await stack.enter_async_context(aclosing(service.stream_thread_control(
+            session, thread, admit=nullcontext, read_receipt=read_receipt,
+        ))) for thread in (main, main, sibling)]
+        left, right, _ = observers
+        initial = await asyncio.gather(*(anext(source) for source in observers))
+        for value, thread in zip(initial, (main, main, sibling), strict=True):
+            assert value.thread_id == thread and value.state == "idle"
+        await asyncio.gather(*(anext(source) for source in observers))
+        assert pending.await_count == 2
+        pending.assert_has_awaits([call(session, thread_id=main), call(session, thread_id=sibling)], any_order=True)
+        pending.reset_mock()
+
+        await service.control_thread_advancement(session, main, action="pause", expected_execution_id=None)
+        assert [value.state for value in await asyncio.gather(anext(left), anext(right))] == ["paused", "paused"]
+        assert pending.await_args_list == [call(session, thread_id=main)]
+        await left.aclose()
+
+        pending.reset_mock()
+        await service.control_thread_advancement(session, main, action="resume", expected_execution_id=None)
+        assert (await anext(right)).state == "idle"
+        assert pending.await_args_list == [call(session, thread_id=main)]
+        read_receipt.assert_not_awaited()
+    assert not service._control_service._observations
 
 
 @pytest.mark.asyncio

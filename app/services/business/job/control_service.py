@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, nullcontext
+from dataclasses import dataclass
 from typing import Literal, Protocol
 
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
@@ -17,6 +18,7 @@ from app.schemas.internal_v2.common import ControlAction, JobStatus
 from app.schemas.internal_v2.execution_control import ThreadExecutionControlDTO
 from app.schemas.internal_v2.job import JobControlRequest, JobControlResponseDTO
 from app.schemas.internal_v2.message import ExecutionSteerReceiptDTO
+from app.schemas.internal_v2.pending_request import PendingRequestListDTO
 from app.services.business.job.lifecycle import (
     ACTIVE_JOB_STATUSES,
     PAUSABLE_JOB_STATUSES,
@@ -27,10 +29,21 @@ from app.services.business.job.pending_queue import JobPendingQueue
 from app.services.business.job.pending_request_controller import PendingJob
 from app.services.business.job.pending_request_service import JobPendingRequestService
 from app.services.infrastructure.events.event_channel_service import (
+    EventChannel,
     EventChannelService,
     EventChannelSpec,
     channel_name,
 )
+
+ThreadControlFrame = ThreadExecutionControlDTO | PendingRequestListDTO | ExecutionSteerReceiptDTO
+ThreadControlSnapshot = tuple[ThreadExecutionControlDTO, PendingRequestListDTO, tuple[ExecutionSteerReceiptDTO, ...]]
+
+
+@dataclass
+class _ThreadControlObservation:
+    channel: EventChannel[ThreadControlSnapshot | Exception]
+    changed: asyncio.Event
+    task: asyncio.Task[None] | None = None
 
 
 class JobControlTarget(PendingJob, Protocol):
@@ -70,40 +83,95 @@ class JobControlService:
         self._persist_terminal_status = persist_terminal_status
         # 只持有尚未恢复的 Thread 门；不复制队列、执行结果或任务生命周期。
         self._paused_threads: dict[tuple[str, str], ExecutionPause] = {}
-        self._observations = EventChannelService().ensure_channel(EventChannelSpec(
-            name=channel_name("job.control", "threads"), overflow_policy="gap", max_queue_size=64, history_size=0,
-        ))
+        self._channels = EventChannelService()
+        self._observations: dict[tuple[str, str], _ThreadControlObservation] = {}
 
-    def notify_changed(self, session_id: str) -> None:
-        self._observations.publish(session_id)
+    def notify_changed(self, session_id: str, thread_id: str) -> None:
+        if observation := self._observations.get((session_id, thread_id)):
+            observation.changed.set()
 
-    async def changes(self, session_id: str, thread_id: str) -> AsyncIterator[ThreadExecutionControlDTO]:
-        subscription = self._observations.subscribe(label="thread-execution-control")
-        async def next_change() -> None:
+    async def changes(
+        self, session_id: str, thread_id: str, *,
+        admit: Callable[[], AbstractAsyncContextManager[None]],
+        read_receipt: Callable[[ExecutionSteerReceiptDTO], Awaitable[ExecutionSteerReceiptDTO]],
+    ) -> AsyncIterator[ThreadControlFrame]:
+        key = (session_id, thread_id)
+        observation = self._observations.get(key)
+        if observation is None:
+            channel = self._channels.ensure_channel(EventChannelSpec(
+                name=channel_name("job.control", f"{session_id}:{thread_id}"), max_queue_size=1, history_size=1,
+            ))
+            observation = _ThreadControlObservation(channel, asyncio.Event())
+            self._observations[key] = observation
+            observation.task = asyncio.create_task(
+                self._project_changes(observation, session_id, thread_id, admit, read_receipt),
+            )
+        subscription = observation.channel.subscribe(label="thread-execution-control")
+        try:
+            sequence = 0
+            previous_control = previous_queue = None
+            # 同一份最新快照可以覆盖积压。跳过的补充输入由客户端用已知 ID 核对。
             while True:
-                changes = (await subscription.next(), *subscription.pending())
-                if any(item.gap or item.event == session_id for item in changes):
-                    return
+                current = observation.channel.replay(after_sequence=sequence, limit=1)
+                if not current:
+                    await subscription.next()
+                    continue
+                delivery = current[0]
+                sequence = delivery.sequence
+                if isinstance(delivery.event, Exception):
+                    raise delivery.event
+                control, pending, receipts = delivery.event
+                for receipt in receipts:
+                    yield receipt
+                if control != previous_control:
+                    yield control
+                    previous_control = control
+                if pending != previous_queue:
+                    yield pending
+                    previous_queue = pending
+        finally:
+            observation.channel.unsubscribe(subscription)
+            if not observation.channel.subscriber_ids:
+                del self._observations[key]
+                self._channels.remove_channel_if_unused(observation.channel.name)
+                if observation.task is not None:
+                    observation.task.cancel()
+                    await asyncio.gather(observation.task, return_exceptions=True)
+
+    async def _project_changes(
+        self, observation: _ThreadControlObservation, session_id: str, thread_id: str,
+        admit: Callable[[], AbstractAsyncContextManager[None]],
+        read_receipt: Callable[[ExecutionSteerReceiptDTO], Awaitable[ExecutionSteerReceiptDTO]],
+    ) -> None:
+        previous_steers: list[ExecutionSteerReceiptDTO] = []
         try:
             while True:
-                snapshot = await self.snapshot(session_id, thread_id)
-                # pending 消费者也需要同一提交通知；由它按自己的完整快照去重。
-                yield snapshot
+                observation.changed.clear()
+                async with admit():
+                    snapshot = await self.snapshot(session_id, thread_id)
+                    pending = await self._pending_requests.list(session_id, thread_id=thread_id)
+                active_operations = {item.operation_id for item in snapshot.pending_steers}
+                receipts = tuple([
+                    await read_receipt(item) for item in previous_steers if item.operation_id not in active_operations
+                ])
+                previous_steers = snapshot.pending_steers
+                observation.channel.publish((snapshot, pending, receipts))
                 job = self._current(session_id, thread_id)
                 gate = self._paused_threads.get((session_id, thread_id)) or (job.execution_pause if job else None)
-                notification = asyncio.create_task(next_change())
-                pause = asyncio.create_task(gate.wait_state_change(snapshot.state)) if gate is not None else None
-                tasks = [notification, *([pause] if pause is not None else [])]
+                if gate is None:
+                    await observation.changed.wait()
+                    continue
+                notification = asyncio.create_task(observation.changed.wait())
+                pause = asyncio.create_task(gate.wait_state_change(snapshot.state))
+                tasks = [notification, pause]
                 try:
-                    done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-                    for task in done:
-                        task.result()
+                    await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                 finally:
                     for task in tasks:
-                        if not task.done(): task.cancel()
+                        task.cancel()
                     await asyncio.gather(*tasks, return_exceptions=True)
-        finally:
-            self._observations.unsubscribe(subscription)
+        except Exception as error:  # noqa: BLE001 — 观察失败由原请求入口交付，不得静默挂起。
+            observation.channel.publish(error)
 
     def advancement_paused(self, session_id: str, thread_id: str) -> bool:
         return (session_id, thread_id) in self._paused_threads
@@ -206,9 +274,9 @@ class JobControlService:
                     session_id, thread_id, pause_id=pause.pause_id, continuation_job_id=continuation_job_id,
                 )
                 self._paused_threads.pop(key).resume()
+            self.notify_changed(session_id, thread_id)
         # 提交与内存发布必须一起结算；请求取消不能留下已落盘但仍推进的运行时。
         await run_cleanup_shielded(commit)
-        self.notify_changed(session_id)
 
     async def clear_advancement(self, session_id: str, thread_id: str | None) -> None:
         """停止策略要求继续或丢弃队列时释放暂停门；调用方持有调度锁。"""
@@ -221,8 +289,8 @@ class JobControlService:
         async def commit() -> None:
             await self._pending_requests.execution_queue.pause(session_id, thread_id, execution_id=None)
             self._paused_threads.setdefault((session_id, thread_id), ExecutionPause()).request()
+            self.notify_changed(session_id, thread_id)
         await run_cleanup_shielded(commit)
-        self.notify_changed(session_id)
 
     async def control(self, job_id: str, control_request: JobControlRequest, *,
                       interrupt_request_id: str | None = None,

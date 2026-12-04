@@ -280,7 +280,7 @@ class SessionMessageOrchestrator:
                             )
                             if target_scope is not None:
                                 target_scope.model_steer_changed.set()
-                            self._job_service.notify_execution_input_changed(session_id)
+                            self._job_service.notify_execution_input_changed(session_id, thread_id)
 
                     try:
                         async with self._session_service.session_write_admission(session_id, thread_id=thread_id):

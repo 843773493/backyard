@@ -71,30 +71,24 @@ async def execution_events(
     async with sessions.session_read_admission(session_id):
         await sessions.resolve_thread(session_id, thread_id)
 
+    async def read_receipt(receipt: ExecutionSteerReceiptDTO) -> ExecutionSteerReceiptDTO:
+        return await orchestrator.execution_steer(session_id, thread_id, receipt.execution_id, receipt.operation_id)
+
     async def events():
-        previous_control = previous_pending = None
         async with aclosing(stream_events_with_heartbeat(
-            service.stream_thread_control(session_id, thread_id),
+            service.stream_thread_control(session_id, thread_id,
+                admit=lambda: sessions.session_read_admission(session_id), read_receipt=read_receipt),
             heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS, close_source_on_exit=True,
         )) as changes:
-            async for control in changes:
-                if isinstance(control, str):
-                    yield control
-                    continue
-                async with sessions.session_read_admission(session_id):
-                    pending = await service.list_pending(session_id, thread_id=thread_id)
-                if previous_control is not None:
-                    pending_operations = {item.operation_id for item in control.pending_steers}
-                    for item in previous_control.pending_steers:
-                        if item.operation_id not in pending_operations:
-                            receipt = await orchestrator.execution_steer(session_id, thread_id, item.execution_id, item.operation_id)
-                            yield encode_event('steer', receipt)
-                if control != previous_control:
-                    yield encode_event('control', control)
-                    previous_control = control
-                if pending != previous_pending:
-                    yield encode_event('pending', pending)
-                    previous_pending = pending
+            async for change in changes:
+                if isinstance(change, str):
+                    yield change
+                elif isinstance(change, ThreadExecutionControlDTO):
+                    yield encode_event("control", change)
+                elif isinstance(change, PendingRequestListDTO):
+                    yield encode_event("pending", change)
+                else:
+                    yield encode_event("steer", change)
     return StreamingResponse(events(), media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS)
 
 

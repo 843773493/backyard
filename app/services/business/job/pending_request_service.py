@@ -32,10 +32,8 @@ class JobPendingRequestService:
         persist_terminal_status: Callable[[PendingJob, str], Awaitable[bool]],
         input_owner: JobInputOwnerProtocol | None,
         guard: Callable[[str, str], None] | None,
-        on_changed: Callable[[str], None],
     ) -> None:
         self._execution_queue = execution_queue
-        self._on_changed = on_changed
         self._pending_queue = pending_queue
         # 只区分可否使用进程内摘要投影；恢复阶段以持久 claim 为准。
         self._loaded_sessions: set[str] = set()
@@ -59,10 +57,8 @@ class JobPendingRequestService:
         self, session_id: str, *, thread_id: str | None = None, selected: ExecutionQueueSnapshot | None = None,
     ) -> PendingRequestListDTO:
         snapshot = await self._controller.list(session_id, thread_id=thread_id, selected=selected)
-        if snapshot.snapshot_version > self._pending_queue.snapshot_version(session_id):
+        if thread_id is None and snapshot.snapshot_version > self._pending_queue.snapshot_version(session_id):
             self._pending_queue.set_snapshot_version(session_id, snapshot.snapshot_version)
-            if selected is None:
-                self._on_changed(session_id)
         return snapshot
 
     async def list_summaries(
@@ -112,10 +108,7 @@ class JobPendingRequestService:
     async def refresh_version(self, session_id: str) -> None:
         if self._execution_queue is not None:
             version = await self._execution_queue.snapshot_version(session_id)
-            changed = version != self._pending_queue.snapshot_version(session_id)
             self._pending_queue.set_snapshot_version(session_id, version)
-            if changed:
-                self._on_changed(session_id)
 
     async def delete(self, session_id: str) -> None:
         self._loaded_sessions.discard(session_id)

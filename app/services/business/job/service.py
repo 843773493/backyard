@@ -59,14 +59,17 @@ from app.schemas.internal_v2.job import (
     JobDTO,
     StepDTO,
 )
-from app.schemas.internal_v2.message import AttachmentRef
+from app.schemas.internal_v2.message import AttachmentRef, ExecutionSteerReceiptDTO
 from app.schemas.internal_v2.pending_request import (
     PendingRequestListDTO,
     PendingRequestSummaryListDTO,
     QueueDispatchBoundary,
     QueueDispatchPolicy,
 )
-from app.services.business.job.control_service import JobControlService
+from app.services.business.job.control_service import (
+    JobControlService,
+    ThreadControlFrame,
+)
 from app.services.business.job.input_admission import ThreadInputAdmission
 from app.services.business.job.lifecycle import (
     HEARTBEAT_TRACKED_JOB_STATUSES,
@@ -237,7 +240,6 @@ class JobService:
             persist_terminal_status=self._persist_terminal_execution_status,
             input_owner=input_owner,
             guard=new_execution_guard,
-            on_changed=lambda session_id: self._control_service.notify_changed(session_id),
         )
         self._control_service = JobControlService(
             get_jobs=lambda: self._jobs,
@@ -755,14 +757,18 @@ class JobService:
     def advancement_paused(self, session_id: str, thread_id: str) -> bool:
         return self._control_service.advancement_paused(session_id, thread_id)
 
-    def notify_execution_input_changed(self, session_id: str) -> None:
-        self._control_service.notify_changed(session_id)
+    def notify_execution_input_changed(self, session_id: str, thread_id: str) -> None:
+        self._control_service.notify_changed(session_id, thread_id)
 
     async def thread_control_snapshot(self, session_id: str, thread_id: str) -> ThreadExecutionControlDTO:
         return await self._control_service.snapshot(session_id, thread_id)
 
-    def stream_thread_control(self, session_id: str, thread_id: str) -> AsyncIterator[ThreadExecutionControlDTO]:
-        return self._control_service.changes(session_id, thread_id)
+    def stream_thread_control(
+        self, session_id: str, thread_id: str, *,
+        admit: Callable[[], AbstractAsyncContextManager[None]],
+        read_receipt: Callable[[ExecutionSteerReceiptDTO], Awaitable[ExecutionSteerReceiptDTO]],
+    ) -> AsyncIterator[ThreadControlFrame]:
+        return self._control_service.changes(session_id, thread_id, admit=admit, read_receipt=read_receipt)
 
     @asynccontextmanager
     async def _execution_write_admission(self, session_id: str, thread_id: str) -> AsyncIterator[None]:
@@ -1131,14 +1137,16 @@ class JobService:
                             ],
                             "queue_dispatch_policy": job.queue_dispatch_policy,
                             "enqueue_sequence": job.queue_record.cursor.commit_id,
-                            "queue_snapshot_version": await self._pending_requests.execution_queue.snapshot_version(session_id),
+                            "queue_snapshot_version": await self._pending_requests.execution_queue.snapshot_version(session_id, thread_id=thread_id),
                         }, agent_id="job_service",
                     )
         if not self._is_terminal_status(job.status):
+            self._control_service.notify_changed(session_id, thread_id)
             await self._refresh_pending(session_id)
             await self._dispatch_next_queued_execution(session_id, thread_id=thread_id)
             await self._publish_pending(await self._pending_requests.list(session_id), reason="enqueued")
-        return self._existing_dispatch_snapshot(job)
+        async with self._dispatch_lock:
+            return await self._existing_dispatch_snapshot(job)
 
     async def submission_dispatch(self, record: ExecutionQueueRecord) -> JobDispatchSnapshotDTO:
         """只读原操作的执行事实；查回执不得重新启动已领取或已结束的执行。"""
@@ -1147,7 +1155,7 @@ class JobService:
         async with self._dispatch_lock:
             job = self._jobs.get(admission.job_id)
             if job is not None and job.status != JobStatus.accepted:
-                return self._existing_dispatch_snapshot(job)
+                return await self._existing_dispatch_snapshot(job)
         durable, version = await self._pending_requests.execution_queue.dispatch(
             admission.session_id, admission.thread_id, admission.job_id,
         )
@@ -1170,15 +1178,16 @@ class JobService:
             queue_snapshot_version=version,
         )
 
-    def _existing_dispatch_snapshot(
+    async def _existing_dispatch_snapshot(
         self,
         job: JobState,
     ) -> JobDispatchSnapshotDTO:
+        version = await self._pending_requests.execution_queue.snapshot_version(job.session_id, thread_id=job.thread_id)
         if self._is_terminal_status(job.status):
             return JobDispatchSnapshotDTO(
                 session_id=job.session_id, thread_id=job.thread_id, job_id=job.job_id,
                 job_status=job.status.value, queued_jobs_ahead=0, queued_job_count=0,
-                pending_job_count=0, queue_snapshot_version=self._pending_queue.snapshot_version(job.session_id),
+                pending_job_count=0, queue_snapshot_version=version,
             )
         queued_jobs_ahead, queued_job_count = (
             self._pending_queue.queued_job_position_and_count(
@@ -1201,7 +1210,7 @@ class JobService:
                 pending_job_count=queued_job_count + (1 if active_job_id else 0),
                 queue_dispatch_policy=job.queue_dispatch_policy,
                 enqueue_sequence=self._pending_queue.entry(job.job_id).enqueue_sequence,
-                queue_snapshot_version=self._pending_queue.snapshot_version(job.session_id),
+                queue_snapshot_version=version,
             )
         if self._thread_current_job.get((job.session_id, job.thread_id)) != job.job_id:
             raise RuntimeError(
@@ -1219,7 +1228,7 @@ class JobService:
             queued_job_count=queued_job_count,
             pending_job_count=1 + queued_job_count,
             queue_dispatch_policy=None,
-            queue_snapshot_version=self._pending_queue.snapshot_version(job.session_id),
+            queue_snapshot_version=version,
         )
 
     def _is_terminal_status(self, status: JobStatus) -> bool:
@@ -1261,6 +1270,7 @@ class JobService:
             )
             if not persisted:
                 raise RuntimeError(f"已接受 Job 缺少 canonical terminal owner: job_id={job.job_id}")
+            self._control_service.notify_changed(job.session_id, job.thread_id)
             # 显式中断只在原执行退出后发布，启动前被取消也经过这里。
             if admission is not None and self._publish_interrupt_terminal is not None:
                 await self._publish_interrupt_terminal(writer, admission)
@@ -1270,8 +1280,6 @@ class JobService:
 
     def _start_job_task(self, job: JobState) -> None:
         loop = asyncio.get_running_loop()
-        # 调度调用方持有原锁，冻结出队水位，事件发布不再读取后来的队列状态。
-        job.started_dispatch = self._existing_dispatch_snapshot(job)
 
         def _task_done_callback(task):
             try:
@@ -1335,7 +1343,9 @@ class JobService:
                 if self._thread_current_job.get((job.session_id, job.thread_id)) != job.job_id:
                     raise RuntimeError(f"恢复 Job 丢失原 thread active 槽: {job.job_id}")
                 await job.queue_claim.start()
+                self._control_service.notify_changed(job.session_id, job.thread_id)
                 await self._pending_requests.refresh_version(job.session_id)
+                job.started_dispatch = await self._existing_dispatch_snapshot(job)
                 job.restoring_execution = False
                 self._start_job_task(job)
                 started += 1
@@ -1391,7 +1401,7 @@ class JobService:
                 return
 
             self._thread_current_job.pop((finished_job.session_id, finished_job.thread_id))
-            self._control_service.notify_changed(finished_job.session_id)
+            self._control_service.notify_changed(finished_job.session_id, finished_job.thread_id)
             should_dispatch = self._pending_queue.peek_head(finished_job.session_id, finished_job.thread_id) is not None
 
         if not should_dispatch:
@@ -1495,7 +1505,7 @@ class JobService:
                     return
                 normalized_step = step.strip()
                 if normalized_step == "model_request_started":
-                    self._control_service.notify_changed(job.session_id)
+                    self._control_service.notify_changed(job.session_id, job.thread_id)
                 if not normalized_step:
                     raise ValueError("Job 进度事件缺少 current_step")
                 now = datetime.now()  # noqa: DTZ005
@@ -1931,7 +1941,8 @@ class JobService:
         reason: str,
     ) -> None:
         event_job_id = snapshot.active_job_id
-        self._control_service.notify_changed(snapshot.session_id)
+        if snapshot.thread_id is not None:
+            self._control_service.notify_changed(snapshot.session_id, snapshot.thread_id)
         if event_job_id is None and snapshot.requests:
             event_job_id = snapshot.requests[0].job_id
         if event_job_id is None or self._bus is None:
@@ -2024,8 +2035,11 @@ class JobService:
                             candidate.queue_record, completed_execution_id=completed_execution_id,
                         )
                         if candidate.queue_claim is None:
-                            head.waiting_reason = ("等待执行打断完成" if head.queue_dispatch_policy == "after_execution_interrupt"
-                                                   else "等待当前执行结束")
+                            waiting_reason = ("等待执行打断完成" if head.queue_dispatch_policy == "after_execution_interrupt"
+                                              else "等待当前执行结束")
+                            if head.waiting_reason != waiting_reason:
+                                head.waiting_reason = waiting_reason
+                                self._control_service.notify_changed(session_id, thread_id)
                             return False
                         candidate.queue_record = candidate.queue_claim.record
                         entry = self._pending_queue.remove(session_id, head.job_id)
@@ -2062,7 +2076,9 @@ class JobService:
                     await next_job.queue_claim.start(completed_execution_id=completed_execution_id)
                 except QueueOrderConflictError:
                     return False
+                self._control_service.notify_changed(session_id, thread_id)
                 await self._pending_requests.refresh_version(session_id)
+                next_job.started_dispatch = await self._existing_dispatch_snapshot(next_job)
                 self._start_job_task(next_job)
                 return True
 

@@ -22,9 +22,7 @@ from app.schemas.internal_v2.job import (
     JobDTO,
     StepDTO,
 )
-
-T = TypeVar("T")
-from app.schemas.internal_v2.message import AttachmentRef
+from app.schemas.internal_v2.message import AttachmentRef, ExecutionSteerReceiptDTO
 from app.schemas.internal_v2.pending_request import (
     PendingRequestListDTO,
     PendingRequestSummaryListDTO,
@@ -32,13 +30,19 @@ from app.schemas.internal_v2.pending_request import (
     QueueDispatchPolicy,
 )
 
+T = TypeVar("T")
+
 
 @runtime_checkable
 class JobServiceProtocol(Protocol):
-    def notify_execution_input_changed(self, session_id: str) -> None: ...
+    def notify_execution_input_changed(self, session_id: str, thread_id: str) -> None: ...
     def advancement_paused(self, session_id: str, thread_id: str) -> bool: ...
 
-    def stream_thread_control(self, session_id: str, thread_id: str) -> AsyncIterator[ThreadExecutionControlDTO]: ...
+    def stream_thread_control(
+        self, session_id: str, thread_id: str, *,
+        admit: Callable[[], AbstractAsyncContextManager[None]],
+        read_receipt: Callable[[ExecutionSteerReceiptDTO], Awaitable[ExecutionSteerReceiptDTO]],
+    ) -> AsyncIterator[ThreadExecutionControlDTO | PendingRequestListDTO | ExecutionSteerReceiptDTO]: ...
 
     async def thread_control_snapshot(self, session_id: str, thread_id: str) -> ThreadExecutionControlDTO: ...
 

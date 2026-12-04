@@ -168,6 +168,7 @@ async def test_file_database_upgrade_preserves_original_transfer(recovery_case, 
         receipt = await owner.upload_receiver.begin("target", "workspace",
             WorkspaceUploadStart(intent=intent, client_id=uuid4().hex, files=files), "local")
         owner.upload_receiver.claim(owner.upload_receiver.get(operation_id, "local"), files, "local")
+        accepted = owner.upload_receiver.get(operation_id, "local")
         marker = (stage_root / operation_id / "owner.json").read_bytes()
     finally:
         await service.stop()
@@ -194,8 +195,7 @@ async def test_file_database_upgrade_preserves_original_transfer(recovery_case, 
         await recovered.start()
         try:
             current = recovered.file_operations.upload_receiver.get(operation_id, "local")
-            assert current.receipt == receipt
-            assert current.payload["transfer"]["files"][0]["path"] == "existing.txt"
+            assert current == accepted
             with closing(sqlite3.connect(database)) as connection:
                 assert connection.execute("PRAGMA user_version").fetchone() == (5,)
                 assert connection.execute("SELECT name FROM sqlite_schema WHERE name='events'").fetchone() is None

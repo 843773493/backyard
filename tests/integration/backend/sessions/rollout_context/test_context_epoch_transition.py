@@ -60,6 +60,9 @@ from app.services.infrastructure.resource_platform.sources.workspace_file_resour
 from app.services.infrastructure.rollout_context.checkpoint.boundary.tool_protocol_boundary import (
     ToolProtocolBoundaryConflict,
 )
+from app.services.infrastructure.rollout_context.checkpoint.codec.message_channel import (
+    message_snapshot,
+)
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -165,10 +168,11 @@ class EpochCase:
                 ),
             )
 
-    def checkpoint(self, key: str, *, messages: list[BaseMessage] | None = None) -> None:
+    def checkpoint(self, key: str, *, messages: list[BaseMessage] | None = None, snapshot: bool = False) -> None:
         checkpoint = empty_checkpoint()
         checkpoint["id"] = key
-        checkpoint["channel_values"] = {"messages": [self.user] if messages is None else messages}
+        selected = [self.user] if messages is None else messages
+        checkpoint["channel_values"] = {"messages": message_snapshot(selected) if snapshot else selected}
         with self.scope():
             current = self.saver.get_tuple(self.config)
             current_version = (
@@ -1487,6 +1491,43 @@ async def test_history_replay_preserves_existing_pending_transition(
     retried = case.prepare(key, supplier=refuse_live_inputs)
     assert retried["assembly_id"] == prepared["assembly_id"]
     assert canonical_json_bytes(case.snapshot(retried).to_dict()) == canonical_json_bytes(rebuilt.to_dict())
+
+
+@pytest.mark.parametrize("prune_middle", (False, True))
+def test_turn_rewind_header_tracks_latest_continuous_graph_membership(epoch_case, prune_middle):
+    case = epoch_case
+    root_id = case.accepted["root_input_item_id"]
+    # 三个快照均由同一 Saver 和父链写入，恢复使用原根 identity。
+    case.checkpoint("checkpoint-without-current-root", messages=[], snapshot=True)
+    case.checkpoint("checkpoint-with-restored-root", snapshot=True)
+    case.checkpoint("checkpoint-after-restored-root", snapshot=True)
+    assert case.connection.execute(
+        "SELECT cp.checkpoint_id, cp.parent_checkpoint_id, EXISTS (SELECT 1 FROM context_view_items member "
+        "WHERE member.view_id=channel.context_view_id AND member.item_id=? AND member.visible=1) "
+        "FROM checkpoints cp JOIN checkpoint_channels channel ON channel.checkpoint_id=cp.checkpoint_id "
+        "AND channel.channel_name='messages' JOIN context_views view ON view.view_id=cp.view_id "
+        "ORDER BY view.creation_sequence", (root_id,),
+    ).fetchall() == [
+        ("checkpoint-first", None, 1),
+        ("checkpoint-without-current-root", "checkpoint-first", 0),
+        ("checkpoint-with-restored-root", "checkpoint-without-current-root", 1),
+        ("checkpoint-after-restored-root", "checkpoint-with-restored-root", 1),
+    ]
+    expected = "checkpoint-without-current-root"
+    with case.scope():
+        if prune_middle:
+            plan = case.saver.plan_pruning(
+                case.owner.thread_id, retain_checkpoint_ids=("checkpoint-first", expected),
+            )
+            assert case.saver.execute_pruning(case.owner.thread_id, plan) == ("checkpoint-with-restored-root",)
+            expected = "checkpoint-after-restored-root"
+        anchor, messages = case.saver.materialize_turn_anchor(
+            case.config, turn_id=str(case.accepted["turn_id"]), anchor_mode="before",
+        )
+    assert anchor.checkpoint_id == "checkpoint-after-restored-root"
+    assert anchor.state_header_checkpoint_id == expected
+    assert anchor.prefix.item_id == root_id
+    assert messages == []
 
 
 def test_replay_before_as_new_turn_seals_real_admission_and_reuses_after_restart(epoch_case):

@@ -178,11 +178,16 @@ class ContextAssemblyReaderMixin:
             "WHERE assembly.status IN ('sealed','terminal') "
             "AND json_extract(assembly.snapshot_json,'$.selection_policy') <> 'derived_request' "
             "AND (? IS NULL OR assembly.assembly_id<>?) "
-            # 已结束执行的无调用封存可继续审计，但不能替后继执行补发控制来源。
+            # 已结束执行的无调用封存可继续审计；只有含控制来源时，不能把该请求整段继承。
             # 有原调用时沿原派发／恢复合同，不从失败状态推断发送结果。
             "AND NOT (? IS NOT NULL AND assembly.execution_id<>? "
             "AND COALESCE(assembly.outcome,'') IN ('cancelled','failed','interrupted') "
-            "AND NOT EXISTS (SELECT 1 FROM model_calls call WHERE call.assembly_id=assembly.assembly_id)) "
+            "AND NOT EXISTS (SELECT 1 FROM model_calls call WHERE call.assembly_id=assembly.assembly_id) "
+            "AND EXISTS (SELECT 1 FROM context_assembly_selections selected "
+            "JOIN item_catalog item ON item.item_id=selected.ref_id AND item.semantic_kind='runtime_notice' "
+            "WHERE selected.assembly_id=assembly.assembly_id AND selected.ref_type='canonical_item' "
+            "AND selected.included=1 AND (item.execution_id=assembly.execution_id "
+            "OR item.turn_scope='pending_next_turn'))) "
             "AND ((assembly.session_id=? AND assembly.thread_id=?) OR assembly.model_call_id IN ("
             "SELECT COALESCE(json_extract(item.producer_ref_json,'$.model_call_id'),"
             "json_extract(item.projection_manifest_json,'$.projection_identity.model_call_id')) "

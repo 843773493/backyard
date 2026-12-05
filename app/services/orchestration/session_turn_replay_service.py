@@ -349,6 +349,7 @@ class SessionTurnReplayService:
             latest.config,
             turn_id=target_turn_id,
             anchor_mode="before",
+            frozen_anchor=anchor,
         )
 
         checkpoint = deepcopy(base.checkpoint)

@@ -92,6 +92,7 @@ class TurnProjectionReadMixin:
         activity_before: int | None = None,
         activity_limit: int | None = None, item_ids: tuple[str, ...] | None = None,
         outline: bool = False, include: frozenset[str] | None = None,
+        queued_turn_ids: frozenset[str] = frozenset(),
     ) -> dict[str, dict[str, object]]:
         view_id = strict_text(view_id, field="context_views.view_id")
         ids = tuple(
@@ -398,7 +399,7 @@ class TurnProjectionReadMixin:
                 selected_final_sequence,
                 field=f"context_view_turns.final_message_sequence:{view_id}/{turn_id}",
             )
-            if selected_turn_id != turn_id:
+            if selected_turn_id != turn_id and (turn_id not in queued_turn_ids or final_sequence is not None):
                 raise RuntimeError(f"Turn 缺少所选 view projection: {view_id}/{turn_id}")
             if final_sequence is None:
                 if result[turn_id].get("final_item_id") is not None or selected_final_sequence is not None:

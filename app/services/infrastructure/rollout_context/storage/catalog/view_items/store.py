@@ -7,13 +7,28 @@ from collections.abc import Iterable
 from typing import Literal
 
 from app.domain.itemized.hashing import sha256_jcs
+from app.services.infrastructure.rollout_context.storage.primitives import (
+    RolloutViewPrefix,
+)
 
 Member = tuple[str, int, int, str, int, int | None]
 COLUMNS = "item_id,logical_item_ordinal,visible,source_kind,context_selected,context_ordinal"
 BLOCK_SIZE = 16
 
 
-def read_members(connection: sqlite3.Connection, view_id: str) -> list[Member]:
+def read_members(
+    connection: sqlite3.Connection, view_id: str, *, prefix: RolloutViewPrefix | None = None,
+) -> list[Member]:
+    if prefix is not None:
+        if prefix.view_id != view_id:
+            raise ValueError("成员范围与 source view 不一致")
+        return [tuple(row) for row in connection.execute(
+            f"SELECT {COLUMNS} FROM context_view_item_blocks refs "
+            "CROSS JOIN context_membership_items member ON member.block_id=refs.block_id "
+            "WHERE refs.view_id=? AND refs.block_ordinal<=? AND member.logical_item_ordinal<=? "
+            "ORDER BY refs.block_ordinal,member.member_index",
+            (view_id, prefix.block_ordinal, prefix.logical_ordinal - (prefix.anchor_mode == "before")),
+        )]
     return [tuple(row) for row in connection.execute(
         f"SELECT {COLUMNS} FROM context_view_items WHERE view_id=? ORDER BY logical_item_ordinal,item_id",
         (view_id,),

@@ -546,6 +546,7 @@ class RolloutLangGraphCheckpointMixin:
         *,
         turn_id: str,
         anchor_mode: str = "inclusive",
+        frozen_anchor: RolloutTurnAnchor | None = None,
     ) -> RunnableConfig:
         thread_id, checkpoint_ns = _checkpoint_identity(config, for_write=True)
         manifest = self._storage.checkpoints.rewind_to_turn(
@@ -553,6 +554,7 @@ class RolloutLangGraphCheckpointMixin:
             checkpoint_ns=checkpoint_ns,
             turn_id=turn_id,
             anchor_mode=anchor_mode,
+            frozen_anchor=frozen_anchor,
             consume_epoch_intent=self.consume_mutation_intent,
         )
         self.reconcile_context(

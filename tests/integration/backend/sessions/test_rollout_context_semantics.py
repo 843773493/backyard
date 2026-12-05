@@ -759,7 +759,8 @@ async def test_turn_anchor_walks_active_lineage_after_message_level_compaction(
     )
     assert cp2_anchor.view_id.startswith("view-")
     assert cp2_anchor.checkpoint_id == "cp-2"
-    assert cp2_anchor.cutoff_message_sequence == cp2_anchor.last_message_sequence
+    assert cp2_anchor.prefix.item_id == "item-turn-1-final"
+    assert cp2_anchor.prefix.anchor_mode == "inclusive"
 
     first_range = _items_through_message(
         _active_context_items(saver, SESSION_ID, thread_id), "turn-1-tool-result",
@@ -842,7 +843,8 @@ async def test_turn_anchor_walks_active_lineage_after_message_level_compaction(
         anchor_mode="before",
     )
     assert before.view_id == resolved.view_id
-    assert before.cutoff_message_sequence == before.user_message_sequence - 1
+    assert before.prefix.item_id == "item-turn-1-user"
+    assert before.prefix.logical_ordinal < resolved.prefix.logical_ordinal
 
     with sqlite3.connect(
         saver._storage.storage.index_path(SESSION_ID, thread_id=thread_id)

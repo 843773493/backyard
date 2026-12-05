@@ -37,6 +37,7 @@ from app.services.infrastructure.rollout_context.storage.transaction import (
 if TYPE_CHECKING:
     from app.services.infrastructure.rollout_context.storage.primitives import (
         RolloutManifest,
+        RolloutTurnAnchor,
     )
 
 
@@ -53,7 +54,7 @@ class RolloutCheckpointOperationsMixin:
         source_anchor: str | None,
         source_view_id: str | None = None,
         source_turn_id: str | None = None,
-        base_message_sequence: int | None = None,
+        frozen_anchor: RolloutTurnAnchor | None = None,
         anchor_mode: str = "inclusive",
         consume_epoch_intent: Callable[[RebuildContextEpochIntent, sqlite3.Connection], None] | None = None,
     ) -> tuple[RolloutManifest, str]:
@@ -74,14 +75,6 @@ class RolloutCheckpointOperationsMixin:
         source_turn_id = strict_optional_text(
             source_turn_id, field="context_boundary.source_turn_id"
         )
-        base_message_sequence = (
-            strict_non_negative_int(
-                base_message_sequence,
-                field="context_boundary.base_message_sequence",
-            )
-            if base_message_sequence is not None
-            else None
-        )
         anchor_mode = strict_text(anchor_mode, field="context_boundary.anchor_mode")
         if anchor_mode not in {"inclusive", "before"}:
             raise ValueError("context anchor_mode 必须是 inclusive 或 before")
@@ -100,9 +93,10 @@ class RolloutCheckpointOperationsMixin:
                     checkpoint_ns=checkpoint_ns,
                     anchor_mode=anchor_mode,
                 )
+                if frozen_anchor is not None and resolved != frozen_anchor:
+                    raise ValueError("replay-source-conflict: 读取后 active view 或源范围已变化")
                 source_checkpoint_id = resolved.checkpoint_id
                 source_view_id = resolved.view_id
-                base_message_sequence = resolved.cutoff_message_sequence
                 source_anchor = None
             source = self._checkpoint_row(
                 connection,
@@ -124,18 +118,11 @@ class RolloutCheckpointOperationsMixin:
             source_view_id = source_view_id or strict_text(
                 source[6], field="checkpoints.view_id"
             )
-            source_sequences = self._storage._view_message_sequences(
-                thread_id,
-                checkpoint_ns,
-                source_view_id,
-                connection=connection,
+            prefix = None if resolved is None else resolved.prefix
+            source_sequences = self._storage._view_message_sequences_from_connection(
+                connection, source_view_id, prefix=prefix,
             )
             cutoff = len(source_sequences)
-            if base_message_sequence is not None:
-                cutoff = 0
-                for sequence_index, sequence in enumerate(source_sequences):
-                    if sequence <= base_message_sequence:
-                        cutoff = sequence_index + 1
             if source_anchor is not None:
                 anchor_row = find_message_locator(connection, source_anchor, sequences=source_sequences)
                 if anchor_row is None:
@@ -151,16 +138,6 @@ class RolloutCheckpointOperationsMixin:
                     ) from error
                 cutoff = anchor_index + (1 if anchor_mode == "inclusive" else 0)
             visible_sequences = source_sequences[:cutoff]
-            # rewind/compaction 必须保留被切断/隐藏的 sealed assembly 的精确
-            # activation snapshot/ref：这些引用写入同一 control event，后续
-            # restore 只读该引用，永不解析当前 URI 或 Registry。没有任何 sealed
-            # activation 绑定时不写该键，schema 缺失或陈旧则直接失败。
-            activation_refs = read_activation_refs_for_view(
-                connection,
-                session_id=session_id,
-                thread_id=thread_id,
-                view_id=source_view_id,
-            )
             # 在创建目标 view/branch 前验证 tool protocol closure：
             # 冲突时旧 active view 与全部状态保持零副作用。
             ToolProtocolBoundary(connection, source_sequences).validate(cutoff)
@@ -177,6 +154,13 @@ class RolloutCheckpointOperationsMixin:
                 visible_sequences,
                 timestamp,
                 view_kind=boundary,
+                parent_prefix=prefix,
+            )
+            activation_refs = read_activation_refs_for_view(
+                connection,
+                session_id=session_id,
+                thread_id=thread_id,
+                view_id=source_view_id if prefix is None else view_id,
             )
             if history_only:
                 # history view 是显式只读投影，不能替换 execution head。
@@ -210,6 +194,7 @@ class RolloutCheckpointOperationsMixin:
                 "source_anchor": source_anchor,
                 "source_turn_id": source_turn_id,
                 "source_view_id": source_view_id,
+                "source_item_id": None if prefix is None else prefix.item_id,
                 "anchor_mode": anchor_mode,
                 "cutoff_message_sequence": (
                     visible_sequences[-1] if visible_sequences else None
@@ -295,6 +280,7 @@ class RolloutCheckpointOperationsMixin:
         checkpoint_ns: str = "",
         turn_id: str,
         anchor_mode: str = "inclusive",
+        frozen_anchor: RolloutTurnAnchor | None = None,
         consume_epoch_intent: Callable[[RebuildContextEpochIntent, sqlite3.Connection], None] | None = None,
     ) -> RolloutManifest:
         """只接受用户 Turn 锚点，内部解析实际 source view/checkpoint。"""
@@ -306,6 +292,7 @@ class RolloutCheckpointOperationsMixin:
             source_anchor=None,
             source_turn_id=turn_id,
             anchor_mode=anchor_mode,
+            frozen_anchor=frozen_anchor,
             consume_epoch_intent=consume_epoch_intent,
         )
         return manifest

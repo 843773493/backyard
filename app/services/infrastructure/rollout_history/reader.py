@@ -524,11 +524,13 @@ class RolloutHistoryReader(HistoryPageReadMixin):
             "tool_call" in include_fields or "tool_result" in include_fields
         )
         selected_tool_call_ids = frozenset(tool_call_ids) or None
+        queued_roots = {span.turn_id: span.first_sequence for span in spans if span.root_logical_item_ordinal is None}
         projections = projections if projections is not None else self._context_reader.read_turn_projections(
             snapshot,
             chain,
             [span.turn_id for span in spans], activity_before=activity_before,
             activity_limit=activity_limit, item_ids=item_ids, outline="activity_outline" in include, include=frozenset(include),
+            queued_turn_ids=frozenset(queued_roots),
         )
         record_roles = (
             {"user"}
@@ -573,6 +575,7 @@ class RolloutHistoryReader(HistoryPageReadMixin):
             tool_kinds=tool_kinds,
             tool_call_ids=selected_tool_call_ids,
             required_sequences=required_sequences,
+            queued_roots=queued_roots,
         )
         if item_ids is not None:
             records_by_turn = {}

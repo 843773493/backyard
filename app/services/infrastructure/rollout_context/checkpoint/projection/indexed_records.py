@@ -349,6 +349,7 @@ class IndexedRecordQueryMixin:
         tool_kinds: Iterable[str] | None = None,
         tool_call_ids: Iterable[str] | None = None,
         required_sequences: Mapping[str, Iterable[int]] | None = None,
+        queued_roots: Mapping[str, int] | None = None,
     ) -> dict[str, list[dict[str, object]]]:
         branch_id = strict_optional_text(
             branch_id, field="read_indexed_records_batch.branch_id"
@@ -414,6 +415,11 @@ class IndexedRecordQueryMixin:
                     connection=connection,
                 )
             )
+        if queued_roots and (message_roles is None or "user" in message_roles):
+            rows.extend(self._records_for_turns(
+                session_id, thread_id, checkpoint_ns, queued_roots,
+                message_roles=("user",), sequences=queued_roots.values(), connection=connection,
+            ))
         records = self._read_record_envelopes(
             session_id,
             thread_id,

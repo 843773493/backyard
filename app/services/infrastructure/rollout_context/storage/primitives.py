@@ -114,6 +114,18 @@ class RolloutManifest:
 
 
 @dataclass(frozen=True, slots=True)
+class RolloutViewPrefix:
+    """由冻结 view 成员身份和位置限定的有序前缀。"""
+
+    view_id: str
+    item_id: str
+    logical_ordinal: int
+    block_ordinal: int
+    anchor_mode: str
+    retained_notice_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class RolloutTurnAnchor:
     """完整 Turn 锚点；来源 checkpoint 与截断前的框架状态 header 分别定位。"""
 
@@ -127,8 +139,9 @@ class RolloutTurnAnchor:
     user_message_sequence: int
     last_message_sequence: int
     final_message_sequence: int | None
-    anchor_mode: str
-    cutoff_message_sequence: int
+    prefix: RolloutViewPrefix
+    active_view_id: str
+    history_view_revision: int
 
 
 

@@ -45,7 +45,7 @@ def build_detail(
     turn_id: str,
     thread_id: str,
     job_id: str,
-    root_logical_item_ordinal: int,
+    root_logical_item_ordinal: int | None,
     source_view_id: str,
     source_view_revision: int,
     message_sequences: list[int] | None = None,

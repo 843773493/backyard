@@ -3286,7 +3286,7 @@ export interface TurnDetailDTO {
   detail_truncated?: boolean | undefined;
   detail_next_cursor?: string | undefined;
   activity_stats?: TurnActivityStatsDTO | undefined;
-  root_logical_item_ordinal: number;
+  root_logical_item_ordinal?: number | undefined;
   source_view_id: string;
   source_view_revision: number;
   /** 工具摘要超出展示预算时为 true；沿用历史投影的截断结果。 */
@@ -3646,7 +3646,7 @@ export interface TurnSummaryDTO {
   tool_summary: TurnToolSummaryDTO[];
   response_items: TurnResponseItemDTO[];
   activity_stats?: TurnActivityStatsDTO | undefined;
-  root_logical_item_ordinal: number;
+  root_logical_item_ordinal?: number | undefined;
   source_view_id: string;
   source_view_revision: number;
   /** 工具摘要超出展示预算时为 true；沿用历史投影的截断结果。 */
@@ -25321,7 +25321,7 @@ function createBaseTurnDetailDTO(): TurnDetailDTO {
     detail_truncated: undefined,
     detail_next_cursor: undefined,
     activity_stats: undefined,
-    root_logical_item_ordinal: 0,
+    root_logical_item_ordinal: undefined,
     source_view_id: "",
     source_view_revision: 0,
     tool_summary_truncated: undefined,
@@ -25380,7 +25380,7 @@ export const TurnDetailDTO: MessageFns<TurnDetailDTO> = {
       activity_stats: isSet(object.activity_stats) ? TurnActivityStatsDTO.fromJSON(object.activity_stats) : undefined,
       root_logical_item_ordinal: isSet(object.root_logical_item_ordinal)
         ? globalThis.Number(object.root_logical_item_ordinal)
-        : 0,
+        : undefined,
       source_view_id: isSet(object.source_view_id) ? globalThis.String(object.source_view_id) : "",
       source_view_revision: isSet(object.source_view_revision) ? globalThis.Number(object.source_view_revision) : 0,
       tool_summary_truncated: isSet(object.tool_summary_truncated)
@@ -25472,7 +25472,7 @@ export const TurnDetailDTO: MessageFns<TurnDetailDTO> = {
     if (message.activity_stats !== undefined) {
       obj.activity_stats = TurnActivityStatsDTO.toJSON(message.activity_stats);
     }
-    if (message.root_logical_item_ordinal !== 0) {
+    if (message.root_logical_item_ordinal !== undefined) {
       obj.root_logical_item_ordinal = Math.round(message.root_logical_item_ordinal);
     }
     if (message.source_view_id !== "") {
@@ -25539,7 +25539,7 @@ export const TurnDetailDTO: MessageFns<TurnDetailDTO> = {
     message.activity_stats = (object.activity_stats !== undefined && object.activity_stats !== null)
       ? TurnActivityStatsDTO.fromPartial(object.activity_stats)
       : undefined;
-    message.root_logical_item_ordinal = object.root_logical_item_ordinal ?? 0;
+    message.root_logical_item_ordinal = object.root_logical_item_ordinal ?? undefined;
     message.source_view_id = object.source_view_id ?? "";
     message.source_view_revision = object.source_view_revision ?? 0;
     message.tool_summary_truncated = object.tool_summary_truncated ?? undefined;
@@ -27390,7 +27390,7 @@ function createBaseTurnSummaryDTO(): TurnSummaryDTO {
     tool_summary: [],
     response_items: [],
     activity_stats: undefined,
-    root_logical_item_ordinal: 0,
+    root_logical_item_ordinal: undefined,
     source_view_id: "",
     source_view_revision: 0,
     tool_summary_truncated: undefined,
@@ -27450,7 +27450,7 @@ export const TurnSummaryDTO: MessageFns<TurnSummaryDTO> = {
       activity_stats: isSet(object.activity_stats) ? TurnActivityStatsDTO.fromJSON(object.activity_stats) : undefined,
       root_logical_item_ordinal: isSet(object.root_logical_item_ordinal)
         ? globalThis.Number(object.root_logical_item_ordinal)
-        : 0,
+        : undefined,
       source_view_id: isSet(object.source_view_id) ? globalThis.String(object.source_view_id) : "",
       source_view_revision: isSet(object.source_view_revision) ? globalThis.Number(object.source_view_revision) : 0,
       tool_summary_truncated: isSet(object.tool_summary_truncated)
@@ -27545,7 +27545,7 @@ export const TurnSummaryDTO: MessageFns<TurnSummaryDTO> = {
     if (message.activity_stats !== undefined) {
       obj.activity_stats = TurnActivityStatsDTO.toJSON(message.activity_stats);
     }
-    if (message.root_logical_item_ordinal !== 0) {
+    if (message.root_logical_item_ordinal !== undefined) {
       obj.root_logical_item_ordinal = Math.round(message.root_logical_item_ordinal);
     }
     if (message.source_view_id !== "") {
@@ -27613,7 +27613,7 @@ export const TurnSummaryDTO: MessageFns<TurnSummaryDTO> = {
     message.activity_stats = (object.activity_stats !== undefined && object.activity_stats !== null)
       ? TurnActivityStatsDTO.fromPartial(object.activity_stats)
       : undefined;
-    message.root_logical_item_ordinal = object.root_logical_item_ordinal ?? 0;
+    message.root_logical_item_ordinal = object.root_logical_item_ordinal ?? undefined;
     message.source_view_id = object.source_view_id ?? "";
     message.source_view_revision = object.source_view_revision ?? 0;
     message.tool_summary_truncated = object.tool_summary_truncated ?? undefined;

@@ -24,6 +24,9 @@ from app.core.session_control_store import SessionControlStore
 from app.domain.itemized.enums import ControlOutcome
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.records import CanonicalItemRecord
+from app.services.infrastructure.rollout_context.execution.terminal_helpers import (
+    read_terminal_result,
+)
 from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
     require_historical_scope,
 )
@@ -350,40 +353,64 @@ class RolloutCheckpointQueriesMixin:
         cursor, excluded = self._context.executions.execution_context_fence(
             admission, connection=connection, checkpoint_ns=checkpoint_ns,
         )
-        item_ids = [item_id for item_id, _ordinal in selected if item_id not in excluded]
+        item_ids = {item_id: ordinal for item_id, ordinal in selected if item_id not in excluded}
         if not include_pending_notices:
             return tuple(item_ids), excluded
-        # 排除集已在同一连接中完整校验当前准入游标，后续选集直接共用该结果。
-        pending_ids = []
-        # 从唯一 applied assembly 携带精确前缀，再追加当前准入自己的
-        # 输入、输出和 retry 来源；用户执行同样可能产生 Turn 外来源。
-        # fork 导入的 assembly 只作历史 backing，不能作为目标已应用的执行前缀。
+        inherited = ()
         if (
             predecessor is not None
             and (predecessor.session_id, predecessor.thread_id) == (session_id, thread_id)
             and self._pending_context_epoch_row(connection, checkpoint_ns) is None
         ):
-            pending_ids.extend(entry.ref.ref_id for entry in predecessor.selection
-                               if entry.included and entry.ref.ref_type == "canonical_item")
-        pending_ids.extend(row[0] for row in connection.execute(
-            "SELECT item.item_id FROM context_view_items member "
+            inherited = tuple(
+                entry.ref.ref_id for entry in predecessor.selection
+                if entry.included and entry.ref.ref_type == "canonical_item" and entry.ref.ref_id not in excluded
+            )
+        inherited_ids = set(inherited)
+        root = connection.execute(
+            "SELECT root_input_item_id FROM turn_records WHERE turn_id=?", (admission.turn_id,),
+        ).fetchone()
+        root_id = None if root is None else root[0]
+        root_ordinal = item_ids.get(root_id)
+        # B 的根在首次领取才进入 view。只有实际前序执行在收敛时已提交的
+        # 提醒，可以越过 B 可能更早的 acceptance cursor。
+        earlier = connection.execute(
+            "SELECT queue.execution_id, execution.turn_id FROM execution_queue target "
+            "JOIN execution_queue queue ON queue.checkpoint_ns=target.checkpoint_ns "
+            "AND queue.dispatch_order<target.dispatch_order "
+            "JOIN executions execution ON execution.execution_id=queue.execution_id "
+            "WHERE target.checkpoint_ns=? AND target.execution_id=? "
+            "ORDER BY queue.dispatch_order DESC LIMIT 1", (checkpoint_ns, admission.execution_id),
+        ).fetchone()
+        prior_execution_id = None if earlier is None else earlier[0]
+        terminal = None if earlier is None else read_terminal_result(
+            connection, execution_id=prior_execution_id, turn_id=earlier[1],
+        )
+        pending = connection.execute(
+            "SELECT item.item_id, member.context_ordinal, item.execution_id FROM context_view_items member "
             "JOIN item_catalog item ON item.item_id=member.item_id "
             "JOIN executions execution ON execution.execution_id=item.execution_id "
             "WHERE member.view_id=? AND member.visible=1 AND member.context_selected=1 "
-            # 当前执行允许晚到 retry；先前用户执行的通知只读取本次接纳前已提交的事实。
-            "AND (item.execution_id=? OR execution.session_id=? AND execution.thread_id=? "
-            "AND execution.execution_origin='turn' AND item.semantic_kind='runtime_notice' "
-            "AND item.turn_scope='pending_next_turn' AND item.turn_id IS NULL AND item.commit_id<=?) "
+            "AND member.source_kind='display_only' "
+            "AND (item.execution_id=? AND (item.turn_scope IS NOT 'pending_next_turn' "
+            "OR execution.execution_origin='internal') OR ? "
+            "AND member.context_ordinal<COALESCE(?, member.context_ordinal+1) "
+            "AND execution.session_id=? AND execution.thread_id=? AND execution.execution_origin='turn' "
+            "AND item.semantic_kind='runtime_notice' AND item.turn_scope='pending_next_turn' "
+            "AND (item.commit_id<=? OR item.execution_id=? AND item.commit_id<=?)) "
             "ORDER BY member.context_ordinal",
-            (view_id, admission.execution_id, session_id, thread_id, cursor.commit_id),
-        ).fetchall())
-        known = set(item_ids)
-        for raw_id in pending_ids:
-            item_id = strict_text(raw_id, field="item_catalog.item_id")
-            if item_id not in known and item_id not in excluded:
-                item_ids.append(item_id)
-                known.add(item_id)
-        return tuple(item_ids), excluded
+            (view_id, admission.execution_id, root_id not in inherited_ids, root_ordinal, session_id, thread_id,
+             cursor.commit_id, prior_execution_id, None if terminal is None else terminal.commit_id),
+        )
+        order = {item_id: (ordinal, 0, ordinal) for item_id, ordinal in item_ids.items()}
+        for item_id, ordinal, execution_id in pending:
+            if item_id in excluded or item_id in inherited_ids:
+                continue
+            if execution_id != admission.execution_id and root_ordinal is not None:
+                order[item_id] = (root_ordinal, -1, ordinal)
+            else:
+                order[item_id] = (ordinal, 0, ordinal)
+        return (*inherited, *sorted(order.keys() - inherited_ids, key=order.__getitem__)), excluded
 
     def selected_context_message_sequences(
         self,
@@ -392,20 +419,19 @@ class RolloutCheckpointQueriesMixin:
         items: tuple[CanonicalItemRecord, ...],
     ) -> list[int]:
         """执行状态、闭合校验与计划选择共用同一 typed carrier selection。"""
-        view_id = self.active_view_id(snapshot)
-        selected = {item.item_id for item in items}
-        rows = snapshot.connection.execute(
-            "SELECT member.item_id, message.message_sequence "
-            "FROM context_view_items AS member "
-            "JOIN item_catalog AS item ON item.item_id = member.item_id "
-            "JOIN messages AS message ON message.jsonl_offset = item.jsonl_offset "
+        return self._ordered_item_message_sequences(snapshot.connection, tuple(item.item_id for item in items))
+
+    @staticmethod
+    def _ordered_item_message_sequences(connection: sqlite3.Connection, item_ids: tuple[str, ...]) -> list[int]:
+        rows = connection.execute(
+            "SELECT message.message_sequence FROM json_each(?) AS selected "
+            "CROSS JOIN item_catalog AS item ON item.item_id=selected.value "
+            "CROSS JOIN messages AS message ON message.jsonl_offset = item.jsonl_offset "
             "AND message.jsonl_length = item.jsonl_length "
-            "WHERE member.view_id = ? AND member.visible = 1 AND member.context_selected=1 "
-            "ORDER BY member.context_ordinal",
-            (view_id,),
+            "ORDER BY selected.key",
+            (json.dumps(item_ids),),
         ).fetchall()
-        # backing locator 可以保留镜像，但不能把不属于可见 membership 的声明补入执行 selection。
-        return list(dict.fromkeys(sequence for item_id, sequence in rows if item_id in selected))
+        return list(dict.fromkeys(sequence for (sequence,) in rows))
 
     def list_checkpoints(
         self,

@@ -546,7 +546,7 @@ class RuntimeExecutionOwnerMixin:
             source_id=source_id, source_kind=kind, name=kind,
             decision_kind="observe_pending", revision=sha256_jcs(message.content), pending_only=True,
             content=message.content, item_id=f"item-{message_id}",
-            execution_id=admission.execution_id,
+            execution_id=admission.execution_id, turn_scope="ambient",
             extensions={"boxteam.checkpoint.annotations": {
                 "extension_version": "1", "protection": "public", "value": dict(message.metadata),
             }},

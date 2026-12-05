@@ -444,12 +444,6 @@ def compile_prefix_context(
         if ("canonical_item", item.item_id, plan.thread_id) in by_identity
         and ("canonical_item", item.item_id, plan.thread_id) not in inherited
     ]
-    # 真实 terminal outcomes 全部选入之后才追加来源通知；不以物理 append 交错排序。
-    canonical_items = [
-        item for item in canonical_items if item.semantic_kind != "runtime_notice"
-    ] + [
-        item for item in canonical_items if item.semantic_kind == "runtime_notice"
-    ]
     canonical_frames, canonical_ids = project_canonical_prefix_frames(
         canonical_items, provider_profile=provider_profile,
         start_ordinal=len(state.frames) + len(frames),
@@ -576,10 +570,13 @@ def compile_prefix_context(
             frame if frame.ordinal == ordinal else replace(frame, ordinal=ordinal)
             for ordinal, frame in enumerate(frames, start=1)
         ]
-        wire_identities = [
-            ("canonical_item" if ref.ref_type == "canonical_item" else "request_only", ref.ref_id, plan.thread_id)
-            for frame in frames[:reused_count] if frame.role != "system" for ref in frame.item_refs
-        ]
+        # 复用的 assistant frame 可同时承载思考和工具调用，不能只把首个 Item 排在结果前。
+        wire_identities = list(dict.fromkeys(
+            ("canonical_item" if ref.ref_type == "canonical_item" else "request_only", ref_id, plan.thread_id)
+            for frame in frames[:reused_count] if frame.role != "system"
+            for ref in frame.item_refs
+            for ref_id in (frame.content["item_ids"] if ref.ref_type == "canonical_item" else (ref.ref_id,))
+        ))
         ranked = set(wire_identities)
         root_count = len(root.sources) if root is not None else 0
         selected_identities[root_count:] = wire_identities + [

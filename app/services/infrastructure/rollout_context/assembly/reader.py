@@ -6,6 +6,7 @@ import sqlite3
 from typing import TYPE_CHECKING
 
 from app.abstractions.session_context import SessionContextAssemblySummary
+from app.core.execution_admission_context import current_execution_admission
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.identity.detail_ref import DetailRef
 from app.domain.itemized.runtime_wakeup import RuntimeInputConsumption
@@ -168,6 +169,8 @@ class ContextAssemblyReaderMixin:
         excluding_assembly_id: str | None = None,
     ) -> str | None:
         """只判定当前 snapshot 的前驱身份；调用方负责完整校验。"""
+        admission = current_execution_admission(langgraph_thread_id=thread_id)
+        execution_id = None if admission is None else admission.execution_id
         # 导入请求只有真实输出在当前 view 可见时才能继承，正文 backing 不扩大前缀。
         # 同一快照的可见 call 集合只查询一次，避免每个历史 assembly 都重扫 view。
         row = connection.execute(
@@ -175,6 +178,11 @@ class ContextAssemblyReaderMixin:
             "WHERE assembly.status IN ('sealed','terminal') "
             "AND json_extract(assembly.snapshot_json,'$.selection_policy') <> 'derived_request' "
             "AND (? IS NULL OR assembly.assembly_id<>?) "
+            # 已结束执行的无调用封存可继续审计，但不能替后继执行补发控制来源。
+            # 有原调用时沿原派发／恢复合同，不从失败状态推断发送结果。
+            "AND NOT (? IS NOT NULL AND assembly.execution_id<>? "
+            "AND COALESCE(assembly.outcome,'') IN ('cancelled','failed','interrupted') "
+            "AND NOT EXISTS (SELECT 1 FROM model_calls call WHERE call.assembly_id=assembly.assembly_id)) "
             "AND ((assembly.session_id=? AND assembly.thread_id=?) OR assembly.model_call_id IN ("
             "SELECT COALESCE(json_extract(item.producer_ref_json,'$.model_call_id'),"
             "json_extract(item.projection_manifest_json,'$.projection_identity.model_call_id')) "
@@ -183,7 +191,8 @@ class ContextAssemblyReaderMixin:
             "JOIN checkpoint_namespace_state namespace ON namespace.active_branch_id=branch.branch_id "
             "WHERE namespace.checkpoint_ns=? AND member.visible=1)) "
             "ORDER BY assembly.rowid DESC LIMIT 1",
-            (excluding_assembly_id, excluding_assembly_id, session_id, thread_id, checkpoint_ns),
+            (excluding_assembly_id, excluding_assembly_id, execution_id, execution_id,
+             session_id, thread_id, checkpoint_ns),
         ).fetchone()
         return None if row is None else required_text(row[0], field="assembly_id")
 

@@ -20,7 +20,7 @@ class IndexedTurnSpan:
     first_sequence: int
     last_sequence: int
     ordinal: int
-    root_logical_item_ordinal: int
+    root_logical_item_ordinal: int | None
 
 
 @dataclass(frozen=True, slots=True)

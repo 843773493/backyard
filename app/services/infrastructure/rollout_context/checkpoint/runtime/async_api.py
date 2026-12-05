@@ -155,12 +155,14 @@ class RolloutLangGraphAsyncMixin:
         *,
         turn_id: str,
         anchor_mode: str = "inclusive",
+        frozen_anchor: RolloutTurnAnchor | None = None,
     ) -> RunnableConfig:
         return await asyncio.to_thread(
             self.rewind_to_turn,
             config,
             turn_id=turn_id,
             anchor_mode=anchor_mode,
+            frozen_anchor=frozen_anchor,
         )
 
     async def ahistory_replay(

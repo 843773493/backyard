@@ -15,7 +15,11 @@ from app.services.infrastructure.rollout_context.storage.catalog.view_ancestry i
 from app.services.infrastructure.rollout_context.storage.catalog.view_items.store import (
     append_members,
     clone_members,
+    read_members,
     replace_members,
+)
+from app.services.infrastructure.rollout_context.storage.primitives import (
+    RolloutViewPrefix,
 )
 from app.services.infrastructure.rollout_context.storage.serialization import (
     canonical_json_text as _json,
@@ -73,7 +77,7 @@ class RolloutViewMembershipMixin:
 
     if TYPE_CHECKING:
         def _view_message_sequences_from_connection(
-            self, connection: sqlite3.Connection, view_id: str,
+            self, connection: sqlite3.Connection, view_id: str, *, prefix: RolloutViewPrefix | None = None,
         ) -> list[int]: ...
 
     @staticmethod
@@ -303,6 +307,7 @@ class RolloutViewMembershipMixin:
         *,
         view_kind: str = "checkpoint",
         ordered_context_item_ids: Sequence[str] | None = None,
+        parent_prefix: RolloutViewPrefix | None = None,
     ) -> str:
         branch_id = strict_text(branch_id, field="context_views.branch_id")
         parent_view_id = strict_optional_text(
@@ -400,7 +405,11 @@ class RolloutViewMembershipMixin:
         rows: list[tuple[str, int, int, int | None, str | None]] = []
         sequence_set = set(materialized_sequences)
         parent_turn_sequences: dict[str, set[int]] = {}
-        if parent_view_id is not None:
+        if parent_prefix is not None:
+            for sequence, turn, _message_id, _item_id, _item_count in message_rows:
+                if turn is not None:
+                    parent_turn_sequences.setdefault(turn, set()).add(sequence)
+        elif parent_view_id is not None:
             # 只按冻结父 view 读一次；不能逐 Turn 扫 view，也不能从全物理 Turn
             # 读完所有已被 rewind 排除的消息后才回头核 membership。
             for turn, sequence in connection.execute(
@@ -506,7 +515,7 @@ class RolloutViewMembershipMixin:
         # 再按 canonical item_sequence 排序，不能把 block item 盲目追加到旧
         # LangChain message 顺序之后；否则 assistant tool_call 会落到 tool
         # result 之后，provider/history projector 得到非法因果顺序。
-        if turn_ids and view_kind != "checkpoint_messages":
+        if turn_ids and view_kind != "checkpoint_messages" and parent_prefix is None:
             placeholders = ",".join("?" for _ in turn_ids)
             block_items = connection.execute(
                 "SELECT item.item_id FROM item_catalog item "
@@ -526,7 +535,16 @@ class RolloutViewMembershipMixin:
         parent_context_order: list[str] = []
         inherited_members: dict[str, tuple[str, int, int, str, int, int | None]] = {}
         backing_only_ids: set[str] = set()
-        if parent_view_id is not None and view_kind in {"checkpoint", "checkpoint_messages", "compaction"}:
+        if parent_prefix is not None:
+            parent_members = [
+                member for member in read_members(connection, parent_prefix.view_id, prefix=parent_prefix)
+                if member[2] == 1 and (member[3] == "canonical" or member[0] in parent_prefix.retained_notice_ids)
+            ]
+            inherited_members = {row[0]: row for row in parent_members}
+            parent_item_order = list(inherited_members)
+            parent_context_order = parent_item_order
+            candidate_item_ids.update(parent_item_order)
+        elif parent_view_id is not None and view_kind in {"checkpoint", "checkpoint_messages", "compaction"}:
             parent_members = [tuple(row) for row in json.loads(connection.execute(
                 "SELECT json_group_array(json_array(item_id,logical_item_ordinal,visible,source_kind,context_selected,context_ordinal)) FROM ("
                 "SELECT item_id,logical_item_ordinal,visible,source_kind,context_selected,context_ordinal "
@@ -583,8 +601,9 @@ class RolloutViewMembershipMixin:
                     "SELECT member.item_id FROM context_view_items member "
                     "JOIN item_catalog i ON i.item_id=member.item_id JOIN model_calls m "
                     "ON m.model_call_id=json_extract(i.projection_manifest_json,'$.projection_identity.model_call_id') "
-                    "WHERE member.view_id=? AND member.context_selected=0 AND m.outcome='interrupted'",
-                    (parent_view_id,),
+                    "WHERE member.view_id=? AND member.context_selected=0 AND m.outcome='interrupted' "
+                    f"AND i.item_id IN ({placeholders})",
+                    (parent_view_id, *candidate_item_ids),
                 )}
                 context_order = [item_id for item_id in context_order if item_id not in steered_outputs]
             context_ordinals = {item_id: ordinal for ordinal, item_id in enumerate(context_order)}

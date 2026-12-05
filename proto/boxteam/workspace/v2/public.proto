@@ -3223,7 +3223,7 @@ message TurnDetailDTO {
   optional bool detail_truncated = 22;
   optional string detail_next_cursor = 23;
   optional TurnActivityStatsDTO activity_stats = 24;
-  int64 root_logical_item_ordinal = 25;
+  optional int64 root_logical_item_ordinal = 25;
   string source_view_id = 26;
   int64 source_view_revision = 27;
   // 工具摘要超出展示预算时为 true；沿用历史投影的截断结果。
@@ -3567,7 +3567,7 @@ message TurnSummaryDTO {
   reserved "response_parts";
   repeated TurnResponseItemDTO response_items = 31;
   optional TurnActivityStatsDTO activity_stats = 25;
-  int64 root_logical_item_ordinal = 26;
+  optional int64 root_logical_item_ordinal = 26;
   string source_view_id = 27;
   int64 source_view_revision = 28;
   // 工具摘要超出展示预算时为 true；沿用历史投影的截断结果。

@@ -207,6 +207,30 @@ class TurnProjectionQueryMixin:
         ).fetchall()
         return _turn_page_rows(rows)
 
+    def read_queued_turn_roots(
+        self, snapshot: RolloutReadSnapshot, turn_ids: Iterable[str],
+    ) -> list[tuple[str, int, int]]:
+        """定点读取初始执行尚未领取的原根；排队受理序号不充当 view 坐标。"""
+        ids = tuple(dict.fromkeys(turn_ids))
+        if not ids:
+            return []
+        return self._snapshot_connection(snapshot).execute(
+            "SELECT record.turn_id, turn.user_message_sequence, record.turn_ordinal "
+            "FROM turn_records record JOIN turns turn ON turn.turn_id=record.turn_id "
+            "JOIN execution_queue queue ON queue.execution_id=record.initial_execution_id "
+            "JOIN item_catalog root ON root.item_id=record.root_input_item_id "
+            "JOIN messages message ON message.message_sequence=turn.user_message_sequence "
+            "AND message.jsonl_offset=root.jsonl_offset AND message.jsonl_length=root.jsonl_length "
+            "WHERE record.session_id=? AND record.thread_id=? AND record.status='open' "
+            "AND record.initial_execution_id=record.last_execution_id "
+            "AND queue.checkpoint_ns=? AND queue.phase='queued' AND queue.dispatch_order IS NULL "
+            "AND root.turn_id=record.turn_id AND root.commit_id=queue.admission_commit_id "
+            "AND root.turn_scope='turn_root' AND root.semantic_kind IN ('user_input','task_input') "
+            "AND root.status='completed' AND message.turn_id=record.turn_id "
+            "AND record.turn_id IN (" + ",".join("?" for _ in ids) + ")",
+            (snapshot.session_id, snapshot.thread_id, snapshot.checkpoint_ns, *ids),
+        ).fetchall()
+
     def _upsert_turn(
         self,
         connection: sqlite3.Connection,

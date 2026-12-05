@@ -229,10 +229,12 @@ class RolloutContextReader:
         anchor: RolloutTurnAnchor,
     ) -> list[BaseMessage]:
         connection = self._storage.storage._snapshot_connection(snapshot)
-        sequences = self._storage.storage._view_message_sequences_from_connection(connection, anchor.view_id)
+        sequences = self._storage.storage._view_message_sequences_from_connection(
+            connection, anchor.view_id, prefix=anchor.prefix,
+        )
         values = self._storage.checkpoints._read_messages(
             snapshot.session_id, snapshot.thread_id, snapshot.checkpoint_ns,
-            [sequence for sequence in sequences if sequence <= anchor.cutoff_message_sequence],
+            sequences,
             connection=connection,
         )
         return [self._storage.storage._codec().from_dict(value) for value in values]
@@ -274,10 +276,12 @@ class RolloutContextReader:
         turn_ids: Iterable[str], *, activity_before: int | None = None,
         activity_limit: int | None = None, item_ids: tuple[str, ...] | None = None,
         outline: bool = False, include: frozenset[str] | None = None,
+        queued_turn_ids: frozenset[str] = frozenset(),
     ) -> dict[str, dict[str, object]]:
         return self._storage.storage.read_turn_projections(
             snapshot, self.context_view_id(chain), turn_ids, activity_before=activity_before,
             activity_limit=activity_limit, item_ids=item_ids, outline=outline, include=include,
+            queued_turn_ids=queued_turn_ids,
         )
 
     def read_projection_records_batch(
@@ -291,6 +295,7 @@ class RolloutContextReader:
         tool_kinds: Iterable[str] | None = None,
         tool_call_ids: Iterable[str] | None = None,
         required_sequences: Mapping[str, Iterable[int]] | None = None,
+        queued_roots: Mapping[str, int] | None = None,
     ) -> dict[str, list[dict[str, object]]]:
         return self._storage.checkpoints.read_indexed_records_batch(
             snapshot,
@@ -301,6 +306,7 @@ class RolloutContextReader:
             tool_kinds=tool_kinds,
             tool_call_ids=tool_call_ids,
             required_sequences=required_sequences,
+            queued_roots=queued_roots,
         )
 
     def read_turn_spans(
@@ -376,6 +382,11 @@ class RolloutContextReader:
             self.context_view_id(chain),
             turn_ids,
         )
+
+    def read_queued_turn_roots(
+        self, snapshot: RolloutReadSnapshot, turn_ids: Iterable[str],
+    ) -> list[tuple[str, int, int]]:
+        return self._storage.storage.read_queued_turn_roots(snapshot, turn_ids)
 
     def resolve_context_turn_item_window(
         self,

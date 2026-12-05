@@ -97,7 +97,7 @@ export function conversationFromTurn(turn: TurnRecord, threadId: string): Conver
     sourceViewRevision: turn.source_view_revision,
     turnOrdinal: turn.ordinal,
     turnItemsView: isTurnDetail(turn) ? "full" : "summary",
-    rootLogicalItemOrdinal: turn.root_logical_item_ordinal,
+    rootLogicalItemOrdinal: turn.root_logical_item_ordinal ?? undefined,
     turnStatus: turn.status as ConversationView["turnStatus"],
     turnFailure: turn.failure,
     lastModelRequest: turn.last_model_request,
@@ -129,7 +129,7 @@ export function conversationFromTurn(turn: TurnRecord, threadId: string): Conver
     events: isTurnDetail(turn) ? (turn.items ?? []) as TraceEvent[] : [],
     status: turnConversationStatus(turn),
     jobId: turn.job_id,
-    pending: false,
+    pending: turn.root_logical_item_ordinal == null && (turn.status === "accepted" || turn.status === "queued"),
     source: "turn",
   };
 }

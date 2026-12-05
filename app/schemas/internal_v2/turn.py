@@ -293,7 +293,7 @@ class TurnBaseDTO(BaseModel):
     job_id: str = Field(min_length=1)
     session_id: str = Field(min_length=1)
     ordinal: int = Field(ge=1)
-    root_logical_item_ordinal: int = Field(ge=0)
+    root_logical_item_ordinal: int | None = Field(default=None, ge=0)
     root_input_item_id: str | None = None
     execution_id: str | None = None
     started_at: datetime | None = None
@@ -318,6 +318,8 @@ class TurnBaseDTO(BaseModel):
             raise ValueError("Turn 与实际执行 Job ID 不能为空")
         if self.turn_id == self.job_id:
             raise ValueError("Turn ID 与实际执行 Job ID 必须独立")
+        if self.root_logical_item_ordinal is None and self.status not in {JobStatus.accepted, JobStatus.queued}:
+            raise ValueError("已领取的 Turn 缺少 view root 位置")
         return self
 
 

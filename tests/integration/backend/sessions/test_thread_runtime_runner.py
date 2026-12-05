@@ -47,6 +47,7 @@ from app.agents.skill_catalog import (
     resolve_bundled_skill_groups,
 )
 from app.agents.tool_invocation_context import ToolInvocationContextMiddleware
+from app.agents.tool_node_adapter import AgentToolNode
 from app.api import message_stream as message_stream_api
 from app.api import messages as messages_api
 from app.api import session_turns as session_turns_api
@@ -58,6 +59,7 @@ from app.api.deps import (
     get_session_service,
     get_session_skill_untrack_service,
     get_session_turn_history_service,
+    get_session_turn_replay_service,
     verify_local_token,
 )
 from app.core.checkpoint_config import build_checkpoint_config
@@ -78,7 +80,12 @@ from app.core.session_thread_context import (
     session_thread_owner_scope,
 )
 from app.core.thread_creation import ThreadCreationService
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
+from app.core.trace_middleware import (
+    GATEWAY_ID_HEADER,
+    TraceMiddleware,
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.domain.background_work import BackgroundTaskDescriptor
 from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
@@ -935,38 +942,43 @@ async def test_real_child_runtime_internal_and_user_same_plan_share_generation(
 
 
 @pytest.fixture
-async def thread_message_history_client(runtime_case: RuntimeCase):
-    """真实消息与历史 HTTP 边界；只替换鉴权和请求身份。"""
+async def thread_message_history_client(runtime_case: RuntimeCase, gateway_skill_publication):
+    """真实消息与历史 HTTP 边界，沿追踪中间件绑定测试 Gateway 身份。"""
     container = runtime_case.runner.container
+    assert gateway_skill_publication is container.resource_platform.gateway_skill_sources
     application = FastAPI()
+    application.add_middleware(TraceMiddleware, component="backend")
     application.include_router(messages_api.router, prefix="/api/v1")
     application.include_router(session_turns_api.router, prefix="/api/v1")
     application.dependency_overrides[get_session_orchestrator] = lambda: container.session_orchestrator
     application.dependency_overrides[get_session_turn_history_service] = lambda: container.session_turn_history_service
+    application.dependency_overrides[get_session_turn_replay_service] = lambda: container.session_turn_replay_service
     application.dependency_overrides[verify_local_token] = lambda: "local-test"
     application.dependency_overrides[get_request_id] = lambda: "request-queued-owner"
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://test") as client:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://test",
+                                 headers={GATEWAY_ID_HEADER: COMPACTION_GATEWAY_ID}) as client:
         yield client
 
 
+@pytest.mark.parametrize("replay_main", [False, True])
 async def test_real_http_queued_child_turn_is_readable_and_fenced_from_active_execution(
     runtime_case: RuntimeCase, thread_message_history_client: httpx.AsyncClient,
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, replay_main: bool,
 ) -> None:
     """HTTP 接受 queued root 后立即可读，旧执行继续工具循环仍排除它。"""
     case = runtime_case
     container = case.runner.container
-    session_id, _main_thread_id = await _session(case.runner)
-    child = await _child(case, session_id, creation_key="queued-http-child")
+    session_id, main_thread_id = await _session(case.runner)
+    thread_id = main_thread_id if replay_main else await _child(case, session_id, creation_key="queued-http-child")
     (case.runner.workspace / "runtime-queued-probe.txt").write_text("queued 工具边界。\n")
     entered, release = asyncio.Event(), asyncio.Event()
-    observe = stream_bindings.observe_phase
+    run_tool = AgentToolNode._arun_one
 
-    async def pause_result(operation_id, phase, **kwargs):
-        if phase == "canonical.tool_result.before_commit" and operation_id.endswith(":tool-call:runtime-queued-read"):
+    async def pause_tool(node, call, input_type, tool_runtime):
+        if call["id"] == "runtime-queued-read":
             entered.set()
             await release.wait()
-        await observe(operation_id, phase, **kwargs)
+        return await run_tool(node, call, input_type, tool_runtime)
 
     calls: dict[str, int] = {}
 
@@ -984,15 +996,16 @@ async def test_real_http_queued_child_turn_is_readable_and_fenced_from_active_ex
                 }}]},
                 {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
             ]
+        answer = f"FIFO 输入 {len(calls)} 已完成。"
         return [
-            {"choices": [{"index": 0, "delta": {"role": "assistant", "content": "当前 FIFO 输入已完成。"}}]},
+            {"choices": [{"index": 0, "delta": {"role": "assistant", "content": answer}}]},
             {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
         ]
 
-    monkeypatch.setattr(stream_bindings, "observe_phase", pause_result)
+    monkeypatch.setattr(AgentToolNode, "_arun_one", pause_tool)
     case.response_chunks = model_reply
     client = thread_message_history_client
-    endpoint = f"/api/v1/sessions/{session_id}/threads/{child}"
+    endpoint = f"/api/v1/sessions/{session_id}/threads/{thread_id}"
     first_prompt, queued_prompt = "第一条继续真实工具循环。", "第二条仍在 FIFO 等待，不得泄露。"
     jobs = []
     with workspace_context(container.workspace_id, case.runner.workspace, session_catalog=container.session_catalog):
@@ -1009,21 +1022,22 @@ async def test_real_http_queued_child_turn_is_readable_and_fenced_from_active_ex
             queued_job = container.job_service._jobs[second["job_id"]]
             jobs.append(queued_job)
             assert second["status"] == "queued" and queued_job.task is None
-            assert container.job_service._thread_current_job[(session_id, child)] == first["job_id"]
+            assert container.job_service._thread_current_job[(session_id, thread_id)] == first["job_id"]
             history = await client.post(endpoint + "/history", json={"turn_ids": [second["turn_id"]]})
             assert history.status_code == 200, history.text
-            accepted = history.json()["data"]["items"]
-            assert len(accepted) == 1
-            assert accepted[0]["status"] == "accepted"
-            assert accepted[0]["job_id"] == second["job_id"]
-            assert accepted[0]["source_message_ids"] == [second["message_id"]]
-            assert accepted[0]["user_messages"][0]["content"] == queued_prompt
+            accepted, = history.json()["data"]["items"]
+            assert accepted["status"] == "accepted"
+            assert accepted["job_id"] == second["job_id"]
+            assert accepted["source_message_ids"] == [second["message_id"]]
+            assert accepted["user_messages"][0]["content"] == queued_prompt
+            assert accepted.get("root_logical_item_ordinal") is None
             assert len(case.compiled) == compiled_count
             assert all(value.job_id != second["job_id"] for value in case.model_admissions)
             storage = case.runner.saver._storage.storage
-            with storage._connect(child, session_id=session_id, read_only=True) as connection:
+            with storage._connect(thread_id, session_id=session_id, read_only=True) as connection:
                 root = connection.execute("SELECT root_input_item_sequence,initial_execution_id FROM turn_records WHERE turn_id=?", (second["turn_id"],)).fetchone()
                 assert root is not None
+                assert accepted["execution_id"] == root[1]
                 assert connection.execute("SELECT COUNT(*) FROM context_assemblies WHERE execution_id=?", (root[1],)).fetchone()[0] == 0
                 assert connection.execute("SELECT COUNT(*) FROM model_calls WHERE execution_id=?", (root[1],)).fetchone()[0] == 0
             release.set()
@@ -1034,14 +1048,60 @@ async def test_real_http_queued_child_turn_is_readable_and_fenced_from_active_ex
             assert len(first_requests) == 2
             assert first_prompt in json.dumps(first_requests[-1]["messages"], ensure_ascii=False)
             assert queued_prompt not in json.dumps(first_requests[-1]["messages"], ensure_ascii=False)
+            result, = [message for message in first_requests[-1]["messages"]
+                       if message.get("tool_call_id") == "runtime-queued-read"]
+            assert "queued 工具边界。" in result["content"]
             queued_requests = [payload for payload, admission in zip(case.model_requests, case.model_admissions, strict=True) if admission.job_id == second["job_id"]]
             assert len(queued_requests) == 1
             assert queued_prompt in json.dumps(queued_requests[0]["messages"], ensure_ascii=False)
-            with storage._connect(child, session_id=session_id, read_only=True) as connection:
+            with storage._connect(thread_id, session_id=session_id, read_only=True) as connection:
                 first_sequences = [row[0] for row in connection.execute("SELECT item_sequence FROM item_catalog WHERE turn_id=? AND turn_scope='turn_member'", (first["turn_id"],))]
                 assert any(sequence < root[0] for sequence in first_sequences)
                 assert any(sequence > root[0] for sequence in first_sequences)
                 assert connection.execute("SELECT COUNT(*) FROM turn_acceptances WHERE accepted_ingress_id=?", (second["message_id"],)).fetchone()[0] == 1
+                old_result, queued_root = connection.execute(
+                    "SELECT tool.result_message_sequence, root.user_message_sequence FROM tool_calls tool "
+                    "JOIN turns root ON root.turn_id=? WHERE tool.tool_call_id=?",
+                    (second["turn_id"], "runtime-queued-read"),
+                ).fetchone()
+                assert old_result > queued_root
+                previous_assembly = connection.execute(
+                    "SELECT assembly_id,snapshot_json FROM context_assemblies WHERE execution_id=?", (root[1],),
+                ).fetchone()
+            dispatched_history = await client.post(endpoint + "/history", json={"turn_ids": [second["turn_id"]]})
+            assert dispatched_history.status_code == 200, dispatched_history.text
+            dispatched, = dispatched_history.json()["data"]["items"]
+            assert dispatched["root_logical_item_ordinal"] >= 0
+            assert dispatched["root_input_item_id"] == accepted["root_input_item_id"]
+            if replay_main:
+                replacement = "替换在工具期间排队的输入。"
+                replay = await client.post(f"/api/v1/sessions/{session_id}/turns/{second['turn_id']}/replay",
+                    json={"action": "edit_and_continue", "content": replacement, "acknowledge_context_only": True})
+                assert replay.status_code == 200, replay.text
+                replayed = replay.json()["data"]
+                job = container.job_service._jobs[replayed["job_id"]]
+                await asyncio.wait_for(asyncio.shield(job.task), 20)
+                assert job.status == JobStatus.completed, job.error_message
+                messages = case.model_requests[-1]["messages"]
+                call, = [i for i, message in enumerate(messages)
+                         if any(tool["id"] == "runtime-queued-read" for tool in message.get("tool_calls", []))]
+                result, = [i for i, message in enumerate(messages) if message.get("tool_call_id") == "runtime-queued-read"]
+                final, = [i for i, message in enumerate(messages) if '"FIFO 输入 1 已完成。"'
+                          in json.dumps(message.get("content"), ensure_ascii=False)]
+                new_root, = [i for i, message in enumerate(messages) if message.get("content") == replacement]
+                assert call < result < final < new_root
+                assert queued_prompt not in json.dumps(messages, ensure_ascii=False)
+                assert '"FIFO 输入 2 已完成。"' not in json.dumps(messages, ensure_ascii=False)
+                with storage._connect(thread_id, session_id=session_id, read_only=True) as connection:
+                    turn_ids = [row[0] for row in connection.execute(
+                        "SELECT turn.turn_id FROM checkpoint_namespace_state namespace "
+                        "JOIN branches branch ON branch.branch_id=namespace.active_branch_id "
+                        "JOIN context_view_turns turn ON turn.view_id=branch.head_view_id ORDER BY turn.logical_turn_ordinal",
+                    )]
+                    assert turn_ids == [first["turn_id"], replayed["turn_id"]]
+                    assert connection.execute(
+                        "SELECT snapshot_json FROM context_assemblies WHERE assembly_id=?", (previous_assembly[0],),
+                    ).fetchone() == (previous_assembly[1],)
         finally:
             release.set()
 

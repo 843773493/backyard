@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
@@ -530,9 +531,12 @@ class ContextSourceVersionsStorageMixin:
                     ordinal, field="context_view_items.logical_item_ordinal",
                 )
                 for item_id, ordinal in connection.execute(
-                    "SELECT item_id, logical_item_ordinal FROM context_view_items "
-                    "WHERE view_id = ? AND visible = 1 AND source_kind = 'canonical'",
-                    (source_view,),
+                    "SELECT member.item_id, member.logical_item_ordinal FROM json_each(?) target "
+                    "CROSS JOIN context_membership_items member ON member.item_id=target.value "
+                    "CROSS JOIN context_view_item_blocks refs ON refs.block_id=member.block_id "
+                    "WHERE refs.view_id=? AND member.visible=1 AND member.source_kind='canonical'",
+                    (json.dumps(tuple({anchor_item} | {item_id for _, item_id in frontiers.values() if item_id is not None})),
+                     source_view),
                 ).fetchall()
             }
             if anchor_item not in ordinals:
@@ -574,37 +578,22 @@ class ContextSourceVersionsStorageMixin:
         mode = strict_text(payload.get("anchor_mode"), field="source-cut.anchor_mode")
         if mode not in {"before", "inclusive"} or (anchor is not None and source_turn is not None):
             raise RuntimeError("source-cut-frontier-conflict: control anchor 声明非法")
+        if source_turn is not None:
+            anchor_item = strict_text(payload.get("source_item_id"), field="source-cut.anchor_item_id")
+            return ("before_canonical" if mode == "before" else "after_canonical"), anchor_item
         if anchor is None and source_turn is None:
             source_sequences = self._storage._view_message_sequences_from_connection(connection, source_view)
             if payload.get("cutoff_message_sequence") != (source_sequences[-1] if source_sequences else None):
                 raise RuntimeError("source-cut-frontier-conflict: 部分 canonical cut 缺少显式 anchor")
             return "complete", None
-        if source_turn is not None and mode == "before":
-            root = connection.execute(
-                "SELECT root_input_item_id FROM turn_records "
-                "WHERE turn_id = ?",
-                (source_turn,),
-            ).fetchone()
-            if root is None:
-                raise RuntimeError("source-cut-frontier-conflict: before Turn 缺少真实 root input")
-            anchor_item = strict_text(root[0], field="source-cut.anchor_item_id")
-        else:
-            if anchor is None:
-                message = connection.execute(
-                    "SELECT message_id FROM messages WHERE message_sequence = ?",
-                    (payload.get("cutoff_message_sequence"),),
-                ).fetchone()
-                if message is None:
-                    raise RuntimeError("source-cut-frontier-conflict: inclusive Turn 缺少真实 message anchor")
-                anchor = strict_text(message[0], field="source-cut.anchor_message_id")
-            matches = connection.execute(
-                "SELECT item_id FROM item_catalog WHERE item_id = ? "
-                "OR json_extract(projection_manifest_json, '$.projection_identity.projection_message_id') = ?",
-                (f"item-{anchor}", anchor),
-            ).fetchall()
-            if len(matches) != 1:
-                raise RuntimeError("source-cut-frontier-conflict: message anchor 缺少唯一 canonical item")
-            anchor_item = strict_text(matches[0][0], field="source-cut.anchor_item_id")
+        matches = connection.execute(
+            "SELECT item_id FROM item_catalog WHERE item_id = ? "
+            "OR json_extract(projection_manifest_json, '$.projection_identity.projection_message_id') = ?",
+            (f"item-{anchor}", anchor),
+        ).fetchall()
+        if len(matches) != 1:
+            raise RuntimeError("source-cut-frontier-conflict: message anchor 缺少唯一 canonical item")
+        anchor_item = strict_text(matches[0][0], field="source-cut.anchor_item_id")
         ordinals = {
             strict_text(item_id, field="source-cut.item_id"): strict_non_negative_int(
                 ordinal, field="context_view_items.logical_item_ordinal",
@@ -627,11 +616,7 @@ class ContextSourceVersionsStorageMixin:
         }
         if not target_items.issubset(ordinals):
             raise RuntimeError("source-cut-frontier-conflict: target canonical membership 脱离 source view")
-        if source_turn is not None and mode == "inclusive":
-            if not target_items or anchor_item not in target_items:
-                raise RuntimeError("source-cut-frontier-conflict: inclusive Turn 缺少真实 canonical 终点")
-            anchor_item = max(target_items, key=ordinals.__getitem__)
-        elif (anchor_item in target_items) != (mode == "inclusive"):
+        if (anchor_item in target_items) != (mode == "inclusive"):
             raise RuntimeError("source-cut-frontier-conflict: target canonical membership 与 anchor mode 不一致")
         return ("before_canonical" if mode == "before" else "after_canonical"), anchor_item
 

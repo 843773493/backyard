@@ -175,6 +175,7 @@ class RolloutViewAnchorMixin:
     ) -> RolloutTurnAnchor:
         from app.services.infrastructure.rollout_context.storage.primitives import (
             RolloutTurnAnchor,
+            RolloutViewPrefix,
         )
 
         turn_id = strict_text(turn_id, field="turns.turn_id")
@@ -253,7 +254,7 @@ class RolloutViewAnchorMixin:
             visited.add(current_view_id)
             # 沿当前 lineage 精确查 Turn；不为通常一次命中的定位加载所有历史候选。
             current_view = connection.execute(
-                "SELECT view.branch_id, view.parent_view_id, turn.logical_turn_ordinal "
+                "SELECT view.branch_id, view.parent_view_id, turn.logical_turn_ordinal, turn.root_input_item_id "
                 "FROM context_views AS view LEFT JOIN context_view_turns AS turn "
                 "ON turn.view_id=view.view_id AND turn.turn_id=? WHERE view.view_id=?",
                 (turn_id, current_view_id),
@@ -261,6 +262,24 @@ class RolloutViewAnchorMixin:
             if current_view is None:
                 raise RuntimeError(f"context view 不存在: {current_view_id}")
             if current_view[2] is not None:
+                if anchor_mode == "before":
+                    item_id = strict_text(current_view[3], field="context_view_turns.root_input_item_id")
+                else:
+                    last_item = connection.execute(
+                        "SELECT item.item_id FROM messages message CROSS JOIN item_catalog item "
+                        "ON item.jsonl_offset=message.jsonl_offset AND item.jsonl_length=message.jsonl_length "
+                        "WHERE message.message_sequence=?", (last_sequence,),
+                    ).fetchone()
+                    if last_item is None:
+                        raise RuntimeError(f"source-mismatch: Turn 终点缺少 canonical Item: {turn_id}")
+                    item_id = strict_text(last_item[0], field="turn_anchor.item_id")
+                position = connection.execute(
+                    "SELECT member.logical_item_ordinal, refs.block_ordinal "
+                    "FROM context_membership_items member CROSS JOIN context_view_item_blocks refs "
+                    "ON refs.block_id=member.block_id WHERE member.item_id=? AND refs.view_id=? "
+                    "AND member.visible=1 AND member.source_kind='canonical'",
+                    (item_id, current_view_id),
+                ).fetchone()
                 checkpoint_id = self._source_checkpoint_for_view(
                     connection,
                     current_view_id,
@@ -268,17 +287,37 @@ class RolloutViewAnchorMixin:
                     max_message_sequence=checkpoint_sequence_limit,
                     max_commit_id=checkpoint_commit_limit,
                 )
-                if checkpoint_id is not None:
+                if checkpoint_id is not None and position is not None:
                     state_header_checkpoint_id = checkpoint_id
                     if anchor_mode == "before" and not require_completed:
                         state_header_checkpoint_id = self._checkpoint_for_turn_prefix(
                             connection, checkpoint_ns, checkpoint_id, user_sequence,
                         )
-                    cutoff = (
-                        last_sequence
-                        if anchor_mode == "inclusive"
-                        else user_sequence - 1
-                    )
+                    revision, = connection.execute(
+                        "SELECT history_view_revision FROM database_meta WHERE singleton_id=1",
+                    ).fetchone()
+                    # 普通历史不含提醒消息；只继承相同根的真实派发在根前
+                    # 冻结的跨轮来源。登记记录和旧请求中根后的提醒均不会补回。
+                    retained_notices = tuple(row[0] for row in connection.execute(
+                        "WITH dispatched AS MATERIALIZED ("
+                        "SELECT call.assembly_id, root.plan_ordinal "
+                        "FROM executions execution CROSS JOIN model_calls call "
+                        "ON call.execution_id=execution.execution_id "
+                        "JOIN context_assembly_selections root ON root.assembly_id=call.assembly_id "
+                        "AND root.ref_type='canonical_item' AND root.ref_id=? AND root.included=1 "
+                        "WHERE execution.turn_id=? AND call.dispatch_state IN ('dispatched','completed','failed') "
+                        "ORDER BY call.rowid LIMIT 1) "
+                        "SELECT notice.ref_id FROM dispatched "
+                        "CROSS JOIN context_assembly_selections notice ON notice.assembly_id=dispatched.assembly_id "
+                        "AND notice.plan_ordinal<dispatched.plan_ordinal AND notice.ref_type='canonical_item' "
+                        "AND notice.included=1 "
+                        "CROSS JOIN item_catalog item ON item.item_id=notice.ref_id "
+                        "WHERE item.semantic_kind='runtime_notice' AND item.turn_scope='pending_next_turn' "
+                        "AND EXISTS (SELECT 1 FROM context_view_items member "
+                        "WHERE member.view_id=? AND member.item_id=item.item_id AND member.visible=1) "
+                        "ORDER BY notice.plan_ordinal",
+                        (current_view[3], turn_id, current_view_id),
+                    ))
                     return RolloutTurnAnchor(
                         turn_id=stored_turn_id,
                         view_id=current_view_id,
@@ -296,8 +335,14 @@ class RolloutViewAnchorMixin:
                         user_message_sequence=user_sequence,
                         last_message_sequence=last_sequence,
                         final_message_sequence=final_sequence,
-                        anchor_mode=anchor_mode,
-                        cutoff_message_sequence=cutoff,
+                        prefix=RolloutViewPrefix(
+                            view_id=current_view_id, item_id=item_id,
+                            logical_ordinal=strict_non_negative_int(position[0], field="turn_anchor.logical_ordinal"),
+                            block_ordinal=strict_non_negative_int(position[1], field="turn_anchor.block_ordinal"),
+                            anchor_mode=anchor_mode, retained_notice_ids=retained_notices,
+                        ),
+                        active_view_id=active_view_id,
+                        history_view_revision=strict_non_negative_int(revision, field="turn_anchor.history_view_revision"),
                     )
             current_view_id = strict_optional_text(
                 current_view[1], field="context_views.parent_view_id"

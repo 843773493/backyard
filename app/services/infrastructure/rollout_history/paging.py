@@ -155,10 +155,12 @@ class HistoryPageReadMixin(HistoryCursorMixin):
                 request.turn_ids,
             )
             by_turn_id = {row[0]: self._span_from_row(row) for row in rows}
-            if len(by_turn_id) != len(set(request.turn_ids)):
-                missing = [
-                    turn_id for turn_id in request.turn_ids if turn_id not in by_turn_id
-                ]
+            missing = [turn_id for turn_id in request.turn_ids if turn_id not in by_turn_id]
+            if missing:
+                for turn_id, sequence, ordinal in self._context_reader.read_queued_turn_roots(snapshot, missing):
+                    by_turn_id[turn_id] = IndexedTurnSpan(turn_id, sequence, sequence, ordinal, None)
+                missing = [turn_id for turn_id in missing if turn_id not in by_turn_id]
+            if missing:
                 known_turns = self._context_reader.read_existing_turn_ids(
                     snapshot,
                     missing,

@@ -593,12 +593,6 @@ def freeze_registered_context(
                     sequences = owner._storage.checkpoints.selected_context_message_sequences(
                         read_snapshot, items=items,
                     )
-                    if steer_input is not None:
-                        sequences.append(read_snapshot.connection.execute(
-                            "SELECT m.message_sequence FROM messages m JOIN item_catalog i "
-                            "ON i.jsonl_offset=m.jsonl_offset AND i.jsonl_length=m.jsonl_length WHERE i.item_id=?",
-                            (steer_input.item_id,),
-                        ).fetchone()[0])
                     ToolProtocolBoundary(read_snapshot.connection, sequences).validate(len(sequences))
                 overlay_bodies = {}
                 contribution_resolver = ContributionResolver(full_plan.contributions)

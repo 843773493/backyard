@@ -83,6 +83,9 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 from app.services.infrastructure.rollout_context.runtime.detail_manifest import (
     detail_relative_path,
 )
+from app.services.infrastructure.rollout_context.storage.catalog.context_notices import (
+    context_notice_metadata,
+)
 from app.services.mapping.itemized.carrier_dedup import superseded_item_ids
 from app.services.orchestration.execution_step import runner
 from app.services.orchestration.initial_execution_binding_worker import (
@@ -1257,7 +1260,7 @@ async def test_h3_four_retries_share_one_real_execution(source_case: RuntimeSour
     frozen_items = [value for value in saver._storage.storage.read_items(session_id, thread_id)
                     if value.item_id in {row[0] for row in retry_items}]
     assert {value.producer_ref["producer_id"] for value in frozen_items} == expected_ids
-    assert all(value.turn_scope == "pending_next_turn" and value.turn_id is None for value in frozen_items)
+    assert all(value.turn_scope == "ambient" and value.turn_id is None for value in frozen_items)
     assert all(value.extensions["boxteam.checkpoint.annotations"]["value"]["structured_prompt_kind"] == source_kind
                for value in frozen_items)
     retry_prompts = [_wire_text(value.payload) for value in sorted(frozen_items, key=lambda item: item.item_sequence)]
@@ -1296,6 +1299,79 @@ async def test_h3_four_retries_share_one_real_execution(source_case: RuntimeSour
         "retry_items": retry_items, "model_calls": model_calls, "assemblies": assemblies,
         "provider_requests": calls, "retry_source_kind": source_kind, "retry_sources": sorted(expected_ids),
         "sealed_bytes_hash": sha256_jcs([snapshot.to_dict() for snapshot in sealed])})
+
+
+@pytest.mark.asyncio
+async def test_h3_unsent_retry_drops_control_but_keeps_unconsumed_interruption(
+    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.agents.model_call_execution import ModelCallExecution
+
+    case = source_case
+    session_id = await create_session(case.client, "H3 未派发的封存")
+    thread_id = await case.container.session_service.resolve_main_thread(session_id)
+    sent, retry, unsent_next, final = await case.plan(session_id, [
+        {"content": ""}, {"content": "不发送的重试"}, {"content": "不发送的承接"},
+        {"content": "最新输入已完成"},
+    ])
+    waiting = {call_id: asyncio.Event() for call_id in (retry, unsent_next)}
+    release = asyncio.Event()
+    original = ModelCallExecution._aprepare
+
+    async def hold_sealed(instance, *args, **kwargs):
+        result = await original(instance, *args, **kwargs)
+        if (event := waiting.get(result["callback_model_call_id"])) is not None:
+            event.set()
+            await release.wait()
+        return result
+
+    monkeypatch.setattr(ModelCallExecution, "_aprepare", hold_sealed)
+    saver = case.container.checkpointer
+
+    def assembly(call_id: str):
+        assembly_id, = case.sql(session_id, thread_id,
+            "SELECT assembly_id FROM context_assemblies WHERE model_call_id=?", (call_id,))[0]
+        return saver.get_context_assembly(session_id, thread_id, assembly_id=assembly_id)
+
+    def selections(snapshot):
+        return {entry.ref.ref_id for entry in snapshot.selection
+                if entry.ref.ref_type == "canonical_item" and entry.included}
+
+    reminder_ids: list[str] = []
+    try:
+        for call_id, content in ((retry, "进入空响应重试"), (unsent_next, "等待承接提醒")):
+            accepted = await _send(case, session_id, content)
+            await asyncio.wait_for(waiting[call_id].wait(), 20)
+            before = assembly(call_id)
+            stopped = await case.client.post(f"/api/v1/sessions/{session_id}/interrupt")
+            assert stopped.status_code == 200, stopped.text
+            reminder_ids.append(f"item-checkpoint:user_interrupt:{stopped.json()['data']['interrupt_request_id']}")
+            await _job(case, accepted["job_id"], "cancelled")
+            after = assembly(call_id)
+            assert after.request_hash == before.request_hash
+            assert after.seal_binding == before.seal_binding
+            assert case.sql(session_id, thread_id, "SELECT model_call_id FROM model_calls WHERE assembly_id=?",
+                            (after.assembly_id,)) == []
+        sent_snapshot, retry_snapshot, waiting_snapshot = [assembly(call_id) for call_id in (sent, retry, unsent_next)]
+        retry_id, = [item_id for item_id in selections(retry_snapshot) if "empty_response_retry" in item_id]
+        first_reminder = reminder_ids[0]
+        assert first_reminder in selections(waiting_snapshot)
+        next_job = await _send(case, session_id, "再次承接这条提醒")
+        await _job(case, next_job["job_id"])
+        final_snapshot = assembly(final)
+        assert retry_id not in selections(waiting_snapshot) | selections(final_snapshot)
+        assert first_reminder in selections(final_snapshot)
+        assert final_snapshot.seal_binding.previous_assembly_id == sent_snapshot.assembly_id
+        assert final_snapshot.seal_binding.prefix.state.epoch == sent_snapshot.seal_binding.prefix.state.epoch
+        assert len(case.requests()) == 2
+        with saver._storage.storage.open_read_snapshot(session_id, thread_id) as read:
+            marker, = [row for row in context_notice_metadata(
+                read.connection, final_snapshot.active_view_id,
+                turn_ids=[waiting_snapshot.turn_id, final_snapshot.turn_id], execution_ids=[],
+            ) if row.item_id == first_reminder]
+            assert marker.model_call_id == final
+    finally:
+        release.set()
 
 
 @pytest.mark.asyncio
@@ -1358,8 +1434,9 @@ async def test_e07_reminder_reasons_commit_once_and_cold_restore_without_checkpo
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
+@pytest.mark.parametrize("queue_early", [False, True])
 async def test_e07_job_timeout_entry_publishes_pending_source_for_next_real_turn(
-    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch,
+    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch, queue_early: bool,
 ) -> None:
     case = source_case
     session_id = await create_session(case.client, "E07-real-job-timeout")
@@ -1383,7 +1460,9 @@ async def test_e07_job_timeout_entry_publishes_pending_source_for_next_real_turn
     assert read_payload["execution_confirmed"] is True and read_payload["tool_outcome"] == "success"
     read_content = read_payload["content"]
     assert isinstance(read_content, str) and "# 统一测试工作区" in read_content
-    assert "sha256:" + hashlib.sha256((case.workspace / "README.md").read_bytes()).hexdigest() in read_content
+    assert [line.split("\t", 1)[1] for line in read_content.splitlines()] == (
+        case.workspace / "README.md"
+    ).read_text(encoding="utf-8").splitlines()
     prefix_ids = tuple(item.item_id for item in prefix_items)
     prefix_bytes = canonical_json_bytes([item.to_dict() for item in prefix_items])
     warm_wire_bytes = canonical_json_bytes(case.request(warm_call))
@@ -1391,7 +1470,11 @@ async def test_e07_job_timeout_entry_publishes_pending_source_for_next_real_turn
                   for row in case.sql(session_id, thread_id, "SELECT assembly_id FROM context_assemblies ORDER BY created_at")]
     sealed_bytes = canonical_json_bytes([snapshot.to_dict() for snapshot in assemblies])
 
-    timeout_call, = await case.plan(session_id, [{"content": "超时后不得采纳的回复"}])
+    next_prompt = "根据超时提醒和已有工具结果继续。"
+    timeout_call, continued_call = await case.plan(session_id, [
+        {"content": "超时后不得采纳的回复"}, {"content": "E07-timeout-next-turn-ack"},
+    ])
+    continued = None
     case.control.arm(timeout_call, "model.response_ready")
     try:
         # 只替换每 Job 读取的预算提供者；计时器、宽限、执行器和失败 owner 保持真实。
@@ -1410,6 +1493,10 @@ async def test_e07_job_timeout_entry_publishes_pending_source_for_next_real_turn
             timeout_snapshot = saver.get_context_assembly(session_id, thread_id, assembly_id=assembly_id)
             frozen_request = canonical_json_bytes(timeout_snapshot.request_hash_preimage)
             frozen_seal = canonical_json_bytes(timeout_snapshot.to_dict()["seal_binding"])
+            if queue_early:
+                continued = await _send(case, session_id, next_prompt)
+                assert continued["status"] == "queued"
+                assert not (case.model.artifacts / (continued_call + ".json")).exists()
             timed_out = await _job(case, job_id, "timed_out")
     finally:
         # 失败也释放传输屏障；预算在 context 退出时恢复，不能污染下一 Job。
@@ -1435,12 +1522,11 @@ async def test_e07_job_timeout_entry_publishes_pending_source_for_next_real_turn
     assert annotations["checkpoint_source"] == annotations["source"] == "job_timeout"
     assert case.sql(session_id, thread_id, "SELECT execution_id FROM item_catalog WHERE item_id=?", (notice.item_id,)) == [(admission.execution_id,)]
     notice_bytes = canonical_json_bytes(notice.to_dict())
-    assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM executions") == [(2,)]
-    assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(2,)]
-    assert len(await case.container.job_service.list(session_id=session_id)) == 2
-
-    continued_call, = await case.plan(session_id, [{"content": "E07-timeout-next-turn-ack"}])
-    continued = await _send(case, session_id, "根据超时提醒和已有工具结果继续。")
+    if continued is None:
+        assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM executions") == [(2,)]
+        assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(2,)]
+        assert len(await case.container.job_service.list(session_id=session_id)) == 2
+        continued = await _send(case, session_id, next_prompt)
     continued_job_id = continued["job_id"]
     assert isinstance(continued_job_id, str)
     await _job(case, continued_job_id)
@@ -1452,6 +1538,36 @@ async def test_e07_job_timeout_entry_publishes_pending_source_for_next_real_turn
     reminder_text = _wire_text(notice.payload)
     assert [_wire_text(message["content"]) for message in messages
             if _wire_text(message.get("content", "")) == reminder_text] == [reminder_text]
+    result_index, = [i for i, value in enumerate(messages) if value.get("tool_call_id") == "call_e07_timeout_read"]
+    notice_index, = [i for i, value in enumerate(messages) if _wire_text(value.get("content", "")) == reminder_text]
+    next_index, = [i for i, value in enumerate(messages) if _wire_text(value.get("content", "")) == next_prompt]
+    assert result_index < notice_index < next_index
+    continued_assembly_id, = case.sql(session_id, thread_id,
+        "SELECT assembly_id FROM model_calls WHERE model_call_id=?", (continued_call,))[0]
+    continued_snapshot = saver.get_context_assembly(session_id, thread_id, assembly_id=continued_assembly_id)
+    with storage.open_read_snapshot(session_id, thread_id) as read:
+        root_id, root_commit = read.connection.execute(
+            "SELECT turn.root_input_item_id, root.commit_id FROM turn_records turn "
+            "JOIN item_catalog root ON root.item_id=turn.root_input_item_id WHERE turn.turn_id=?",
+            (continued["turn_id"],),
+        ).fetchone()
+        notice_commit, = read.connection.execute(
+            "SELECT commit_id FROM item_catalog WHERE item_id=?", (notice.item_id,),
+        ).fetchone()
+        assert (root_commit < notice_commit) is queue_early
+        sealed_ids = [row[0] for row in read.connection.execute(
+            "SELECT ref_id FROM context_assembly_selections WHERE assembly_id=? "
+            "AND ref_type='canonical_item' AND included=1 ORDER BY plan_ordinal",
+            (continued_assembly_id,),
+        )]
+        assert sealed_ids.index(read_result.item_id) < sealed_ids.index(notice.item_id) < sealed_ids.index(root_id)
+        marker, = [row for row in context_notice_metadata(
+            read.connection, continued_snapshot.active_view_id,
+            turn_ids=[continued["turn_id"]], execution_ids=[],
+        ) if row.item_id == notice.item_id]
+        assert (marker.model_call_id, marker.before_item_id, marker.anchor) == (
+            continued_call, root_id, "before_user_message",
+        )
     requested_tools = [call["id"] for message in messages for call in message.get("tool_calls", [])]
     completed_tools = [message["tool_call_id"] for message in messages if message["role"] == "tool"]
     assert requested_tools == completed_tools == ["call_e07_timeout_read"]
@@ -1478,6 +1594,33 @@ async def test_e07_job_timeout_entry_publishes_pending_source_for_next_real_turn
         "prefix_bytes_hash": hashlib.sha256(prefix_bytes).hexdigest(),
         "sealed_bytes_hash": hashlib.sha256(sealed_bytes).hexdigest(),
         "timeout_request_hash": hashlib.sha256(frozen_request).hexdigest(), "provider_requests": 4})
+    if queue_early:
+        late_event = f"{turn_id}:late"
+        submit_execution_interruption_reminder(
+            checkpointer=saver, session_id=session_id, thread_id=thread_id, active_tool_name=None,
+            checkpoint_source="job_timeout", event_identity=late_event, execution_id=admission.execution_id,
+        )
+        late_id = f"item-checkpoint:job_timeout:{late_event}"
+        assert case.sql(session_id, thread_id, "SELECT item_id FROM item_catalog WHERE item_id=?", (late_id,)) == [(late_id,)]
+        original = canonical_json_bytes(continued_snapshot.to_dict())
+        replay_call, = await case.plan(session_id, [{"content": "按封存范围继续。"}])
+        replacement = "按打断前的有效历史继续。"
+        replay = await case.client.post(f"/api/v1/sessions/{session_id}/turns/{continued['turn_id']}/replay",
+            json={"action": "edit_and_continue", "content": replacement, "acknowledge_context_only": True})
+        assert replay.status_code == 200, replay.text
+        await _job(case, replay.json()["data"]["job_id"])
+        replay_messages = case.request(replay_call)["messages"]
+        assert replay_messages[:next_index] == messages[:next_index]
+        assert [_wire_text(message.get("content", "")) for message in replay_messages].count(reminder_text) == 1
+        assert _wire_text(replay_messages[next_index]["content"]) == replacement
+        replayed_assembly_id, = case.sql(session_id, thread_id,
+            "SELECT assembly_id FROM model_calls WHERE model_call_id=?", (replay_call,))[0]
+        replayed_snapshot = saver.get_context_assembly(session_id, thread_id, assembly_id=replayed_assembly_id)
+        included = {entry.ref.ref_id for entry in replayed_snapshot.selection if entry.included}
+        assert notice.item_id in included and late_id not in included
+        assert canonical_json_bytes(saver.get_context_assembly(
+            session_id, thread_id, assembly_id=continued_assembly_id,
+        ).to_dict()) == original
 
 
 @pytest.mark.asyncio

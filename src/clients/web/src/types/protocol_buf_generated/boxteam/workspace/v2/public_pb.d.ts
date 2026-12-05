@@ -13993,9 +13993,9 @@ export declare type TurnDetailDTO = Message<"boxteam.workspace.v2.TurnDetailDTO"
   activityStats?: TurnActivityStatsDTO | undefined;
 
   /**
-   * @generated from field: int64 root_logical_item_ordinal = 25;
+   * @generated from field: optional int64 root_logical_item_ordinal = 25;
    */
-  rootLogicalItemOrdinal: bigint;
+  rootLogicalItemOrdinal?: bigint | undefined;
 
   /**
    * @generated from field: string source_view_id = 26;
@@ -15467,9 +15467,9 @@ export declare type TurnSummaryDTO = Message<"boxteam.workspace.v2.TurnSummaryDT
   activityStats?: TurnActivityStatsDTO | undefined;
 
   /**
-   * @generated from field: int64 root_logical_item_ordinal = 26;
+   * @generated from field: optional int64 root_logical_item_ordinal = 26;
    */
-  rootLogicalItemOrdinal: bigint;
+  rootLogicalItemOrdinal?: bigint | undefined;
 
   /**
    * @generated from field: string source_view_id = 27;

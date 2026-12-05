@@ -25,7 +25,6 @@ from boxteam_plugin_sdk.request_context import (
     set_current_request_id,
 )
 from fastapi import FastAPI
-from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import BaseTool
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt.tool_node import ToolCallRequest
@@ -1091,19 +1090,7 @@ async def test_real_http_queued_child_turn_is_readable_and_fenced_from_active_ex
                     later_job = container.job_service._jobs[later["job_id"]]
                     await asyncio.wait_for(asyncio.shield(later_job.task), 20)
                     assert later_job.status == JobStatus.completed, later_job.error_message
-                # 单独对照原冻结 Graph channel 的回执语义；该冷读发生在计量窗口之外。
                 saver = case.runner.saver
-                with session_thread_owner_scope(MutationIntentOwner(session_id, thread_id), langgraph_thread_id=thread_id):
-                    latest = await saver.aget_tuple(build_checkpoint_config(thread_id))
-                    assert latest is not None
-                    raw_messages = await acheckpoint_messages(saver, latest)
-                original_index = next(index for index, message in enumerate(raw_messages)
-                                      if message.response_metadata.get("message_id") == second["message_id"])
-                original_count = sum(
-                    isinstance(message, HumanMessage)
-                    or isinstance(message, AIMessage) and not message.tool_calls and bool(str(message.content).strip())
-                    for message in raw_messages[original_index:]
-                )
                 with storage._connect(thread_id, session_id=session_id, read_only=True) as connection:
                     excluded_ranges = connection.execute(
                         "SELECT jsonl_offset,jsonl_offset+jsonl_length FROM item_catalog "
@@ -1174,7 +1161,8 @@ async def test_real_http_queued_child_turn_is_readable_and_fenced_from_active_ex
                     for ranges in reads.values() for start, end in ranges
                     for excluded_start, excluded_end in excluded_ranges), reads
                 replayed = replay.json()["data"]
-                assert replayed["removed_message_count"] == original_count
+                assert replayed["replaced_message_id"] == second["message_id"]
+                assert "removed_message_count" not in replayed
                 job = container.job_service._jobs[replayed["job_id"]]
                 await asyncio.wait_for(asyncio.shield(job.task), 20)
                 assert job.status == JobStatus.completed, job.error_message

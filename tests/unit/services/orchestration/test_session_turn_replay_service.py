@@ -221,7 +221,6 @@ async def _build_service(
     trace_events: list[object] | None = None,
     *,
     second_reply_content: str | list[str | dict[str, object]] = "第二答",
-    extra_replies: tuple[AIMessage, ...] = (),
 ):
     session_bundle_factory(tmp_path, "ses_019c205391bb7a4b81b6728df70f63e6")
     saver = RolloutCheckpointSaver(sessions_dir=tmp_path)
@@ -274,7 +273,6 @@ async def _build_service(
         ),
         ToolMessage(id="tool-result-1", content="partial", tool_call_id="call_1"),
         AIMessage(id="assistant_2", content=second_reply_content, response_metadata=_metadata("assistant_2")),
-        *extra_replies,
     ]
     await _put_checkpoint(
         saver,
@@ -332,45 +330,13 @@ async def test_regenerate_uses_public_visibility_of_the_frozen_reply(
     request = MessageReplayRequest(action="regenerate", acknowledge_context_only=True)
     if visible:
         result = await service.replay_turn(owner.session_id, "turn-2", request)
-        assert result.removed_message_count == 2
         assert result.message_id == dispatcher.dispatched_message_id
+        assert result.replaced_message_id == "msg_2"
         assert dispatcher.pre_dispatch_message_ids == ["msg_1", "assistant_1"]
     else:
         with pytest.raises(ValueError, match="没有可重新生成的 Assistant 回复"):
             await service.replay_turn(owner.session_id, "turn-2", request)
         assert dispatcher.dispatched_message_id == ""
-
-
-@pytest.mark.asyncio
-async def test_replay_receipt_counts_graph_content_with_no_visible_text(
-    tmp_path, session_bundle_factory, frozen_provider_prepare,
-) -> None:
-    service, saver, _ = await _build_service(
-        frozen_provider_prepare, tmp_path, session_bundle_factory, [],
-        extra_replies=(
-            AIMessage(id="assistant-reasoning", content=[{"type": "reasoning", "reasoning": "过程"}]),
-            AIMessage(id="assistant-empty-list", content=[]),
-            AIMessage(id="assistant-whitespace", content="\t\u00a0\u3000"),
-            AIMessage(id="assistant-truncated", content=" " * (64 * 1024) + "截断后有正文"),
-        ),
-    )
-    owner = saver.forks.source.resolve_main_thread_owner("ses_019c205391bb7a4b81b6728df70f63e6")
-    latest = await _read_latest(saver)
-    assert latest is not None
-    with session_thread_owner_scope(owner, langgraph_thread_id=owner.thread_id):
-        raw = checkpoint_messages(saver, latest)
-    start = next(index for index, message in enumerate(raw) if message.id == "msg_2")
-    expected = sum(
-        isinstance(message, HumanMessage)
-        or isinstance(message, AIMessage) and not message.tool_calls and bool(str(message.content).strip())
-        for message in raw[start:]
-    )
-    assert expected == 5
-    result = await service.replay_message(
-        owner.session_id, "msg_2",
-        MessageReplayRequest(action="edit_and_continue", content="第二问修订", acknowledge_context_only=True),
-    )
-    assert result.removed_message_count == expected
 
 
 @pytest.mark.asyncio
@@ -434,7 +400,6 @@ async def test_replay_holds_attachments_after_replacement_creation_until_dispatc
             release.set()
             result = await replay
             assert result.message_id == dispatcher.dispatched_message_id
-            assert result.removed_message_count == 4
         async with service._attachment_holder.lock_for(session_id, wait=False) as holder:
             assert holder.acquired, "重放完成或取消后必须释放 holder"
     finally:
@@ -468,7 +433,7 @@ async def test_edit_first_turn_removes_all_following_turns(
     )
 
     assert result.workspace_changes_reverted is False
-    assert result.removed_message_count == 4
+    assert result.replaced_message_id == "msg_1"
     assert dispatcher.pre_dispatch_message_ids == []
     assert dispatcher.dispatched_message_id not in dispatcher.pre_dispatch_message_ids
     latest = await _read_latest(saver)

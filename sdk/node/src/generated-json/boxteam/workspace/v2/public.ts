@@ -1204,7 +1204,6 @@ export interface MessageReplayAccepted {
   session_id: string;
   action: string;
   replaced_message_id: string;
-  removed_message_count: number;
   workspace_changes_reverted?: boolean | undefined;
   notice: string;
   thread_id: string;
@@ -12425,7 +12424,6 @@ function createBaseMessageReplayAccepted(): MessageReplayAccepted {
     session_id: "",
     action: "",
     replaced_message_id: "",
-    removed_message_count: 0,
     workspace_changes_reverted: undefined,
     notice: "",
     thread_id: "",
@@ -12443,7 +12441,6 @@ export const MessageReplayAccepted: MessageFns<MessageReplayAccepted> = {
       session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
       action: isSet(object.action) ? globalThis.String(object.action) : "",
       replaced_message_id: isSet(object.replaced_message_id) ? globalThis.String(object.replaced_message_id) : "",
-      removed_message_count: isSet(object.removed_message_count) ? globalThis.Number(object.removed_message_count) : 0,
       workspace_changes_reverted: isSet(object.workspace_changes_reverted)
         ? globalThis.Boolean(object.workspace_changes_reverted)
         : undefined,
@@ -12476,9 +12473,6 @@ export const MessageReplayAccepted: MessageFns<MessageReplayAccepted> = {
     if (message.replaced_message_id !== "") {
       obj.replaced_message_id = message.replaced_message_id;
     }
-    if (message.removed_message_count !== 0) {
-      obj.removed_message_count = Math.round(message.removed_message_count);
-    }
     if (message.workspace_changes_reverted !== undefined) {
       obj.workspace_changes_reverted = message.workspace_changes_reverted;
     }
@@ -12508,7 +12502,6 @@ export const MessageReplayAccepted: MessageFns<MessageReplayAccepted> = {
     message.session_id = object.session_id ?? "";
     message.action = object.action ?? "";
     message.replaced_message_id = object.replaced_message_id ?? "";
-    message.removed_message_count = object.removed_message_count ?? 0;
     message.workspace_changes_reverted = object.workspace_changes_reverted ?? undefined;
     message.notice = object.notice ?? "";
     message.thread_id = object.thread_id ?? "";

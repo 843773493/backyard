@@ -220,7 +220,6 @@ describe("发送与重放统一消费真实准入身份", () => {
     session_id: "session-accepted",
     action: "regenerate",
     replaced_message_id: "message-original",
-    removed_message_count: 1,
     workspace_changes_reverted: false,
     notice: "已准入重放",
   } as const;

@@ -1169,7 +1169,8 @@ message MessageReplayAccepted {
   string session_id = 5;
   string action = 6;
   string replaced_message_id = 7;
-  int64 removed_message_count = 8;
+  reserved 8;
+  reserved "removed_message_count";
   optional bool workspace_changes_reverted = 9;
   string notice = 10;
   string thread_id = 11;

@@ -5147,11 +5147,6 @@ export declare type MessageReplayAccepted = Message<"boxteam.workspace.v2.Messag
   replacedMessageId: string;
 
   /**
-   * @generated from field: int64 removed_message_count = 8;
-   */
-  removedMessageCount: bigint;
-
-  /**
    * @generated from field: optional bool workspace_changes_reverted = 9;
    */
   workspaceChangesReverted?: boolean | undefined;

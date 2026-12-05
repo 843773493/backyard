@@ -136,7 +136,6 @@ class MessageReplayAccepted(MessageRunAccepted):
     session_id: str
     action: TurnReplayAction
     replaced_message_id: str
-    removed_message_count: int
     workspace_changes_reverted: Literal[False] = False
     notice: str
 

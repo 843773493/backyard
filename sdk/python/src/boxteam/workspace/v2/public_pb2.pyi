@@ -2029,7 +2029,7 @@ class MessageDTO(_message.Message):
     def __init__(self, created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., message_id: _Optional[str] = ..., session_id: _Optional[str] = ..., role: _Optional[str] = ..., content: _Optional[str] = ..., attachments: _Optional[_Iterable[_Union[_message_pb2.AttachmentRef, _Mapping]]] = ..., metadata: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., thread_id: _Optional[str] = ...) -> None: ...
 
 class MessageReplayAccepted(_message.Message):
-    __slots__ = ("message_id", "job_id", "status", "dispatch", "session_id", "action", "replaced_message_id", "removed_message_count", "workspace_changes_reverted", "notice", "thread_id", "turn_id")
+    __slots__ = ("message_id", "job_id", "status", "dispatch", "session_id", "action", "replaced_message_id", "workspace_changes_reverted", "notice", "thread_id", "turn_id")
     MESSAGE_ID_FIELD_NUMBER: _ClassVar[int]
     JOB_ID_FIELD_NUMBER: _ClassVar[int]
     STATUS_FIELD_NUMBER: _ClassVar[int]
@@ -2037,7 +2037,6 @@ class MessageReplayAccepted(_message.Message):
     SESSION_ID_FIELD_NUMBER: _ClassVar[int]
     ACTION_FIELD_NUMBER: _ClassVar[int]
     REPLACED_MESSAGE_ID_FIELD_NUMBER: _ClassVar[int]
-    REMOVED_MESSAGE_COUNT_FIELD_NUMBER: _ClassVar[int]
     WORKSPACE_CHANGES_REVERTED_FIELD_NUMBER: _ClassVar[int]
     NOTICE_FIELD_NUMBER: _ClassVar[int]
     THREAD_ID_FIELD_NUMBER: _ClassVar[int]
@@ -2049,12 +2048,11 @@ class MessageReplayAccepted(_message.Message):
     session_id: str
     action: str
     replaced_message_id: str
-    removed_message_count: int
     workspace_changes_reverted: bool
     notice: str
     thread_id: str
     turn_id: str
-    def __init__(self, message_id: _Optional[str] = ..., job_id: _Optional[str] = ..., status: _Optional[str] = ..., dispatch: _Optional[_Union[JobDispatchSnapshotDTO, _Mapping]] = ..., session_id: _Optional[str] = ..., action: _Optional[str] = ..., replaced_message_id: _Optional[str] = ..., removed_message_count: _Optional[int] = ..., workspace_changes_reverted: _Optional[bool] = ..., notice: _Optional[str] = ..., thread_id: _Optional[str] = ..., turn_id: _Optional[str] = ...) -> None: ...
+    def __init__(self, message_id: _Optional[str] = ..., job_id: _Optional[str] = ..., status: _Optional[str] = ..., dispatch: _Optional[_Union[JobDispatchSnapshotDTO, _Mapping]] = ..., session_id: _Optional[str] = ..., action: _Optional[str] = ..., replaced_message_id: _Optional[str] = ..., workspace_changes_reverted: _Optional[bool] = ..., notice: _Optional[str] = ..., thread_id: _Optional[str] = ..., turn_id: _Optional[str] = ...) -> None: ...
 
 class MessageReplayAttachmentSelection(_message.Message):
     __slots__ = ("attachments",)

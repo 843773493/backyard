@@ -158,7 +158,6 @@ class RolloutReplayTarget:
     message_version: str
     is_latest_user: bool
     has_assistant_reply: bool
-    removed_message_count: int
 
 
 @dataclass(frozen=True, slots=True)

@@ -185,7 +185,6 @@ function replayResponse(): Response {
     action: "regenerate",
     status: "running",
     replaced_message_id: "msg_original",
-    removed_message_count: 1,
     notice: "已移除目标消息及其后的会话上下文；工作区文件修改不会被撤销。",
     dispatch: dispatchFacts({ job_id: "job_replay_new", active_job_id: "job_replay_new" }),
   });

@@ -6,7 +6,6 @@ LangChain message，也不读取 v1 数据。
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from typing import TYPE_CHECKING, Literal
 
@@ -92,9 +91,9 @@ class RolloutViewAnchorMixin:
 
     def resolve_replay_target(
         self, snapshot: RolloutReadSnapshot, target_id: str, *, target_kind: Literal["message", "turn"],
-        require_assistant_reply: bool,
-    ) -> tuple[RolloutReplayTarget, tuple[int, ...], tuple[int, ...]] | None:
-        """定点定位目标，沿冻结消息索引返回需核对正文的回执或回复成员。"""
+        require_latest_user: bool, require_assistant_reply: bool,
+    ) -> tuple[RolloutReplayTarget, tuple[int, ...]] | None:
+        """定点定位目标，只在重试或重新生成时核对后续消息。"""
         from app.services.infrastructure.rollout_context.storage.primitives import (
             RolloutReplayTarget,
         )
@@ -143,40 +142,44 @@ class RolloutViewAnchorMixin:
         if target[4] != "visible":
             return None
         anchor = self.resolve_turn_anchor(snapshot, target[2], anchor_mode="before")
-        removed, later_user, later_assistant, unresolved, possible_replies = connection.execute(
-            "WITH suffix AS (SELECT message.message_sequence, message.role, message.visibility, "
-            "member.context_ordinal, projection.has_tool_calls, message.content_hash, "
-            f"TRIM(projection.visible_text, {_MESSAGE_WHITESPACE})<>'' AS has_visible_text, "
-            "CASE WHEN message.role='user' THEN 1 "
-            "WHEN message.role<>'assistant' OR projection.has_tool_calls=1 THEN 0 "
-            f"WHEN TRIM(projection.visible_text, {_MESSAGE_WHITESPACE})<>'' "
-            "OR item.semantic_kind='reasoning' OR message.content_hash=? "
-            "OR json_extract(item.projection_manifest_json,'$.projection_group.content_form')='list' THEN 1 "
-            "WHEN projection.visible_text_truncated=1 OR item.payload_kind<>'text' THEN NULL "
-            "ELSE 0 END AS counts_for_receipt "
-            "FROM context_view_item_blocks refs "
-            "CROSS JOIN context_membership_items member ON member.block_id=refs.block_id "
-            "CROSS JOIN item_catalog item ON item.item_id=member.item_id "
-            "CROSS JOIN messages message ON message.jsonl_offset=item.jsonl_offset AND message.jsonl_length=item.jsonl_length "
-            "LEFT JOIN message_projections projection ON projection.message_sequence=message.message_sequence "
-            "WHERE refs.view_id=? AND member.visible=1 AND member.context_selected=1 AND member.context_ordinal>=? "
-            "AND (? OR EXISTS (SELECT 1 FROM context_view_items active "
-            "WHERE active.view_id=? AND active.item_id=item.item_id AND active.visible=1))) "
-            "SELECT COALESCE(SUM(counts_for_receipt),0), "
-            "COALESCE(MAX(role='user' AND visibility='visible' AND context_ordinal>?),0), "
-            "COALESCE(MAX(role='assistant' AND has_tool_calls=0 AND has_visible_text),0), "
-            "json_group_array(message_sequence) FILTER (WHERE counts_for_receipt IS NULL), "
-            "json_group_array(message_sequence) FILTER (WHERE ? AND role='assistant' "
-            "AND NOT has_visible_text AND counts_for_receipt=1 AND content_hash<>?) FROM suffix",
-            (_EMPTY_LIST_CONTENT_HASH, messages_view_id, target[1],
-             checkpoint[7] == snapshot.manifest.active_branch_id, active_view_id, target[1],
-             require_assistant_reply, _EMPTY_LIST_CONTENT_HASH),
-        ).fetchone()
+        later_user = False
+        has_reply = False
+        possible_replies = ()
+        if require_latest_user or require_assistant_reply:
+            members = (
+                "FROM context_view_item_blocks refs "
+                "CROSS JOIN context_membership_items member ON member.block_id=refs.block_id "
+                "CROSS JOIN item_catalog item ON item.item_id=member.item_id "
+                "CROSS JOIN messages message "
+                "ON message.jsonl_offset=item.jsonl_offset AND message.jsonl_length=item.jsonl_length "
+            )
+            scope = (
+                "WHERE refs.view_id=? AND member.visible=1 AND member.context_selected=1 AND member.context_ordinal>? "
+                "AND (? OR EXISTS (SELECT 1 FROM context_view_items active "
+                "WHERE active.view_id=? AND active.item_id=item.item_id AND active.visible=1)) "
+            )
+            bounds = (messages_view_id, target[1], checkpoint[7] == snapshot.manifest.active_branch_id, active_view_id)
+            later_user, = connection.execute(
+                "SELECT EXISTS (SELECT 1 " + members + scope + "AND message.role='user' AND message.visibility='visible')", bounds,
+            ).fetchone()
+            if require_assistant_reply and not later_user:
+                replies = connection.execute(
+                    f"SELECT message.message_sequence, TRIM(projection.visible_text, {_MESSAGE_WHITESPACE})<>'' "
+                    + members + "JOIN message_projections projection USING(message_sequence) " + scope
+                    + "AND message.role='assistant' AND projection.has_tool_calls=0 "
+                    f"AND (TRIM(projection.visible_text, {_MESSAGE_WHITESPACE})<>'' OR message.content_hash<>? AND ("
+                    "projection.visible_text_truncated=1 OR item.payload_kind<>'text' OR item.semantic_kind='reasoning' "
+                    "OR json_extract(item.projection_manifest_json,'$.projection_group.content_form')='list'))",
+                    (*bounds, _EMPTY_LIST_CONTENT_HASH),
+                ).fetchall()
+                has_reply = any(visible for _, visible in replies)
+                if not has_reply:
+                    possible_replies = tuple(sequence for sequence, _ in replies)
         return RolloutReplayTarget(
             message_sequence=target[0], message_ordinal=target[1], anchor=anchor,
             message_version=strict_text(channel[1], field="checkpoint_channels.channel_version"),
-            is_latest_user=not later_user, has_assistant_reply=bool(later_assistant), removed_message_count=removed,
-        ), tuple(json.loads(unresolved)), tuple(json.loads(possible_replies))
+            is_latest_user=not later_user, has_assistant_reply=has_reply,
+        ), possible_replies
 
 
     def read_items_for_view(

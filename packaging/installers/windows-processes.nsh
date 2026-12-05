@@ -1,4 +1,4 @@
-; 文件占用和桌面关闭交给 OS；后台停止仍由 windows-lifecycle.mjs 调用原 Launcher。
+; 文件占用交给 OS；安装维护通过桌面及 Launcher 自己的退出入口。
 !macro ProcessFunctions PREFIX
 Function ${PREFIX}AcquireInstallationMutex
   System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Global\BoxTeam-Installation") p.r0 ?e'
@@ -25,17 +25,61 @@ Function ${PREFIX}BeginRestartManager
   StrCpy $RmSession $0
 FunctionEnd
 
-Function ${PREFIX}CloseInstalledApplications
+Function ${PREFIX}CheckDesktopFiles
   Call ${PREFIX}BeginRestartManager
   Push "$INSTDIR\runtime\desktop\boxteam.exe"
   Call ${PREFIX}RegisterExecutable
-  ; 先让桌面保存并正常退出，此时后台仍可处理保存请求。禁止强制关闭。
-  System::Call 'rstrtmgr::RmShutdown(i $RmSession, i 0, p 0) i .r0'
+  System::Call 'rstrtmgr::RmGetList(i $RmSession, *i .r0, *i 0 r1, p 0, *i .r2) i .r3'
   System::Call 'rstrtmgr::RmEndSession(i $RmSession) i .r1'
-  ${If} $0 != 0
-    DetailPrint "正常关闭桌面失败：$0。请保存内容并关闭程序后重试。"
-    !insertmacro Fail "${PREFIX}" "原程序未替换；Windows 未确认桌面正常退出。"
-  ${EndIf}
+FunctionEnd
+
+Function ${PREFIX}CloseInstalledDesktop
+  retry:
+    Call ${PREFIX}CheckDesktopFiles
+    ${If} $3 == 0
+    ${AndIf} $0 == 0
+      Return
+    ${EndIf}
+    ${If} $3 != 234
+      !insertmacro Fail "${PREFIX}" "无法检查桌面文件占用（$3），原程序保留。"
+    ${EndIf}
+    nsExec::ExecToStack /TIMEOUT=65000 '"$LifecycleNode" "$LifecycleScript" "$INSTDIR" --close-desktop'
+    Pop $4
+    Pop $1
+    Push "$1"
+    Call ${PREFIX}LogMessage
+    ${If} $4 == 0
+      Call ${PREFIX}CheckDesktopFiles
+      ${If} $3 == 0
+      ${AndIf} $0 == 0
+        Return
+      ${EndIf}
+      Push "退出请求已结束，桌面文件占用检查尚未通过（$3）。"
+      Call ${PREFIX}LogMessage
+    ${EndIf}
+    MessageBox MB_ICONEXCLAMATION|MB_RETRYCANCEL "BoxTeam 客户端未退出。若工作台正在等待保存或关闭确认，请完成后重试。$\r$\n原程序尚未替换。安装日志：$TEMP\BoxTeam-install.log" /SD IDCANCEL IDRETRY retry
+    SetErrorLevel 1
+    Abort
+FunctionEnd
+
+Function ${PREFIX}RequestLauncherStop
+  nsExec::ExecToStack /TIMEOUT=180000 '"$LifecycleNode" "$LifecycleScript" "$INSTDIR"'
+  Pop $0
+  Pop $1
+  Push "$1"
+  Call ${PREFIX}LogMessage
+FunctionEnd
+
+Function ${PREFIX}CloseInstalledApplications
+  Call ${PREFIX}CloseInstalledDesktop
+  retry:
+    Call ${PREFIX}RequestLauncherStop
+    ${If} $0 == 0
+      Return
+    ${EndIf}
+    MessageBox MB_ICONEXCLAMATION|MB_RETRYCANCEL "BoxTeam 后台尚未停止（$0）。$\r$\n原程序尚未替换。安装日志：$TEMP\BoxTeam-install.log" /SD IDCANCEL IDRETRY retry
+    SetErrorLevel 1
+    Abort
 FunctionEnd
 
 Function ${PREFIX}CheckProgramFiles
@@ -84,11 +128,7 @@ Function WaitForUpdateDesktopRelease
   StrCpy $4 90
   poll:
     ; Restart Manager 会在同一会话中保留已退出进程的记录，每次重新登记文件。
-    Call BeginRestartManager
-    Push "$INSTDIR\runtime\desktop\boxteam.exe"
-    Call RegisterExecutable
-    System::Call 'rstrtmgr::RmGetList(i $RmSession, *i .r0, *i 0, p 0, *i .r2) i .r3'
-    System::Call 'rstrtmgr::RmEndSession(i $RmSession)'
+    Call CheckDesktopFiles
     ${If} $3 == 0
     ${AndIf} $0 == 0
       Return

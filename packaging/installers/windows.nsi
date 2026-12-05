@@ -36,6 +36,8 @@ Var Backup
 Var Replacing
 Var RemovalFailed
 Var RmSession
+Var LifecycleNode
+Var LifecycleScript
 Var RetainedRoot
 Var LaunchPath
 Var LaunchArguments
@@ -470,6 +472,14 @@ Section "BoxTeam" MainSection
   ${If} ${FileExists} "$INSTDIR\.boxteam-incoming\*"
     !insertmacro Fail "" "检测到上次安装的待安装目录，请先处理 $INSTDIR\.boxteam-incoming。"
   ${EndIf}
+  !ifndef ONLINE_UPDATE
+    ${If} $PreviousInstall != ""
+      MessageBox MB_ICONQUESTION|MB_OKCANCEL|MB_DEFBUTTON2 "升级会关闭正在运行的 BoxTeam 客户端和后台服务。是否继续？" /SD IDOK IDOK confirmed
+      SetErrorLevel 1602
+      Abort
+      confirmed:
+    ${EndIf}
+  !endif
   StrCpy $Incoming "$INSTDIR\.boxteam-incoming"
   StrCpy $Backup "$INSTDIR\.boxteam-previous"
   InitPluginsDir
@@ -501,22 +511,19 @@ Section "BoxTeam" MainSection
     StrCpy $UpdateAccepted 1
   !endif
   ${If} $PreviousInstall != ""
+    StrCpy $LifecycleNode "$Incoming\runtime\node\node.exe"
+    IfFileExists "$LifecycleNode" +2
+      StrCpy $LifecycleNode "$INSTDIR\runtime\node\node.exe"
+    StrCpy $LifecycleScript "$PLUGINSDIR\windows-lifecycle.mjs"
     !ifdef ONLINE_UPDATE
       Call CloseUpdateDesktop
+      Call RequestLauncherStop
+      ${If} $0 != 0
+        !insertmacro Fail "" "后台未确认停止（$0），原程序未替换。详见安装日志。"
+      ${EndIf}
     !else
       Call CloseInstalledApplications
     !endif
-    StrCpy $0 "$Incoming\runtime\node\node.exe"
-    IfFileExists "$0" +2
-      StrCpy $0 "$INSTDIR\runtime\node\node.exe"
-    nsExec::ExecToStack /TIMEOUT=180000 '"$0" "$PLUGINSDIR\windows-lifecycle.mjs" "$INSTDIR"'
-    Pop $0
-    Pop $1
-    Push "$1"
-    Call LogMessage
-    ${If} $0 != 0
-      !insertmacro Fail "" "后台未确认停止（$0），原程序未替换。详见安装日志。"
-    ${EndIf}
     Call CheckProgramFiles
   ${EndIf}
   ClearErrors
@@ -614,15 +621,9 @@ FunctionEnd
 !macroend
 
 Section "Uninstall"
+  StrCpy $LifecycleNode "$INSTDIR\runtime\node\node.exe"
+  StrCpy $LifecycleScript "$INSTDIR\launcher\windows-lifecycle.mjs"
   Call un.CloseInstalledApplications
-  nsExec::ExecToStack /TIMEOUT=180000 '"$INSTDIR\runtime\node\node.exe" "$INSTDIR\launcher\windows-lifecycle.mjs" "$INSTDIR"'
-  Pop $0
-  Pop $1
-  Push "$1"
-  Call un.LogMessage
-  ${If} $0 != 0
-    !insertmacro Fail "un." "后台未确认停止（$0），未卸载程序。"
-  ${EndIf}
   Call un.CheckProgramFiles
   StrCpy $RemovalFailed 0
   !insertmacro ProgramEntries UninstallEntry

@@ -2,7 +2,6 @@ import { t } from "../../../../shared/core/i18n/index.js";
 import { useCallback, useMemo, type Dispatch, type SetStateAction } from "react";
 import {
   COMPOSER_SLASH_COMMANDS,
-  getSlashCommandArgs,
   matchingSlashCommands,
   slashQueryFromInput,
   type SlashCommandOption,
@@ -59,7 +58,7 @@ export function useComposerSlashCommands({
     () => matchingSlashCommands(slashCommands, slashQuery),
     [slashCommands, slashQuery],
   );
-  const slashCommandMode = slashQuery !== null;
+  const slashCommandMode = input.startsWith("/");
 
   const runSlashCommand = useCallback(
     (command: SlashCommandOption, args = "") => {
@@ -191,42 +190,28 @@ export function useComposerSlashCommands({
   );
 
   const submitSlashInput = useCallback(
-    (activeIndex: number) => {
+    () => {
       if (!slashCommandMode) {
         return false;
       }
 
-      const command =
-        matchedSlashCommands[activeIndex] ??
-        matchedSlashCommands[0];
-      const commandArgs = command
-        ? getSlashCommandArgs(input, command.command)
-        : "";
-      setInput("");
-      setComposerNotice("");
-      if (command && !command.disabled) {
-        runSlashCommand(command, commandArgs);
-      } else if (command?.disabled) {
-        setAttachmentError(t("slash.unavailable", command.command));
-      } else {
-        setAttachmentError(t("slash.unknown", slashQuery));
-      }
+      const [token] = input.split(/\s/, 1);
+      const command = slashCommands.find(option => option.command === token.toLowerCase());
+      if (!command) setAttachmentError(t("slash.unknown", token.slice(1)));
+      else if (command.disabled) setAttachmentError(t("slash.unavailable", command.command));
+      else runSlashCommand(command, input.slice(token.length).trim());
       return true;
     },
     [
       input,
-      matchedSlashCommands,
       runSlashCommand,
       setAttachmentError,
-      setComposerNotice,
-      setInput,
       slashCommandMode,
-      slashQuery,
+      slashCommands,
     ],
   );
 
   return {
-    slashCommands,
     slashQuery,
     matchingSlashCommands: matchedSlashCommands,
     slashCommandMode,

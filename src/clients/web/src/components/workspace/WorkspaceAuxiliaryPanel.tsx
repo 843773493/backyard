@@ -209,18 +209,12 @@ export default function WorkspaceAuxiliaryPanel({
         {threadPanel}
       </div>
       <div
-        className={`auxiliary-view-body${tab === "goal" ? "" : " preserve-mounted-hidden"}`}
+        className={`auxiliary-view-body auxiliary-tasks-body${tab === "goal" ? "" : " preserve-mounted-hidden"}`}
         hidden={tab !== "goal"}
         data-bt-surface="layout"
         role="tabpanel"
         aria-label={t("workspace.auxiliary.tasks")}
       >
-        {sessionId ? (
-          <div className="auxiliary-scope-context" aria-label={t("workspace.auxiliary.taskScope")}>
-            <span>{t("workspace.auxiliary.currentSession")}</span>
-            <strong title={sessionTitle}>{sessionTitle} · {t("workspace.auxiliary.associatedTasks")}</strong>
-          </div>
-        ) : null}
         {tab === "goal" ? taskPanel : null}
       </div>
       <div

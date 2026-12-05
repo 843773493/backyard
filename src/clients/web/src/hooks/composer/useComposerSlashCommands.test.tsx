@@ -16,7 +16,7 @@ const originalClipboardDom = clipboardDomConstructors.map(
 test("停止跟踪命令消费输入并转交原始参数，不进入模型发送链路", () => {
   let input = '/skill-untrack "review skill" child-thread';
   const commands: string[] = [];
-  let submit!: (index: number) => boolean;
+  let submit!: () => boolean;
   function Harness() {
     ({ submitSlashInput: submit } = useComposerSlashCommands({
       input, currentSession: null, compactLoading: false,
@@ -35,7 +35,7 @@ test("停止跟踪命令消费输入并转交原始参数，不进入模型发�
   }
   let renderer!: ReturnType<typeof create>;
   act(() => { renderer = create(<Harness />); });
-  act(() => { expect(submit(0)).toBe(true); });
+  act(() => { expect(submit()).toBe(true); });
   expect(input).toBe("");
   expect(commands).toEqual(['"review skill" child-thread']);
   act(() => { renderer.unmount(); });

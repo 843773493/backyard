@@ -93,7 +93,7 @@ process.stdout.write(JSON.stringify({actions, model, tools, goal, usageUnknown, 
     expect(output.activeGoal).toBe(locale === 'en' ? 'In progress' : '进行中');
     expect(output.goal).toContain(locale === 'en' ? '>Pause</button>' : '>暂停</button>');
     expect(output.goal).toContain('12,345');
-    expect(output.goal).toContain(locale === 'en' ? 'Only usage recorded by this Goal' : '仅含本 Goal 已记录的用量');
+    expect(output.goal).toContain(locale === 'en' ? 'Duration' : '耗时');
     expect(output.usageUnknown).toBe('');
     for (const usage of [output.usageKnown]) {
       expect(usage).toContain(locale === 'en' ? 'not a Thread total' : '非整个 Thread 总计');
@@ -103,7 +103,7 @@ process.stdout.write(JSON.stringify({actions, model, tools, goal, usageUnknown, 
     expect(output.usageKnown).toContain('0');
     expect(output.usageKnown).not.toContain(locale === 'en' ? 'Usage not reported' : '用量未报告');
     expect(output.goal).toContain('用户目标 {0}');
-    expect(output.editor).toContain(locale === 'en' ? 'Edit persistent task' : '编辑持久任务');
+    expect(output.editor).toContain(locale === 'en' ? 'Edit task' : '编辑任务');
     expect(output.editor).toContain(locale === 'en' ? 'Execution timeout (seconds)' : '执行期限（秒）');
     expect(output.editor).toContain('/home/alice/程序.js');
     expect(output.editor).toContain('用户任务');

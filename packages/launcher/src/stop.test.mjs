@@ -84,6 +84,15 @@ describe("Launcher 停止", () => {
     expect(state.signals).toEqual(["SIGKILL"]);
   });
 
+  test("交互退出超时保留 Launcher 进程和实例锁", async () => {
+    const { state, options } = stoppingFixture();
+    await expect(stopLauncher({ ...options, platform: "win32", allowForce: false, requestStopImpl: async () => {} }))
+      .rejects.toThrow("Launcher 在 25ms 内未正常退出");
+    expect(state.signals).toEqual([]);
+    expect(state.removed).toEqual([]);
+    expect(state.lock).toEqual(activeLock());
+  });
+
   test("默认在Gateway关闭预算外再留10秒后才强杀", async () => {
     const { state, options } = stoppingFixture();
     delete options.timeoutMs;

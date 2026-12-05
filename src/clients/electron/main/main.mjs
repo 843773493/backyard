@@ -10,6 +10,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { installedUpdateMenu } from './installed-updates.mjs';
 import { readWindowsTrial } from '../../../../packages/launcher/src/configuration/windows-trial.mjs';
 import { verifyInstalledWorkspace } from '../../../../packages/launcher/src/gateway/product-readiness.mjs';
+import { stopInstalledWindowsLauncher } from '../../../../packaging/installers/windows-lifecycle.mjs';
 
 const runtimeRoot = resolve(dirname(process.execPath), '..');
 const installRoot = resolve(runtimeRoot, '..');
@@ -44,7 +45,7 @@ function connectInstalledGateway() {
     '--no-open', '--runtime-manifest', join(runtimeRoot, 'runtime-manifest.json'),
   ], { cwd: installRoot, env: { ...process.env, BOXTEAM_HOME: boxteamHome,
     ...(trial ? { BOXTEAM_WINDOWS_TRIAL_TOKEN: trial.id } : {}) },
-    // Windows 下独立启动 Launcher，使它在退出托盘后继续运行。
+    // 客户端独立于 Launcher，关闭客户端不终止后台。
     detached: true, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
   return new Promise(/** @param {(url: string) => void} fulfill */ (fulfill, reject) => {
     child.once('error', reject);
@@ -114,6 +115,8 @@ async function start() {
     callback(details.requestingUrl.startsWith(origin + '/') && permission === 'clipboard-sanitized-write');
   });
   let quitting = false;
+  let stopOnQuit = false;
+  let stopping = false;
   /** @type {BrowserWindow | null} */
   let mainWindow = null;
   const tray = trayMode ? new Tray(join(rendererRoot, 'out/branding/icon.ico')) : null;
@@ -125,11 +128,31 @@ async function start() {
     { label: '打开客户端', click: () => showClient() },
     installedUpdateMenu({ installRoot, boxteamHome, tray }),
     { type: 'separator' },
-    { label: '退出', click: () => app.quit() },
+    { label: '关闭客户端', click: () => app.quit() },
+    { label: '退出', click: () => {
+      stopOnQuit = trayOnly;
+      app.quit();
+    } },
   ]));
   tray?.on('double-click', () => showClient());
   app.on('before-quit', () => { quitting = true; });
-  app.on('will-quit', () => {
+  app.on('will-quit', event => {
+    if (stopOnQuit) {
+      event.preventDefault();
+      if (stopping) return;
+      stopping = true;
+      // 所有窗口同意关闭后才停后台，保存过程中仍可访问 Gateway。
+      void stopInstalledWindowsLauncher({ installationRoot: installRoot, boxteamHome }).then(() => {
+        stopOnQuit = false;
+        app.quit();
+      }, cause => {
+        stopOnQuit = false;
+        quitting = false;
+        console.error('停止 BoxTeam 后台失败', cause);
+        dialog.showErrorBox('BoxTeam 未完全退出', String(cause));
+      }).finally(() => { stopping = false; });
+      return;
+    }
     tray?.destroy();
     server.close();
     server.closeAllConnections();
@@ -202,6 +225,7 @@ async function start() {
       closing = false;
       allowClose = false;
       quitting = false;
+      stopOnQuit = false;
     });
     window.on('close', event => {
       if (allowClose) return;
@@ -218,6 +242,7 @@ async function start() {
       })().catch(cause => {
         closing = false;
         quitting = false;
+        stopOnQuit = false;
         console.error('关闭窗口前保存历史缓存失败', cause);
         const message = `会话历史缓存未保存，窗口保持打开。请处理错误后重试关闭。\n${cause instanceof Error ? cause.message : String(cause)}`;
         void contents.executeJavaScript(`document.getElementById('startup-error').textContent = ${JSON.stringify(message)}`)
@@ -226,6 +251,7 @@ async function start() {
     });
   }
   showClient = () => {
+    if (stopping) return;
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.show();

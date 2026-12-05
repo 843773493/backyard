@@ -4,6 +4,7 @@ export interface SlashCommandOption {
   command: string;
   title: string;
   description: string;
+  acceptsArgs?: boolean;
   disabled?: boolean;
 }
 
@@ -17,12 +18,14 @@ export const COMPOSER_SLASH_COMMANDS: SlashCommandOption[] = [
   {
     id: "new",
     command: "/new",
+    acceptsArgs: true,
     title: t("slash.new.title"),
     description: t("slash.new.description"),
   },
   {
     id: "rename",
     command: "/rename",
+    acceptsArgs: true,
     title: t("slash.rename.title"),
     description: t("slash.rename.description"),
   },
@@ -115,12 +118,14 @@ export const COMPOSER_SLASH_COMMANDS: SlashCommandOption[] = [
   {
     id: "goal",
     command: "/goal",
+    acceptsArgs: true,
     title: t("slash.goal.title"),
     description: t("slash.goal.description"),
   },
   {
     id: "skill-untrack",
     command: "/skill-untrack",
+    acceptsArgs: true,
     title: t("slash.skill-untrack.title"),
     description: t("slash.skill-untrack.description"),
   },
@@ -133,11 +138,7 @@ export const COMPOSER_SLASH_COMMANDS: SlashCommandOption[] = [
 ];
 
 export function slashQueryFromInput(inputValue: string): string | null {
-  if (!inputValue.startsWith("/")) {
-    return null;
-  }
-  const commandToken = inputValue.slice(1).match(/^\S*/)?.[0] ?? "";
-  return commandToken.toLowerCase();
+  return inputValue.match(/^\/(\S*)$/)?.[1]?.toLowerCase() ?? null;
 }
 
 export function matchingSlashCommands(
@@ -171,18 +172,4 @@ export function nextEnabledSlashCommandIndex(
 export function firstEnabledSlashCommandIndex(commands: SlashCommandOption[]): number {
   const index = commands.findIndex((command) => !command.disabled);
   return index === -1 ? 0 : index;
-}
-
-export function getSlashCommandArgs(inputValue: string, command: string): string {
-  const trimmedInput = inputValue.trim();
-  if (!trimmedInput.startsWith(command)) {
-    return "";
-  }
-
-  const nextChar = trimmedInput.charAt(command.length);
-  if (nextChar && !/\s/.test(nextChar)) {
-    return "";
-  }
-
-  return trimmedInput.slice(command.length).trim();
 }

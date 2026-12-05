@@ -224,7 +224,7 @@ Quick Access 的 `contracts-search-publication`、`unit-search-federation` 和 `
 - `integration-persistent-tasks-manual`通过任务 API、原 source owner 与 model_stream 核对手动触发、试运行、忙时排队、revision 以及接受后硬重启对账，固定300秒/4GiB；不代表定时、脚本/模型条件、Goal/生成器迁移或主Web验收。
 - `integration-persistent-task-goal-storage`通过Goal、消息与fork公开入口、真实Backend重启及Terminal/Browser核对唯一任务owner、准备可见性、发布重试和取消清理；覆盖续跑接受前、执行完成后标记保存前/后、在途模型的原目标/暂停/新目标、受支持工具checkpoint续接、独立fork Goal发布窗口和无专用Goal准入根的用户创建目标。核对原归属、工具配对、精确用量及二次重启无重复；新增四项后总保护期限900秒/4GiB，原场景期限不变，不代替生成器完整门或主Web验收。
 - `integration-persistent-task-goal-fork-restart`定向核对独立fork Goal安装后发布前、发布后回执前硬退出及原安装/发布/撤销回归，固定300秒/4GiB，复用原60秒fork watchdog。
-- `integration-persistent-task-goal-user-restart`经真实消息、create_goal工具及Backend硬退出验证用户首轮在途/已完成且无Goal准入根的恢复；沿既有45秒Job终态入口核对原Goal、唯一内部续跑、用量及二次重启，固定240秒/4GiB。首次冷prepare性能单独留TODO，不代表恢复耗时SLO达标。
+- `integration-persistent-task-goal-user-restart`经真实消息、manage_task 工具及Backend硬退出验证用户首轮在途/已完成且无Goal准入根的恢复；沿既有45秒Job终态入口核对原Goal、唯一内部续跑、用量及二次重启，固定240秒/4GiB。首次冷prepare性能单独留TODO，不代表恢复耗时SLO达标。
 - 每个已启用 suite 都带数据段内存上限与硬超时；被上限或超时中止的套件必须以 TIMEOUT 或非零退出码报出，不得记成通过。
 - `integration-gateway-plugin-installation` 使用隔离源码测试 Home，验证插件离线依赖、待重启配置阻止卸载、取消、版本重绑定、开发目录更新以及外接 Backend 的卸载归属。外部期限 780 秒，含集成闸门最多 600 秒的等待。发行 Launcher 冷启动使用现有的发行测试。
 - `integration-resource-operation-admission`经正式创建及原工具operation验证真实PTY/Chromium资源锁等待到期和显式重试，固定90秒/4GiB；不代表整个工具执行、Gateway/Web或Backend重启验收。

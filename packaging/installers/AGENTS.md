@@ -5,7 +5,7 @@
 # 可修改内容
 
 - 安装、升级、卸载、快捷方式、应用列表和品牌图标声明。
-- Windows Restart Manager 的正常桌面退出与文件占用检查，及调用原 Launcher 的停止入口。
+- 通过 Electron 请求桌面正常退出，通过原 Launcher 停止后台，通过 Windows Restart Manager 检查文件占用。
 
 # 不可修改内容
 
@@ -16,7 +16,7 @@
 - 唯一 Windows 模板为 windows.nsi；`windows-package.mjs` 对已组装的程序目录生成组件摘要并调用 NSIS，后台与桌面共用。
 - 图标读取包内 resources/branding/icon.ico；程序路径按实际安装目录解析。
 - 模板纳入 runtime 构建输入指纹，修改后必须验证实际 NSIS 编译。
-- `windows.nsi` 是唯一替换事务；`windows-processes.nsh` 只封装 OS 安装互斥和 Restart Manager，禁止按名称或端口强杀；`windows-lifecycle.mjs` 只检查同一 Home 的安装归属并调用原 Launcher 停止。
+- `windows.nsi` 是唯一替换事务。`windows-processes.nsh` 协调 OS 安装互斥、文件占用检查和退出入口；`windows-lifecycle.mjs` 向当前交互桌面发出退出请求，并检查同一 Home 的安装归属后调用原 Launcher 停止。禁止按名称或端口强杀。
 - 升级拒绝降级，允许同版修复；新资产解包后再停旧、备份和替换。程序资产清单复用于替换、回滚和卸载；Home、工作区及未知根目录文件不参与清理。
 - 交互安装结束可启动应用，必须通过桌面 Shell 使用交互用户身份；静默安装不自动启动。中断遗留目录明确报错，保留现场。
 - 生命周期入口测试产物位于 `out/tests/packaging/installers/windows-lifecycle/`；NSIS 事务测试位于 `out/tests/packaging/installers/windows/`，使用独立 Wine prefix 和明确的 Restart Manager DLL 替身，不替代 Windows 原生验收。

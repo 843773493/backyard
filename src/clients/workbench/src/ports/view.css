@@ -12,8 +12,9 @@
 .port-grid-state .port-grid-actions { display: block; }
 .port-grid-state { justify-content: center; padding: 0; }
 .port-grid-state .port-grid-label { display: none; }
-.port-grid-state .codicon-circle-filled { color: var(--vscode-ports-iconRunningProcessForeground); }
-.port-grid-state .codicon-error,
+/* 列表会重着色选中行的操作图标，状态色直接应用到图标字形。 */
+.port-grid-state .codicon-circle-filled::before { color: var(--bt-chart-success); }
+.port-grid-state .codicon-error::before,
 .port-grid-error { color: var(--vscode-errorForeground); }
 .port-grid-add .port-grid-label { color: var(--vscode-textLink-foreground); cursor: pointer; }
 /* 编辑器的 1px 边框占用原单元格内边距，文字起点和基线保持不变。 */

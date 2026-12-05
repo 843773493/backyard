@@ -67,7 +67,7 @@ if TYPE_CHECKING:
     from app.runtime.provider_model import ProviderInvocationPurpose
     from app.services.business.communication.user_questions import UserQuestionService
     from app.services.business.message_service import MessageService
-    from app.services.business.session_goal_service import SessionGoalService
+    from app.services.business.persistent_task_service import PersistentTaskService
     from app.services.business.session_service import SessionService
     from app.services.infrastructure.rollout_context.checkpoint.saver import (
         RolloutCheckpointSaver,
@@ -212,7 +212,7 @@ def prepare_agent_model(
 
 
 class AgentRuntimeDependencyProvider(Protocol):
-    def get_goal_service(self) -> SessionGoalService: ...
+    def get_persistent_task_service(self) -> PersistentTaskService: ...
 
     def get_user_question_service(self) -> UserQuestionService: ...
     def get_message_service(self) -> MessageService: ...
@@ -310,7 +310,7 @@ def assemble_agent(
     if checkpointer is None:
         raise RuntimeError("AgentRuntimeDependencyProvider 必须显式提供 checkpointer")
     job_service = dependency_provider.get_job_service()
-    goal_service = dependency_provider.get_goal_service()
+    persistent_task_service = dependency_provider.get_persistent_task_service()
     message_service = dependency_provider.get_message_service()
     session_service = dependency_provider.get_session_service()
     session_orchestrator = dependency_provider.get_session_orchestrator()
@@ -365,7 +365,7 @@ def assemble_agent(
         background_mailbox=background_mailbox,
         job_event_bus=job_event_bus,
         job_service=job_service,
-        goal_service=goal_service,
+        persistent_task_service=persistent_task_service,
         user_question_service=dependency_provider.get_user_question_service(),
         message_service=message_service,
         session_service=session_service,

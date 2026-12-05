@@ -9,9 +9,12 @@ import {
 import type { SessionGoal } from "../types/backend";
 
 describe("Goal Slash Command", () => {
-  test("裸命令展示状态，其余保留 Codex 控制命令", () => {
+  test("区分查看、编辑和新目标", () => {
     expect(parseGoalSlashAction(" ")).toEqual({ kind: "show" });
-    expect(parseGoalSlashAction("EDIT")).toEqual({ kind: "edit" });
+    expect(parseGoalSlashAction("EDIT")).toEqual({ kind: "invalid-edit" });
+    expect(parseGoalSlashAction("EDIT\n 新目标\n第二行")).toEqual({
+      kind: "edit", objective: "新目标\n第二行",
+    });
     expect(parseGoalSlashAction("pause")).toEqual({ kind: "pause" });
     expect(parseGoalSlashAction("resume")).toEqual({ kind: "resume" });
     expect(parseGoalSlashAction("clear")).toEqual({ kind: "clear" });

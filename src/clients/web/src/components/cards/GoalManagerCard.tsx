@@ -11,6 +11,7 @@ import {
   restartCompletedGoalPayload,
 } from "../../state/sessionGoal";
 import WarmActionDialog from "../overlays/WarmActionDialog";
+import TooltipButton, { TooltipText } from "../overlays/TooltipButton";
 import { useWarmConfirm } from "../shell/WarmConfirmProvider";
 import { errorMessage } from "../../utils/errorMessage";
 
@@ -39,6 +40,7 @@ export default function GoalManagerCard({
   onRefresh,
   onUpdate,
   onClear,
+  onHistory,
 }: {
   sessionId: string;
   goal: SessionGoal | null;
@@ -48,6 +50,7 @@ export default function GoalManagerCard({
   onRefresh: () => Promise<SessionGoal | null>;
   onUpdate: (payload: SessionGoalUpdateRequest) => Promise<SessionGoal>;
   onClear: (expectedControlRevision: number) => Promise<void>;
+  onHistory?: () => void;
 }) {
   const confirm = useWarmConfirm();
   const [editorMode, setEditorMode] = useState<GoalEditorMode>(null);
@@ -104,11 +107,9 @@ export default function GoalManagerCard({
             </span>
           ) : null}
         </div>
-        <button
-          type="button"
-          className="resource-icon-button"
-          disabled={!sessionId || loading}
-          title={t("goal.manager.refresh")}
+        {error ? <TooltipButton
+          type="button" className="persistent-task-icon" disabled={loading}
+          tooltip={t("goal.manager.refresh")}
           aria-label={t("goal.manager.refresh")}
           onClick={() => run(onRefresh)}
         >
@@ -116,7 +117,10 @@ export default function GoalManagerCard({
             className={`codicon codicon-refresh${loading ? " codicon-modifier-spin" : ""}`}
             aria-hidden="true"
           />
-        </button>
+        </TooltipButton> : onHistory ? <TooltipButton type="button" className="persistent-task-icon"
+          aria-label={t("tasks.history.title")} tooltip={t("tasks.history.title")} onClick={onHistory}>
+          <span className="codicon codicon-history" aria-hidden="true" />
+        </TooltipButton> : null}
       </div>
 
       {goal ? (
@@ -124,44 +128,43 @@ export default function GoalManagerCard({
           <p className="goal-manager-objective">{goal.objective}</p>
           <div className="goal-manager-metrics">
             <span>{t("goal.manager.duration", formatDuration(goal.time_used_seconds))}</span>
-            <span>
+            <TooltipText tooltip={t("goal.manager.usageScope")}>
               Token {formatNumber(goal.tokens_used)}
               {goal.token_budget === null
                 ? ""
                 : ` / ${formatNumber(goal.token_budget)}`}
-            </span>
+            </TooltipText>
           </div>
-          <p>{t("goal.manager.usageScope")}</p>
           <div className="goal-manager-actions">
             {goal.status === "active" ? (
-              <button
+              <TooltipButton
                 type="button"
                 disabled={!canManage}
-                title={t("goal.manager.pauseHint")}
+                tooltip={t("goal.manager.pauseHint")}
                 onClick={() => run(() => onUpdate({ status: "paused", expected_control_revision: goal.control_revision }))}
               >
                 {t("goal.manager.pause")}
-              </button>
+              </TooltipButton>
             ) : goalCanResume(goal.status) ? (
-              <button
+              <TooltipButton
                 type="button"
                 disabled={!canManage}
-                title={t("goal.manager.resumeHint")}
+                tooltip={t("goal.manager.resumeHint")}
                 onClick={() => run(() => onUpdate({ status: "active", expected_control_revision: goal.control_revision }))}
               >
                 {t("goal.manager.resume")}
-              </button>
+              </TooltipButton>
             ) : goal.status === "complete" ? (
-              <button
+              <TooltipButton
                 type="button"
                 disabled={!canManage}
-                title={t("goal.manager.restartHint")}
+                tooltip={t("goal.manager.restartHint")}
                 onClick={() => run(() => onUpdate({
                   ...restartCompletedGoalPayload(goal), expected_control_revision: goal.control_revision,
                 }))}
               >
                 {t("goal.manager.restart")}
-              </button>
+              </TooltipButton>
             ) : null}
             <button
               type="button"
@@ -191,9 +194,11 @@ export default function GoalManagerCard({
           <span>{t("goal.manager.missing")}</span>
           <button
             type="button"
+            className="persistent-task-primary"
             disabled={!canManage}
             onClick={() => openEditor("create")}
           >
+            <span className="codicon codicon-add" aria-hidden="true" />
             {t("goal.manager.create")}
           </button>
         </div>

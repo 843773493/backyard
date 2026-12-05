@@ -63,7 +63,6 @@ from app.schemas.internal_v2.goal import (
     SessionGoalOperationResultDTO,
     SessionGoalSetRequest,
     SessionGoalSnapshotDTO,
-    goal_public_view,
 )
 from app.schemas.internal_v2.llm_request_log import (
     LLMRequestLogLocationDTO,
@@ -134,10 +133,7 @@ from app.schemas.internal_v2.workspace_resource import WorkspaceResourceChangesD
 from app.services.business.context_compaction_service import ContextCompactionService
 from app.services.business.session_changes.service import SessionChangesService
 from app.services.business.session_context_fork_service import SessionContextForkService
-from app.services.business.session_goal_service import (
-    TOKEN_BUDGET_UNSET,
-    SessionGoalService,
-)
+from app.services.business.session_goal_service import SessionGoalService
 from app.services.business.session_information_service import SessionInformationService
 from app.services.business.session_navigation.thread_search import (
     ThreadSearchCursorError,
@@ -158,7 +154,6 @@ from app.services.infrastructure.llm_request_log_reader import (
     LLMRequestLogError,
     LLMRequestLogReader,
 )
-from app.services.infrastructure.persistent_tasks.goals import GoalOperationReplayError
 from app.services.infrastructure.rollout_context.checkpoint.boundary.tool_protocol_boundary import (
     ToolProtocolBoundaryConflict,
 )
@@ -174,7 +169,10 @@ from app.services.infrastructure.session_trace.trace_page import (
     TracePageBudgetExceededError,
 )
 from app.services.infrastructure.session_trace.trace_search import TraceSearchError
-from app.services.orchestration.persistent_tasks.goal import sample_goal_progress
+from app.services.orchestration.persistent_tasks.goal_control import (
+    clear_goal,
+    set_goal,
+)
 from app.services.orchestration.persistent_tasks.runtime import PersistentTaskRuntime
 from app.services.orchestration.session_stop import SessionStopService
 from app.services.orchestration.thread_residency import ThreadResidencyTracker
@@ -222,66 +220,17 @@ async def set_session_goal(
     payload: SessionGoalSetRequest,
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
-    goal_service: Annotated[SessionGoalService, Depends(get_goal_service)],
     runtime: Annotated[PersistentTaskRuntime, Depends(get_persistent_task_runtime)],
-    session_service: Annotated[SessionService, Depends(get_session_service)],
 ):
-    token_budget = (
-        payload.token_budget
-        if "token_budget" in payload.model_fields_set
-        else TOKEN_BUDGET_UNSET
-    )
     try:
-        replay = await goal_service.replay_set(
-            session_id, objective=payload.objective, status=payload.status,
-            token_budget=token_budget, replace=payload.replace,
-            expected_control_revision=payload.expected_control_revision,
-            operation_id=payload.operation_id,
-        )
-        if replay is not None:
-            return APIResponse(data=replay, request_id=request_id)
-        previous_goal = await goal_service.get(session_id)
-        progress = ()
-        if payload.replace or (
-            payload.status is not None and payload.status.value != "active"
-        ):
-            progress = await sample_goal_progress(runtime, session_id)
-        async with session_service.session_write_admission(session_id):
-            if payload.status is None or payload.status.value == "active":
-                session_service.assert_new_work(session_id)
-            goal = await goal_service.set(
-                session_id,
-                objective=payload.objective,
-                status=payload.status,
-                token_budget=token_budget,
-                replace=payload.replace,
-                expected_control_revision=payload.expected_control_revision,
-                operation_id=payload.operation_id,
-                progress=progress,
-            )
-        if goal.status.value == "active" and goal.control_revision == payload.expected_control_revision + 1:
-            if (
-                not payload.replace
-                and payload.objective is not None
-                and previous_goal is not None
-                and previous_goal.objective != goal.objective
-            ):
-                await runtime.request_goal(session_id, objective=goal)
-            await runtime.request_goal(session_id)
-    except GoalOperationReplayError as replay:
-        return APIResponse(data=SessionGoalOperationResultDTO.model_validate(replay.result), request_id=request_id)
+        result = await set_goal(runtime, session_id, payload)
     except SessionDeletionPendingError as error:
         raise state_conflict_http_error(error) from error
     except ClientStateConflictError as error:
         raise state_conflict_http_error(error) from error
     except (KeyError, NotFoundError, ValueError) as error:
         raise _not_found_or_invalid_input_http_error(error) from error
-    return APIResponse(data=SessionGoalOperationResultDTO(
-        session_id=session_id, thread_id=goal.thread_id,
-        operation_id=payload.operation_id, status="applied",
-        control_revision=goal.control_revision, sync_version=goal.sync_version,
-        goal=goal_public_view(goal),
-    ), request_id=request_id)
+    return APIResponse(data=result, request_id=request_id)
 
 
 @router.delete(
@@ -294,25 +243,10 @@ async def clear_session_goal(
     payload: SessionGoalClearRequest,
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
-    goal_service: Annotated[SessionGoalService, Depends(get_goal_service)],
     runtime: Annotated[PersistentTaskRuntime, Depends(get_persistent_task_runtime)],
-    session_service: Annotated[SessionService, Depends(get_session_service)],
 ):
     try:
-        replay = await goal_service.replay_clear(
-            session_id, operation_id=payload.operation_id,
-            expected_control_revision=payload.expected_control_revision,
-        )
-        if replay is not None:
-            return APIResponse(data=replay, request_id=request_id)
-        progress = await sample_goal_progress(runtime, session_id)
-        async with session_service.session_write_admission(session_id):
-            cleared = await goal_service.clear(
-                session_id,
-                operation_id=payload.operation_id,
-                expected_control_revision=payload.expected_control_revision,
-                progress=progress,
-            )
+        cleared = await clear_goal(runtime, session_id, payload)
     except SessionDeletionPendingError as error:
         raise state_conflict_http_error(error) from error
     except ClientStateConflictError as error:

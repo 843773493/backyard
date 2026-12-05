@@ -97,6 +97,17 @@ class PersistentTaskService:
     def list(self, session_id: str | None = None) -> list[PersistentTaskDTO]:
         return [self._with_runtime(task) for task in self._store.list(session_id)]
 
+    def targets_thread(self, configuration: PersistentTaskConfigurationDTO, session_id: str, thread_id: str) -> bool:
+        """只匹配动作目标，触发来源与判断 Thread 不取得任务管理权。"""
+        action = configuration.action
+        if isinstance(action, SessionGenerationActionDTO):
+            target = action.generation.session_strategy.target
+            return target is not None and (target.workspace_id, target.session_id, target.thread_id) == (
+                self._sessions.workspace_id, session_id, thread_id,
+            )
+        resource, target_session, target_thread = parse_session_thread_uri(action.target_uri)
+        return (resource.scope_id, target_session, target_thread) == (self._sessions.workspace_id, session_id, thread_id)
+
     def snapshot(self, session_id: str | None = None) -> PersistentTaskListDTO:
         items = self.list(session_id)
         return PersistentTaskListDTO(

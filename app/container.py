@@ -284,15 +284,15 @@ class _AgentRuntimeDependencyProvider(AgentRuntimeDependencyProvider):
         self._session_communication_service: SessionCommunicationProtocol | None = None
         self._session_subagent_service: SessionSubagentProtocol | None = None
         self._team_service: TeamCoordinationProtocol | None = None
-        self._goal_service: SessionGoalService | None = None
+        self._persistent_task_service: PersistentTaskService | None = None
 
-    def set_goal_service(self, goal_service: SessionGoalService) -> None:
-        self._goal_service = goal_service
+    def set_persistent_task_service(self, service: PersistentTaskService) -> None:
+        self._persistent_task_service = service
 
-    def get_goal_service(self) -> SessionGoalService:
-        if self._goal_service is None:
-            raise RuntimeError("_AgentRuntimeDependencyProvider 未绑定 SessionGoalService")
-        return self._goal_service
+    def get_persistent_task_service(self) -> PersistentTaskService:
+        if self._persistent_task_service is None:
+            raise RuntimeError("_AgentRuntimeDependencyProvider 未绑定 PersistentTaskService")
+        return self._persistent_task_service
 
     def get_user_question_service(self) -> UserQuestionService:
         return self._user_question_service
@@ -946,7 +946,6 @@ def _build_app_container(
         gateway_channel_client=GatewayChannelClient(workspace_id=workspace_id,
             connection=GatewayTransportConnection(gateway_url=os.environ.get("BOXTEAM_GATEWAY_URL"), config_service=config_service)),
     )
-    dependency_provider.set_goal_service(goal_service)
     # ThreadResidency：30 分钟 idle 卸载判定器（OpenSpec 2.8/8.8-A）。debug 服务把
     # 已核实的 claim 相位单向推送为 thread 的 idle blocker；tracker 评估时再通过
     # ResidencyBlockerSource 拉取磁盘 durable claim 兜底（重启恢复），不建第二套
@@ -1081,6 +1080,7 @@ def _build_app_container(
         goals=goal_service, jobs=job_service, generation=session_generation_service, messages=message_service, trace=trace_event_store,
     )
     persistent_task_service = PersistentTaskService(runtime=persistent_task_runtime, sessions=session_service)
+    dependency_provider.set_persistent_task_service(persistent_task_service)
 
     session_communication_service = SessionCommunicationService(
         sessions=session_service, saver=checkpointer, dispatcher=runtime_source_dispatcher,

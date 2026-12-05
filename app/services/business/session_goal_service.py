@@ -146,6 +146,7 @@ class SessionGoalService:
         expected_control_revision: int | None = None,
         operation_id: str = "",
         progress: tuple[GoalProgressSample, ...] = (),
+        existing_only: bool = False,
     ) -> SessionGoalStateDTO:
         thread_id = await self._session_service.resolve_main_thread(session_id)
         if (
@@ -170,6 +171,11 @@ class SessionGoalService:
                 raise ClientStateConflictError(
                     f"Goal 控制版本冲突: expected={expected_control_revision}, actual={control_revision}"
                 )
+            if existing_only:
+                if current is None:
+                    raise GoalRequestRejected("当前会话没有可修改的 Goal，请用 manage_task 重新读取")
+                if status == GoalStatus.active and current.status in {GoalStatus.active, GoalStatus.complete}:
+                    raise GoalRequestRejected("只有暂停、阻塞或受限的 Goal 可以继续")
             sync_version = self._store.goal_sync_version(session_id)
             now = datetime.now(UTC)
             settled = freeze_goal_progress(current, progress, now) if current is not None else None

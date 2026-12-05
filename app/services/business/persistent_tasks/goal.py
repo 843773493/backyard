@@ -118,19 +118,19 @@ def continuation_message(
             "- 审计必须证明完成，而不只是没有发现明显遗留问题。\n\n"
             "不得以意图、部分进展、对早先工作的记忆或一份看似合理的最终回复作为完成证明。"
             "只有当前证据逐项证明所有要求均已满足且没有遗留工作时，"
-            "才能调用 update_goal(status='complete')。如果 Goal 设置了 token 预算，"
-            "update_goal 成功后应向用户报告最终 token 用量。\n\n"
+            "才能调用 manage_task(kind='goal', action='complete')。如果 Goal 设置了 token 预算，"
+            "manage_task 成功后应向用户报告最终 token 用量。\n\n"
             "阻塞审计：\n"
-            "- 第一次遇到阻塞时不得调用 update_goal(status='blocked')。\n"
+            "- 第一次遇到阻塞时不得调用 manage_task(kind='goal', action='block')。\n"
             "- 只有相同阻塞连续至少三个 Goal 轮次出现，才允许标记 blocked；"
             "这些轮次包括最初的用户触发轮次和后续自动续跑。\n"
             "- 用户恢复先前 blocked 的 Goal 后，应把恢复后的执行视为新的阻塞审计，重新计算连续轮次。\n"
             "- 只有确实陷入僵局，且没有用户输入或外部状态变化就无法取得有意义进展时，"
             "才允许标记 blocked。\n"
             "- 达到阻塞门槛后，不得一边让 Goal 保持 active，一边反复报告仍然阻塞；"
-            "应调用 update_goal(status='blocked')。\n"
+            "应调用 manage_task(kind='goal', action='block')。\n"
             "- 困难、缓慢、不确定、尚未完成或希望获得澄清，都不构成 blocked。\n\n"
-            "除非 Goal 确实完成或满足严格的阻塞审计，否则不要调用 update_goal。"
+            "只有证据满足对应审计时，才可将 Goal 标记为完成或阻塞。"
             "不得仅因预算即将耗尽或准备结束本轮而标记 complete。"
         ),
         sections=(PromptSection("untrusted_objective", goal.objective),),
@@ -161,7 +161,7 @@ def objective_updated_message(
             f"- 剩余 token：{remaining_tokens}\n\n"
             "立即调整当前轮次，转而完成更新后的目标。"
             "除非旧目标产生的工作也有助于新目标，否则不要继续旧目标的工作。\n\n"
-            "只有更新后的 Goal 确实完成时，才调用 update_goal。"
+            "只有更新后的 Goal 确实完成时，才调用 manage_task(kind='goal', action='complete')。"
         ),
         sections=(PromptSection("untrusted_objective", goal.objective),),
         metadata=metadata,
@@ -187,7 +187,7 @@ def budget_limited_message(
             f"- token 预算：{goal.token_budget}\n\n"
             "系统已将 Goal 标记为 budget_limited，因此不要再为这个 Goal 开始新的实质性工作。"
             "尽快结束本轮：总结已有的有效进展，指出剩余工作或阻塞，并给用户留下清晰的下一步。\n\n"
-            "除非 Goal 实际上已经完成，否则不要调用 update_goal。"
+            "只有 Goal 实际上已经完成时，才调用 manage_task(kind='goal', action='complete')。"
         ),
         sections=(PromptSection("untrusted_objective", goal.objective),),
         metadata=metadata,

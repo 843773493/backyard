@@ -1,15 +1,14 @@
 import json
+from types import SimpleNamespace
 
 import pytest
-from langchain_core.tools import ToolException
 from pydantic import ValidationError
 
 from app.agents.tool_invocation_context import (
     ThreadRuntimeBinding,
     ToolInvocationContext,
 )
-from app.agents.tools.goal import create_goal_tools
-from app.schemas.internal_v2.goal import GoalStatus
+from app.agents.tools.persistent_tasks import create_manage_task_tool
 from app.schemas.internal_v2.task_usage import TaskJobAccountingDTO
 from app.services.business.session_goal_service import SessionGoalService
 
@@ -67,64 +66,33 @@ class _Bus:
         return event
 
 
-@pytest.mark.asyncio
-async def test_goal_agent_tools_enforce_status_boundary():
-    service = SessionGoalService(
-        store=_Store(), session_service=_Sessions(), job_event_bus=_Bus()
-    )
-    tools = {
-        tool.name: tool
-        for tool in create_goal_tools(
-            session_id="sess_1", goal_service=service,
-            invocation_context=ToolInvocationContext(
-                thread_binding=ThreadRuntimeBinding("sess_1", MAIN_THREAD_ID),
-            ),
-        )
-    }
-    assert "token 与耗时用量" in tools["get_goal"].description
-    assert "必须先调用" in tools["get_goal"].description
-    assert "不得从普通任务自行推断" in tools["create_goal"].description
-    assert "明确要求暂停或停止" in tools["update_goal"].description
-    created = await tools["create_goal"].ainvoke({"objective": "完成目标"})
-    assert created["status"] == "active"
-    # Goal 只属于 main thread：响应投影的 thread_id 来自 resolve_main_thread，
-    # 必须与 session_id 可区分。
-    assert created["thread_id"] == MAIN_THREAD_ID
-    assert (await tools["get_goal"].ainvoke({}))["goal_id"] == created["goal_id"]
-    paused = await tools["update_goal"].ainvoke({"status": "paused"})
-    assert paused["status"] == "paused"
-    with pytest.raises(ValidationError) as invalid:
-        await tools["update_goal"].ainvoke({"status": GoalStatus.active.value})
-    issue, = invalid.value.errors()
-    assert issue["loc"] == ("status",) and issue["type"] == "literal_error"
-    completed = await tools["update_goal"].ainvoke({"status": "complete"})
-    assert completed["status"] == "complete"
-
-
 @pytest.fixture
-def main_goal_tools():
+def main_task_tool():
     store = _Store()
-    service = SessionGoalService(store=store, session_service=_Sessions(), job_event_bus=_Bus())
-    tools = {tool.name: tool for tool in create_goal_tools(
-        session_id="sess_1", goal_service=service,
-        invocation_context=ToolInvocationContext(
-            thread_binding=ThreadRuntimeBinding("sess_1", MAIN_THREAD_ID),
-        ),
-    )}
-    return store, tools
+    goal_service = SessionGoalService(store=store, session_service=_Sessions(), job_event_bus=_Bus())
+    tool = create_manage_task_tool(
+        service=SimpleNamespace(runtime=SimpleNamespace(goals=goal_service)),
+        invocation_context=ToolInvocationContext(thread_binding=ThreadRuntimeBinding("sess_1", MAIN_THREAD_ID)),
+    )
+    return store, tool
 
 
-@pytest.mark.asyncio
-async def test_goal_tools_keep_large_job_accounting_internal(main_goal_tools):
-    store, tools = main_goal_tools
-    created = await tools["create_goal"].ainvoke({"objective": "保持准确且有界的公开计量"})
-    assert "accounted_jobs" not in created
+async def test_goal_actions_and_usage_share_one_tool(main_task_tool):
+    store, tool = main_task_tool
+    created = await tool.ainvoke({"kind": "goal", "action": "create", "goal": {"objective": "完成目标"}})
+    assert created["status"] == "active" and created["thread_id"] == MAIN_THREAD_ID
+    assert (await tool.ainvoke({"kind": "goal", "action": "pause"}))["status"] == "paused"
+    with pytest.raises(ValidationError) as invalid:
+        await tool.ainvoke({"kind": "goal", "action": "active"})
+    assert invalid.value.errors()[0]["loc"] == ("action",)
+
     store.goal = store.goal.model_copy(update={
         "accounted_jobs": {f"job-{index}": TaskJobAccountingDTO(tokens=7, elapsed_seconds=11) for index in range(2000)},
         "tokens_used": 14000, "time_used_seconds": 22000,
         "last_accounted_job_id": "job-1999", "last_continued_job_id": "job-1998",
     })
-    for result in (await tools["get_goal"].ainvoke({}), await tools["update_goal"].ainvoke({"status": "complete"})):
+    for action in ("get", "complete"):
+        result = await tool.ainvoke({"kind": "goal", "action": action})
         assert result["goal_id"] == created["goal_id"]
         assert result["tokens_used"] == 14000 and result["time_used_seconds"] == 22000
         assert not {"accounted_jobs", "last_accounted_job_id", "last_continued_job_id"} & result.keys()
@@ -132,22 +100,20 @@ async def test_goal_tools_keep_large_job_accounting_internal(main_goal_tools):
     assert len(store.goal.accounted_jobs) == 2000
 
 
-@pytest.mark.parametrize("name,payload", [
-    ("get_goal", {}),
-    ("create_goal", {"objective": "不得污染主线程"}),
-    ("update_goal", {"status": "complete"}),
-])
-async def test_child_goal_tools_reject_without_modifying_main_goal(name, payload):
+@pytest.mark.parametrize("action", ["get", "create", "complete", "delete"])
+async def test_child_goal_actions_reject_before_operation_binding(action):
     store = _Store()
-    service = SessionGoalService(store=store, session_service=_Sessions(), job_event_bus=_Bus())
-    tools = {tool.name: tool for tool in create_goal_tools(
-        session_id="sess_1", goal_service=service,
-        invocation_context=ToolInvocationContext(
-            thread_binding=ThreadRuntimeBinding("sess_1", CHILD_THREAD_ID),
-        ),
-    )}
-    with pytest.raises(ToolException, match="child thread"):
-        await tools[name].ainvoke(payload)
+    goal_service = SessionGoalService(store=store, session_service=_Sessions(), job_event_bus=_Bus())
+    tool = create_manage_task_tool(
+        service=SimpleNamespace(runtime=SimpleNamespace(goals=goal_service)),
+        invocation_context=ToolInvocationContext(thread_binding=ThreadRuntimeBinding("sess_1", CHILD_THREAD_ID)),
+    )
+    result = await tool.ainvoke({
+        "type": "tool_call", "id": "caller", "name": "manage_task", "args": {"kind": "goal", "action": action},
+    })
+    assert result.status == "error" and "child thread" in result.content
     assert store.goal is None
+
+
 MAIN_THREAD_ID = "thr_019fca64740070008000000000000001"
 CHILD_THREAD_ID = "thr_019fca64740070008000000000000002"

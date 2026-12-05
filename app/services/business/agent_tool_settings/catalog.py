@@ -129,7 +129,7 @@ class AgentToolCatalog:
             team_service=dependencies.get_team_service(),
             terminal_resource_owner=context.terminal_resource_owner,
             invocation_context=context.invocation_context,
-            goal_service=dependencies.get_goal_service(),
+            persistent_task_service=dependencies.get_persistent_task_service(),
             user_question_service=dependencies.get_user_question_service(),
             session_communication_service=context.session_communication_service,
             include_test_tools=self._config_service.development_test_tools_enabled(),

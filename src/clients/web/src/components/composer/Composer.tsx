@@ -17,8 +17,8 @@ import { VIEW_OPTIONS } from "../../state/contentViews";
 import { sessionScopeKey } from "../../state/session/sessionScope";
 import {
   firstEnabledSlashCommandIndex,
-  getSlashCommandArgs,
   nextEnabledSlashCommandIndex,
+  type SlashCommandOption,
 } from "../../state/slashCommands";
 import type { ConversationContentView } from "../../types/frontend";
 import type { QueueDispatchPolicy } from "../../types/backend";
@@ -32,7 +32,6 @@ import MessageSubmissionRecovery from "./MessageSubmissionRecovery";
 import ComposerSlashCommandMenu from "./ComposerSlashCommandMenu";
 import ComposerViewControl from "./ComposerViewControl";
 import SessionNameDialog from "../overlays/SessionNameDialog";
-import WarmActionDialog from "../overlays/WarmActionDialog";
 import { useWarmConfirm } from "../shell/WarmConfirmProvider";
 import {
   formatBrowserElementSelections,
@@ -88,10 +87,10 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
   const feedbackSequence = useRef(0);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const [slashCommandIndex, setSlashCommandIndex] = useState(0);
+  const [dismissedSlashDraft, setDismissedSlashDraft] = useState<string | null>(null);
   const [renameDialogOpen, setRenameDialogOpen] = useState(false);
   const [renameDialogSubmitting, setRenameDialogSubmitting] = useState(false);
   const [renameDialogError, setRenameDialogError] = useState<string | null>(null);
-  const [goalEditOpen, setGoalEditOpen] = useState(false);
   const confirm = useWarmConfirm();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const viewMenuRef = useRef<HTMLDivElement | null>(null);
@@ -180,10 +179,10 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
     setSendFailure(undefined);
     setViewMenuOpen(false);
     setSlashCommandIndex(0);
+    setDismissedSlashDraft(null);
     setRenameDialogOpen(false);
     setRenameDialogError(null);
     setRenameDialogSubmitting(false);
-    setGoalEditOpen(false);
   }, [currentSessionCacheKey]);
 
   useEffect(() => {
@@ -288,16 +287,8 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
     operation: () => Promise<unknown>,
     successMessage: string,
   ) => {
-    setAttachmentError("");
-    setComposerNotice("");
-    try {
-      await operation();
-      setComposerNotice(successMessage);
-    } catch (error) {
-      const message = errorMessage(error);
-      setAttachmentError(t("composer.goalFailed", message));
-      throw error;
-    }
+    await operation();
+    setComposerNotice(successMessage);
   };
 
   const createGoal = async (objective: string) => {
@@ -373,11 +364,20 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
             : t("composer.goalHint"));
           return;
         }
+        case "invalid-edit":
+          throw new Error(t("composer.goalEditUsage"));
         case "edit":
           if (!visibleGoal) {
             throw new Error(t("composer.goalNotEditable"));
           }
-          setGoalEditOpen(true);
+          await runGoalMutation(
+            () => updateGoal({
+              objective: action.objective,
+              status: goalEditStatus(visibleGoal.status),
+              expected_control_revision: visibleGoal.control_revision,
+            }),
+            t("composer.goalUpdated"),
+          );
           return;
         case "pause":
           await pauseGoal();
@@ -436,13 +436,24 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
     runSkillUntrackCommand,
   });
 
+  const slashMenuQuery = dismissedSlashDraft === input ? null : slashQuery;
+  const completeSlashCommand = (command: SlashCommandOption) => {
+    const completed = command.acceptsArgs ? `${command.command} ` : command.command;
+    setInput(completed);
+    setDismissedSlashDraft(completed);
+  };
+  const selectSlashCommand = (command: SlashCommandOption) => {
+    if (command.acceptsArgs) completeSlashCommand(command);
+    else runSlashCommand(command);
+  };
+
   useEffect(() => {
     setSlashCommandIndex(firstEnabledSlashCommandIndex(matchingSlashCommands));
   }, [matchingSlashCommands]);
 
   const handleSend = (queueDispatchPolicy: QueueDispatchPolicy = defaultQueueDispatchPolicy, executionId?: string) => {
     if (readOnly) return;
-    if (executionId === undefined && submitSlashInput(slashCommandIndex)) {
+    if (executionId === undefined && submitSlashInput()) {
       return;
     }
     if (executionId === undefined && selection.blocksSubmit()) return;
@@ -556,32 +567,31 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (slashCommandMode) {
-      if (e.key === "ArrowDown") {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (slashMenuQuery !== null && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const option = matchingSlashCommands[slashCommandIndex];
+      if (e.key === "Escape" || (e.key === "Tab" && e.shiftKey)) {
         e.preventDefault();
-        setSlashCommandIndex((index) =>
-          nextEnabledSlashCommandIndex(matchingSlashCommands, index, 1),
-        );
+        e.stopPropagation();
+        setDismissedSlashDraft(input);
         return;
       }
-      if (e.key === "ArrowUp") {
-        e.preventDefault();
-        setSlashCommandIndex((index) =>
-          nextEnabledSlashCommandIndex(matchingSlashCommands, index, -1),
-        );
-        return;
-      }
-      if (e.key === "Tab" || e.key === "Enter") {
-        e.preventDefault();
-        submitSlashInput(slashCommandIndex);
-        return;
-      }
-      if (e.key === "Escape") {
-        e.preventDefault();
-        setInput("");
-        setAttachmentError("");
-        setComposerNotice("");
-        return;
+      if (!e.shiftKey && option && !option.disabled) {
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          const direction = e.key === "ArrowDown" ? 1 : -1;
+          setSlashCommandIndex(index =>
+            nextEnabledSlashCommandIndex(matchingSlashCommands, index, direction),
+          );
+          return;
+        }
+        if (e.key === "Tab" || e.key === "Enter") {
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.key === "Tab") completeSlashCommand(option);
+          else selectSlashCommand(option);
+          return;
+        }
       }
     }
 
@@ -652,6 +662,7 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
             id: "input", "data-testid": "composer-input", placeholder: t("composer.placeholder"), value: input,
             onChange: event => {
               setInput(event.target.value);
+              setDismissedSlashDraft(null);
               setComposerNotice("");
               setAttachmentError("");
             },
@@ -661,11 +672,11 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
           attachments={{ attachments, error: attachmentError, progress: attachmentUpload.progress,
             onRemove: fileId => { attachmentUpload.remove(fileId); setComposerNotice(""); }, onRetry: attachmentUpload.retry }}
           beforeInput={<ComposerSlashCommandMenu
-            query={readOnly ? null : slashQuery}
+            query={readOnly ? null : slashMenuQuery}
             commands={matchingSlashCommands}
             activeIndex={slashCommandIndex}
             anchorRef={textareaRef}
-            onSelect={command => runSlashCommand(command, getSlashCommandArgs(input, command.command))}
+            onSelect={selectSlashCommand}
           />}
           afterInput={selectedBrowserElements.length > 0 && (
             <div className="composer-browser-elements" aria-label={t("composer.selectedElements")}>
@@ -737,30 +748,6 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
         error={renameDialogError}
         onCancel={closeRenameDialog}
         onSubmit={submitRenameDialog}
-      />
-      <WarmActionDialog
-        open={!readOnly && goalEditOpen && visibleGoal !== null}
-        title={t("composer.editGoal")}
-        description={t("composer.editGoalDescription")}
-        inputLabel={t("composer.objective")}
-        initialValue={visibleGoal?.objective ?? ""}
-        inputMaxLength={4000}
-        inputMultiline
-        confirmText={t("composer.saveGoal")}
-        onClose={() => setGoalEditOpen(false)}
-        onConfirm={async (objective) => {
-          if (!visibleGoal) {
-            throw new Error(t("composer.goalGone"));
-          }
-          await runGoalMutation(
-            () => updateGoal({
-              objective,
-              status: goalEditStatus(visibleGoal.status),
-              expected_control_revision: visibleGoal.control_revision,
-            }),
-            t("composer.goalUpdated"),
-          );
-        }}
       />
     </>
   );

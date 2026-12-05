@@ -17,7 +17,7 @@ from app.agents.tools.background import (
 )
 from app.agents.tools.collaboration import build_agent_collaboration_tools
 from app.agents.tools.file_transfers import create_workspace_file_transfer_tool
-from app.agents.tools.goal import create_goal_tools
+from app.agents.tools.persistent_tasks import create_manage_task_tool
 from app.agents.tools.python_execution import create_python_execution_tool
 from app.agents.tools.terminal import (
     create_exec_command_tool,
@@ -36,7 +36,7 @@ from app.services.orchestration.background_work.registry import BackgroundTaskRe
 
 if TYPE_CHECKING:
     from app.services.business.communication.user_questions import UserQuestionService
-    from app.services.business.session_goal_service import SessionGoalService
+    from app.services.business.persistent_task_service import PersistentTaskService
 
 
 def build_default_tools(
@@ -50,7 +50,7 @@ def build_default_tools(
     team_service: TeamCoordinationProtocol | None = None,
     terminal_resource_owner: TerminalResourceOwner | None = None,
     invocation_context: ToolInvocationContext | None = None,
-    goal_service: SessionGoalService | None = None,
+    persistent_task_service: PersistentTaskService | None = None,
     user_question_service: UserQuestionService | None = None,
     user_facing: bool = True,
     session_communication_service: SessionCommunicationProtocol | None = None,
@@ -106,10 +106,8 @@ def build_default_tools(
             agents=agents,
         ),
     ]
-    if goal_service is not None:
-        tools.extend(
-            create_goal_tools(session_id=session_id, goal_service=goal_service, invocation_context=invocation_context)
-        )
+    if persistent_task_service is not None:
+        tools.append(create_manage_task_tool(service=persistent_task_service, invocation_context=invocation_context))
     if user_question_service is not None and user_facing:
         tools.append(create_ask_user_async_tool(user_question_service, invocation_context))
     if file_sender is not None:

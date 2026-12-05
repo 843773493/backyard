@@ -57,7 +57,7 @@ async def test_unlimited_tool_loop_usage_and_execution_identity_survive_restart(
     session_id, thread_id, target = await _target(case)
     task = await _create(case, _configuration(target, "context_and_run"))
     assert task["configuration"]["token_budget"] is None
-    await case.plan(session_id, [_tool_reply("get_goal", {}, "call_usage_goal"), {"content": "已完成本次任务"}], usage=USAGE)
+    await case.plan(session_id, [_tool_reply("manage_task", {"kind": "goal", "action": "get"}, "call_usage_goal"), {"content": "已完成本次任务"}], usage=USAGE)
     run = await _check(case, task, "first-run")
     accepted = await _run(case, task, run)
     await _job(case, accepted["delivery"]["job_id"])
@@ -107,7 +107,7 @@ async def test_cancelled_execution_keeps_usage_from_the_completed_tool_call(sour
     session_id, thread_id, target = await _target(case)
     task = await _create(case, _configuration(target, "context_and_run"))
     calls = await case.plan(session_id, [
-        _tool_reply("get_goal", {}, "call_cancel_usage"), {"content": "中断后不应接受的回复"},
+        _tool_reply("manage_task", {"kind": "goal", "action": "get"}, "call_cancel_usage"), {"content": "中断后不应接受的回复"},
     ], usage=USAGE)
     case.control.arm(calls[1], "model.response_ready")
     run = await _run(case, task, await _check(case, task, "cancel-usage"))

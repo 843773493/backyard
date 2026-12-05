@@ -82,6 +82,7 @@ export async function stopLauncher({
   nowImpl = performance.now.bind(performance),
   timeoutMs = DEFAULT_STOP_TIMEOUT_MS,
   forceTimeoutMs = DEFAULT_FORCE_STOP_TIMEOUT_MS,
+  allowForce = true,
 } = {}) {
   const targetLock = readLockImpl(boxteamHome);
   if (targetLock === null) return Object.freeze({ status: "not-running" });
@@ -118,6 +119,7 @@ export async function stopLauncher({
   if (stoppedGracefully) {
     return Object.freeze({ status: "stopped", pid });
   }
+  if (!allowForce) throw new Error(`Launcher 在 ${timeoutMs}ms 内未正常退出: pid=${String(pid)}`);
 
   try {
     killImpl(pid, "SIGKILL");

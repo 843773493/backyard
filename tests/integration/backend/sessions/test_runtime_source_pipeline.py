@@ -1107,11 +1107,11 @@ async def test_h2_goal_terminal_and_interrupt_sources_keep_real_execution(source
     case = source_case
     session_id = await create_session(case.client, "H2-source-core")
     await case.plan(session_id, [
-        _tool_reply("update_goal", {"status": "complete"}, "call_h2_goal"),
+        _tool_reply("manage_task", {"kind": "goal", "action": "complete"}, "call_h2_goal"),
         {"content": "H2-goal-completed"},
     ])
     thread_id = await case.container.session_service.resolve_main_thread(session_id)
-    goal_response = await case.client.put(f"/api/v1/sessions/{session_id}/goal", json=await goal_control_payload(case.client, session_id, {"objective": "H2-goal：完成目标并调用 update_goal。"}))
+    goal_response = await case.client.put(f"/api/v1/sessions/{session_id}/goal", json=await goal_control_payload(case.client, session_id, {"objective": "H2-goal：完成目标并调用 manage_task。"}))
     assert goal_response.status_code == 200, goal_response.text
     await _wait_until(lambda: bool(case.sql(session_id, thread_id, "SELECT job_id FROM executions")))
     goal_job_id = case.sql(session_id, thread_id, "SELECT job_id FROM executions")[0][0]

@@ -161,7 +161,7 @@ class _StartBarrier:
 
 class _RuntimeProbe:
     def __init__(self, session_service: SessionService) -> None:
-        self._session_service = session_service
+        self._sessions = session_service
         self.probe_sample_admission = True
         self.calls: list[str] = []
         self.items: list[SimpleNamespace] = []
@@ -172,7 +172,7 @@ class _RuntimeProbe:
 
     async def _assert_admission_released(self, session_id: str) -> None:
         async def acquire() -> None:
-            async with self._session_service.session_write_admission(session_id):
+            async with self._sessions.session_write_admission(session_id):
                 pass
 
         await asyncio.wait_for(acquire(), timeout=2)
@@ -253,7 +253,7 @@ async def harness(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Harness]:
         assert _runtime is runtime
         return await runtime.sample_active_progress(session_id)
 
-    monkeypatch.setattr("app.api.sessions.sample_goal_progress", sample_probe)
+    monkeypatch.setattr("app.services.orchestration.persistent_tasks.goal_control.sample_goal_progress", sample_probe)
     checkpoint_adapter = _RecordingCheckpointAdapter(workspace)
     compactor = _CompactorProbe()
     compaction_service = ContextCompactionService(

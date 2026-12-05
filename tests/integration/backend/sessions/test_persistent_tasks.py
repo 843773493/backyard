@@ -680,10 +680,10 @@ async def test_goal_activation_keeps_request_identity_and_completes_through_the_
     case = source_case
     session_id, thread_id, _target_uri = await _target(case)
     await case.plan(session_id, [
-        _tool_reply("update_goal", {"status": "complete"}, "call_goal_done"),
+        _tool_reply("manage_task", {"kind": "goal", "action": "complete"}, "call_goal_done"),
         {"content": "目标已经完成"},
     ], thread_id=thread_id)
-    response = await case.client.put(f"/api/v1/sessions/{session_id}/goal", json=await goal_control_payload(case.client, session_id, {"objective": "验证目标后调用 update_goal 完成"}))
+    response = await case.client.put(f"/api/v1/sessions/{session_id}/goal", json=await goal_control_payload(case.client, session_id, {"objective": "验证目标后调用 manage_task 完成"}))
     assert response.status_code == 200, response.text
     wakeup, = case.sql(session_id, thread_id, "SELECT job_id,request_id,gateway_id FROM runtime_execution_wakeups")
     assert wakeup[1:] == (response.json()["request_id"], case.gateway_id)
@@ -697,6 +697,87 @@ async def test_goal_activation_keeps_request_identity_and_completes_through_the_
     # 显式验证 worker 排空，而不是把测试函数结束误记为生命周期完成。
     await asyncio.wait_for(case.container.persistent_task_runtime.stop(), 5)
     assert case.container.persistent_task_runtime._worker is None
+
+
+async def test_model_manages_the_same_goal_as_the_session_api(source_case: RuntimeSourceCase) -> None:
+    case = source_case
+    session_id, thread_id, _ = await _target(case)
+    path = f"/api/v1/sessions/{session_id}/goal"
+    catalog = await case.client.get("/api/v1/tools")
+    assert catalog.status_code == 200, catalog.text
+    names = {tool["tool_id"] for tool in catalog.json()["data"]}
+    assert "manage_task" in names
+    assert not names.intersection({"get_goal", "create_goal", "update_goal", "manage_goal"})
+    created = await case.client.put(path, json=await goal_control_payload(case.client, session_id, {
+        "objective": "原始任务", "status": "paused", "token_budget": 2000,
+    }))
+    assert created.status_code == 200, created.text
+    original = created.json()["data"]["goal"]
+    revision = original["control_revision"]
+    actions = [
+        ("edit", revision, {"goal": {"objective": "更新任务", "token_budget": None}}),
+        ("resume", revision, {}),
+        ("resume", revision + 1, {}),
+        ("delete", revision + 2, {}),
+    ]
+    calls = await case.plan(session_id, [
+        _tool_reply("manage_task", {"kind": "goal", "action": "get"}, "call_goal_before_manage"),
+        *(_tool_reply("manage_task", {
+            "kind": "goal", "action": action, "expected_revision": version, **arguments,
+        }, f"call_goal_manage_{index}") for index, (action, version, arguments) in enumerate(actions)),
+        {"content": "目标已清除。"},
+    ], thread_id=thread_id)
+    job = (await _send(case, session_id, "更新目标内容，取消预算上限，继续后清除。"))["job_id"]
+    await _job(case, job)
+
+    assert any(tool["function"]["name"] == "manage_task" for tool in case.request(calls[0])["tools"])
+    edited = case.tool_result(f"{calls[1]}:tool-call:call_goal_manage_0")["goal"]
+    resumed = case.tool_result(f"{calls[3]}:tool-call:call_goal_manage_2")["goal"]
+    assert edited["goal_id"] == resumed["goal_id"] == original["goal_id"]
+    assert (edited["objective"], edited["status"], edited["token_budget"]) == ("更新任务", "paused", None)
+    assert "Goal 控制版本冲突" in _wire_text(case.request(calls[3])["messages"])
+    assert resumed["status"] == "active"
+    cleared = case.tool_result(f"{calls[4]}:tool-call:call_goal_manage_3")
+    assert cleared["status"] == "applied" and cleared["goal"] is None
+    receipt = await case.client.get(f"{path}-operations/{cleared['operation_id']}")
+    assert receipt.status_code == 200 and receipt.json()["data"] == cleared
+    assert (await case.client.get(path)).json()["data"]["goal"] is None
+
+
+async def test_model_manages_only_automation_targeting_its_thread(source_case: RuntimeSourceCase) -> None:
+    case = source_case
+    session_id, thread_id, target = await _target(case)
+    _, _, other_target = await _target(case)
+    foreign = await _create(case, _configuration(other_target), "foreign-target")
+    task = await _create(case, _configuration(target), "current-target")
+    config = {**_configuration(target), "name": "已更新的自动化"}
+    calls = await case.plan(session_id, [
+        _tool_reply("manage_task", {"kind": "automation", "action": "list"}, "call_task_list"),
+        _tool_reply("manage_task", {
+            "kind": "automation", "action": "delete", "task_id": foreign["task_id"],
+            "expected_revision": foreign["revision"],
+        }, "call_task_foreign"),
+        _tool_reply("manage_task", {
+            "kind": "automation", "action": "edit", "task_id": task["task_id"],
+            "expected_revision": task["revision"], "configuration": config,
+        }, "call_task_edit"),
+        _tool_reply("manage_task", {
+            "kind": "automation", "action": "create", "configuration": {
+                **_configuration(target), "name": "由模型创建的自动化",
+            },
+        }, "call_task_create"),
+        {"content": "已更新本 Thread 的自动化。"},
+    ], thread_id=thread_id)
+    job = (await _send(case, session_id, "更新本线程的自动化名称。"))["job_id"]
+    await _job(case, job)
+    listed = case.tool_result(f"{calls[0]}:tool-call:call_task_list")
+    assert listed["thread_uri"] == target
+    assert [item["task_id"] for item in listed["tasks"]] == [task["task_id"]]
+    assert "动作目标不属于当前 Thread" in _wire_text(case.request(calls[2])["messages"])
+    assert (await case.client.get(f"{ROOT}/{foreign['task_id']}")).json()["data"]["lifecycle"] == "active"
+    assert (await case.client.get(f"{ROOT}/{task['task_id']}")).json()["data"]["configuration"]["name"] == config["name"]
+    created = case.tool_result(f"{calls[3]}:tool-call:call_task_create")
+    assert (await case.client.get(f"{ROOT}/{created['task_id']}")).json()["data"]["configuration"]["name"] == "由模型创建的自动化"
 
 
 @pytest.mark.asyncio

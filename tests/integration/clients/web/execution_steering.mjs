@@ -86,7 +86,7 @@ try {
       { label: 'old-offline', text: '第二次旧响应' }, { label: 'new-offline', text: '离线补充完成' },
       { label: 'late-steer', text: '原轮已经结束' }, { label: 'new-turn', text: '按用户确认单独发送' },
       { label: 'old-goal', text: '旧目标响应' },
-      { label: 'goal-tool', calls: [{ id: 'call_browser_goal', name: 'update_goal', arguments: { status: 'complete' } }] },
+      { label: 'goal-tool', calls: [{ id: 'call_browser_goal', name: 'manage_task', arguments: { kind: 'goal', action: 'complete' } }] },
       { label: 'new-goal', text: '目标补充完成' },
       { label: 'pending-tool', calls: [{ id: 'call_browser_read', name: 'read_file', arguments: { path: 'README.md' } }] },
       { label: 'forward-pending', text: '未应用的补充已在新轮收到' }],

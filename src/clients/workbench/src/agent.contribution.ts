@@ -38,7 +38,7 @@ views.registerViews([{
 }], VIEW_CONTAINER);
 
 const automation = Registry.as<IViewContainersRegistry>(ViewExtensions.ViewContainersRegistry).registerViewContainer({
-  id: 'boxteam.automation', title: { value: t('workbench.view.automation'), original: actionTitles['workbench.view.automation'] }, icon: Codicon.gear,
+  id: 'boxteam.automation', title: { value: t('workbench.view.automation'), original: actionTitles['workbench.view.automation'] }, icon: Codicon.checklist,
   ctorDescriptor: new SyncDescriptor(ViewPaneContainer, ['boxteam.automation', { mergeViewWithContainerWhenSingleView: true }]),
   storageId: 'boxteam.automation', order: 6, hideIfEmpty: true,
 }, ViewContainerLocation.Panel);

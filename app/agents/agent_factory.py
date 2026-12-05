@@ -174,7 +174,7 @@ if TYPE_CHECKING:
     from app.domain.itemized.resource_activation import ResourceActivationSnapshotRef
     from app.services.business.communication.user_questions import UserQuestionService
     from app.services.business.message_service import MessageService
-    from app.services.business.session_goal_service import SessionGoalService
+    from app.services.business.persistent_task_service import PersistentTaskService
     from app.services.business.session_service import SessionService
     from app.services.orchestration.event_stream.contracts import AgentEventSource
 
@@ -210,7 +210,7 @@ def assemble_deep_agent(
     background_mailbox: BackgroundMailbox | None = None,
     job_event_bus: JobEventBusProtocol | None = None,
     job_service: JobServiceProtocol | None = None,
-    goal_service: SessionGoalService | None = None,
+    persistent_task_service: PersistentTaskService | None = None,
     user_question_service: UserQuestionService | None = None,
     message_service: MessageService | None = None,
     session_service: SessionService | None = None,
@@ -449,7 +449,7 @@ def assemble_deep_agent(
             agent_id=agent_id,
             background_task_registry=background_task_registry,
             background_mailbox=background_mailbox,
-            goal_service=goal_service,
+            persistent_task_service=persistent_task_service,
             user_question_service=user_question_service,
             user_facing=session_service.path_resolver.main_thread_id(session_id) == thread_id,
             session_subagent_service=session_subagent_service,

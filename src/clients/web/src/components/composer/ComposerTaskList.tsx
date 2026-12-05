@@ -32,7 +32,7 @@ export default function ComposerTaskList({ items, loaded, error, onAction, onMan
   };
   return <div className="composer-task-list">
     {!loaded ? <p role="status">{t(error ? "composer.tasks.unloaded" : "tasks.list.loadingSession")}</p>
-      : !items.length ? <p>{t("tasks.list.sessionEmpty")}</p> : null}
+      : !items.length ? <p>{t("tasks.list.empty")}</p> : null}
     <div role="list">
       {items.map(task => {
         const actions = availableTaskActions(task);

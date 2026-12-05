@@ -683,7 +683,7 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
     await _plan_replies(source, model, source_session_id, [
         {"tool_calls": [{
             "index": 0, "id": "call_fork_source_goal_complete", "type": "function",
-            "function": {"name": "update_goal", "arguments": json.dumps({"status": "complete"})},
+            "function": {"name": "manage_task", "arguments": json.dumps({"kind": "goal", "action": "complete"})},
         }]},
         {"content": "来源 Goal 已完成，保留真实计量。"},
     ])

@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { prepareWindowsInstallation } from './windows-lifecycle.mjs';
+import { stopInstalledWindowsLauncher } from './windows-lifecycle.mjs';
 
 const output = path.resolve('out/tests/packaging/installers/windows-lifecycle');
 const runId = randomUUID();
@@ -43,7 +43,7 @@ export async function stopLauncher(input) { ${scenario === 'stop-failed' ? 'thro
       expect(result.stderr).toContain(failures[scenario]);
     } else expect(result.status).toBe(0);
     expect(existsSync(record)).toBe(scenario === 'owned');
-    if (scenario === 'owned') expect(JSON.parse(readFileSync(record, 'utf8'))).toEqual({ boxteamHome: home, expectedToken: 'original-token' });
+    if (scenario === 'owned') expect(JSON.parse(readFileSync(record, 'utf8'))).toEqual({ boxteamHome: home, expectedToken: 'original-token', allowForce: false });
     expect(readFileSync(path.join(home, 'keep.txt'), 'utf8')).toBe('用户数据');
   });
 }
@@ -51,7 +51,7 @@ export async function stopLauncher(input) { ${scenario === 'stop-failed' ? 'thro
 test('Home 位于待替换目录时，在加载停止 owner 前拒绝', async () => {
   const installationRoot = path.resolve(output, 'workspace', runId, 'unsafe');
   for (const entry of ['launcher', 'runtime']) {
-    await expect(prepareWindowsInstallation({ installationRoot,
+    await expect(stopInstalledWindowsLauncher({ installationRoot,
       environment: { BOXTEAM_HOME: path.join(installationRoot, entry, 'user-home') },
       loadOwner() { throw new Error('不得加载'); },
     })).rejects.toThrow('保留用户数据');

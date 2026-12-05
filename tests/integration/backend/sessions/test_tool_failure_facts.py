@@ -364,7 +364,7 @@ async def test_tool_business_error_followed_by_success_has_no_turn_failure(sourc
         _tool_reply("wait_for_session", {
             "target_session_id": session_id, "job_id": "job_invalid", "turn_id": "turn_invalid",
         }, "too-many-selectors"),
-        _tool_reply("update_goal", {"status": "paused"}, "no-active-goal"),
+        _tool_reply("manage_task", {"kind": "goal", "action": "pause"}, "no-active-goal"),
         {"content": "文件不存在，当前也没有进行中的 Goal。"},
     ])
     accepted = await _send(case, session_id, "读取不存在的文件并说明结果。")
@@ -378,7 +378,7 @@ async def test_tool_business_error_followed_by_success_has_no_turn_failure(sourc
     results = [item.payload for item in case.container.checkpointer._storage.storage.read_items(session_id, thread_id)
                if item.semantic_kind == "tool_result" and item.producer_ref["producer_kind"] == "tool"]
     assert [(result["name"], result["tool_outcome"]) for result in results] == [
-        ("read_file", "failure"), ("wait_for_session", "failure"), ("update_goal", "failure"),
+        ("read_file", "failure"), ("wait_for_session", "failure"), ("manage_task", "failure"),
     ]
     assert "wait selector 至多传一个" in results[1]["content"]
     assert "当前没有进行中的 Goal" in results[2]["content"]

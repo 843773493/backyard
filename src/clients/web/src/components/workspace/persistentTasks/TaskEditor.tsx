@@ -129,7 +129,7 @@ export default function TaskEditor({ apiPort, target, configuration, initialTarg
         <label>{t("tasks.editor.comparison")}<textarea aria-label={t("tasks.editor.comparison")} required value={ruleValue} onChange={(event) => setRuleValue(event.target.value)} /></label>
       </> : null}
     </fieldset>
-    <fieldset disabled={busy}><legend>{t("tasks.editor.contentAndTarget")}</legend>
+    <fieldset className="persistent-task-editor-target" disabled={busy}><legend>{t("tasks.editor.contentAndTarget")}</legend>
       <label>{t("tasks.editor.content")}<textarea aria-label={t("tasks.editor.content")} required={!action.generation} value={context.content} onChange={(event) => setDraft({ ...draft, context: { ...context, content: event.target.value } })} /></label>
       <label>{t("tasks.editor.workAction")}<select aria-label={t("tasks.editor.workAction")} value={action.type_id} onChange={(event) => {
         if (event.target.value === "builtin.runtime_source") {
@@ -160,6 +160,6 @@ export default function TaskEditor({ apiPort, target, configuration, initialTarg
       </> : null}
     </fieldset></details>
     {error ? <div className="failure-summary" role="alert">{failureSummary(error)}</div> : null}
-    <div className="persistent-task-actions"><button disabled={busy} type="submit">{t("tasks.action.update")}</button><button disabled={busy} type="button" onClick={onCancel}>{t("tasks.editor.cancel")}</button></div>
+    <div className="persistent-task-actions persistent-task-editor-actions"><button className="persistent-task-primary" disabled={busy || resolving} type="submit">{t("tasks.action.update")}</button><button disabled={busy} type="button" onClick={onCancel}>{t("tasks.editor.cancel")}</button></div>
   </form>;
 }

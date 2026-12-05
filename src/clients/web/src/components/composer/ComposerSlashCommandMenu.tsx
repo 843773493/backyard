@@ -43,13 +43,8 @@ export default function ComposerSlashCommandMenu({
               role="option"
               aria-selected={index === activeIndex}
               disabled={command.disabled}
-              onMouseDown={(event) => {
-                event.preventDefault();
-                if (command.disabled) {
-                  return;
-                }
-                onSelect(command);
-              }}
+              onMouseDown={event => event.preventDefault()}
+              onClick={() => onSelect(command)}
             >
               <span className="composer-slash-command">{command.command}</span>
               <span className="composer-slash-copy">

@@ -10,7 +10,7 @@ const nsis = process.env.BOXTEAM_NSIS_BIN ?? Bun.which('makensis');
 const runId = randomUUID();
 const output = path.resolve('out/tests/packaging/installers/windows');
 
-// Wine 的 Restart Manager 不实现正常关机；仅替代该 OS 边界，程序替换执行真实 NSIS。
+// Wine 中替换 Restart Manager 的占用观察，程序替换执行真实 NSIS。
 const restartManager = String.raw`
 #include <windows.h>
 __declspec(dllexport) DWORD WINAPI RmStartSession(DWORD *session, DWORD flags, WCHAR *key) {
@@ -19,12 +19,13 @@ __declspec(dllexport) DWORD WINAPI RmStartSession(DWORD *session, DWORD flags, W
 __declspec(dllexport) DWORD WINAPI RmRegisterResources(DWORD session, UINT count, LPCWSTR *files, UINT apps, void *processes, UINT services, LPCWSTR *names) {
   return session == 123 && count == 1 && files && files[0] && files[0][0] ? 0 : 87;
 }
-__declspec(dllexport) DWORD WINAPI RmShutdown(DWORD session, ULONG flags, void *callback) {
-  return GetEnvironmentVariableW(L"BOXTEAM_TEST_RM_FAILURE",NULL,0) ? 5 : (session == 123 && flags == 0 ? 0 : 87);
-}
 __declspec(dllexport) DWORD WINAPI RmEndSession(DWORD session) { return session == 123 ? 0 : 87; }
 __declspec(dllexport) DWORD WINAPI RmGetList(DWORD session, UINT *needed, UINT *count, void *processes, DWORD *reasons) {
   if (session != 123 || *count != 0 || processes != NULL) return 87;
+  if (GetEnvironmentVariableW(L"BOXTEAM_TEST_RM_FAILURE",NULL,0)) return 5;
+  WCHAR desktop[MAX_PATH];
+  if (GetEnvironmentVariableW(L"BOXTEAM_TEST_DESKTOP",desktop,MAX_PATH) &&
+      GetFileAttributesW(desktop) != INVALID_FILE_ATTRIBUTES) { *needed=1; return ERROR_MORE_DATA; }
   *needed=0; *count=0; *reasons=0; return 0;
 }
 `;
@@ -44,6 +45,11 @@ int wmain(int argc, wchar_t **argv) {
     HANDLE ready=CreateFileW(argv[3],GENERIC_WRITE,FILE_SHARE_READ,NULL,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,NULL); CloseHandle(ready);
     for(int n=0;n<600 && GetFileAttributesW(argv[4])==INVALID_FILE_ATTRIBUTES;n++)Sleep(50);
     CloseHandle(lock);return 0;
+  }
+  if (argc == 4 && wcscmp(argv[3],L"--close-desktop") == 0) {
+    WCHAR desktop[MAX_PATH];
+    if (GetEnvironmentVariableW(L"BOXTEAM_TEST_DESKTOP_REJECT",NULL,0)) return 8;
+    return GetEnvironmentVariableW(L"BOXTEAM_TEST_DESKTOP",desktop,MAX_PATH) && DeleteFileW(desktop) ? 0 : 9;
   }
   wchar_t failure[16];
   if (GetEnvironmentVariableW(L"BOXTEAM_TEST_STOP_FAILURE",failure,16)) return 7;
@@ -163,6 +169,13 @@ await compileWindowsInstaller({ projectRoot: process.cwd(), packageRoot, output,
       expect(readFileSync(path.join(installed, 'launcher/version.txt'), 'utf8')).toBe('1.2.4');
       expect(existsSync(path.join(installed, '.boxteam-incoming'))).toBe(false);
     }
+    const desktop = path.join(workspace, 'desktop-running');
+    writeFileSync(desktop, '');
+    const withDesktop = { ...environment, BOXTEAM_TEST_DESKTOP: windowsPath(desktop) };
+    expect(run(wine, [third, '/S'], { ...withDesktop, BOXTEAM_TEST_DESKTOP_REJECT: '1' }).status).not.toBe(0);
+    expect(version()).toBe('1.2.4');
+    expect(existsSync(desktop)).toBe(true);
+    expect(existsSync(path.join(installed, '.boxteam-incoming'))).toBe(false);
     const ready = path.join(workspace, 'lock-ready');
     const release = path.join(workspace, 'release-lock');
     const locker = spawn(wine, [binary, '--lock', windowsPath(path.join(installed, 'runtime')), windowsPath(ready), windowsPath(release)], { env: environment, stdio: 'ignore' });
@@ -189,7 +202,8 @@ await compileWindowsInstaller({ projectRoot: process.cwd(), packageRoot, output,
     expect(existsSync(path.join(installed, '.boxteam-previous'))).toBe(false);
     expect(existsSync(path.join(installed, '.boxteam-incoming'))).toBe(false);
     rmSync(path.join(installed, 'runtime/chromium'), { recursive: true });
-    expect(run(wine, [third, '/S']).status).toBe(0);
+    expect(run(wine, [third, '/S'], withDesktop).status).toBe(0);
+    expect(existsSync(desktop)).toBe(false);
     expect(version()).toBe('1.2.5');
     expect(reused.map(fileId)).toEqual(previousIds);
     expect(readFileSync(sdk, 'utf8')).toBe('1.2.5');

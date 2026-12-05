@@ -454,10 +454,12 @@ async def test_user_created_goal_without_a_goal_admission_root_recovers_after_ha
     case = restart_source_case
     session_id, thread_id, _ = await _target(case)
     create_call, user_call, complete_call, final_call = await case.plan(session_id, [
-        _tool_reply("create_goal", {"objective": "用户消息中创建且尚未自动续跑的目标", "token_budget": 345},
+        _tool_reply("manage_task", {"kind": "goal", "action": "create", "goal": {
+            "objective": "用户消息中创建且尚未自动续跑的目标", "token_budget": 345,
+        }},
                     "call_user_create_goal"),
         {"content": "用户首轮的目标准备工作"},
-        _tool_reply("update_goal", {"status": "complete"}, "call_user_goal_recovery_complete"),
+        _tool_reply("manage_task", {"kind": "goal", "action": "complete"}, "call_user_goal_recovery_complete"),
         {"content": "冷恢复后完成原目标"},
     ], thread_id=thread_id, usage={"prompt_tokens": 7, "completion_tokens": 4, "total_tokens": 11})
     barrier_id = "user-goal-first-continuation"
@@ -574,13 +576,13 @@ async def test_goal_restart_before_continuation_acceptance_does_not_lose_activat
     resolver = get_session_path_resolver(case.workspace / ".boxteam/sessions")
     control_path = resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME
     await case.plan(session_id, [
-        _tool_reply("update_goal", {"status": "complete"}, "call_goal_restart_done"),
+        _tool_reply("manage_task", {"kind": "goal", "action": "complete"}, "call_goal_restart_done"),
         {"content": "硬重启后完成原目标"},
     ], thread_id=thread_id)
     barrier_id = "goal-before-continuation"
     case.control.arm_match(barrier_id, "goal.continuation.before_dispatch", {"session_id": session_id})
     activation = asyncio.create_task(case.client.put(f"/api/v1/sessions/{session_id}/goal", json=await goal_control_payload(case.client, session_id, {
-        "objective": "接受续跑前中断后仍须恢复并调用 update_goal 完成",
+        "objective": "接受续跑前中断后仍须恢复并调用 manage_task 完成",
     })))
 
     def restore_legacy_thread_fixture() -> None:
@@ -659,7 +661,7 @@ async def test_goal_inflight_model_restart_preserves_loss_pause_and_new_objectiv
             assert response.status_code == 200, response.text
         elif operation == "objective":
             await case.plan(session_id, [
-                _tool_reply("update_goal", {"status": "complete"}, "call_goal_new_objective_done"),
+                _tool_reply("manage_task", {"kind": "goal", "action": "complete"}, "call_goal_new_objective_done"),
                 {"content": "新目标在原执行丢失后独立完成"},
             ], thread_id=thread_id, usage={"prompt_tokens": 7, "completion_tokens": 4, "total_tokens": 11})
             response = await case.client.put(f"/api/v1/sessions/{session_id}/goal", json=await goal_control_payload(case.client, session_id, {"objective": "明确修改后的新目标"}))
@@ -731,7 +733,7 @@ async def test_goal_pending_read_checkpoint_resumes_the_original_execution_witho
         "resource_identity": str(identity), "uri": uri, "scope": "workspace", "view": "inventory",
     }}, "call_goal_pending_read")
     following_responses = [{"content": "旧执行结算后仍可发消息"}] if legacy_checkpoint else [
-        _tool_reply("update_goal", {"status": "complete"}, "call_goal_resumed_complete"),
+        _tool_reply("manage_task", {"kind": "goal", "action": "complete"}, "call_goal_resumed_complete"),
         {"content": "沿原 checkpoint 读取后完成目标"},
     ]
     read_call, *following_calls = await case.plan(session_id, [read_response, *following_responses],
@@ -843,7 +845,7 @@ async def test_goal_restart_after_execution_before_continuation_record_reconcile
     session_id, thread_id, _ = await _target(case)
     await case.plan(session_id, [
         {"content": "第一轮结束，目标仍需继续"},
-        _tool_reply("update_goal", {"status": "complete"}, "call_goal_reconcile_done"),
+        _tool_reply("manage_task", {"kind": "goal", "action": "complete"}, "call_goal_reconcile_done"),
         {"content": "恢复后继续并完成目标"},
     ], thread_id=thread_id, usage={"prompt_tokens": 7, "completion_tokens": 4, "total_tokens": 11})
     barrier_id = "goal-accepted-before-record"

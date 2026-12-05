@@ -1,6 +1,6 @@
 import { t } from '../../../shared/core/i18n/index.js';
 import { isDark, isHighContrast } from '../../upstream/src/vs/platform/theme/common/theme.js';
-import { registerColor, transparent } from '../../upstream/src/vs/platform/theme/common/colorRegistry.js';
+import { chartsGreen, registerColor, transparent } from '../../upstream/src/vs/platform/theme/common/colorRegistry.js';
 import { asCssVariableName } from '../../upstream/src/vs/platform/theme/common/colorUtils.js';
 import { registerThemingParticipant } from '../../upstream/src/vs/platform/theme/common/themeService.js';
 import { Color } from '../../upstream/src/vs/base/common/color.js';
@@ -59,7 +59,6 @@ const panelTextColors = [
   ['progressBar.background', 'progress-background'],
   ['list.errorForeground'], ['list.warningForeground'],
   ['problemsErrorIcon.foreground'], ['problemsWarningIcon.foreground'], ['problemsInfoIcon.foreground'],
-  ['ports.iconRunningProcessForeground'],
 ] as const;
 
 registerThemingParticipant((theme, collector) => {
@@ -76,6 +75,9 @@ registerThemingParticipant((theme, collector) => {
     const color = readable(source);
     return [`${asCssVariableName(id)}: ${color}`, ...(role ? [`--bt-${role}: ${color}`] : [])];
   });
+  // 状态图标按图形对比度校正，避免采用正文的黑白回退。
+  const green = theme.getColor(chartsGreen);
+  if (green) declarations.push(`--bt-chart-success: ${background.ensureConstrast(green.makeOpaque(background), 3.1)}`);
   // 原生列表和产品视图共享同一个链接色；局部变量不会改动面板外的菜单和编辑器。
   declarations.push('--vscode-textLink-foreground: var(--bt-link-foreground)', 'color: var(--vscode-foreground)');
   for (const state of ['activeSelection', 'inactiveSelection', 'focus'] as const) {

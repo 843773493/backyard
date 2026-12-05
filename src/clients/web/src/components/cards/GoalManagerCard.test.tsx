@@ -36,7 +36,7 @@ function mountGoal(initial: SessionGoal | null, loading = false) {
   return {
     writes, deletes: () => deletes,
     show: (current: SessionGoal | null) => act(() => renderer!.update(render(current))),
-    button: (text: string) => renderer!.root.findAllByType("button").find((button) => button.children.join("") === text)!,
+    button: (text: string) => renderer!.root.findAllByType("button").find(button => button.children.includes(text))!,
   };
 }
 

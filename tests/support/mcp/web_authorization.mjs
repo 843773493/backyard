@@ -127,6 +127,7 @@ try {
       const label = data.items.filter(item => item.name === destination.name).length > 1
         ? `${destination.name} · ${destination.gateway_connection_id ?? destination.gateway_id}` : destination.name;
       await pick(/^选择面板目标/, label);
+      await expect(target.locator('.scope-label')).toHaveText(destination.name);
     }
     await scope.and(page.getByRole('button', { name: /^选择面板工作区/ })).click();
     const items = initialization.results.find(item => item.url === '/api/gateway/workspaces').body.data.items;
@@ -236,8 +237,6 @@ try {
       disconnectVerified: true, siblingReady: true, noPageErrors: errors.length === 0,
     }, null, 2));
   } else if (fixture.mode === "authorize") {
-    const panel = await mcpPanel();
-    await expect(serverRow(panel, "secure")).toBeVisible();
     const jobId = await send("发现 secure 工具并发起工作区连接，等待用户授权。");
     const managementPromise = page.waitForEvent("popup");
     await thread.getByRole("link", { name: "查看此工作区的 MCP 授权与连接状态" }).first().click({ timeout: 60000 });
@@ -270,6 +269,7 @@ try {
     if (!popup.isClosed()) await popup.waitForEvent("close", { timeout: 30000 });
     await expect(details).toContainText("连接可用", { timeout: 30000 });
     // 面板与独立入口读取同一后端事实，原版布局持久化在当前浏览器。
+    const panel = await mcpPanel();
     stage = "main-panel-shares-ready-owner";
     await expect(serverRow(panel, "secure")).toContainText("连接可用");
     // 原列表命令和底部入口必须指向同一服务，选项沿原 Quick Input 呈现。

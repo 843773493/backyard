@@ -7,7 +7,8 @@ import type {
 
 export type GoalSlashAction =
   | { kind: "show" }
-  | { kind: "edit" }
+  | { kind: "edit"; objective: string }
+  | { kind: "invalid-edit" }
   | { kind: "pause" }
   | { kind: "resume" }
   | { kind: "clear" }
@@ -27,9 +28,12 @@ export function parseGoalSlashAction(args: string): GoalSlashAction {
   if (!objective) {
     return { kind: "show" };
   }
+  if (/^edit(?=\s)/i.test(objective)) {
+    return { kind: "edit", objective: objective.slice(4).trim() };
+  }
   switch (objective.toLowerCase()) {
     case "edit":
-      return { kind: "edit" };
+      return { kind: "invalid-edit" };
     case "pause":
       return { kind: "pause" };
     case "resume":

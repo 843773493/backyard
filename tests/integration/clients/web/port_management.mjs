@@ -116,6 +116,15 @@ try {
   assert(forward); assert.equal(forward.status, 'active'); assert.equal(forward.gateway_id, owner);
   assert.equal(forward.destination.host_id, 'rgw_c3_b'); assert.equal(forward.destination.port, fixture.remotePort); assert(!('workspace_id' in forward));
   result.forward = forward;
+  const runningIcon = cell(forward.forward_id, 'state').locator('.codicon-circle-filled');
+  const runningColor = async () => {
+    await expect(runningIcon).toBeVisible();
+    const color = await runningIcon.evaluate(icon => getComputedStyle(icon, '::before').color);
+    const [red, green, blue] = color.match(/\d+/g).map(Number);
+    assert(green > Math.max(red, blue), `运行状态应显示绿色，实际为 ${color}`);
+    return color;
+  };
+  result.runningIconColors = { light: await runningColor() };
   result.editorsAfterSave = await panel.locator('input,select').evaluateAll(nodes => nodes.map(node => ({ tag: node.tagName, value: node.value, parent: node.parentElement?.outerHTML })));
   await expect(panel.locator('input,select')).toHaveCount(0);
   await expect(panel.locator('.port-grid-label.select-container')).toHaveCount(0);
@@ -208,6 +217,7 @@ try {
   await page.setViewportSize({ width: 660, height: 360 });
   await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.toggleLightDarkThemes'));
   await expect(page.locator('.monaco-workbench.vs-dark')).toBeVisible();
+  result.runningIconColors.dark = await runningColor();
   await page.screenshot({ path: artifacts + '/ports-low-dark.png' });
   result.phase = 'delete';
   await cell(forward.forward_id, 'label').click({ button: 'right' });

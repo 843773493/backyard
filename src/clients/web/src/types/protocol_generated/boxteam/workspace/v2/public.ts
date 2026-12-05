@@ -3297,6 +3297,7 @@ export interface TurnDetailDTO {
   started_at?: string | undefined;
   task_trigger?: string | undefined;
   task_notice: InternalExecutionDisplayItemDTO | undefined;
+  last_model_request: TurnModelRequestDTO | undefined;
 }
 
 /** 原历史视图的工具结果元数据；发现不读 canonical 正文。 */
@@ -3656,6 +3657,22 @@ export interface TurnSummaryDTO {
   started_at?: string | undefined;
   task_trigger?: string | undefined;
   task_notice: InternalExecutionDisplayItemDTO | undefined;
+  last_model_request: TurnModelRequestDTO | undefined;
+}
+
+/** 从同一次请求的已提交消息组投影，缺少上游事实时保持未知。 */
+export interface TurnModelRequestDTO {
+  model?: string | undefined;
+  usage: TurnModelTokenUsageDTO | undefined;
+}
+
+export interface TurnModelTokenUsageDTO {
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  cache_read_input_tokens?: number | undefined;
+  model_calls: number;
+  reported_model_calls: number;
 }
 
 export interface TurnThinkingBlockDTO {
@@ -25313,6 +25330,7 @@ function createBaseTurnDetailDTO(): TurnDetailDTO {
     started_at: undefined,
     task_trigger: undefined,
     task_notice: undefined,
+    last_model_request: undefined,
   };
 }
 
@@ -25373,6 +25391,9 @@ export const TurnDetailDTO: MessageFns<TurnDetailDTO> = {
       started_at: isSet(object.started_at) ? globalThis.String(object.started_at) : undefined,
       task_trigger: isSet(object.task_trigger) ? globalThis.String(object.task_trigger) : undefined,
       task_notice: isSet(object.task_notice) ? InternalExecutionDisplayItemDTO.fromJSON(object.task_notice) : undefined,
+      last_model_request: isSet(object.last_model_request)
+        ? TurnModelRequestDTO.fromJSON(object.last_model_request)
+        : undefined,
     };
   },
 
@@ -25480,6 +25501,9 @@ export const TurnDetailDTO: MessageFns<TurnDetailDTO> = {
     if (message.task_notice !== undefined) {
       obj.task_notice = InternalExecutionDisplayItemDTO.toJSON(message.task_notice);
     }
+    if (message.last_model_request !== undefined) {
+      obj.last_model_request = TurnModelRequestDTO.toJSON(message.last_model_request);
+    }
     return obj;
   },
 
@@ -25527,6 +25551,9 @@ export const TurnDetailDTO: MessageFns<TurnDetailDTO> = {
     message.task_trigger = object.task_trigger ?? undefined;
     message.task_notice = (object.task_notice !== undefined && object.task_notice !== null)
       ? InternalExecutionDisplayItemDTO.fromPartial(object.task_notice)
+      : undefined;
+    message.last_model_request = (object.last_model_request !== undefined && object.last_model_request !== null)
+      ? TurnModelRequestDTO.fromPartial(object.last_model_request)
       : undefined;
     return message;
   },
@@ -27372,6 +27399,7 @@ function createBaseTurnSummaryDTO(): TurnSummaryDTO {
     started_at: undefined,
     task_trigger: undefined,
     task_notice: undefined,
+    last_model_request: undefined,
   };
 }
 
@@ -27433,6 +27461,9 @@ export const TurnSummaryDTO: MessageFns<TurnSummaryDTO> = {
       started_at: isSet(object.started_at) ? globalThis.String(object.started_at) : undefined,
       task_trigger: isSet(object.task_trigger) ? globalThis.String(object.task_trigger) : undefined,
       task_notice: isSet(object.task_notice) ? InternalExecutionDisplayItemDTO.fromJSON(object.task_notice) : undefined,
+      last_model_request: isSet(object.last_model_request)
+        ? TurnModelRequestDTO.fromJSON(object.last_model_request)
+        : undefined,
     };
   },
 
@@ -27543,6 +27574,9 @@ export const TurnSummaryDTO: MessageFns<TurnSummaryDTO> = {
     if (message.task_notice !== undefined) {
       obj.task_notice = InternalExecutionDisplayItemDTO.toJSON(message.task_notice);
     }
+    if (message.last_model_request !== undefined) {
+      obj.last_model_request = TurnModelRequestDTO.toJSON(message.last_model_request);
+    }
     return obj;
   },
 
@@ -27592,6 +27626,108 @@ export const TurnSummaryDTO: MessageFns<TurnSummaryDTO> = {
     message.task_notice = (object.task_notice !== undefined && object.task_notice !== null)
       ? InternalExecutionDisplayItemDTO.fromPartial(object.task_notice)
       : undefined;
+    message.last_model_request = (object.last_model_request !== undefined && object.last_model_request !== null)
+      ? TurnModelRequestDTO.fromPartial(object.last_model_request)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseTurnModelRequestDTO(): TurnModelRequestDTO {
+  return { model: undefined, usage: undefined };
+}
+
+export const TurnModelRequestDTO: MessageFns<TurnModelRequestDTO> = {
+  fromJSON(object: any): TurnModelRequestDTO {
+    return {
+      model: isSet(object.model) ? globalThis.String(object.model) : undefined,
+      usage: isSet(object.usage) ? TurnModelTokenUsageDTO.fromJSON(object.usage) : undefined,
+    };
+  },
+
+  toJSON(message: TurnModelRequestDTO): unknown {
+    const obj: any = {};
+    if (message.model !== undefined) {
+      obj.model = message.model;
+    }
+    if (message.usage !== undefined) {
+      obj.usage = TurnModelTokenUsageDTO.toJSON(message.usage);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<TurnModelRequestDTO>, I>>(base?: I): TurnModelRequestDTO {
+    return TurnModelRequestDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<TurnModelRequestDTO>, I>>(object: I): TurnModelRequestDTO {
+    const message = createBaseTurnModelRequestDTO();
+    message.model = object.model ?? undefined;
+    message.usage = (object.usage !== undefined && object.usage !== null)
+      ? TurnModelTokenUsageDTO.fromPartial(object.usage)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseTurnModelTokenUsageDTO(): TurnModelTokenUsageDTO {
+  return {
+    input_tokens: 0,
+    output_tokens: 0,
+    total_tokens: 0,
+    cache_read_input_tokens: undefined,
+    model_calls: 0,
+    reported_model_calls: 0,
+  };
+}
+
+export const TurnModelTokenUsageDTO: MessageFns<TurnModelTokenUsageDTO> = {
+  fromJSON(object: any): TurnModelTokenUsageDTO {
+    return {
+      input_tokens: isSet(object.input_tokens) ? globalThis.Number(object.input_tokens) : 0,
+      output_tokens: isSet(object.output_tokens) ? globalThis.Number(object.output_tokens) : 0,
+      total_tokens: isSet(object.total_tokens) ? globalThis.Number(object.total_tokens) : 0,
+      cache_read_input_tokens: isSet(object.cache_read_input_tokens)
+        ? globalThis.Number(object.cache_read_input_tokens)
+        : undefined,
+      model_calls: isSet(object.model_calls) ? globalThis.Number(object.model_calls) : 0,
+      reported_model_calls: isSet(object.reported_model_calls) ? globalThis.Number(object.reported_model_calls) : 0,
+    };
+  },
+
+  toJSON(message: TurnModelTokenUsageDTO): unknown {
+    const obj: any = {};
+    if (message.input_tokens !== 0) {
+      obj.input_tokens = Math.round(message.input_tokens);
+    }
+    if (message.output_tokens !== 0) {
+      obj.output_tokens = Math.round(message.output_tokens);
+    }
+    if (message.total_tokens !== 0) {
+      obj.total_tokens = Math.round(message.total_tokens);
+    }
+    if (message.cache_read_input_tokens !== undefined) {
+      obj.cache_read_input_tokens = Math.round(message.cache_read_input_tokens);
+    }
+    if (message.model_calls !== 0) {
+      obj.model_calls = Math.round(message.model_calls);
+    }
+    if (message.reported_model_calls !== 0) {
+      obj.reported_model_calls = Math.round(message.reported_model_calls);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<TurnModelTokenUsageDTO>, I>>(base?: I): TurnModelTokenUsageDTO {
+    return TurnModelTokenUsageDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<TurnModelTokenUsageDTO>, I>>(object: I): TurnModelTokenUsageDTO {
+    const message = createBaseTurnModelTokenUsageDTO();
+    message.input_tokens = object.input_tokens ?? 0;
+    message.output_tokens = object.output_tokens ?? 0;
+    message.total_tokens = object.total_tokens ?? 0;
+    message.cache_read_input_tokens = object.cache_read_input_tokens ?? undefined;
+    message.model_calls = object.model_calls ?? 0;
+    message.reported_model_calls = object.reported_model_calls ?? 0;
     return message;
   },
 };

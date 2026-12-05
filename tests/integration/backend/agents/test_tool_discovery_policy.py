@@ -229,7 +229,7 @@ async def test_previously_verified_oauth_catalog_remains_discoverable_without_ex
         assert known["next_control"]["tool_name"] == "connections.manage"
         assert unknown["error"]["code"] == "tool-not-found" and "连接" in unknown["error"]["message"]
         assert ready["readiness"] == "ready" and ready["execution_ready"] is True
-        assert "连接未就绪" in results[1]["content"]
+        assert "连接未就绪" in results[1]["content"] and "完成授权" in results[1]["content"]
         assert not secure.receipts.exists() or not secure.receipts.read_text().strip()
         assert len(sibling.receipts.read_text().splitlines()) == 1
         assert secure.exchanges == 1

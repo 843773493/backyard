@@ -814,6 +814,34 @@ try {
   }
 
   const completedToolVisible = await completedTool.isVisible();
+  result.phase = "last-model-request-history";
+  await waitForCompletedJob(page, accepted.job_id, workspaceHeaders);
+  const historyContext = await browser.newContext({ viewport: { width: 1920, height: 1100 } });
+  try {
+    const historyPage = await historyContext.newPage();
+    await openWorkbenchPage(historyPage);
+    const bootstrapPath = `/api/v1/sessions/${sessionId}/bootstrap`;
+    const bootstrap = (await api(historyPage, `${bootstrapPath}?thread_id=${threadId}`, { headers: workspaceHeaders })).data;
+    expect(bootstrap.latest_turn).toMatchObject({
+      turn_id: turnId,
+      last_model_request: {
+        model: "browser-chat-tool-loop-stub",
+        usage: {
+          input_tokens: 13_245, output_tokens: 25, total_tokens: 13_270,
+          cache_read_input_tokens: 11_904, model_calls: 1, reported_model_calls: 1,
+        },
+      },
+    });
+    await sessionRow(historyPage, owner).click();
+    const historyTurn = historyPage.locator(`section.boxteam-thread[data-thread-id="${threadId}"] .chat-turn[data-turn-id="${turnId}"]`);
+    await expect(historyTurn.getByText(expectedFinalText, { exact: true })).toBeVisible();
+    await expect(historyTurn.locator(".chat-usage-total")).toHaveText("Token 13.3k");
+    await expect(historyTurn.locator(".chat-usage-cache")).toHaveText("缓存命中 89.9%");
+    await expect(historyTurn.locator(".chat-usage-model")).toContainText("browser-chat-tool-loop-stub");
+    result.lastModelRequestHistory = bootstrap.latest_turn.last_model_request;
+  } finally {
+    await historyContext.close();
+  }
   result.phase = "replay-failure";
   result.replayFailure = await verifyReplayFailure(page, owner, turnId, accepted.message_id, accepted.job_id);
   result.phase = "parallel-threads";

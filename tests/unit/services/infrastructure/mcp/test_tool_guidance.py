@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -70,6 +71,14 @@ def test_explicit_visibility_includes_complete_contract_and_local_extensions(def
     assert automatic["schema_hash"] == definitions[1].schema_hash
     assert body["navigation"][0]["tool_count"] == 2
     assert "skill_load" in body["discovery"]
+
+
+def test_connection_status_does_not_change_automatic_guidance(definition_factory, policies_for):
+    ready = definition_factory("mcp__mini__echo")
+    policies = policies_for((ready,), visible=(ready.metadata.tool_id,))
+    expected = extension_tool_guidance((ready,), policies)
+    for readiness in ("disconnected", "authorization_required"):
+        assert extension_tool_guidance((replace(ready, readiness=readiness),), policies) == expected
 
 
 def test_hard_hidden_and_disabled_do_not_leak_through_navigation(definition_factory, policies_for):

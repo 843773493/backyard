@@ -180,6 +180,23 @@
   font-size: 13px;
 }
 
+.composer-tool-capability-button:has(.composer-tool-cache-warning) {
+  position: relative;
+}
+
+.composer-tool-capability-button:has(.composer-tool-cache-warning) .codicon-eye {
+  transform: translate(-2px, -2px);
+}
+
+.composer-tool-capability-button .composer-tool-cache-warning {
+  position: absolute;
+  inset-inline-end: 0;
+  inset-block-end: 0;
+  color: var(--bt-status-warning);
+  font-size: 9px;
+  pointer-events: none;
+}
+
 .composer-tool-item {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

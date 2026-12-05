@@ -52,6 +52,9 @@ _ACTIVITY_COORDINATES_SQL = load_sql(
 _TOOL_COORDINATES_SQL = load_sql(
     "app.services.infrastructure.rollout_context.storage", "migrations/history/tool_call_coordinates.sql",
 )
+_TURN_EXECUTIONS_SQL = load_sql(
+    "app.services.infrastructure.rollout_context.storage", "migrations/history/turn_executions.sql",
+)
 
 
 _V2_TO_HISTORY_STATUS = {
@@ -111,17 +114,7 @@ class TurnProjectionReadMixin:
             ids,
         ).fetchall()
         v2_turns = connection.execute(
-            "SELECT tr.turn_id, tr.status, tr.final_item_id, tr.session_id, "
-            "tr.thread_id, tr.last_execution_id, e.execution_id, e.session_id, "
-            "e.thread_id, e.turn_id, e.job_id, tr.created_at, tr.updated_at, tr.root_input_item_id, "
-            "(SELECT MIN(started_at) FROM executions attempt WHERE attempt.session_id=tr.session_id "
-            "AND attempt.thread_id=tr.thread_id AND attempt.turn_id=tr.turn_id), "
-            "acceptance.task_trigger FROM turn_records AS tr "
-            "JOIN turn_acceptances acceptance ON acceptance.session_id=tr.session_id "
-            "AND acceptance.thread_id=tr.thread_id AND acceptance.turn_id=tr.turn_id "
-            "LEFT JOIN executions AS e ON e.execution_id = tr.last_execution_id "
-            f"WHERE tr.turn_id IN ({placeholders})",
-            ids,
+            _TURN_EXECUTIONS_SQL.format(turn_ids=placeholders), (view_id, *ids),
         ).fetchall()
         final_rows = connection.execute(
             # 先按本页 final 定位成员，再做 LEFT JOIN；直接连接多表 view
@@ -319,6 +312,7 @@ class TurnProjectionReadMixin:
             turn_id, status, final_item_id, historical_session_id, historical_thread_id,
             last_execution_id, execution_id, execution_session_id,
             execution_thread_id, execution_turn_id, job_id, created_at, changed_at, root_item_id, started_at, task_trigger,
+            last_model_request,
         ) in v2_turns:
             turn_id = strict_text(turn_id, field="turn_records.turn_id")
             historical_owner = (
@@ -372,6 +366,8 @@ class TurnProjectionReadMixin:
             projection["root_input_item_id"] = root_item_id
             projection["task_trigger"] = task_trigger
             projection["task_notice"] = task_notices.get(root_item_id)
+            if last_model_request is not None:
+                projection["last_model_request"] = json.loads(last_model_request)
             started = _required_datetime(started_at, field="executions.started_at") if started_at is not None else None
             projection["started_at"] = started
             created = _required_datetime(created_at, field="turn_records.created_at")

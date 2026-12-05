@@ -80,7 +80,33 @@ describe("AgentToolTree 工具能力按钮", () => {
     ]);
     expect(buttons[5].props.title).toBe("测试 read_file");
     expect(buttons[1].findByType("span").props.className).toContain("codicon-tools");
-    expect(buttons[2].findByType("span").props.className).toContain("codicon-eye");
+    expect(buttons[2].findAllByType("span").map((span) => span.props.className)).toContain("codicon codicon-eye");
+    renderer.unmount();
+  });
+
+  test("只在改变 Provider 工具定义的眼睛按钮上展示缓存警告", () => {
+    const renderer = renderTree({
+      id: "mixed",
+      name: "混合工具",
+      kind: "extension",
+      items: [
+        tool("apply_patch", true, true),
+        tool("search_tools", true, true),
+        { ...tool("mcp__mini__echo", true, false), origin: "mcp" },
+        { ...tool("custom_ci", true, true), origin: "custom" },
+      ],
+    }, {
+      onToggleGroupCapability: () => {},
+      onToggleToolExecution: () => {},
+      onToggleToolModelVisibility: () => {},
+    });
+    const buttons = renderer.root.findAllByType("button");
+    const eyes = buttons.filter((button) => button.findAllByType("span").some((span) => span.props.className === "codicon codicon-eye"));
+    const warnings = eyes.filter((button) => button.findAllByType("span").some((span) => span.props.className?.includes("composer-tool-cache-warning")));
+    // 此时组级点击只会打开隐藏的 MCP 定义，不会改变已开启的内置工具。
+    expect(warnings.map((button) => button.props["aria-label"])).toEqual(["apply_patch：隐藏工具说明"]);
+    act(() => warnings[0].props.onFocus({ currentTarget: { matches: () => true } }));
+    expect(renderer.root.findByProps({ role: "tooltip" }).props.children).toContain("下次请求可能无法复用已有的上下文缓存");
     renderer.unmount();
   });
 
@@ -143,6 +169,7 @@ describe("AgentToolTree 工具能力按钮", () => {
 
     const buttons = renderer.root.findAllByType("button");
     expect(buttons[2].props["aria-pressed"]).toBe("mixed");
+    expect(buttons[2].props["aria-label"]).toBe("扩展工具：隐藏工具说明");
     expect(buttons[2].props.disabled).toBe(false);
     renderer.unmount();
   });

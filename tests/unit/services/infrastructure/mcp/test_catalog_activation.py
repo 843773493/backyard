@@ -8,6 +8,7 @@ from dataclasses import replace
 
 import pytest
 from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.tools import StructuredTool
 from langgraph.checkpoint.base import empty_checkpoint
 
@@ -54,6 +55,11 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
 from app.services.infrastructure.rollout_context.checkpoint.seal import (
     preparation as seal_preparation,
 )
+from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_manager import (
+    ContextSourceDescriptor,
+    ContextSourceManager,
+    ContextSourceOwnerKey,
+)
 from app.services.infrastructure.tool_selection_store import ToolSelectionStore
 from tests.support.mcp.frozen_catalog import (
     catalog_workspace as catalog_workspace,  # noqa: PLC0414 - 显式注入 pytest fixture
@@ -64,6 +70,12 @@ from tests.support.mcp.frozen_catalog import (
 from tests.support.mcp.session_doubles import (
     MutableSchemaSessionFactory,
     drain_pending_relists,
+)
+from tests.support.model_stream.compaction_model import (
+    compaction_summary_model as compaction_summary_model,  # noqa: PLC0414 - 显式注入 pytest fixture
+)
+from tests.support.rollout.compaction_application import (
+    generate_and_adopt_compaction_candidate,
 )
 from tests.support.rollout.context_registry import (
     registry_db as registry_db,  # noqa: PLC0414 - 显式注入 pytest fixture
@@ -370,6 +382,71 @@ async def test_empty_guidance_reappears_after_cold_successor_without_identity_dr
         assert connection.execute(
             "SELECT source_ordinal FROM context_contributions WHERE contribution_id=?", (contribution_id,),
         ).fetchall() == [(ordinal,)]
+
+
+async def test_compaction_keeps_extension_guidance_before_the_changing_history(
+    catalog_runtime, catalog_selection, registry_db, prepare_tool_context, compaction_summary_model,
+):
+    _owner, _factory, registry, _scope = catalog_runtime
+    saver, session, _connection, accepted = registry_db
+    thread = saver._storage.storage.main_thread_id(session)
+    manager = ContextSourceManager(owner=ContextSourceOwnerKey(session, thread), control_state_port=saver)
+    manager.register(ContextSourceDescriptor(
+        source_id="instruction:extension-guidance-test", source_kind="agent_instructions",
+        name="Agent 说明", description="Agent 说明", internal_locator="runtime:extension-guidance-test",
+        root_placement="root_eligible",
+    ), tracking_status="tracked")
+    manager.observe("instruction:extension-guidance-test", "这是独立的系统指令")
+    tool = registry.snapshot(MCP_TOOL_CATALOG_RESOURCE_ID).members[0].member_id
+    catalog_selection.apply_changes(agent_id="default", changes={tool: (True, True)})
+    before, _ = prepare_tool_context("guidance-before-compaction", context_source_manager=manager)
+    original = before["snapshot"]
+    system, guide, user = before["messages"]
+    assert isinstance(system, SystemMessage)
+    assert isinstance(guide, HumanMessage) and parse_source_blocks(guide.content)[0].source_identity == MCP_GUIDANCE_SOURCE_ID
+    assert isinstance(user, HumanMessage) and user.content == "独立草稿"
+    admission = saver.execution_admission(
+        session, thread_id=thread, execution_id=accepted["initial_execution_id"],
+    )
+    checkpoint = empty_checkpoint()
+    checkpoint["id"] = "extension-guidance-before-compaction"
+    checkpoint["channel_values"] = {"messages": [user, AIMessage(
+        id="guidance-compaction-source",
+        content="这是压缩前会话内容，不属于扩展工具指引。\n" * 80,
+    )]}
+    checkpoint["channel_versions"] = {"messages": "1"}
+    with (
+        session_thread_owner_scope(MutationIntentOwner(session, thread), langgraph_thread_id=thread),
+        execution_admission_scope(admission, langgraph_thread_id=thread),
+    ):
+        config = saver.put(build_checkpoint_config(thread), checkpoint, {"source": "loop"}, {"messages": "1"})
+    await generate_and_adopt_compaction_candidate(
+        saver, session_id=session, thread_id=thread, checkpoint_config=config, admission=admission,
+        model=compaction_summary_model, candidate_id="guidance-compaction", task_id="guidance-compaction-task",
+    )
+
+    compacted, _ = prepare_tool_context("guidance-after-compaction", context_source_manager=manager)
+    compiled = compacted["snapshot"].seal_binding.prefix.state
+    assert compiled.epoch.reason.value == "compaction"
+    assert tuple(frame.frame_bytes() for frame in compiled.frames[:2]) == tuple(
+        frame.frame_bytes() for frame in original.seal_binding.prefix.state.frames[:2]
+    )
+    system_after, guide_after, summary, *_ = compacted["messages"]
+    assert isinstance(system_after, SystemMessage) and system_after.content == system.content
+    assert guide_after.content == guide.content and isinstance(guide_after, HumanMessage)
+    assert summary.response_metadata["compaction_summary"] is True
+    assert compacted["tools"] == before["tools"]
+    assert saver.get_context_assembly(session, thread, assembly_id=original.assembly_id) == original
+
+    catalog_selection.apply_changes(agent_id="default", changes={tool: (True, False)})
+    updated, _ = prepare_tool_context("guidance-after-hide", context_source_manager=manager)
+    changed = updated["snapshot"].seal_binding.prefix.state
+    assert changed.epoch == compiled.epoch
+    assert changed.frames[:-1] == compiled.frames
+    delta, = parse_source_blocks(changed.frames[-1].content)
+    assert delta.source_identity == MCP_GUIDANCE_SOURCE_ID and delta.operation == "update"
+    baseline, = parse_source_blocks(guide_after.content)
+    assert json.loads(apply_source_unified_diff(baseline.body, delta.body))["automatic_definitions"] == []
 
 
 async def test_owner_freeze_seal_and_restart_use_exact_guidance_and_members(

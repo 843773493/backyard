@@ -34,6 +34,11 @@
 - **WHEN** 回退开启新 prefix epoch，且目标检查点引用的封存 assembly 与本次请求使用相同 Provider profile 和 ToolSet 兼容键
 - **THEN** 系统沿目标 assembly 的发送顺序复用仍有效的连续前缀，从第一条不再有效的帧开始重建。仍在回退边界内且来源版本、正文、角色、追踪和替换关系均相同的帧保持原字节与消息分组，包括由已冻结资源派生的 MCP 指引。等价的完整 root 保留原封装，内部 epoch 原因不触发 `activate` 到 `restore` 的改写。已移除或确实变化的来源仍按原生命周期规则处理，旧 assembly 保持不可变。
 
+#### Scenario: 采用压缩摘要时保持未变的 system
+
+- **WHEN** 采用摘要后重建前缀，新 system 的来源协议、完整来源顺序、身份、版本、正文、追踪和替换关系均与前驱一致
+- **THEN** 新 epoch SHALL 沿用前驱 system 的模型可见封装字节，不因 `activate`／`restore` 重编码；新 epoch 和来源 provenance 仍如实封存，不修改旧 assembly。来源有实际变化时仍编译当前有效 system。
+
 #### Scenario: 稳定前缀校验失败
 
 - **WHEN** 新 assembly 的父前缀长度、hash 或逐字节内容与已提交父 assembly 不一致
@@ -266,7 +271,12 @@ Workspace配置`context.resource_activation.overrides.mcp_tool_catalog` SHALL使
 
 ### Requirement: Root system 与 post-user source role 必须按位置确定
 
-每个source owner SHALL用typed `root_placement=root_eligible|tail_only`声明根指令资格，CSM不得从路径、文本或`extensions`推断。每个合法prefix epoch的最顶层root context SHALL至多投影为一个`wire_role=system` source item。首次assembly及实际compaction、rewind、Provider ToolSet hard rebase或fork目标首次assembly时，compiler MAY把仍在active view且被owner声明`root_eligible`的受信来源当前完整状态按确定顺序合并成该新root；`tail_only`来源，包括默认外部MCP工具指引，只能作为user-role数据。除此之外，第一条真实用户消息之后任何source完整内容、delta或恢复 SHALL作为独立逻辑item追加，按本spec的来源消息分组合同投影为`wire_role=user`消息，不得改写、合并或前插旧前缀。新epoch物化必须记录base/delta lineage并避免重复选择，旧canonical item和sealed assembly保持字节不变。wire role不能改变canonical source identity、scope或Turn归属；多个逻辑source item允许共享一条新wire消息，不改变其独立生命周期。
+每个source owner SHALL用typed `root_placement=root_eligible|tail_only`声明根指令资格，CSM不得从路径、文本或`extensions`推断。每个合法prefix epoch的最顶层root context SHALL至多投影为一个`wire_role=system` source item。首次assembly及实际compaction、rewind、Provider ToolSet hard rebase或fork目标首次assembly时，compiler MAY把仍在active view且被owner声明`root_eligible`的受信来源当前完整状态按确定顺序合并成该新root；`tail_only`来源，包括扩展工具指引，只能作为user-role数据。除下述扩展工具指引基线外，第一条真实用户消息之后任何source完整内容、delta或恢复 SHALL作为独立逻辑item追加，按本spec的来源消息分组合同投影为`wire_role=user`消息，不得改写、合并或前插旧前缀。新epoch物化必须记录base/delta lineage并避免重复选择，旧canonical item和sealed assembly保持字节不变。wire role不能改变canonical source identity、scope或Turn归属；多个逻辑source item允许共享一条新wire消息，不改变其独立生命周期。
+
+#### Scenario: 扩展工具指引基线先于可变历史
+
+- **WHEN** 首次组装或实际重建前缀（包括采用压缩摘要），且本次冻结扩展目录有非空指引
+- **THEN** 系统 SHALL 将完整指引作为独立的 `user` 来源帧，紧跟 system root（若有），位于摘要及会话消息之前，不与其它动态来源合并；相同指引在相同投影位置使用相同的完整基线编码，不因先前已应用而改写正文。只重投影的 Provider 切换和 rewind 保留原有行为，不为此移动已封存帧。已封存 epoch 内的目录更新、隐藏及清空仍按原安全边界在尾部追加，不通过前插或原地替换破坏稳定前缀。
 
 #### Scenario: 首次组装 root context
 
@@ -291,7 +301,7 @@ Workspace配置`context.resource_activation.overrides.mcp_tool_catalog` SHALL使
 #### Scenario: ToolSet hard rebase 重编译条件化 root
 
 - **WHEN** ToolSet变化使一个仅在特定工具 policy下启用的初始 instruction source改变 included状态
-- **THEN** assembly compiler只在新的 `toolset_changed` epoch按owner的`root_placement`重编译最顶层root system item；`tail_only`和真实用户/工具协议事实仍保留其原有顺序与role，旧sealed assembly不变
+- **THEN** assembly compiler只在新的 `toolset_changed` epoch按owner的`root_placement`重编译最顶层root system item；除按上述规则重新物化扩展工具指引基线外，`tail_only`和真实用户/工具协议事实仍保留其原有顺序与role，旧sealed assembly不变
 
 ### Requirement: CSM 来源内容必须统一封装并向模型解释更新语义
 
@@ -396,6 +406,7 @@ Workspace配置`context.resource_activation.overrides.mcp_tool_catalog` SHALL使
 
 - **WHEN** 已登记`SKILL.md`只修改description、只修改正文，或只修改当前忽略的frontmatter字段
 - **THEN**来源raw revision可以推进，但metadata与activation分别只在自身模型可见payload变化时推进语义revision；第三种变化不推进任一facet或注入item，catalog entry仍可绑定当前来源lineage，不能把metadata和正文误用一个resource revision
+- **AND** 模型可见 Skill 目录的 CSM revision 只由渲染后的目录提示决定。仅正文变化仍须更新冻结目录对 activation 的绑定，但不得为未变的模型目录追加更新或在重建时改写该来源的模型可见版本。
 
 #### Scenario: 多层配置合成且不同watch语义不得共用
 

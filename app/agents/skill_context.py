@@ -19,6 +19,7 @@ from app.agents.instruction_producers import (
 )
 from app.agents.middleware_prompts import SKILLS_SYSTEM_PROMPT
 from app.agents.skill_catalog import PublishedSkillCatalog
+from app.domain.itemized.hashing import sha256_jcs
 from app.services.business.resource_derivations.skill_frontmatter import (
     parse_skill_frontmatter,
 )
@@ -229,15 +230,8 @@ class WorkspaceSkillsMiddleware(AgentMiddleware[Any, Any, Any]):
                 entry.metadata_view() for entry in self._catalog.entries
             ]),
         )
-        register_instruction_producer(
-            self._context_source_manager,
-            InstructionProducerSpec(
-                producer_id="R05", source_id="instruction:skill-catalog",
-                source_kind="skill_catalog_metadata", name="Skill catalog",
-                root_placement="root_eligible", content=content,
-                revision=self._catalog.catalog_revision,
-                update_binding=InstructionUpdateBinding("skill_catalog", self._catalog.catalog_revision, "resource_activation"),
-            ),
+        _register_skill_catalog_prompt(
+            self._context_source_manager, content=content, catalog_revision=self._catalog.catalog_revision,
         )
 
     def _sync_source_bindings(self) -> tuple[ContextSourceDescriptor, ...]:
@@ -325,6 +319,16 @@ class WorkspaceSkillsMiddleware(AgentMiddleware[Any, Any, Any]):
         return None
 
 
+def _register_skill_catalog_prompt(manager: ContextSourceManager, *, content: str, catalog_revision: str) -> None:
+    # 冻结目录仍绑定精确的 Skill 正文；只有模型看见的目录文字决定提示版本。
+    register_instruction_producer(manager, InstructionProducerSpec(
+        producer_id="R05", source_id="instruction:skill-catalog", source_kind="skill_catalog_metadata",
+        name="Skill catalog", root_placement="root_eligible", content=content,
+        revision=sha256_jcs({"content": content}),
+        update_binding=InstructionUpdateBinding("skill_catalog", catalog_revision, "resource_activation"),
+    ))
+
+
 def install_frozen_skill_catalog(
     manager: ContextSourceManager, snapshot: SkillCatalogActivationSnapshot, *,
     include_instructions: bool, pending_catalog: SkillCatalogActivationSnapshot | None,
@@ -342,9 +346,6 @@ def install_frozen_skill_catalog(
         f'- **{binding.name}**: {binding.description}\n  -> 匹配后调用 `skill_load(name="...")` 激活正文'
         for binding in snapshot.entries.values()
     ) or "(No skills available yet.)"
-    register_instruction_producer(manager, InstructionProducerSpec(
-        producer_id="R05", source_id="instruction:skill-catalog", source_kind="skill_catalog_metadata",
-        name="Skill catalog", root_placement="root_eligible",
-        content=SKILLS_SYSTEM_PROMPT.format(skills_list=lines), revision=snapshot.catalog_revision,
-        update_binding=InstructionUpdateBinding("skill_catalog", snapshot.catalog_revision, "resource_activation"),
-    ))
+    _register_skill_catalog_prompt(
+        manager, content=SKILLS_SYSTEM_PROMPT.format(skills_list=lines), catalog_revision=snapshot.catalog_revision,
+    )

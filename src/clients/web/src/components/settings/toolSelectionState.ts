@@ -1,5 +1,9 @@
 import type { ToolCatalogItem, ToolSelectionChange } from "../../types/toolTesting";
 
+export function groupModelVisibilityTarget(items: readonly ToolCatalogItem[]): boolean {
+  return items.some((tool) => tool.execution_enabled && !tool.model_visibility_locked && !tool.model_visible);
+}
+
 export function applyToolSelectionChanges(
   tools: ToolCatalogItem[],
   changes: ToolSelectionChange[],

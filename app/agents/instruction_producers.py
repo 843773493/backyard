@@ -145,8 +145,9 @@ def assert_producer_registrable(spec: InstructionProducerSpec) -> None:
         else "skill_catalog" if spec.producer_id == "R05"
         else "fork_creation" if spec.producer_id == "R11" else "software_release"
     )
+    # 配置和技能目录还发布不会进入提示词的事实，来源正文有自己的版本。
     if binding.owner != expected_owner or (
-        expected_owner != "workspace_config" and binding.publication_revision != spec.revision
+        expected_owner in {"software_release", "fork_creation"} and binding.publication_revision != spec.revision
     ):
         raise InstructionProducerError(
             "instruction-update-binding-conflict",

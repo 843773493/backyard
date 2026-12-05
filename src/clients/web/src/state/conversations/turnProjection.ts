@@ -100,6 +100,7 @@ export function conversationFromTurn(turn: TurnRecord, threadId: string): Conver
     rootLogicalItemOrdinal: turn.root_logical_item_ordinal,
     turnStatus: turn.status as ConversationView["turnStatus"],
     turnFailure: turn.failure,
+    lastModelRequest: turn.last_model_request,
     activityStats: turn.activity_stats
       ? {
           duration_ms: turn.activity_stats.duration_ms ?? null,

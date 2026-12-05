@@ -6,6 +6,8 @@ from typing import Literal, get_args
 from boxteam_plugin_sdk.tool_ui import ActivityTiming, ToolUi
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
+from app.schemas.event import ModelTokenUsagePayload
+
 from .attachment import AttachmentDirectoryURI, AttachmentFileURI
 from .common import JobStatus, PublicErrorDTO
 from .message import ExecutionSteerReceiptDTO
@@ -274,6 +276,11 @@ class TurnActivityStatsDTO(BaseModel):
         return self
 
 
+class TurnModelRequestDTO(BaseModel):
+    model: str | None = Field(default=None, min_length=1)
+    usage: ModelTokenUsagePayload | None = None
+
+
 class TurnBaseDTO(BaseModel):
     """Turn summary 与 detail 共享的稳定身份和状态。
 
@@ -292,6 +299,7 @@ class TurnBaseDTO(BaseModel):
     started_at: datetime | None = None
     task_trigger: str | None = None
     task_notice: InternalExecutionDisplayItemDTO | None = None
+    last_model_request: TurnModelRequestDTO | None = None
     # revision 精确绑定 Session/thread rollout 的 database_meta.history_view_revision；不是单 view、Turn 或 projection_epoch。
     # 同一 owner 的 COW 换 view 仍可比较，跨 owner 不可比；逐行冻结绑定，接受新页不会改写旧行。
     source_view_id: str = Field(min_length=1, description="实际历史读取快照的 view；消息操作原样携带。")

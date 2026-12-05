@@ -5,6 +5,8 @@ import type {
   ToolKind,
   ToolTestRun,
 } from "../../types/toolTesting";
+import TooltipButton from "../overlays/TooltipButton";
+import { groupModelVisibilityTarget } from "./toolSelectionState";
 
 export interface ToolGroup {
   id: string;
@@ -36,6 +38,38 @@ function ariaPressed(
   state: "on" | "off" | "mixed",
 ): boolean | "mixed" {
   return state === "mixed" ? "mixed" : state === "on";
+}
+
+function toolVisibilityChangesPrefix(tool: ToolCatalogItem): boolean {
+  // 扩展定义走 CSM；内置发现入口固定包含在 Provider ToolSet 中。
+  return tool.origin === "builtin" && tool.tool_id !== "search_tools"
+    && tool.execution_enabled && !tool.model_visibility_locked;
+}
+
+function ToolVisibilityButton({ name, state, show, disabled, changesPrefix, onClick }: {
+  name: string;
+  state: "on" | "off" | "mixed";
+  show: boolean;
+  disabled: boolean;
+  changesPrefix: boolean;
+  onClick: () => void;
+}) {
+  const hint = t(show ? "composer.tools.showDefinitionHint" : "composer.tools.hideDefinitionHint");
+  return (
+    <TooltipButton
+      type="button"
+      className="composer-tool-capability-button"
+      data-state={state}
+      aria-pressed={ariaPressed(state)}
+      aria-label={t(show ? "composer.tools.showDefinition" : "composer.tools.hideDefinition", name)}
+      tooltip={changesPrefix ? `${hint} · ${t("composer.tools.prefixCacheWarning")}` : hint}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      <span className="codicon codicon-eye" aria-hidden="true" />
+      {changesPrefix && <span className="codicon codicon-warning composer-tool-cache-warning" aria-hidden="true" />}
+    </TooltipButton>
+  );
 }
 
 export default function AgentToolTree({
@@ -79,6 +113,7 @@ export default function AgentToolTree({
         const groupSaving = group.items.some((tool) =>
           savingToolIds.has(tool.tool_id)
         );
+        const nextModelVisibility = groupModelVisibilityTarget(group.items);
         return (
           <div className="composer-tool-group" key={group.id}>
             <div className="composer-tool-group-row">
@@ -114,18 +149,14 @@ export default function AgentToolTree({
                   >
                     <span className="codicon codicon-tools" aria-hidden="true" />
                   </button>
-                  <button
-                    type="button"
-                    className="composer-tool-capability-button"
-                    data-state={modelState}
-                    aria-pressed={ariaPressed(modelState)}
-                    aria-label={t(modelState === "on" ? "composer.tools.hideDefinition" : "composer.tools.showDefinition", group.name)}
-                    title={t(modelState === "on" ? "composer.tools.hideDefinitionHint" : "composer.tools.showDefinitionHint")}
+                  <ToolVisibilityButton
+                    name={group.name}
+                    state={modelState}
+                    show={nextModelVisibility}
                     disabled={groupSaving || executionState === "off" || group.items.every((tool) => tool.model_visibility_locked)}
+                    changesPrefix={group.items.some((tool) => toolVisibilityChangesPrefix(tool) && tool.model_visible !== nextModelVisibility)}
                     onClick={() => onToggleGroupCapability(group, "model")}
-                  >
-                    <span className="codicon codicon-eye" aria-hidden="true" />
-                  </button>
+                  />
                 </div>
               </div>
             </div>
@@ -154,18 +185,14 @@ export default function AgentToolTree({
                           >
                             <span className="codicon codicon-tools" aria-hidden="true" />
                           </button>
-                          <button
-                            type="button"
-                            className="composer-tool-capability-button"
-                            data-state={tool.model_visible ? "on" : "off"}
-                            aria-pressed={tool.model_visible}
-                            aria-label={t(tool.model_visible ? "composer.tools.hideDefinition" : "composer.tools.showDefinition", tool.name)}
-                            title={t(tool.model_visible ? "composer.tools.hideDefinitionHint" : "composer.tools.showDefinitionHint")}
+                          <ToolVisibilityButton
+                            name={tool.name}
+                            state={tool.model_visible ? "on" : "off"}
+                            show={!tool.model_visible}
                             disabled={saving || tool.model_visibility_locked || !tool.execution_enabled}
+                            changesPrefix={toolVisibilityChangesPrefix(tool)}
                             onClick={() => onToggleToolModelVisibility(tool.tool_id)}
-                          >
-                            <span className="codicon codicon-eye" aria-hidden="true" />
-                          </button>
+                          />
                         </div>
                         <span className="composer-tool-item-copy">
                           <span className="composer-tool-item-name-row">

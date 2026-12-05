@@ -937,6 +937,7 @@
   "composer.tools.parameters": "参数 schema",
   "composer.tools.policyExecutionLocked": "执行能力由工作区策略锁定",
   "composer.tools.policyVisibilityLocked": "模型可见性由工作区策略锁定",
+  "composer.tools.prefixCacheWarning": "此操作会改变发送给模型的工具定义，下次请求可能无法复用已有的上下文缓存。",
   "composer.tools.progress": "进度 {0}% · {1}/{2} 通过",
   "composer.tools.progressFailed": "测试进度读取失败：{0}",
   "composer.tools.providerSummary": "{0} 通过，{1} 失败；实际请求模型 {2} 次，其中 {3} 次只返回 reasoning，{4} 次瞬态故障重试",

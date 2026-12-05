@@ -267,8 +267,12 @@ class ExtensionCatalogBindingRef:
                 f"tool_name={tool_name!r} binding_id={self.binding_id}"
             )
         member = self.members[index]
-        if member_readiness(member) != "ready":
-            raise ExtensionTargetResolutionError(f"sealed target 的连接未就绪，须重新连接并取得新目录: {tool_name}")
+        readiness = member_readiness(member)
+        if readiness != "ready":
+            action = "完成授权" if readiness == "authorization_required" else "重新连接"
+            raise ExtensionTargetResolutionError(
+                f"MCP 连接未就绪：请在工作区连接管理中为 {member.server_id!r} {action}，再重新发现并调用 {tool_name!r}"
+            )
         return _target_from_member(member)
 
 

@@ -937,6 +937,7 @@
   "composer.tools.parameters": "Parameter schema",
   "composer.tools.policyExecutionLocked": "Execution is locked by workspace policy",
   "composer.tools.policyVisibilityLocked": "Model visibility is locked by workspace policy",
+  "composer.tools.prefixCacheWarning": "This changes the tool definitions sent to the model and may prevent the next request from reusing the prompt cache.",
   "composer.tools.progress": "Progress {0}% · {1}/{2} passed",
   "composer.tools.progressFailed": "Failed to read test progress: {0}",
   "composer.tools.providerSummary": "{0} passed, {1} failed; {2} model calls, including {3} reasoning-only responses and {4} transient failure retries",

@@ -180,8 +180,12 @@ async def test_basic_chat_tool_loop_through_real_browser_composer(
             ([{"role": "assistant", "tool_calls": [{
                 "index": 0, "id": "call_browser_chat_tool_loop", "type": "function",
                 "function": {"name": "read_file", "arguments": '{"path":"'},
-            }]}, {"tool_calls": [{"index": 0, "function": {"arguments": 'README.md"}'}}]}], "tool_calls"),
-            ([{"role": "assistant", "content": FINAL_RESPONSE}], "stop"),
+            }]}, {"tool_calls": [{"index": 0, "function": {"arguments": 'README.md"}'}}]}], "tool_calls",
+             {"prompt_tokens": 8_000, "completion_tokens": 10, "total_tokens": 8_010}),
+            ([{"role": "assistant", "content": FINAL_RESPONSE}], "stop", {
+                "prompt_tokens": 13_245, "completion_tokens": 25, "total_tokens": 13_270,
+                "prompt_tokens_details": {"cached_tokens": 11_904},
+            }),
         ]
         interactions = [build_cassette(
             asset_id="browser-chat-tool-loop", model="browser-chat-tool-loop-stub",
@@ -189,8 +193,9 @@ async def test_basic_chat_tool_loop_through_real_browser_composer(
             frames=chat_completion_frames(
                 response_id=f"chatcmpl-browser-tool-loop-{index}", model="browser-chat-tool-loop-stub",
                 deltas=deltas, finish_reason=finish_reason,
+                usage=usage,
             ),
-        ).raw["interactions"][0] for index, (deltas, finish_reason) in enumerate(responses, start=1)]
+        ).raw["interactions"][0] for index, (deltas, finish_reason, usage) in enumerate(responses, start=1)]
         parallel_interactions = [build_cassette(
             asset_id="browser-parallel-threads", model="browser-chat-tool-loop-stub",
             url=f"http://127.0.0.1:{port_block.port(10)}/v1/chat/completions",

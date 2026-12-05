@@ -1,4 +1,5 @@
 import { TranscriptTestView } from "../../../tests/fixtures/transcriptView";
+import { conversationFromTurn } from "../../../state/conversations/turnProjection";
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
@@ -14,14 +15,20 @@ describe("ChatTurn 用户动作", () => {
   for (const displayMode of ["history", "live"] as const) {
     test(`${displayMode} 的真实用量进入摘要行，未知用量不创建占位`, () => {
       const value = conversation("done");
-      value.displayMode = displayMode;
       value.turnId = "turn-usage";
-      value.events = [{ ...value.events[0], type: "agent_end", payload: {
-        token_usage: { total_tokens: 0, input_tokens: 0, output_tokens: 0,
-          cache_read_input_tokens: 0, model_calls: 1, reported_model_calls: 1 },
-      } }];
+      const tokenUsage = { total_tokens: 0, input_tokens: 0, output_tokens: 0,
+        cache_read_input_tokens: 0, model_calls: 1, reported_model_calls: 1 };
+      const view = displayMode === "history" ? conversationFromTurn({
+        turn_id: value.turnId, job_id: "job-usage", session_id: value.sessionId,
+        ordinal: 1, root_logical_item_ordinal: 1, revision: 1, status: "completed",
+        created_at: "2026-12-05T10:00:00Z", updated_at: "2026-12-05T10:00:01Z",
+        source_view_id: "view-usage", source_view_revision: 1, items_view: "summary",
+        last_model_request: { usage: tokenUsage },
+      }, value.threadId!) : { ...value, displayMode, events: [{
+        ...value.events[0], type: "agent_end", payload: { token_usage: tokenUsage },
+      }] };
       let renderer!: ReactTestRenderer;
-      act(() => { renderer = create(<ChatTurn {...chatTurnProps(value)} />); });
+      act(() => { renderer = create(<ChatTurn {...chatTurnProps(view)} />); });
       try {
         const header = renderer.root.findByProps({ className: "chat-thinking-toggle" });
         const usage = header.findByProps({ className: "chat-response-token-usage" });
@@ -32,7 +39,7 @@ describe("ChatTurn 用户动作", () => {
         expect(usage.props["aria-label"]).toContain("输出：0");
         expect(renderer.root.findAllByProps({ className: "chat-response-actions" })).toHaveLength(0);
         if (displayMode === "live") expect(JSON.stringify(renderer.toJSON())).not.toContain("Item 计数同步中");
-        act(() => renderer.update(<ChatTurn {...chatTurnProps({ ...value, events: [] })} />));
+        act(() => renderer.update(<ChatTurn {...chatTurnProps({ ...view, events: [], lastModelRequest: undefined })} />));
         expect(renderer.root.findAllByProps({ className: "chat-response-token-usage" })).toHaveLength(0);
       } finally { act(() => renderer.unmount()); }
     });

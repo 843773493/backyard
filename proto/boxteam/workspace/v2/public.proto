@@ -3234,6 +3234,7 @@ message TurnDetailDTO {
   optional google.protobuf.Timestamp started_at = 33;
   optional string task_trigger = 34;
   InternalExecutionDisplayItemDTO task_notice = 35;
+  TurnModelRequestDTO last_model_request = 36;
 }
 
 // 原历史视图的工具结果元数据；发现不读 canonical 正文。
@@ -3577,6 +3578,22 @@ message TurnSummaryDTO {
   optional google.protobuf.Timestamp started_at = 34;
   optional string task_trigger = 35;
   InternalExecutionDisplayItemDTO task_notice = 36;
+  TurnModelRequestDTO last_model_request = 37;
+}
+
+// 从同一次请求的已提交消息组投影，缺少上游事实时保持未知。
+message TurnModelRequestDTO {
+  optional string model = 1;
+  TurnModelTokenUsageDTO usage = 2;
+}
+
+message TurnModelTokenUsageDTO {
+  int64 input_tokens = 1;
+  int64 output_tokens = 2;
+  int64 total_tokens = 3;
+  optional int64 cache_read_input_tokens = 4;
+  int64 model_calls = 5;
+  int64 reported_model_calls = 6;
 }
 
 message TurnThinkingBlockDTO {

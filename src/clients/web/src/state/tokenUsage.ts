@@ -52,6 +52,9 @@ function parseTokenUsage(value: unknown): ConversationTokenUsage | null {
 export function conversationTokenUsage(
   conversation: ConversationView,
 ): ConversationTokenUsage | null {
+  if (conversation.displayMode === "history") {
+    return parseTokenUsage(conversation.lastModelRequest?.usage);
+  }
   for (let index = conversation.events.length - 1; index >= 0; index -= 1) {
     const event = conversation.events[index];
     if (event.type !== "agent_end") {
@@ -63,19 +66,16 @@ export function conversationTokenUsage(
     }
   }
 
-  const assistantMessages = conversation.assistantMessages ?? [];
-  for (let index = assistantMessages.length - 1; index >= 0; index -= 1) {
-    const usage = parseTokenUsage(assistantMessages[index].metadata?.token_usage);
-    if (usage) {
-      return usage;
-    }
-  }
   return null;
 }
 
 export function conversationModelUsage(
   conversation: ConversationView,
 ): ConversationModelUsage | null {
+  if (conversation.displayMode === "history") {
+    const finalModelId = conversation.lastModelRequest?.model;
+    return finalModelId ? { finalModelId } : null;
+  }
   let finalModelId: string | null = null;
   for (const event of conversation.events) {
     if (event.type !== "llm_request") {

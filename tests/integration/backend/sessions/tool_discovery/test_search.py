@@ -371,7 +371,8 @@ async def test_known_unready_definition_is_frozen_without_execution_qualificatio
     owner, _factory, registry, _scope = catalog_runtime
     saver, session, _connection, _accepted = registry_db
     thread = saver._storage.storage.main_thread_id(session)
-    _wire, ready = prepare_tool_context("known:ready")
+    before_wire, ready = prepare_tool_context("known:ready")
+    ready_guidance = next(snapshot for snapshot in registry.capture().snapshots if snapshot.facet == "activation")
     original_binding = owner.binding_snapshot()
     await owner.disconnect_server("mini", admit=lambda: None)
     if readiness == "authorization_required":
@@ -379,9 +380,16 @@ async def test_known_unready_definition_is_frozen_without_execution_qualificatio
     disconnected_binding = owner.binding_snapshot()
     assert {member.member_id for member in disconnected_binding.members} == {"mcp__mini__echo"}
     assert not disconnected_binding.targets and not owner.get_tools()
-    with pytest.raises(ExtensionTargetResolutionError, match="连接未就绪"):
+    required_action = "完成授权" if readiness == "authorization_required" else "重新连接"
+    with pytest.raises(ExtensionTargetResolutionError, match=rf"连接未就绪.*'mini'.*{required_action}"):
         disconnected_binding.resolve("mcp__mini__echo")
-    _wire, frozen = prepare_tool_context("known:unready")
+    after_wire, frozen = prepare_tool_context("known:unready")
+    unready_guidance = next(snapshot for snapshot in registry.capture().snapshots if snapshot.facet == "activation")
+    assert (unready_guidance.revision, unready_guidance.payload) == (ready_guidance.revision, ready_guidance.payload)
+    before = saver.get_context_assembly(session, thread, assembly_id=before_wire["assembly_id"])
+    after = saver.get_context_assembly(session, thread, assembly_id=after_wire["assembly_id"])
+    assert before.seal_binding.prefix.state.epoch == after.seal_binding.prefix.state.epoch
+    assert before.request_hash == after.request_hash
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
         catalog = restore_frozen_tool_catalog(frozen, lambda snapshot, binding: cold.read_resource_activation_payload(
             snapshot, binding, storage_owner=(session, thread)))
@@ -408,8 +416,6 @@ async def test_known_unready_definition_is_frozen_without_execution_qualificatio
     assert "连接管理入口" in found["next_step"]
     assert "next_control" not in found  # 本 fixture 没有登记连接控制，不虚构可调用工具。
     assert missing["error"]["code"] == "tool-not-found"
-    parent = next(snapshot for snapshot in registry.capture().snapshots if snapshot.facet == "activation")
-    assert any(group.get("connection_required_count") == 1 for group in json.loads(parent.payload["content"])["navigation"])
     task_results = json.loads(await tool.ainvoke({"query": "CI 失败"}))["results"]
     assert any(item["tool_id"] == "mcp__mini__echo" and item["readiness"] == readiness for item in task_results)
     for hidden in ("execution_disabled", "model_hidden"):

@@ -43,6 +43,7 @@ from app.domain.itemized.plans.contributions import (
 )
 from app.domain.itemized.plans.request import ContextRequestPlan
 from app.domain.itemized.records import CanonicalItemRecord
+from app.services.infrastructure.mcp.extension_catalog import MCP_GUIDANCE_SOURCE_ID
 from app.services.infrastructure.rollout_context.runtime.context_sources.delta import (
     index_source_frames,
 )
@@ -96,7 +97,7 @@ def source_contributions(batch: PendingContextSourceBatch) -> tuple[ContextContr
     return tuple(contributions)
 
 
-def _same_rewind_source(old: SourceModelBlock, current: SourceModelBlock) -> bool:
+def _same_source_block(old: SourceModelBlock, current: SourceModelBlock) -> bool:
     # 两种操作都提供同一份完整有效状态；版本更新、替换关系和追踪仍须相同。
     return old == current or (
         old.representation == "full"
@@ -156,7 +157,7 @@ def _rewind_prefix(
                 members += frames[index].item_refs
                 blocks.extend(parse_source_blocks(frames[index].content, expected_version=old.source_protocol))
             if members != old.item_refs or not all(
-                _same_rewind_source(left, right)
+                _same_source_block(left, right)
                 for left, right in zip(parse_source_blocks(old.content, expected_version=old.source_protocol), blocks, strict=True)
             ):
                 break
@@ -338,10 +339,12 @@ def compile_prefix_context(
         selected_identities.extend(identity for _, identity in candidates.values())
         root = compile_root_item(state, [candidate for candidate, _ in candidates.values()])
         if root is not None:
-            old_root = None if rewind_binding is None else rewind_binding.root
+            # 压缩只替换历史；等价的完整 root 不因 epoch 原因变化而重编码。
+            prior_root_binding = previous_binding if state.epoch.reason == EpochReason.COMPACTION else rewind_binding
+            old_root = None if prior_root_binding is None else prior_root_binding.root
             if (old_root is not None and old_root.source_protocol == root.source_protocol
                     and len(old_root.sources) == len(root.sources)
-                    and all(_same_rewind_source(old, current) for old, current in zip(
+                    and all(_same_source_block(old, current) for old, current in zip(
                         parse_source_blocks(old_root.content, expected_version=old_root.source_protocol),
                         parse_source_blocks(root.content, expected_version=root.source_protocol), strict=True,
                     ))):
@@ -364,24 +367,6 @@ def compile_prefix_context(
                         + entry.ref.ref_id
                     )
                 selected_identities.append(identity)
-    inherited = set(selected_identities)
-    canonical_items = [
-        item for item in items
-        if ("canonical_item", item.item_id, plan.thread_id) in by_identity
-        and ("canonical_item", item.item_id, plan.thread_id) not in inherited
-    ]
-    # 真实 terminal outcomes 全部选入之后才追加来源通知；不以物理 append 交错排序。
-    canonical_items = [
-        item for item in canonical_items if item.semantic_kind != "runtime_notice"
-    ] + [
-        item for item in canonical_items if item.semantic_kind == "runtime_notice"
-    ]
-    canonical_frames, canonical_ids = project_canonical_prefix_frames(
-        canonical_items, provider_profile=provider_profile,
-        start_ordinal=len(state.frames) + len(frames),
-    )
-    frames.extend(canonical_frames)
-    selected_identities.extend(("canonical_item", item_id, plan.thread_id) for item_id in canonical_ids)
     source_by_id = {source.descriptor.source_id: source for source in batch.sources}
     rewind_sources: set[str] = set()
     if rewind_binding is not None:
@@ -413,6 +398,64 @@ def compile_prefix_context(
     )
     current_tail = {(source.descriptor.source_id, source.revision): content
                     for _, source, content, _, _ in tail_values} if rebuilding else {}
+    replacements = SourceReplacementIndex()
+
+    def append_source(
+        ref_id: str, source: ContextSourceSnapshot, content: str,
+        operation: Literal["activate", "update", "replace", "restore"],
+        base_revision: str | None,
+    ) -> ProviderProfileItemFrame:
+        block = SourceModelBlock(
+            source_identity=source.descriptor.source_id, name=source.descriptor.name,
+            source_kind=source.descriptor.source_kind, operation=operation,
+            revision=source.revision, base_revision=base_revision,
+            representation="unified_diff" if operation == "update" and content != source.content else "full",
+            source_tracking_at_seal="tracked" if source.tracked else "untracked",
+            root_placement=source.descriptor.root_placement, body=content,
+        )
+        replaced = replacements.replacements_for(block)
+        if any(ref.source_identity != block.source_identity for ref in replaced):
+            block = replace(block, operation="replace")
+        block = replace(block, replaces=replaced)
+        replacements.record(block)
+        frame = ProviderProfileItemFrame(
+            len(state.frames) + len(frames) + 1, provider_profile, "user", "text", render_source_blocks((block,)),
+            (AppendedItemRef(
+                "source_item", ref_id, source.descriptor.source_id, source.revision,
+                "tracked" if source.tracked else "untracked",
+            ),),
+            source_protocol=CURRENT_SOURCE_PROTOCOL_VERSION,
+        )
+        selected_identities.append(("request_only", ref_id, plan.thread_id))
+        frames.append(frame)
+        return frame
+
+    # 完整扩展指引在新前缀中先于摘要，独立成 user 帧而不提升为系统指令。
+    # 每个新前缀都从完整基准开始；相同定义不因 activate/restore 不同而丢失缓存。
+    guidance = next(
+        (value for value in tail_values if value[1].descriptor.source_id == MCP_GUIDANCE_SOURCE_ID and value[2]),
+        None,
+    ) if rebuilding and state.epoch.reason != EpochReason.REWIND else None
+    guidance_frame = append_source(*guidance[:3], "activate", None) if guidance is not None else None
+
+    inherited = set(selected_identities)
+    canonical_items = [
+        item for item in items
+        if ("canonical_item", item.item_id, plan.thread_id) in by_identity
+        and ("canonical_item", item.item_id, plan.thread_id) not in inherited
+    ]
+    # 真实 terminal outcomes 全部选入之后才追加来源通知；不以物理 append 交错排序。
+    canonical_items = [
+        item for item in canonical_items if item.semantic_kind != "runtime_notice"
+    ] + [
+        item for item in canonical_items if item.semantic_kind == "runtime_notice"
+    ]
+    canonical_frames, canonical_ids = project_canonical_prefix_frames(
+        canonical_items, provider_profile=provider_profile,
+        start_ordinal=len(state.frames) + len(frames),
+    )
+    frames.extend(canonical_frames)
+    selected_identities.extend(("canonical_item", item_id, plan.thread_id) for item_id in canonical_ids)
     ordinal = len(state.frames) + len(frames)
     if rebuilding and retained_source_assembly is not None:
         root_revisions = {source.source_identity: source.revision for source in (() if root is None else root.sources)}
@@ -476,38 +519,17 @@ def compile_prefix_context(
                     content=render_source_blocks(tuple(kept_blocks), version=frame.source_protocol) if frame.source_protocol is not None else frame.content,
                     item_refs=tuple(kept_refs),
                 ))
-    replacements = SourceReplacementIndex()
     for frame in (*state.frames, *frames):
-        if frame.source_protocol is not None:
+        if frame.source_protocol is not None and frame is not guidance_frame:
             for block in parse_source_blocks(frame.content, expected_version=frame.source_protocol):
                 replacements.record(block)
     new_source_start = len(frames)
-    for ref_id, source, content, operation, base_revision in tail_values:
-        block = SourceModelBlock(
-            source_identity=source.descriptor.source_id, name=source.descriptor.name,
-            source_kind=source.descriptor.source_kind, operation=operation,
-            revision=source.revision, base_revision=base_revision,
-            representation="unified_diff" if operation == "update" and content != source.content else "full",
-            source_tracking_at_seal="tracked" if source.tracked else "untracked",
-            root_placement=source.descriptor.root_placement, body=content,
-        )
-        replaced = replacements.replacements_for(block)
-        if any(ref.source_identity != block.source_identity for ref in replaced):
-            block = replace(block, operation="replace")
-        block = replace(block, replaces=replaced)
-        replacements.record(block)
-        ordinal += 1
-        selected_identities.append(("request_only", ref_id, plan.thread_id))
-        frames.append(ProviderProfileItemFrame(
-            ordinal, provider_profile, "user", "text", render_source_blocks((block,)),
-            (AppendedItemRef(
-                "source_item", ref_id, source.descriptor.source_id, source.revision,
-                "tracked" if source.tracked else "untracked",
-            ),),
-            source_protocol=CURRENT_SOURCE_PROTOCOL_VERSION,
-        ))
+    for value in tail_values:
+        if value is not guidance:
+            append_source(*value)
     # 持久 overlay 是独立的 post-user 来源；沿已有 typed ref 的 base/delta 顺序追加。
     inherited = set(selected_identities)
+    ordinal = len(state.frames) + len(frames)
     for ref in plan.refs:
         identity = selection_ref_identity(ref)
         if ref.base_delta_role not in {"base", "delta"} or identity in inherited:

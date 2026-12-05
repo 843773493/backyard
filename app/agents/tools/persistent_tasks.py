@@ -44,7 +44,10 @@ class GoalFields(BaseModel):
     objective: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_GOAL_OBJECTIVE_CHARS)
     ] | None = None
-    token_budget: int | None = Field(default=None, gt=0, description="编辑时省略保留原预算，null 取消上限。")
+    token_budget: int | None = Field(
+        default=None, gt=0,
+        description="仅在用户明确指定预算时填写。创建时省略表示无上限，编辑时省略保留原预算。编辑时用 null 取消上限。",
+    )
 
 
 async def _manage_goal(
@@ -155,19 +158,34 @@ def create_manage_task_tool(*, service: PersistentTaskService, invocation_contex
         task_id: Annotated[str, Field(min_length=1)] | None = None,
         expected_revision: Annotated[int, Field(ge=1)] | None = None,
         goal: GoalFields | None = None,
-        configuration: PersistentTaskConfigurationDTO | None = None,
+        configuration: Annotated[
+            PersistentTaskConfigurationDTO | None,
+            Field(description=(
+                "自动化的完整配置，仅用于 create 和 edit。trigger 决定何时触发。"
+                "固定间隔用 builtin.interval 和 interval_seconds，定时用 builtin.cron 和 expression，"
+                "按用户要求填写 timezone。condition 决定触发后是否投递。"
+                "无需判断时用 builtin.always，有条件时用对应的 rule、script 或 model 参数。"
+                "模型判断使用独立于动作目标和执行结束来源的 Thread。"
+                "context.content 填要送给目标 Thread 的正文。"
+                "向当前 Thread 投递时，用 builtin.runtime_source 并把 list 返回的 thread_uri 填入 target_uri。"
+                "只发布上下文用 context_only，发布后还要执行一轮用 context_and_run。"
+            )),
+        ] = None,
     ) -> object:
         """查看或管理当前 Thread 的持久任务。
 
-        goal 是主 Thread 的长期目标。用 get 查询状态、预算和用量。只有用户明确要求时，才可 create、edit、pause、resume 或 delete。
-        create 和 edit 用 goal 传入 objective 或 token_budget。edit、resume、delete 使用 get 返回的 control_revision 作为 expected_revision。
-        resume 继续暂停、阻塞或受限的目标。预算耗尽时先调整预算；delete 清除当前目标，保留记录。
-        仅实际完成且无遗留工作才可 complete。相同阻塞连续至少三个 Goal 轮次，且缺少用户输入或外部状态变化便无法推进时，才可 block。
-        恢复后重新计算阻塞轮次。困难、缓慢、需要澄清和预算即将耗尽均不构成完成或阻塞。
+        kind=goal 管理主 Thread 的长期目标。用 get 查询状态、预算和用量。只有用户明确要求时，才可 create、edit、pause、resume 或 delete。
+        create 用 goal.objective 填写目标。已有未完成 Goal 时，创建会被拒绝；用户要修改原目标时用 edit。
+        edit、resume、delete 用 get 返回的 control_revision 作为 expected_revision。resume 前先处理已耗尽的预算。delete 清除当前目标并保留历史。
+        pause 只适用于进行中的 Goal。根据工具回执报告状态；确认暂停后结束本轮 Goal 工作。
+        目标实际完成且无遗留工作才可 complete。有预算的 Goal 完成后，报告工具返回的最终 token 用量。
+        同一阻塞连续出现至少三轮，且需要用户输入或外部状态变化才能推进时，才可 block。恢复后重新计数。
+        困难、缓慢、需要澄清和预算即将耗尽均不构成完成或阻塞。
 
-        automation 是自动化任务。list 列出以当前 Thread 为动作目标的任务。接下来用 task_id 查询或操作。
-        create 和 edit 接收任务 configuration，动作须指向 list 返回的 thread_uri。edit、pause、resume、delete 使用 get 返回的 revision。
-        delete 终止任务并保留历史。只有在用户明确要求时才创建或控制自动化。
+        kind=automation 管理以当前 Thread 为动作目标的任务。list 返回目标 thread_uri 和已有任务；用 task_id 调用 get 查看完整配置和状态。
+        只有用户明确要求时，才可 create、edit、pause、resume 或 delete。create 和 edit 提供完整 configuration，动作目标须为当前 Thread。
+        edit、pause、resume、delete 用 get 返回的 revision 作为 expected_revision。delete 终止任务并保留历史。
+        以工具返回的 lifecycle 确认变更。自动化的完成和阻塞由调度结果决定。
         """
         binding = invocation_context.thread_binding
         if binding is None:

@@ -27,6 +27,7 @@ import AgentToolTree, { type ToolGroup } from "./AgentToolTree";
 import { gatewayWorkspaceKey, type GatewayWorkspaceRequestTarget } from "../../api/workspaceIdentity";
 import {
   applyToolSelectionChanges,
+  groupModelVisibilityTarget,
   restoreToolSelectionAfterSaveFailure,
 } from "./toolSelectionState";
 import { errorMessage } from "../../utils/errorMessage";
@@ -308,9 +309,7 @@ export default function AgentToolSettings({
     }
     const enableGroup = capability === "execution"
       ? editableItems.some((tool) => !tool.execution_enabled)
-      : editableItems.some(
-          (tool) => tool.execution_enabled && !tool.model_visible,
-        );
+      : groupModelVisibilityTarget(editableItems);
     const changes = editableItems.map((tool) => ({
       tool_id: tool.tool_id,
       execution_enabled: capability === "execution"

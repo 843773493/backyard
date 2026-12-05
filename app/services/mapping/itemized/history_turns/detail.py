@@ -14,6 +14,7 @@ from app.schemas.internal_v2.trace import TraceEventDTO
 from app.schemas.internal_v2.turn import (
     TurnActivityStatsDTO,
     TurnDetailDTO,
+    TurnModelRequestDTO,
     TurnResponseItemDTO,
     TurnThinkingBlockDTO,
     TurnToolSummaryDTO,
@@ -224,6 +225,7 @@ def build_detail(
         if position is not None:
             receipt, item.logical_item_ordinal = position
             item.steer = ExecutionSteerReceiptDTO.model_validate(receipt)
+    last_model_request = projection.get("last_model_request") if projection is not None else None
     detail = TurnDetailDTO(
         failure=projection.get("failure") if projection is not None else None,
         turn_id=turn_id,
@@ -261,6 +263,7 @@ def build_detail(
         tool_summary_truncated=tool_summary_truncated,
         final_response=final_text,
         response_items=response_items or [],
+        last_model_request=TurnModelRequestDTO.model_validate(last_model_request) if last_model_request is not None else None,
         items=selected_tool_items,
         detail_truncated=tool_summary_truncated or final_text_truncated,
         activity_stats=activity_stats,

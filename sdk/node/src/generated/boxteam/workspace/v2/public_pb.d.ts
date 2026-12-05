@@ -14043,6 +14043,11 @@ export declare type TurnDetailDTO = Message<"boxteam.workspace.v2.TurnDetailDTO"
    * @generated from field: boxteam.workspace.v2.InternalExecutionDisplayItemDTO task_notice = 35;
    */
   taskNotice?: InternalExecutionDisplayItemDTO | undefined;
+
+  /**
+   * @generated from field: boxteam.workspace.v2.TurnModelRequestDTO last_model_request = 36;
+   */
+  lastModelRequest?: TurnModelRequestDTO | undefined;
 };
 
 /**
@@ -15512,6 +15517,11 @@ export declare type TurnSummaryDTO = Message<"boxteam.workspace.v2.TurnSummaryDT
    * @generated from field: boxteam.workspace.v2.InternalExecutionDisplayItemDTO task_notice = 36;
    */
   taskNotice?: InternalExecutionDisplayItemDTO | undefined;
+
+  /**
+   * @generated from field: boxteam.workspace.v2.TurnModelRequestDTO last_model_request = 37;
+   */
+  lastModelRequest?: TurnModelRequestDTO | undefined;
 };
 
 /**
@@ -15519,6 +15529,70 @@ export declare type TurnSummaryDTO = Message<"boxteam.workspace.v2.TurnSummaryDT
  * Use `create(TurnSummaryDTOSchema)` to create a new message.
  */
 export declare const TurnSummaryDTOSchema: GenMessage<TurnSummaryDTO>;
+
+/**
+ * 从同一次请求的已提交消息组投影，缺少上游事实时保持未知。
+ *
+ * @generated from message boxteam.workspace.v2.TurnModelRequestDTO
+ */
+export declare type TurnModelRequestDTO = Message<"boxteam.workspace.v2.TurnModelRequestDTO"> & {
+  /**
+   * @generated from field: optional string model = 1;
+   */
+  model?: string | undefined;
+
+  /**
+   * @generated from field: boxteam.workspace.v2.TurnModelTokenUsageDTO usage = 2;
+   */
+  usage?: TurnModelTokenUsageDTO | undefined;
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.TurnModelRequestDTO.
+ * Use `create(TurnModelRequestDTOSchema)` to create a new message.
+ */
+export declare const TurnModelRequestDTOSchema: GenMessage<TurnModelRequestDTO>;
+
+/**
+ * @generated from message boxteam.workspace.v2.TurnModelTokenUsageDTO
+ */
+export declare type TurnModelTokenUsageDTO = Message<"boxteam.workspace.v2.TurnModelTokenUsageDTO"> & {
+  /**
+   * @generated from field: int64 input_tokens = 1;
+   */
+  inputTokens: bigint;
+
+  /**
+   * @generated from field: int64 output_tokens = 2;
+   */
+  outputTokens: bigint;
+
+  /**
+   * @generated from field: int64 total_tokens = 3;
+   */
+  totalTokens: bigint;
+
+  /**
+   * @generated from field: optional int64 cache_read_input_tokens = 4;
+   */
+  cacheReadInputTokens?: bigint | undefined;
+
+  /**
+   * @generated from field: int64 model_calls = 5;
+   */
+  modelCalls: bigint;
+
+  /**
+   * @generated from field: int64 reported_model_calls = 6;
+   */
+  reportedModelCalls: bigint;
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.TurnModelTokenUsageDTO.
+ * Use `create(TurnModelTokenUsageDTOSchema)` to create a new message.
+ */
+export declare const TurnModelTokenUsageDTOSchema: GenMessage<TurnModelTokenUsageDTO>;
 
 /**
  * @generated from message boxteam.workspace.v2.TurnThinkingBlockDTO

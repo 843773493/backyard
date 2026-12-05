@@ -410,7 +410,7 @@ def test_tracking_contract_survives_provider_retry_and_cold_append(epoch_case):
     prepared = case.prepare("tracking-contract")
     original = case.snapshot(prepared)
     refs = [ref for frame in original.seal_binding.prefix.state.frames for ref in frame.item_refs]
-    assert original.seal_binding.format_version == 4
+    assert original.seal_binding.format_version == 5
     assert {ref.source_tracking_at_seal for ref in refs if ref.ref_type == "source_item"} == {"tracked", "untracked"}
     assert any(ref.ref_type == "canonical_item" for ref in refs)
     assert all(ref.source_tracking_at_seal is None for ref in refs if ref.ref_type == "canonical_item")
@@ -421,7 +421,7 @@ def test_tracking_contract_survives_provider_retry_and_cold_append(epoch_case):
     assert case.selected_rows() == rows
     assert canonical_json_bytes(case.snapshot(prepared).to_dict()) == sealed_bytes
     following = case.snapshot(case.prepare("tracking-following"))
-    assert following.seal_binding.format_version == 4
+    assert following.seal_binding.format_version == 5
     assert following.seal_binding.prefix.state.epoch == original.seal_binding.prefix.state.epoch
     old_frames = original.seal_binding.prefix.state.frames
     assert following.seal_binding.prefix.state.frames[:len(old_frames)] == old_frames
@@ -1048,15 +1048,18 @@ def test_same_checkpoint_earlier_user_anchor_removes_snapshot_after_restart(epoc
     case.rewind(checkpoint_id, anchor=case.user.id)
     (pending,) = case.pending_rows()
     assert pending[2:] == ("rewind", "pending", None)
+    root_item = case.accepted["root_input_item_id"]
     assert case.connection.execute(
-        "SELECT source_checkpoint_id FROM context_epoch_transitions WHERE transition_id=?",
+        "SELECT source_checkpoint_id,canonical_cut_kind,canonical_cut_item_id "
+        "FROM context_epoch_transitions WHERE transition_id=?",
         (pending[0],),
-    ).fetchone() == (checkpoint_id,)
+    ).fetchone() == (checkpoint_id, "after_canonical", root_item)
     control = json.loads(case.connection.execute(
         "SELECT payload_json FROM control_events WHERE control_kind='rewind' ORDER BY control_sequence DESC LIMIT 1"
     ).fetchone()[0])
     assert control["source_checkpoint_id"] == checkpoint_id
     assert control["source_anchor"] == case.user.id
+    assert control["source_item_id"] == root_item
     assert case.connection.execute(
         "SELECT message_id FROM messages WHERE message_sequence=?",
         (control["cutoff_message_sequence"],),
@@ -1224,14 +1227,18 @@ async def test_visible_snapshot_is_carried_from_committed_detail_after_restart(
     assert canonical_json_bytes(case.snapshot(visible).to_dict()) == old_bytes
 
 
-def test_earlier_anchor_retains_only_first_untracked_revision_and_visible_control_baseline(epoch_case):
+@pytest.mark.parametrize("mode", ("inclusive", "before"))
+def test_earlier_anchor_retains_only_first_untracked_revision_and_visible_control_baseline(epoch_case, mode):
     case = epoch_case
     first = case.snapshot(case.first)
     (first_frame, first_ref), = tuple(
         (frame, ref) for frame in first.seal_binding.prefix.state.frames for ref in frame.item_refs
         if ref.source_identity == "skill:debugging"
     )
-    answer = AIMessage(content="第一版来源之后的真实 canonical 回答 B", id="source-revision-answer-b")
+    answer = AIMessage(content=[
+        {"type": "reasoning", "reasoning": "第一版来源的思考块"},
+        "第一版来源之后的真实 canonical 回答 B",
+    ], id="source-revision-answer-b")
     case.checkpoint("checkpoint-between-source-revisions", messages=[case.user, answer])
     second = case.advance()
     second_snapshot = case.snapshot(second)
@@ -1246,6 +1253,11 @@ def test_earlier_anchor_retains_only_first_untracked_revision_and_visible_contro
         "json_extract(projection_manifest_json, '$.projection_identity.projection_message_id')=?",
         (answer.id,),
     ).fetchone()
+    answer_group = [item for item, in case.connection.execute(
+        "SELECT item_id FROM item_catalog WHERE message_group_id=(SELECT message_group_id FROM item_catalog WHERE item_id=?) "
+        "ORDER BY item_sequence", (answer_item,),
+    )]
+    assert len(answer_group) == 2 and answer_group[-1] == answer_item
     assert case.connection.execute(
         "SELECT ref_id, source_revision, source_cut_position_kind, source_cut_item_id "
         "FROM context_assembly_selections WHERE assembly_id=? AND ref_id IN (?, ?) ORDER BY plan_ordinal",
@@ -1269,8 +1281,17 @@ def test_earlier_anchor_retains_only_first_untracked_revision_and_visible_contro
     ).fetchone()
     assert checkpoint_control == ("untracked", "skill:2", "skill:2")
     immutable = tuple(canonical_json_bytes(value.to_dict()) for value in (first, second_snapshot))
-    case.rewind(checkpoint, anchor=answer.id)
+    case.rewind(checkpoint, anchor=answer.id, anchor_mode=mode)
     (pending,) = case.pending_rows()
+    assert case.connection.execute(
+        "SELECT canonical_cut_kind,canonical_cut_item_id FROM context_epoch_transitions WHERE transition_id=?",
+        (pending[0],),
+    ).fetchone() == (("before_canonical", answer_group[0]) if mode == "before" else ("after_canonical", answer_item))
+    visible = [item for item, in case.connection.execute(
+        "SELECT item_id FROM context_view_items WHERE view_id=? AND visible=1 AND item_id IN (?,?) "
+        "ORDER BY logical_item_ordinal", (case.active_view(), *answer_group),
+    )]
+    assert visible == ([] if mode == "before" else answer_group)
     # registration 按目标 checkpoint 恢复，observed/audit revision 保留；
     # 只有真正被 cut 保留的最后 ref/revision 能成为 visible committed 基准。
     assert {row[0]: row[1:4] for row in case.source_rows()}["skill:debugging"] == (
@@ -1502,7 +1523,9 @@ def test_replay_before_as_new_turn_seals_real_admission_and_reuses_after_restart
         assert anchor.checkpoint_id == "checkpoint-replay-before"
         assert anchor.state_header_checkpoint_id == "checkpoint-first"
         assert prefix_messages == []
-        case.config = case.saver.rewind_to_turn(case.config, turn_id=source_turn, anchor_mode="before")
+        case.config = case.saver.rewind_to_turn(
+            case.config, turn_id=source_turn, anchor_mode="before", frozen_anchor=anchor,
+        )
     (pending,) = case.pending_rows()
     assert pending[2:] == ("rewind", "pending", None)
     cut = ("before_canonical", source_root)

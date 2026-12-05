@@ -175,6 +175,7 @@ class ContextSourceVersionsStorageMixin:
             connection, checkpoint_ns=intent.checkpoint_ns,
             source_checkpoint_id=intent.source_checkpoint_id, target_view_id=intent.target_view_id,
             reason=intent.epoch_reason, control_sequence=intent.control_revision, timestamp=timestamp,
+            payload=payload,
         )
         if intent.epoch_reason == "rewind":
             self._restore_checkpoint_context_sources(
@@ -349,17 +350,10 @@ class ContextSourceVersionsStorageMixin:
         reason: str,
         control_sequence: int,
         timestamp: str,
+        payload: Mapping[str, object],
     ) -> str:
         if reason not in {"rewind", "compaction"}:
             raise ValueError("pending epoch transition 只能来自 rewind/compaction view")
-        control = connection.execute(
-            "SELECT payload_json FROM control_events WHERE control_sequence = ?", (control_sequence,),
-        ).fetchone()
-        if control is None:
-            raise RuntimeError("source-cut-frontier-conflict: boundary 缺少真实 control")
-        payload = json_text(control[0], field="source-cut.control.payload_json")
-        if not isinstance(payload, Mapping):
-            raise TypeError("source-cut-frontier-conflict: control payload 必须是 object")
         cut_kind, cut_item = self._context_source_boundary_cut(
             connection, reason=reason, target_view_id=target_view_id, payload=payload,
         )
@@ -571,52 +565,31 @@ class ContextSourceVersionsStorageMixin:
         """在真实 boundary 事务内冻结 cut，避免后来 admission 改写 target membership。"""
         if reason == "compaction":
             return "complete", None
-        # 这里比较历史 membership，不能用 context_selected 拒绝旧历史锚点。
         source_view = strict_text(payload.get("source_view_id"), field="source-cut.source_view_id")
-        anchor = strict_optional_text(payload.get("source_anchor"), field="source-cut.source_anchor")
-        source_turn = strict_optional_text(payload.get("source_turn_id"), field="source-cut.source_turn_id")
+        anchor_item = strict_optional_text(payload.get("source_item_id"), field="source-cut.anchor_item_id")
         mode = strict_text(payload.get("anchor_mode"), field="source-cut.anchor_mode")
-        if mode not in {"before", "inclusive"} or (anchor is not None and source_turn is not None):
+        source_anchor = payload.get("source_anchor")
+        source_turn = payload.get("source_turn_id")
+        if (mode not in {"before", "inclusive"} or (source_anchor is not None and source_turn is not None)
+                or (anchor_item is None) != (source_anchor is None and source_turn is None)):
             raise RuntimeError("source-cut-frontier-conflict: control anchor 声明非法")
-        if source_turn is not None:
-            anchor_item = strict_text(payload.get("source_item_id"), field="source-cut.anchor_item_id")
-            return ("before_canonical" if mode == "before" else "after_canonical"), anchor_item
-        if anchor is None and source_turn is None:
-            source_sequences = self._storage._view_message_sequences_from_connection(connection, source_view)
-            if payload.get("cutoff_message_sequence") != (source_sequences[-1] if source_sequences else None):
-                raise RuntimeError("source-cut-frontier-conflict: 部分 canonical cut 缺少显式 anchor")
+        if anchor_item is None:
+            parent = connection.execute(
+                "SELECT parent_view_id FROM context_views WHERE view_id=?", (target_view_id,),
+            ).fetchone()
+            if parent != (source_view,):
+                raise RuntimeError("source-cut-frontier-conflict: target 脱离 source view")
             return "complete", None
-        matches = connection.execute(
-            "SELECT item_id FROM item_catalog WHERE item_id = ? "
-            "OR json_extract(projection_manifest_json, '$.projection_identity.projection_message_id') = ?",
-            (f"item-{anchor}", anchor),
-        ).fetchall()
-        if len(matches) != 1:
-            raise RuntimeError("source-cut-frontier-conflict: message anchor 缺少唯一 canonical item")
-        anchor_item = strict_text(matches[0][0], field="source-cut.anchor_item_id")
-        ordinals = {
-            strict_text(item_id, field="source-cut.item_id"): strict_non_negative_int(
-                ordinal, field="context_view_items.logical_item_ordinal",
-            )
-            for item_id, ordinal in connection.execute(
-                "SELECT item_id, logical_item_ordinal FROM context_view_items "
-                "WHERE view_id = ? AND visible = 1 AND source_kind = 'canonical'",
-                (source_view,),
-            ).fetchall()
-        }
-        if anchor_item not in ordinals:
-            raise RuntimeError("source-cut-frontier-conflict: anchor 不属于真实 canonical source view")
-        target_items = {
-            strict_text(row[0], field="source-cut.target_item_id")
-            for row in connection.execute(
-                "SELECT item_id FROM context_view_items "
-                "WHERE view_id = ? AND visible = 1 AND source_kind = 'canonical'",
-                (target_view_id,),
-            ).fetchall()
-        }
-        if not target_items.issubset(ordinals):
-            raise RuntimeError("source-cut-frontier-conflict: target canonical membership 脱离 source view")
-        if (anchor_item in target_items) != (mode == "inclusive"):
+        # 采用 writer 已解析的 Item；历史锚点可以在压缩后的 display membership 内。
+        membership = connection.execute(
+            "SELECT EXISTS(SELECT 1 FROM context_view_items member WHERE member.view_id=target.view_id "
+            "AND member.item_id=source.item_id AND member.visible=1 AND member.source_kind='canonical') "
+            "FROM context_views target CROSS JOIN context_view_items source ON source.view_id=target.parent_view_id "
+            "WHERE target.view_id=? AND target.parent_view_id=? AND source.item_id=? "
+            "AND source.visible=1 AND source.source_kind='canonical'",
+            (target_view_id, source_view, anchor_item),
+        ).fetchone()
+        if membership != (int(mode == "inclusive"),):
             raise RuntimeError("source-cut-frontier-conflict: target canonical membership 与 anchor mode 不一致")
         return ("before_canonical" if mode == "before" else "after_canonical"), anchor_item
 

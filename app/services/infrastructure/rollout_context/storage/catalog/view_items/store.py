@@ -30,7 +30,7 @@ def read_members(
             "CROSS JOIN context_membership_items member ON member.block_id=refs.block_id "
             "WHERE refs.view_id=? AND refs.block_ordinal<=? AND member.logical_item_ordinal<=? "
             "ORDER BY refs.block_ordinal,member.member_index",
-            (view_id, prefix.block_ordinal, prefix.logical_ordinal - (prefix.anchor_mode == "before")),
+            (view_id, prefix.block_ordinal, prefix.last_included_ordinal),
         )]
     return [tuple(row) for row in connection.execute(
         f"SELECT {COLUMNS} FROM context_view_items WHERE view_id=? ORDER BY logical_item_ordinal,item_id",

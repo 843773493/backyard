@@ -22,9 +22,6 @@ from app.services.infrastructure.rollout_context.activation.reads import (
 from app.services.infrastructure.rollout_context.checkpoint.boundary.tool_protocol_boundary import (
     ToolProtocolBoundary,
 )
-from app.services.infrastructure.rollout_context.storage.catalog.message_groups import (
-    find_message_locator,
-)
 from app.services.infrastructure.rollout_context.storage.transaction import (
     strict_non_negative_int,
     strict_optional_text,
@@ -84,6 +81,16 @@ class RolloutCheckpointOperationsMixin:
             connection.execute("BEGIN IMMEDIATE")
             resolved = None
             if source_turn_id is not None:
+                if frozen_anchor is not None:
+                    active_view, revision = connection.execute(
+                        "SELECT branch.head_view_id,meta.history_view_revision "
+                        "FROM checkpoint_namespace_state namespace JOIN branches branch "
+                        "ON branch.branch_id=namespace.active_branch_id "
+                        "JOIN database_meta meta ON meta.singleton_id=1 WHERE namespace.checkpoint_ns=?",
+                        (checkpoint_ns,),
+                    ).fetchone()
+                    if (active_view, revision) != (frozen_anchor.active_view_id, frozen_anchor.history_view_revision):
+                        raise ValueError("replay-source-conflict: 读取后 active view 或源范围已变化")
                 resolved = self._resolve_turn_anchor_connection(
                     connection,
                     source_turn_id,
@@ -116,28 +123,22 @@ class RolloutCheckpointOperationsMixin:
                 source[6], field="checkpoints.view_id"
             )
             prefix = None if resolved is None else resolved.prefix
-            source_sequences = self._storage._view_message_sequences_from_connection(
+            if source_anchor is not None:
+                prefix = self._resolve_message_prefix(connection, source_view_id, source_anchor, anchor_mode)
+            visible_sequences = self._storage._view_message_sequences_from_connection(
                 connection, source_view_id, prefix=prefix,
             )
-            cutoff = len(source_sequences)
-            if source_anchor is not None:
-                anchor_row = find_message_locator(connection, source_anchor, sequences=source_sequences)
-                if anchor_row is None:
-                    raise KeyError(f"rewind anchor 不存在: {source_anchor}")
-                try:
-                    anchor_sequence = strict_non_negative_int(
-                        anchor_row[0], field="messages.message_sequence"
-                    )
-                    anchor_index = source_sequences.index(anchor_sequence)
-                except ValueError as error:
-                    raise KeyError(
-                        f"rewind anchor 不属于 source view: {source_anchor}"
-                    ) from error
-                cutoff = anchor_index + (1 if anchor_mode == "inclusive" else 0)
-            visible_sequences = source_sequences[:cutoff]
             # 在创建目标 view/branch 前验证 tool protocol closure：
             # 冲突时旧 active view 与全部状态保持零副作用。
-            ToolProtocolBoundary(connection, source_sequences).validate(cutoff)
+            cutoff = len(visible_sequences)
+            tools = ToolProtocolBoundary(connection, visible_sequences)
+            if source_anchor is not None and not tools.is_safe(cutoff):
+                # 原消息入口的冲突回执还要提供切点之后的最近安全位置。
+                # 只有实际发生冲突才读取修复建议所需的完整消息坐标。
+                source_sequences = self._storage._view_message_sequences_from_connection(connection, source_view_id)
+                if source_sequences[:cutoff] == visible_sequences:
+                    ToolProtocolBoundary(connection, source_sequences).validate(cutoff)
+            tools.validate(cutoff)
             timestamp = _now()
             old_active_branch, _projection_epoch = self._storage._namespace_state(
                 connection, checkpoint_ns

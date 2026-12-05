@@ -484,6 +484,44 @@ async def test_replay_turn_uses_turn_anchor_resolver(
 
 
 @pytest.mark.asyncio
+async def test_replay_rejects_a_changed_frozen_range_before_branch_or_admission(
+    tmp_path, session_bundle_factory, frozen_provider_prepare, monkeypatch,
+) -> None:
+    service, saver, dispatcher = await _build_service(
+        frozen_provider_prepare, tmp_path, session_bundle_factory, [],
+    )
+    owner = saver.forks.source.resolve_main_thread_owner("ses_019c205391bb7a4b81b6728df70f63e6")
+    storage = saver._storage.storage
+
+    def read_boundary_state():
+        with storage.read_connection(owner.session_id, owner.thread_id) as connection:
+            return (
+                connection.execute("SELECT * FROM branches ORDER BY branch_id").fetchall(),
+                connection.execute("SELECT * FROM context_epoch_transitions ORDER BY transition_id").fetchall(),
+                connection.execute("SELECT * FROM turn_acceptances ORDER BY turn_id").fetchall(),
+                connection.execute("SELECT * FROM executions ORDER BY execution_id").fetchall(),
+            )
+
+    original = saver.arewind_to_turn
+    before = read_boundary_state()
+
+    async def advance_history_before_write(config, **kwargs):
+        # 同一 active head 上增加只读历史 selector，只推进作者已冻结的 view revision。
+        history = saver.history_replay(config, turn_id="turn-1")
+        assert history["configurable"]["history_view_id"] != kwargs["frozen_anchor"].active_view_id
+        return await original(config, **kwargs)
+
+    monkeypatch.setattr(saver, "arewind_to_turn", advance_history_before_write)
+    with pytest.raises(ValueError, match="replay-source-conflict"):
+        await service.replay_turn(
+            owner.session_id, "turn-2",
+            MessageReplayRequest(action="edit_and_continue", content="仍是已冻结的切点", acknowledge_context_only=True),
+        )
+    assert read_boundary_state() == before
+    assert dispatcher.dispatched_message_id == ""
+
+
+@pytest.mark.asyncio
 async def test_regenerate_last_reply_reuses_original_prompt(
     tmp_path,
     session_bundle_factory,

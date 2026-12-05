@@ -100,7 +100,7 @@ class RolloutViewSequenceMixin:
         coordinates = (view_id,)
         if prefix is not None:
             bounds = "AND refs.block_ordinal<=? AND member.logical_item_ordinal<=? "
-            coordinates = (view_id, prefix.block_ordinal, prefix.logical_ordinal - (prefix.anchor_mode == "before"))
+            coordinates = (view_id, prefix.block_ordinal, prefix.last_included_ordinal)
         rows = connection.execute(
             "SELECT member.item_id, item.semantic_kind, item.projection_manifest_json, "
             "message.message_sequence FROM context_view_item_blocks AS refs "

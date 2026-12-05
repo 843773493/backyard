@@ -405,11 +405,7 @@ class RolloutViewMembershipMixin:
         rows: list[tuple[str, int, int, int | None, str | None]] = []
         sequence_set = set(materialized_sequences)
         parent_turn_sequences: dict[str, set[int]] = {}
-        if parent_prefix is not None:
-            for sequence, turn, _message_id, _item_id, _item_count in message_rows:
-                if turn is not None:
-                    parent_turn_sequences.setdefault(turn, set()).add(sequence)
-        elif parent_view_id is not None:
+        if parent_view_id is not None and parent_prefix is None:
             # 只按冻结父 view 读一次；不能逐 Turn 扫 view，也不能从全物理 Turn
             # 读完所有已被 rewind 排除的消息后才回头核 membership。
             for turn, sequence in connection.execute(
@@ -465,16 +461,28 @@ class RolloutViewMembershipMixin:
             # 被替换版本及 fork 的增量恢复 backing，不能要求它们全部可见。
             # 新出现的 Turn 才使用当前已提交消息；并发序号仍不能按连续范围推断。
             inherited_turn = row[6] is not None
-            turn_sequences = iter(parent_turn_sequences.get(value, ())) if inherited_turn else (
-                strict_non_negative_int(message_row[0], field=f"messages.message_sequence: {value}")
-                for message_row in connection.execute("SELECT message_sequence FROM messages WHERE turn_id=?", (value,))
-            )
-            # 只需一个未选序号就能证明不完整，不物化被排除的整个物理 Turn。
-            first_selected_sequence = next(turn_sequences, None)
-            if first_selected_sequence is None or first_selected_sequence not in sequence_set or any(
-                sequence not in sequence_set for sequence in turn_sequences
-            ):
-                continue
+            if inherited_turn and parent_prefix is not None:
+                omitted = connection.execute(
+                    "SELECT 1 FROM messages message CROSS JOIN item_catalog item "
+                    "ON item.jsonl_offset=message.jsonl_offset AND item.jsonl_length=message.jsonl_length "
+                    "CROSS JOIN context_membership_items member ON member.item_id=item.item_id "
+                    "CROSS JOIN context_view_item_blocks refs ON refs.block_id=member.block_id AND refs.view_id=? "
+                    "WHERE message.turn_id=? AND member.visible=1 AND member.logical_item_ordinal>? LIMIT 1",
+                    (parent_view_id, value, parent_prefix.last_included_ordinal),
+                ).fetchone()
+                if user_sequence not in sequence_set or omitted is not None:
+                    continue
+            else:
+                turn_sequences = iter(parent_turn_sequences.get(value, ())) if inherited_turn else (
+                    strict_non_negative_int(message_row[0], field=f"messages.message_sequence: {value}")
+                    for message_row in connection.execute("SELECT message_sequence FROM messages WHERE turn_id=?", (value,))
+                )
+                # 只需一个未选序号就能证明不完整，不物化被排除的整个物理 Turn。
+                first_selected_sequence = next(turn_sequences, None)
+                if first_selected_sequence is None or first_selected_sequence not in sequence_set or any(
+                    sequence not in sequence_set for sequence in turn_sequences
+                ):
+                    continue
             # 复用同一查询中已校验的 Turn 坐标与 root，不再逐 Turn 回读、重复解码。
             # 前缀 fork 的隐藏 final 仍按父 view 判断；本来没有 final 时无需查父指针。
             if final_sequence is not None and final_sequence not in sequence_set:

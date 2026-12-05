@@ -24,6 +24,7 @@ if TYPE_CHECKING:
         RolloutReadSnapshot,
         RolloutReplayTarget,
         RolloutTurnAnchor,
+        RolloutViewPrefix,
     )
 
 
@@ -50,6 +51,44 @@ _MESSAGE_WHITESPACE = "char(9,10,11,12,13,28,29,30,31,32,133,160,5760,8192,8193,
 
 class RolloutViewAnchorMixin:
     """active context view、Turn anchor 与 item 读取 owner。"""
+
+    def _resolve_message_prefix(
+        self, connection: sqlite3.Connection, view_id: str, message_id: str, anchor_mode: str,
+    ) -> RolloutViewPrefix:
+        """沿指定 view 定位消息版本；before 取同一消息组的第一项。"""
+        from app.services.infrastructure.rollout_context.storage.primitives import (
+            RolloutViewPrefix,
+        )
+
+        rows = connection.execute(
+            "SELECT item.item_id,CASE WHEN json_extract(item.projection_manifest_json,'$.projection_group.size')>1 "
+            "THEN item.message_group_id END,member.logical_item_ordinal,refs.block_ordinal, "
+            "message.turn_id IS item.turn_id AND message.execution_id=item.execution_id "
+            "FROM messages message INDEXED BY messages_logical_identity "
+            "CROSS JOIN item_catalog item ON item.jsonl_offset=message.jsonl_offset AND item.jsonl_length=message.jsonl_length "
+            "CROSS JOIN context_membership_items member ON member.item_id=item.item_id "
+            "CROSS JOIN context_view_item_blocks refs ON refs.block_id=member.block_id AND refs.view_id=? "
+            "WHERE message.message_id=? AND member.visible=1 AND member.source_kind='canonical' LIMIT 2",
+            (view_id, message_id),
+        ).fetchall()
+        if not rows:
+            raise KeyError(f"rewind anchor 不存在: {message_id}")
+        if len(rows) != 1:
+            raise RuntimeError(f"message locator 版本歧义，必须提供精确 canonical item/view: {message_id}")
+        item_id, group_id, ordinal, block, matching_owner = rows[0]
+        if not matching_owner:
+            raise RuntimeError(f"message projection 与 canonical item attribution 不一致: {message_id}")
+        if anchor_mode == "before" and group_id is not None:
+            item_id, ordinal, block = connection.execute(
+                "SELECT item.item_id,member.logical_item_ordinal,refs.block_ordinal "
+                "FROM item_catalog item INDEXED BY item_catalog_group_index "
+                "CROSS JOIN context_membership_items member ON member.item_id=item.item_id "
+                "CROSS JOIN context_view_item_blocks refs ON refs.block_id=member.block_id AND refs.view_id=? "
+                "WHERE item.message_group_id=? AND member.visible=1 AND member.source_kind='canonical' "
+                "ORDER BY member.logical_item_ordinal LIMIT 1",
+                (view_id, group_id),
+            ).fetchone()
+        return RolloutViewPrefix(view_id, item_id, ordinal, block, anchor_mode, ())
 
     def resolve_replay_target(
         self, snapshot: RolloutReadSnapshot, target_id: str, *, target_kind: Literal["message", "turn"],
@@ -305,15 +344,10 @@ class RolloutViewAnchorMixin:
             final_sequence is None or turn_status not in {"completed", "succeeded"}
         ):
             raise ValueError(f"运行中的 Turn 不支持 fork: turn_id={turn_id}")
-        checkpoint_sequence_limit = None
         checkpoint_commit_limit = None
-        if require_completed:
-            checkpoint_sequence_limit = (
-                final_sequence if anchor_mode == "inclusive" else user_sequence - 1
-            )
-            boundary_item = "final_item_id" if anchor_mode == "inclusive" else "root_input_item_id"
+        if require_completed and anchor_mode == "inclusive":
             boundary = connection.execute(
-                f"SELECT i.commit_id FROM turn_records AS t JOIN item_catalog AS i ON i.item_id = t.{boundary_item} WHERE t.turn_id = ?",
+                "SELECT i.commit_id FROM turn_records t JOIN item_catalog i ON i.item_id=t.final_item_id WHERE t.turn_id=?",
                 (turn_id,),
             ).fetchone()
             if boundary is None:
@@ -322,7 +356,7 @@ class RolloutViewAnchorMixin:
             # 不能证明非消息状态仍属于该 Turn，header 必须留在同一提交边界。
             checkpoint_commit_limit = strict_non_negative_int(
                 boundary[0], field="turn_anchor.boundary_commit_id"
-            ) - (1 if anchor_mode == "before" else 0)
+            )
 
         active = connection.execute(
             "SELECT b.branch_id, b.head_view_id FROM branches b WHERE b.branch_id = (SELECT active_branch_id FROM checkpoint_namespace_state WHERE checkpoint_ns = ?)",
@@ -354,34 +388,40 @@ class RolloutViewAnchorMixin:
             if current_view[2] is not None:
                 if anchor_mode == "before":
                     item_id = strict_text(current_view[3], field="context_view_turns.root_input_item_id")
+                    position = connection.execute(
+                        "SELECT member.logical_item_ordinal,refs.block_ordinal "
+                        "FROM context_membership_items member CROSS JOIN context_view_item_blocks refs "
+                        "ON refs.block_id=member.block_id WHERE member.item_id=? AND refs.view_id=? "
+                        "AND member.visible=1 AND member.source_kind='canonical'",
+                        (item_id, current_view_id),
+                    ).fetchone()
                 else:
+                    # Turn 的最后一条消息由当前冻结 view 排序，物理编号只定位投影。
                     last_item = connection.execute(
-                        "SELECT item.item_id FROM messages message CROSS JOIN item_catalog item "
+                        "SELECT item.item_id,member.logical_item_ordinal,refs.block_ordinal "
+                        "FROM messages message INDEXED BY messages_turn_index CROSS JOIN item_catalog item "
                         "ON item.jsonl_offset=message.jsonl_offset AND item.jsonl_length=message.jsonl_length "
-                        "WHERE message.message_sequence=?", (last_sequence,),
+                        "CROSS JOIN context_membership_items member ON member.item_id=item.item_id "
+                        "CROSS JOIN context_view_item_blocks refs ON refs.block_id=member.block_id AND refs.view_id=? "
+                        "WHERE message.turn_id=? AND member.visible=1 AND member.source_kind='canonical' "
+                        "ORDER BY member.logical_item_ordinal DESC LIMIT 1",
+                        (current_view_id, turn_id),
                     ).fetchone()
                     if last_item is None:
                         raise RuntimeError(f"source-mismatch: Turn 终点缺少 canonical Item: {turn_id}")
                     item_id = strict_text(last_item[0], field="turn_anchor.item_id")
-                position = connection.execute(
-                    "SELECT member.logical_item_ordinal, refs.block_ordinal "
-                    "FROM context_membership_items member CROSS JOIN context_view_item_blocks refs "
-                    "ON refs.block_id=member.block_id WHERE member.item_id=? AND refs.view_id=? "
-                    "AND member.visible=1 AND member.source_kind='canonical'",
-                    (item_id, current_view_id),
-                ).fetchone()
+                    position = last_item[1:]
                 checkpoint_id = self._source_checkpoint_for_view(
                     connection,
                     current_view_id,
                     checkpoint_ns=checkpoint_ns,
-                    max_message_sequence=checkpoint_sequence_limit,
                     max_commit_id=checkpoint_commit_limit,
                 )
                 if checkpoint_id is not None and position is not None:
                     state_header_checkpoint_id = checkpoint_id
-                    if anchor_mode == "before" and not require_completed:
+                    if anchor_mode == "before":
                         state_header_checkpoint_id = self._checkpoint_for_turn_prefix(
-                            connection, checkpoint_ns, checkpoint_id, user_sequence,
+                            connection, checkpoint_ns, checkpoint_id, item_id,
                         )
                     revision, = connection.execute(
                         "SELECT history_view_revision FROM database_meta WHERE singleton_id=1",
@@ -448,19 +488,11 @@ class RolloutViewAnchorMixin:
         view_id: str,
         *,
         checkpoint_ns: str,
-        max_message_sequence: int | None = None,
         max_commit_id: int | None = None,
     ) -> str | None:
         view_id = strict_text(view_id, field="context_views.view_id")
         checkpoint_ns = strict_text(
             checkpoint_ns, field="checkpoint_ns", allow_empty=True
-        )
-        max_message_sequence = (
-            strict_non_negative_int(
-                max_message_sequence, field="max_message_sequence"
-            )
-            if max_message_sequence is not None
-            else None
         )
         max_commit_id = (
             strict_non_negative_int(max_commit_id, field="max_commit_id")
@@ -468,20 +500,20 @@ class RolloutViewAnchorMixin:
             else None
         )
         row = connection.execute(
-            "SELECT checkpoint_id FROM checkpoints WHERE checkpoint_ns = ? AND view_id = ? AND status = 'active' AND (? IS NULL OR message_sequence <= ?) AND (? IS NULL OR commit_id <= ?) ORDER BY commit_id DESC LIMIT 1",
-            (checkpoint_ns, view_id, max_message_sequence, max_message_sequence, max_commit_id, max_commit_id),
+            "SELECT checkpoint_id FROM checkpoints WHERE checkpoint_ns = ? AND view_id = ? AND status = 'active' AND (? IS NULL OR commit_id <= ?) ORDER BY commit_id DESC LIMIT 1",
+            (checkpoint_ns, view_id, max_commit_id, max_commit_id),
         ).fetchone()
         if row is not None:
             return strict_text(row[0], field="checkpoints.checkpoint_id")
         row = connection.execute(
-            "SELECT b.head_checkpoint_id FROM branches b JOIN checkpoints c ON c.checkpoint_id = b.head_checkpoint_id WHERE c.checkpoint_ns = ? AND b.head_view_id = ? AND b.head_checkpoint_id IS NOT NULL AND c.status = 'active' AND (? IS NULL OR c.message_sequence <= ?) AND (? IS NULL OR c.commit_id <= ?) ORDER BY b.updated_at DESC LIMIT 1",
-            (checkpoint_ns, view_id, max_message_sequence, max_message_sequence, max_commit_id, max_commit_id),
+            "SELECT b.head_checkpoint_id FROM branches b JOIN checkpoints c ON c.checkpoint_id = b.head_checkpoint_id WHERE c.checkpoint_ns = ? AND b.head_view_id = ? AND b.head_checkpoint_id IS NOT NULL AND c.status = 'active' AND (? IS NULL OR c.commit_id <= ?) ORDER BY b.updated_at DESC LIMIT 1",
+            (checkpoint_ns, view_id, max_commit_id, max_commit_id),
         ).fetchone()
         if row is not None:
             return strict_text(row[0], field="checkpoints.checkpoint_id")
         row = connection.execute(
-            "SELECT ce.checkpoint_id FROM control_events ce JOIN checkpoints c ON c.checkpoint_id = ce.checkpoint_id WHERE c.checkpoint_ns = ? AND ce.view_id = ? AND ce.checkpoint_id IS NOT NULL AND c.status = 'active' AND (? IS NULL OR c.message_sequence <= ?) AND (? IS NULL OR c.commit_id <= ?) ORDER BY ce.control_sequence DESC LIMIT 1",
-            (checkpoint_ns, view_id, max_message_sequence, max_message_sequence, max_commit_id, max_commit_id),
+            "SELECT ce.checkpoint_id FROM control_events ce JOIN checkpoints c ON c.checkpoint_id = ce.checkpoint_id WHERE c.checkpoint_ns = ? AND ce.view_id = ? AND ce.checkpoint_id IS NOT NULL AND c.status = 'active' AND (? IS NULL OR c.commit_id <= ?) ORDER BY ce.control_sequence DESC LIMIT 1",
+            (checkpoint_ns, view_id, max_commit_id, max_commit_id),
         ).fetchone()
         return (
             strict_text(row[0], field="control_events.checkpoint_id")
@@ -491,52 +523,40 @@ class RolloutViewAnchorMixin:
 
     def _checkpoint_for_turn_prefix(
         self, connection: sqlite3.Connection, checkpoint_ns: str,
-        checkpoint_id: str, user_sequence: int,
+        checkpoint_id: str, item_id: str,
     ) -> str:
         """canonical anchor 负责截断；冻结输入边界选择对应的非消息状态 header。"""
-        current = self._checkpoint_row(connection, checkpoint_ns, checkpoint_id)
-        if current is None:
-            raise RuntimeError(f"Turn prefix 缺少持久 checkpoint header: {checkpoint_id}")
-        user_items = tuple(
-            strict_text(row[0], field="item_catalog.item_id")
-            for row in connection.execute(
-                "SELECT item.item_id FROM messages AS message JOIN item_catalog AS item "
-                "ON item.jsonl_offset=message.jsonl_offset AND item.jsonl_length=message.jsonl_length "
-                "WHERE message.message_sequence=?", (user_sequence,),
-            ).fetchall()
-        )
-        if not user_items:
-            raise RuntimeError(f"Turn prefix 用户消息缺少已提交 canonical item: sequence={user_sequence}")
-        placeholders = ",".join("?" for _ in user_items)
         visited: set[str] = set()
+        parent_of = None
         while True:
-            checkpoint_id = strict_text(current[0], field="checkpoints.checkpoint_id")
             if checkpoint_id in visited:
                 raise RuntimeError(f"checkpoint header 父链成环: {checkpoint_id}")
             visited.add(checkpoint_id)
-            channel = connection.execute(
-                "SELECT context_view_id FROM checkpoint_channels WHERE checkpoint_id=? AND channel_name='messages'",
-                (checkpoint_id,),
+            # 同次点查 header 坐标与目标成员，跳过版本、任务和其它 channel 大字段。
+            current = connection.execute(
+                "SELECT checkpoint.parent_checkpoint_id,checkpoint.view_id,checkpoint.branch_id,channel.context_view_id, "
+                "EXISTS (SELECT 1 FROM context_view_items member WHERE member.view_id=channel.context_view_id "
+                "AND member.item_id=? AND member.visible=1) FROM checkpoints checkpoint "
+                "LEFT JOIN checkpoint_channels channel ON channel.checkpoint_id=checkpoint.checkpoint_id "
+                "AND channel.channel_name='messages' WHERE checkpoint.checkpoint_id=? "
+                "AND checkpoint.checkpoint_ns=? AND checkpoint.status='active'",
+                (item_id, checkpoint_id, checkpoint_ns),
             ).fetchone()
-            if channel is None:
-                raise RuntimeError(f"Turn prefix checkpoint 缺少冻结 messages channel: {checkpoint_id}")
-            messages_view_id = self._require_checkpoint_messages_view(
-                connection, checkpoint_id=checkpoint_id,
-                history_view_id=strict_text(current[6], field="checkpoints.view_id"),
-                branch_id=strict_text(current[7], field="checkpoints.branch_id"),
-                messages_view_id=strict_text(channel[0], field="checkpoint_channels.context_view_id"),
-            )
-            # 这里只消费目标用户消息的成员关系，不逐层展开全部消息和工具配对。
-            # 其他历史数据的损坏留给实际消费或完整审计。
-            member = connection.execute(
-                f"SELECT 1 FROM context_view_items WHERE view_id=? AND item_id IN ({placeholders}) AND visible=1 LIMIT 1",
-                (messages_view_id, *user_items),
-            ).fetchone()
-            if member is None:
-                return checkpoint_id
-            parent_id = strict_optional_text(current[5], field="checkpoints.parent_checkpoint_id")
-            parent = self._checkpoint_row(connection, checkpoint_ns, parent_id) if parent_id is not None else None
-            if parent is None:
+            if current is None:
+                if parent_of is None:
+                    raise RuntimeError(f"Turn prefix 缺少持久 checkpoint header: {checkpoint_id}")
                 # 首次 checkpoint 的内存初始父节点没有持久 header，保留首次状态。
+                return parent_of
+            parent_id, history_view, branch, messages_view, contains_item = current
+            if messages_view is None:
+                raise RuntimeError(f"Turn prefix checkpoint 缺少冻结 messages channel: {checkpoint_id}")
+            self._require_checkpoint_messages_view(
+                connection, checkpoint_id=checkpoint_id,
+                history_view_id=strict_text(history_view, field="checkpoints.view_id"),
+                branch_id=strict_text(branch, field="checkpoints.branch_id"),
+                messages_view_id=strict_text(messages_view, field="checkpoint_channels.context_view_id"),
+            )
+            parent_id = strict_optional_text(parent_id, field="checkpoints.parent_checkpoint_id")
+            if not contains_item or parent_id is None:
                 return checkpoint_id
-            current = parent
+            parent_of, checkpoint_id = checkpoint_id, parent_id

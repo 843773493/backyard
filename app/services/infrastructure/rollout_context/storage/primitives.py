@@ -124,6 +124,10 @@ class RolloutViewPrefix:
     anchor_mode: str
     retained_notice_ids: tuple[str, ...]
 
+    @property
+    def last_included_ordinal(self) -> int:
+        return self.logical_ordinal - (self.anchor_mode == "before")
+
 
 @dataclass(frozen=True, slots=True)
 class RolloutTurnAnchor:

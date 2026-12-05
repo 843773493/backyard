@@ -174,6 +174,37 @@ test('语言重载先提交 Workbench 展示状态', async () => {
   expect(output.indexOf('prepareToClose()')).toBeLessThan(output.indexOf('handleExpectedShutdown(ShutdownReason.RELOAD)'));
 });
 
+test('浏览器尝试关闭时保留服务，显式关闭仍会结清生命周期', async () => {
+  const root = resolve('src/clients/workbench');
+  const path = join(root, 'upstream/src/vs/workbench/services/lifecycle/browser/lifecycleService.ts');
+  const output = await sourceTransform(root, { commit: pinnedUpstreamCommit }, [])(path, await readFile(path, 'utf8'));
+  const source = ts.createSourceFile(path, output, ts.ScriptTarget.Latest, true);
+  const lifecycle = source.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'BrowserLifecycleService');
+  const shutdown = lifecycle.members.find(node => ts.isMethodDeclaration(node) && node.name.getText(source) === 'doShutdown');
+  const js = ts.transpileModule(`class Subject { ${shutdown.getText(source)} }`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2024 },
+  }).outputText;
+  const Subject = new Function('ShutdownReason', 'WillSaveStateReason', `${js}; return Subject;`)({ QUIT: 1 }, { SHUTDOWN: 1 });
+  const subject = new Subject();
+  let disposed = false;
+  let veto = false;
+  let vetoed = false;
+  subject.logService = { info() {} };
+  subject.storageService = { flush: () => assertServicesAvailable() };
+  subject._onBeforeShutdown = { fire: event => event.veto(veto, 'test') };
+  subject.onUnload = () => { disposed = true; };
+  function assertServicesAvailable() { expect(disposed).toBe(false); }
+
+  subject.doShutdown(() => { throw new Error('工作台同意关闭'); });
+  // 另一个 beforeunload 监听取消关闭后，下一次保存仍能使用同一组服务。
+  veto = true;
+  subject.doShutdown(() => { vetoed = true; });
+  expect(vetoed).toBe(true);
+  expect(disposed).toBe(false);
+  subject.doShutdown();
+  expect(disposed).toBe(true);
+});
+
 test('NLS source 转换按模块和 key 登记，同时保留 localize2 英文 original', async () => {
   const root = resolve('src/clients/workbench');
   const collector = new Map();

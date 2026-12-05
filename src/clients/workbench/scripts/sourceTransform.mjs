@@ -68,6 +68,7 @@ export const transformedSourcePaths = [...new Set([
   'src/vs/workbench/contrib/localization/browser/localization.contribution.ts',
   'src/vs/workbench/services/localization/browser/localeService.ts',
   'src/vs/workbench/services/host/browser/browserHostService.ts',
+  'src/vs/workbench/services/lifecycle/browser/lifecycleService.ts',
   'src/vs/platform/product/common/product.ts',
   'src/vs/workbench/browser/parts/dialogs/dialog.ts',
   'src/vs/workbench/contrib/webview/common/webview.ts',
@@ -400,6 +401,12 @@ export class WebLanguagePacksService extends LanguagePackBaseService {
         if (Array.isArray(unused)) contents = replaceOnce(contents, unused[0], unused[1]);
         else contents = replaceOnce(contents, unused, '');
       }
+    }
+    if (path === join(upstream, 'src/vs/workbench/services/lifecycle/browser/lifecycleService.ts')) {
+      // 其它 beforeunload 监听仍可否决关闭。文档实际离开时由原 pagehide 监听释放服务。
+      contents = replaceOnce(contents,
+        '\t\t// No veto, continue to shutdown\n\t\treturn this.onUnload();',
+        '\t\tif (!vetoShutdown) {\n\t\t\tthis.onUnload();\n\t\t}');
     }
     if (path === join(upstream, 'src/vs/workbench/services/host/browser/browserHostService.ts')) {
       // renderer reload 与窗口关闭复用同一展示态提交入口。

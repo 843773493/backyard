@@ -11,6 +11,9 @@ from typing import TYPE_CHECKING
 
 from app.core.identifier import create_uuid_hex
 from app.core.sqlite_state import utc_now_text as _now
+from app.services.infrastructure.rollout_context.storage.checkpoint_lineage import (
+    update_pruned_checkpoint_rewind_bases,
+)
 
 if TYPE_CHECKING:
     from app.services.infrastructure.rollout_context.storage.primitives import (
@@ -127,6 +130,7 @@ class RolloutPruningOwner:
             self._host._require_current_rollout_format(connection)
             transaction_id = create_uuid_hex()
             timestamp = _now()
+            checkpoint_ids = tuple(candidate.checkpoint_id for candidate in plan.candidates)
             connection.execute("BEGIN IMMEDIATE")
             for candidate in plan.candidates:
                 row = connection.execute(
@@ -157,6 +161,7 @@ class RolloutPruningOwner:
                     transaction_id,
                     timestamp,
                 )
+            update_pruned_checkpoint_rewind_bases(connection, checkpoint_ns, checkpoint_ids)
             connection.execute(
                 "UPDATE checkpoint_namespace_state SET projection_epoch = projection_epoch + 1, updated_at = ? WHERE checkpoint_ns = ?",
                 (timestamp, checkpoint_ns),
@@ -166,7 +171,7 @@ class RolloutPruningOwner:
                 (timestamp,),
             )
             connection.commit()
-        return tuple(candidate.checkpoint_id for candidate in plan.candidates)
+        return checkpoint_ids
 
 
 __all__ = ["RolloutPruningOwner"]

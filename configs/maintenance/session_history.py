@@ -106,6 +106,13 @@ from app.services.infrastructure.rollout_context.storage.migrations.v36_sqlite_t
     upgrade_rollout_v36,
     validate_rollout_v36,
 )
+from app.services.infrastructure.rollout_context.storage.migrations.v37_sqlite_to_v38_sqlite import (
+    # boxteam.migrations:rollout.schema:37:38
+    # boxteam.plan:session-replay-header-index
+    # boxteam.source:_REPLAY_HEADER_INDEX_SOURCE
+    needs_checkpoint_rewind_index,
+    upgrade_rollout_v37,
+)
 from app.services.infrastructure.session_trace.migrations.v1_jsonl_to_v3_sqlite import (
     LEGACY_FILES,
     # boxteam.migrations:trace.sqlite:1:3
@@ -134,6 +141,8 @@ _FORK_INDEX_SOURCE = "9e6aad330dda223fed2fc3e678ea9b1b0deb234f"
 FORK_INDEX_JOURNAL = ".session-fork-index-migration.json"
 _REQUEST_BUDGET_INDEX_SOURCE = "6c76bab3d14c9d579ccbbc6af9fda3ca4e03f5b4"
 REQUEST_BUDGET_INDEX_JOURNAL = ".session-request-budget-index-migration.json"
+_REPLAY_HEADER_INDEX_SOURCE = "a878cacd7ff092c4af182f7b81b9ec6673cfe23b"
+REPLAY_HEADER_INDEX_JOURNAL = ".session-replay-header-index-migration.json"
 
 
 @dataclass(frozen=True)
@@ -208,17 +217,26 @@ def preview_session_archive(workspace: Path) -> SessionHistoryPlan | None:
 
 
 def preview_fork_indexes(workspace: Path) -> SessionHistoryPlan | None:
-    return _preview_rollout_indexes(workspace, request_budget=False)
+    return _preview_rollout_indexes(workspace, needs_fork_indexes, upgrade_fork_indexes, _FORK_INDEX_SOURCE)
 
 
 def preview_request_budget_index(workspace: Path) -> SessionHistoryPlan | None:
-    return _preview_rollout_indexes(workspace, request_budget=True)
+    return _preview_rollout_indexes(
+        workspace, needs_request_budget_index, upgrade_request_budget_index, _REQUEST_BUDGET_INDEX_SOURCE,
+    )
 
 
-def _preview_rollout_indexes(workspace: Path, *, request_budget: bool) -> SessionHistoryPlan | None:
+def preview_replay_header_index(workspace: Path) -> SessionHistoryPlan | None:
+    return _preview_rollout_indexes(
+        workspace, needs_checkpoint_rewind_index, upgrade_rollout_v37, _REPLAY_HEADER_INDEX_SOURCE,
+    )
+
+
+def _preview_rollout_indexes(
+    workspace: Path, needs_index: Callable[..., bool],
+    upgrade: Callable[..., None], source_commit: str,
+) -> SessionHistoryPlan | None:
     """只处理 catalog 登记的已发布 Thread，含已归档会话和 Thread。"""
-    needs_index = needs_request_budget_index if request_budget else needs_fork_indexes
-    upgrade = upgrade_request_budget_index if request_budget else upgrade_fork_indexes
     box = workspace / ".boxteam"
     catalog = box / "navigation/session-catalog.sqlite"
     if not catalog.exists():
@@ -257,7 +275,6 @@ def _preview_rollout_indexes(workspace: Path, *, request_budget: bool) -> Sessio
                     databases.append((path, partial(
                         upgrade, jsonl=jsonl, session_id=session_id, thread_id=thread_id,
                     )))
-    source_commit = _REQUEST_BUDGET_INDEX_SOURCE if request_budget else _FORK_INDEX_SOURCE
     return SessionHistoryPlan(workspace, tuple(databases), (), source_commit) if databases else None
 
 
@@ -394,6 +411,7 @@ def _prepare(plan: SessionHistoryPlan) -> SessionHistoryJournal:
         _SESSION_ARCHIVE_SOURCE: "原会话目录和控制库保存在 backup_root；消息正文与 Trace 不重写。",
         _FORK_INDEX_SOURCE: "只补建 v37 rollout 定位索引，保留原始 SQLite，消息正文与提交偏移不变。",
         _REQUEST_BUDGET_INDEX_SOURCE: "只补建 v37 输入用量索引，保留原始 SQLite，消息正文与提交偏移不变。",
+        _REPLAY_HEADER_INDEX_SOURCE: "将 rollout SQLite v37 升至 v38 并保留原库，消息正文与提交偏移不变。",
     }.get(plan.source_commit, "原 catalog 创建意图和 preimage、SQLite 与 Trace JSONL 全部保存在 backup_root；消息及请求正文不重写。")
     return {"format_version": 1, "action": "session-history",
             "state": "prepared", "workspaces": [str(plan.workspace)],
@@ -482,6 +500,7 @@ def preview_task_turns(workspace: Path) -> SessionHistoryPlan:
 def migrate_session_history(
     workspace: Path, *, restore: bool = False, queue_dispatch: bool = False, thread_selection: bool = False,
     task_turns: bool = False, archive: bool = False, fork_indexes: bool = False, request_budget_index: bool = False,
+    replay_header_index: bool = False,
 ) -> dict[str, object] | None:
     workspace = workspace.expanduser().resolve()
     journal_name = ".session-history-migration.json"
@@ -504,6 +523,9 @@ def migrate_session_history(
     if request_budget_index:
         journal_name = REQUEST_BUDGET_INDEX_JOURNAL
         plan_builder = preview_request_budget_index
+    if replay_header_index:
+        journal_name = REPLAY_HEADER_INDEX_JOURNAL
+        plan_builder = preview_replay_header_index
     journal_path = workspace / ".boxteam" / journal_name
     with ExitStack() as stack:
         # 与真实 Workspace 启动共用同一进程 ownership；未停写时不创建备份或候选。
@@ -549,10 +571,13 @@ if __name__ == "__main__":
     source.add_argument("--archive", action="store_true", help="预检或维护启动使用的 catalog v14／control v24 归档升级")
     source.add_argument("--fork-indexes", action="store_true", help="核对或恢复启动使用的 v37 Fork 索引维护")
     source.add_argument("--request-budget-index", action="store_true", help="显式补建 v37 输入用量索引并保留原库")
+    source.add_argument("--replay-header-index", action="store_true", help="核对或恢复启动使用的 v37→v38 Replay header 索引升级")
     args = parser.parse_args()
     if args.preview:
         workspace = args.workspace.expanduser().resolve(strict=True)
-        if args.request_budget_index:
+        if args.replay_header_index:
+            plan = preview_replay_header_index(workspace)
+        elif args.request_budget_index:
             plan = preview_request_budget_index(workspace)
         elif args.fork_indexes:
             plan = preview_fork_indexes(workspace)
@@ -576,5 +601,5 @@ if __name__ == "__main__":
         result = migrate_session_history(args.workspace, restore=args.restore, queue_dispatch=args.queue_dispatch,
                                          thread_selection=args.thread_selection, task_turns=args.task_turns,
                                          archive=args.archive, fork_indexes=args.fork_indexes,
-                                         request_budget_index=args.request_budget_index)
+                                         request_budget_index=args.request_budget_index, replay_header_index=args.replay_header_index)
     print(json.dumps(result, ensure_ascii=False))

@@ -45,6 +45,10 @@ from app.services.infrastructure.rollout_context.checkpoint.message_commit.prepa
 from app.services.infrastructure.rollout_context.storage.catalog.view_ancestry import (
     is_view_ancestor,
 )
+from app.services.infrastructure.rollout_context.storage.checkpoint_lineage import (
+    require_checkpoint_messages_view,
+    write_checkpoint_rewind_index,
+)
 from app.services.infrastructure.rollout_context.storage.serialization import (
     canonical_json_text as _json,
 )
@@ -204,7 +208,7 @@ class RolloutCheckpointPersistenceMixin:
             if current_messages is None:
                 if parent is None or parent_messages is None:
                     raise RuntimeError("继承 messages 缺少父 checkpoint selection")
-                inherited_view = self._require_checkpoint_messages_view(
+                inherited_view = require_checkpoint_messages_view(
                     connection, checkpoint_id=parent[0], history_view_id=parent[6],
                     branch_id=parent[7], messages_view_id=parent_messages[0],
                 )
@@ -518,7 +522,7 @@ class RolloutCheckpointPersistenceMixin:
             if parent is not None and view_kind == "checkpoint" and messages_state == "view":
                 if parent_messages is None:
                     raise RuntimeError("父 checkpoint 缺少 messages channel selection")
-                parent_messages_view = self._require_checkpoint_messages_view(
+                parent_messages_view = require_checkpoint_messages_view(
                     connection, checkpoint_id=strict_text(parent[0], field="checkpoints.checkpoint_id"),
                     history_view_id=strict_text(parent[6], field="checkpoints.view_id"),
                     branch_id=strict_text(parent[7], field="checkpoints.branch_id"),
@@ -628,6 +632,7 @@ class RolloutCheckpointPersistenceMixin:
                     "checkpoint view control_sequence 更新行数异常: "
                     f"view_id={view_id}, messages_view_id={messages_view_id}, rowcount={view_cursor.rowcount}"
                 )
+            write_checkpoint_rewind_index(connection, checkpoint_id)
             meta_cursor = connection.execute(
                 "UPDATE database_meta SET last_message_sequence = ?, last_control_sequence = ?, history_view_revision = history_view_revision + 1, updated_at = ? WHERE singleton_id = 1",
                 (

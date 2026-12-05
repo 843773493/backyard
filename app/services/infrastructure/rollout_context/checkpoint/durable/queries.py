@@ -35,6 +35,7 @@ from app.services.infrastructure.rollout_context.storage.catalog.view_items.stor
 )
 from app.services.infrastructure.rollout_context.storage.checkpoint_lineage import (
     delta_history_path,
+    require_checkpoint_messages_view,
 )
 from app.services.infrastructure.rollout_context.storage.checkpoint_state_values import (
     read_state_value,
@@ -133,34 +134,6 @@ class RolloutCheckpointQueriesMixin:
                 for sequence in row[:2]
             )
         return list(dict.fromkeys(sequences))
-
-    @staticmethod
-    def _require_checkpoint_messages_view(
-        connection: sqlite3.Connection, *, checkpoint_id: str,
-        history_view_id: str, branch_id: str, messages_view_id: str,
-    ) -> str:
-        """读取与继承都必须证明 messages selection 属于精确冻结 checkpoint。"""
-        owner = connection.execute(
-            "SELECT messages.branch_id, messages.view_kind, messages.control_sequence, "
-            "history.branch_id, history.control_sequence, event.checkpoint_id, "
-            "event.view_id, event.branch_id, event.control_kind "
-            "FROM context_views AS messages "
-            "JOIN context_views AS history ON history.view_id = ? "
-            "JOIN control_events AS event ON event.control_sequence = history.control_sequence "
-            "WHERE messages.view_id = ?",
-            (history_view_id, messages_view_id),
-        ).fetchone()
-        if (
-            owner is None
-            or owner[0] != branch_id
-            or owner[1] != "checkpoint_messages"
-            or owner[2] != owner[4]
-            or owner[3] != branch_id
-            or owner[5:] != (checkpoint_id, history_view_id, branch_id, "checkpoint_created")
-        ):
-            raise RuntimeError(f"checkpoint messages selection 与冻结 checkpoint 不一致: checkpoint_id={checkpoint_id}, messages_view_id={messages_view_id}, owner={owner!r}")
-        strict_non_negative_int(owner[2], field="checkpoint messages context_views.control_sequence")
-        return messages_view_id
 
     def latest_checkpoint(
         self,
@@ -603,7 +576,7 @@ class RolloutCheckpointQueriesMixin:
                         raise RuntimeError(
                             f"checkpoint messages view 指针非法: {index.checkpoint_id}"
                         )
-                    self._require_checkpoint_messages_view(
+                    require_checkpoint_messages_view(
                         connection, checkpoint_id=index.checkpoint_id,
                         history_view_id=index.view_id, branch_id=index.branch_id,
                         messages_view_id=view_id,

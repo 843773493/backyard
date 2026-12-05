@@ -1494,13 +1494,16 @@ async def test_history_replay_preserves_existing_pending_transition(
 
 
 @pytest.mark.parametrize("prune_middle", (False, True))
-def test_turn_rewind_header_tracks_latest_continuous_graph_membership(epoch_case, prune_middle):
+async def test_turn_rewind_header_tracks_latest_continuous_graph_membership(
+    epoch_case, prune_middle, session_bundle_factory, fork_deadlines,
+):
     case = epoch_case
     root_id = case.accepted["root_input_item_id"]
-    # 三个快照均由同一 Saver 和父链写入，恢复使用原根 identity。
+    # 同一 Saver 和真实父链写入快照，恢复使用原根 identity。
     case.checkpoint("checkpoint-without-current-root", messages=[], snapshot=True)
     case.checkpoint("checkpoint-with-restored-root", snapshot=True)
     case.checkpoint("checkpoint-after-restored-root", snapshot=True)
+    case.checkpoint("checkpoint-shared-restored-root", snapshot=True)
     assert case.connection.execute(
         "SELECT cp.checkpoint_id, cp.parent_checkpoint_id, EXISTS (SELECT 1 FROM context_view_items member "
         "WHERE member.view_id=channel.context_view_id AND member.item_id=? AND member.visible=1) "
@@ -1512,22 +1515,66 @@ def test_turn_rewind_header_tracks_latest_continuous_graph_membership(epoch_case
         ("checkpoint-without-current-root", "checkpoint-first", 0),
         ("checkpoint-with-restored-root", "checkpoint-without-current-root", 1),
         ("checkpoint-after-restored-root", "checkpoint-with-restored-root", 1),
+        ("checkpoint-shared-restored-root", "checkpoint-after-restored-root", 1),
     ]
+    rows = case.connection.execute(
+        "SELECT cp.checkpoint_id,refs.block_id,view.control_sequence,"
+        "refs.rewind_root_headers_json,refs.rewind_root_headers_control_sequence "
+        "FROM checkpoints cp JOIN checkpoint_channels channel USING(checkpoint_id) "
+        "JOIN context_views view ON view.view_id=channel.context_view_id "
+        "JOIN context_view_item_blocks refs ON refs.view_id=view.view_id "
+        "JOIN context_membership_items member ON member.block_id=refs.block_id "
+        "WHERE channel.channel_name='messages' AND member.item_id=? ORDER BY view.control_sequence", (root_id,),
+    ).fetchall()
+    first, restored, after, shared = rows
+    assert first[3] is not None and first[4] is None and first[3] != restored[3]
+    assert restored[3] is not None and restored[4] is None
+    assert after[1] == shared[1] == restored[1]
+    assert after[3:] == shared[3:] == (None, restored[2])
     expected = "checkpoint-without-current-root"
     with case.scope():
         if prune_middle:
             plan = case.saver.plan_pruning(
-                case.owner.thread_id, retain_checkpoint_ids=("checkpoint-first", expected),
+                case.owner.thread_id, retain_checkpoint_ids=("checkpoint-first", expected, "checkpoint-after-restored-root"),
             )
             assert case.saver.execute_pruning(case.owner.thread_id, plan) == ("checkpoint-with-restored-root",)
             expected = "checkpoint-after-restored-root"
         anchor, messages = case.saver.materialize_turn_anchor(
             case.config, turn_id=str(case.accepted["turn_id"]), anchor_mode="before",
         )
-    assert anchor.checkpoint_id == "checkpoint-after-restored-root"
+    assert anchor.checkpoint_id == "checkpoint-shared-restored-root"
     assert anchor.state_header_checkpoint_id == expected
     assert anchor.prefix.item_id == root_id
     assert messages == []
+    if prune_middle:
+        return
+
+    # 新显示分支仍收到旧 Graph 的父 checkpoint。前缀只保留新显示链，完整复制保留二者。
+    case.rewind("checkpoint-first")
+    case.config["configurable"]["checkpoint_id"] = "checkpoint-with-restored-root"
+    checkpoint_id = "checkpoint-on-rewound-view"
+    case.checkpoint(checkpoint_id, snapshot=True)
+    assert case.saver._storage.checkpoints._checkpoint_for_turn_prefix(
+        case.connection, "", checkpoint_id, root_id,
+    ) == "checkpoint-without-current-root"
+    for mode in ("full_rollout_copy", "view_prefix_fork"):
+        storage = case.saver._storage.storage
+        target_session = f"ses_{create_uuid_hex()}"
+        session_bundle_factory(storage.sessions_dir, target_session)
+        await copy_rollout_snapshot(
+            case.saver, case.owner.session_id, target_session, fork_deadlines=fork_deadlines,
+            mode=mode, anchor_item_id=root_id if mode == "view_prefix_fork" else None,
+        )
+        target_thread = storage.main_thread_id(target_session)
+        with storage.read_connection(target_session, target_thread, "") as connection:
+            retained_owner = connection.execute(
+                "SELECT 1 FROM checkpoints WHERE checkpoint_id='checkpoint-with-restored-root'",
+            ).fetchone()
+            expected = "checkpoint-without-current-root" if mode == "full_rollout_copy" else checkpoint_id
+            assert bool(retained_owner) == (mode == "full_rollout_copy")
+            assert case.saver._storage.checkpoints._checkpoint_for_turn_prefix(
+                connection, "", checkpoint_id, root_id,
+            ) == expected
 
 
 def test_replay_before_as_new_turn_seals_real_admission_and_reuses_after_restart(epoch_case):

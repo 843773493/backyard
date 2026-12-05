@@ -30,6 +30,9 @@ from app.services.infrastructure.rollout_context.storage.catalog.view_items.stor
     clone_members,
     replace_members,
 )
+from app.services.infrastructure.rollout_context.storage.checkpoint_lineage import (
+    rebuild_checkpoint_rewind_indexes,
+)
 from app.services.infrastructure.rollout_context.storage.primitives import (
     _storage_failure,
     _storage_io,
@@ -216,6 +219,7 @@ def prepare_target_snapshot(
                 )
             if not snapshot.rollout.selected_prefix:
                 prune_view_prefix(connection, stage=stage)
+            rebuild_checkpoint_rewind_indexes(connection)
         if not snapshot.rollout.selected_prefix:
             collect_unreferenced_content(connection)
         connection.commit()

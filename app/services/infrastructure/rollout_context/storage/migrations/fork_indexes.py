@@ -22,6 +22,8 @@ def needs_fork_indexes(
         "SELECT session_id,thread_id,schema_version,rollout_format_version,database_state "
         "FROM database_meta WHERE singleton_id=1"
     ).fetchone()
+    if owner is not None and tuple(owner) == (session_id, thread_id, 38, 4, "active"):
+        return False
     if owner is None or tuple(owner) != (session_id, thread_id, 37, 4, "active"):
         raise ValueError(f"Fork 索引维护要求已提交的原 Thread rollout v37，保留原件: {jsonl}")
     if has_fork_indexes(connection):

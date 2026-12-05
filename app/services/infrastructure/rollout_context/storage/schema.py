@@ -27,7 +27,8 @@ ROLLOUT_SCHEMA_VERSION: Annotated[
     "boxteam.version:rollout.schema",
     "boxteam.contract-files:schema_*.py",
     "boxteam.contract-files:migrations/*.sql",
-] = 37
+] = 38
+CHECKPOINT_REWIND_SCHEMA_SQL = load_sql(__package__, "migrations/v37_sqlite_to_v38_sqlite.sql")
 COMPACTION_CANDIDATES_SCHEMA_SQL = load_sql(__package__, "migrations/context_sources/compaction_candidates.sql")
 ITEM_CATALOG_LOCATOR_INDEX_SQL = load_sql(__package__, "migrations/catalog/item_catalog_locator_index.sql")
 COMMIT_IDEMPOTENCY_INDEX_SQL = load_sql(__package__, "migrations/catalog/commit_idempotency_index.sql")
@@ -136,6 +137,7 @@ def initialize_rollout_schema(
         + VIEW_CREATION_SCHEMA_SQL
         + ASSEMBLY_CONTENT_SCHEMA_SQL
         + VIEW_MEMBERSHIP_SCHEMA_SQL
+        + CHECKPOINT_REWIND_SCHEMA_SQL
         + load_sql(__package__, "migrations/execution/execution_queue_current.sql")
         + load_sql(__package__, "migrations/execution/execution_steers.sql")
         + load_sql(__package__, "migrations/execution/user_questions.sql")

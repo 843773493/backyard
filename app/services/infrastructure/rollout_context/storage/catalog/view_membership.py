@@ -344,7 +344,9 @@ class RolloutViewMembershipMixin:
             )
             if header.rowcount != 1:
                 raise RuntimeError(f"context view 克隆的 parent 不存在: {parent_view_id}")
-            clone_members(connection, parent_view_id, view_id)
+            clone_members(
+                connection, parent_view_id, view_id, copy_rewind_headers=view_kind == "checkpoint_messages",
+            )
             connection.execute(
                 "INSERT INTO context_view_turns(view_id, turn_id, logical_turn_ordinal, "
                 "user_message_sequence, final_message_sequence, root_input_item_id, fork_lineage_json) "

@@ -11,6 +11,10 @@ from typing import TYPE_CHECKING, Literal
 
 from app.core.hashing import sha256_hex
 from app.domain.itemized.records import CanonicalItemRecord
+from app.services.infrastructure.rollout_context.storage.checkpoint_lineage import (
+    REWIND_ROOT_HEADERS_JOIN_SQL,
+    require_checkpoint_messages_view,
+)
 from app.services.infrastructure.rollout_context.storage.transaction import (
     strict_non_negative_int,
     strict_optional_non_negative_int,
@@ -108,7 +112,7 @@ class RolloutViewAnchorMixin:
         ).fetchone()
         if channel is None:
             raise RuntimeError(f"Replay checkpoint 缺少冻结 messages channel: {checkpoint[0]}")
-        messages_view_id = self._require_checkpoint_messages_view(
+        messages_view_id = require_checkpoint_messages_view(
             connection, checkpoint_id=checkpoint[0], history_view_id=checkpoint[6],
             branch_id=checkpoint[7], messages_view_id=channel[0],
         )
@@ -125,13 +129,14 @@ class RolloutViewAnchorMixin:
             "CROSS JOIN item_catalog item ON item.jsonl_offset=message.jsonl_offset AND item.jsonl_length=message.jsonl_length "
             "CROSS JOIN context_membership_items frozen ON frozen.item_id=item.item_id "
             "CROSS JOIN context_view_item_blocks refs ON refs.block_id=frozen.block_id AND refs.view_id=? "
-            "CROSS JOIN context_view_items active ON active.view_id=? AND active.item_id=item.item_id "
-            f"WHERE {target_selector} AND frozen.visible=1 AND frozen.context_selected=1 AND active.visible=1 "
+            f"WHERE {target_selector} AND frozen.visible=1 AND frozen.context_selected=1 "
+            "AND EXISTS (SELECT 1 FROM context_view_items active "
+            "WHERE active.view_id=? AND active.item_id=item.item_id AND active.visible=1) "
             "AND (message.role='user' OR message.role='assistant' AND EXISTS ("
             "SELECT 1 FROM message_projections projection WHERE projection.message_sequence=message.message_sequence "
             f"AND projection.has_tool_calls=0 AND TRIM(projection.visible_text, {_MESSAGE_WHITESPACE})<>'')) "
             "ORDER BY frozen.context_ordinal LIMIT 1",
-            (messages_view_id, active_view_id, target_id),
+            (messages_view_id, target_id, active_view_id),
         ).fetchone()
         if target is None:
             return None
@@ -399,7 +404,7 @@ class RolloutViewAnchorMixin:
                         "SELECT member.logical_item_ordinal,refs.block_ordinal "
                         "FROM context_membership_items member CROSS JOIN context_view_item_blocks refs "
                         "ON refs.block_id=member.block_id WHERE member.item_id=? AND refs.view_id=? "
-                        "AND member.visible=1 AND member.source_kind='canonical'",
+                        "AND member.visible=1 AND member.source_kind='canonical' LIMIT 1",
                         (item_id, current_view_id),
                     ).fetchone()
                 else:
@@ -532,38 +537,41 @@ class RolloutViewAnchorMixin:
         self, connection: sqlite3.Connection, checkpoint_ns: str,
         checkpoint_id: str, item_id: str,
     ) -> str:
-        """canonical anchor 负责截断；冻结输入边界选择对应的非消息状态 header。"""
-        visited: set[str] = set()
-        parent_of = None
-        while True:
-            if checkpoint_id in visited:
-                raise RuntimeError(f"checkpoint header 父链成环: {checkpoint_id}")
-            visited.add(checkpoint_id)
-            # 同次点查 header 坐标与目标成员，跳过版本、任务和其它 channel 大字段。
-            current = connection.execute(
-                "SELECT checkpoint.parent_checkpoint_id,checkpoint.view_id,checkpoint.branch_id,channel.context_view_id, "
-                "EXISTS (SELECT 1 FROM context_view_items member WHERE member.view_id=channel.context_view_id "
-                "AND member.item_id=? AND member.visible=1) FROM checkpoints checkpoint "
-                "LEFT JOIN checkpoint_channels channel ON channel.checkpoint_id=checkpoint.checkpoint_id "
-                "AND channel.channel_name='messages' WHERE checkpoint.checkpoint_id=? "
-                "AND checkpoint.checkpoint_ns=? AND checkpoint.status='active'",
-                (item_id, checkpoint_id, checkpoint_ns),
-            ).fetchone()
-            if current is None:
-                if parent_of is None:
-                    raise RuntimeError(f"Turn prefix 缺少持久 checkpoint header: {checkpoint_id}")
-                # 首次 checkpoint 的内存初始父节点没有持久 header，保留首次状态。
-                return parent_of
-            parent_id, history_view, branch, messages_view, contains_item = current
-            if messages_view is None:
-                raise RuntimeError(f"Turn prefix checkpoint 缺少冻结 messages channel: {checkpoint_id}")
-            self._require_checkpoint_messages_view(
-                connection, checkpoint_id=checkpoint_id,
-                history_view_id=strict_text(history_view, field="checkpoints.view_id"),
-                branch_id=strict_text(branch, field="checkpoints.branch_id"),
-                messages_view_id=strict_text(messages_view, field="checkpoint_channels.context_view_id"),
-            )
-            parent_id = strict_optional_text(parent_id, field="checkpoints.parent_checkpoint_id")
-            if not contains_item or parent_id is None:
-                return checkpoint_id
-            parent_of, checkpoint_id = checkpoint_id, parent_id
+        """定点读取根连续入选的前序 header，并按活动父链基点限界。"""
+        current = connection.execute(
+            "SELECT checkpoint.view_id,checkpoint.branch_id,channel.context_view_id,"
+            "checkpoint.rewind_base_control_sequence FROM checkpoints checkpoint "
+            "LEFT JOIN checkpoint_channels channel ON channel.checkpoint_id=checkpoint.checkpoint_id "
+            "AND channel.channel_name='messages' WHERE checkpoint.checkpoint_id=? "
+            "AND checkpoint.checkpoint_ns=? AND checkpoint.status='active'",
+            (checkpoint_id, checkpoint_ns),
+        ).fetchone()
+        if current is None:
+            raise RuntimeError(f"Turn prefix 缺少持久 checkpoint header: {checkpoint_id}")
+        history_view, branch, messages_view, base = current
+        require_checkpoint_messages_view(
+            connection, checkpoint_id=checkpoint_id, history_view_id=history_view,
+            branch_id=branch, messages_view_id=messages_view,
+        )
+        root = connection.execute(
+            "SELECT header.value FROM context_membership_items member INDEXED BY membership_items_identity "
+            "CROSS JOIN context_view_item_blocks refs INDEXED BY view_item_blocks_source "
+            "ON refs.block_id=member.block_id AND refs.view_id=? "
+            + REWIND_ROOT_HEADERS_JOIN_SQL
+            + "WHERE member.item_id=? AND member.visible=1 LIMIT 1", (messages_view, item_id),
+        ).fetchone()
+        if root is None:
+            return checkpoint_id
+        sequence = max(
+            strict_non_negative_int(base, field="checkpoints.rewind_base_control_sequence"),
+            strict_non_negative_int(root[0], field="context_view_item_blocks.rewind_root_headers_json"),
+        )
+        header = connection.execute(
+            "SELECT checkpoint.checkpoint_id FROM control_events event "
+            "JOIN checkpoints checkpoint ON checkpoint.checkpoint_id=event.checkpoint_id "
+            "WHERE event.control_sequence=? AND event.control_kind='checkpoint_created' "
+            "AND checkpoint.checkpoint_ns=? AND checkpoint.status='active'", (sequence, checkpoint_ns),
+        ).fetchone()
+        if header is None:
+            raise RuntimeError(f"Turn prefix 缺少已索引的活动 checkpoint header: {checkpoint_id}/{sequence}")
+        return strict_text(header[0], field="control_events.checkpoint_id")

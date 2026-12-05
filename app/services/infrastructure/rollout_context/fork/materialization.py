@@ -25,6 +25,7 @@ from app.services.infrastructure.rollout_context.storage.catalog.view_items.stor
 )
 from app.services.infrastructure.rollout_context.storage.checkpoint_lineage import (
     delta_recovery_channels,
+    write_checkpoint_rewind_index,
 )
 from app.services.infrastructure.rollout_context.storage.serialization import (
     canonical_json_text as _json,
@@ -232,6 +233,8 @@ class ForkMaterializationMixin:
                 "UPDATE context_views SET control_sequence = ? WHERE view_id IN (?, ?)",
                 (control, view_id, message_view),
             )
+            if not staging:
+                write_checkpoint_rewind_index(connection, checkpoint_id)
             connection.execute(
                 "UPDATE branches SET head_checkpoint_id = ?, updated_at = ? WHERE branch_id = ?",
                 (checkpoint_id, copy_recorded_at, head[0]),

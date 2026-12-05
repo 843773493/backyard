@@ -340,6 +340,6 @@ def _write_memberships(connection: sqlite3.Connection) -> None:
             raise ValueError(f"source-mismatch: 冻结 view member block hash 不一致: {block_id}")
         frozen_block = store_block(connection, [row[:-1] for row in rows if row[-1]], database="frozen")
         connection.executemany(
-            "INSERT INTO frozen.context_view_item_blocks VALUES (?,?,?)",
+            "INSERT INTO frozen.context_view_item_blocks(view_id,block_ordinal,block_id) VALUES (?,?,?)",
             ((view_id, ordinal, frozen_block) for _, view_id, ordinal in view_refs),
         )

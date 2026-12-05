@@ -6,8 +6,10 @@ import json
 import os
 import shutil
 import sqlite3
+from collections.abc import Callable
 from contextlib import closing
 from datetime import UTC, datetime
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -31,6 +33,7 @@ from configs.cli import main
 from configs.maintenance import runtime_logging_commit as publisher
 from configs.maintenance.session_history import (
     FORK_INDEX_JOURNAL,
+    REPLAY_HEADER_INDEX_JOURNAL,
     SESSION_ARCHIVE_JOURNAL,
     migrate_session_history,
     preview_request_budget_index,
@@ -50,6 +53,25 @@ def startup_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.delenv("BOXTEAM_GATEWAY_ROOT", raising=False)
     monkeypatch.setattr("sys.argv", ["boxteam", "initialize", "--project-root", str(Path.cwd())])
     return home
+
+
+@pytest.fixture
+def rollout_v37_schema() -> Callable[[sqlite3.Connection], None]:
+    """按当时的新库 DDL 形态预备停写升级的来源。"""
+    def prepare(connection: sqlite3.Connection) -> None:
+        connection.execute("DROP INDEX checkpoints_active_parent")
+        connection.execute("DROP INDEX checkpoint_commit_index")
+        connection.execute("CREATE INDEX checkpoint_commit_index ON checkpoints(commit_id DESC)")
+        connection.execute("ALTER TABLE checkpoints DROP COLUMN rewind_base_control_sequence")
+        connection.execute("ALTER TABLE context_view_item_blocks DROP COLUMN rewind_root_headers_json")
+        connection.execute("ALTER TABLE context_view_item_blocks DROP COLUMN rewind_root_headers_control_sequence")
+        connection.execute("UPDATE database_meta SET schema_version=37")
+        connection.execute(
+            "UPDATE schema_migrations SET to_version=37, migration_name='rollout_sqlite_v37',migration_checksum=?",
+            (sha256(b"rollout_sqlite_v37").hexdigest(),),
+        )
+
+    return prepare
 
 
 @pytest.fixture
@@ -161,6 +183,7 @@ def test_initialize_rejects_unrecognized_session_control_before_writing(
 
 def test_initialize_recovers_v37_fork_index_publication(
     tmp_path: Path, startup_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    rollout_v37_schema: Callable[[sqlite3.Connection], None],
 ) -> None:
     workspace = tmp_path / "workspace"
     sessions = workspace / ".boxteam/sessions"
@@ -172,6 +195,7 @@ def test_initialize_recovers_v37_fork_index_publication(
     index = storage.index_path(session_id, thread_id=thread_id)
     jsonl = index.with_name("rollout.jsonl")
     with closing(sqlite3.connect(index)) as connection, connection:
+        rollout_v37_schema(connection)
         for action in ("insert", "update", "delete"):
             connection.execute(f"DROP TRIGGER view_block_bounds_{action}")
         connection.execute("DROP TABLE context_view_block_bounds")
@@ -203,7 +227,8 @@ def test_initialize_recovers_v37_fork_index_publication(
     assert frozen["state"] == "applying" and index.read_bytes() == sqlite_before
 
     main()
-    assert json.loads(capsys.readouterr().out)["upgrades"]["fork_indexes"]["state"] == "completed"
+    upgrades = json.loads(capsys.readouterr().out)["upgrades"]
+    assert upgrades["fork_indexes"]["state"] == upgrades["replay_header_index"]["state"] == "completed"
     finished = json.loads(journal.read_bytes())
     assert finished["backup_root"] == frozen["backup_root"]
     original, = finished["assets"]
@@ -221,7 +246,9 @@ def test_initialize_recovers_v37_fork_index_publication(
     assert index.read_bytes() == upgraded
 
 
-def test_explicit_request_budget_index_upgrade_preserves_original(tmp_path: Path) -> None:
+def test_explicit_request_budget_index_upgrade_preserves_original(
+    tmp_path: Path, rollout_v37_schema: Callable[[sqlite3.Connection], None],
+) -> None:
     workspace = tmp_path / "workspace"
     sessions = workspace / ".boxteam/sessions"
     session_id = session_id_at(datetime(2026, 11, 29, tzinfo=UTC))
@@ -234,6 +261,7 @@ def test_explicit_request_budget_index_upgrade_preserves_original(tmp_path: Path
     index = storage.index_path(session_id, thread_id=thread_id)
     jsonl = storage.jsonl_path(session_id, thread_id=thread_id)
     with closing(sqlite3.connect(index)) as connection, connection:
+        rollout_v37_schema(connection)
         connection.execute("DROP INDEX item_catalog_reported_input_index")
     before, jsonl_before = index.read_bytes(), jsonl.read_bytes()
     assert "保留原始消息".encode() in jsonl_before
@@ -250,6 +278,68 @@ def test_explicit_request_budget_index_upgrade_preserves_original(tmp_path: Path
     restored = migrate_session_history(workspace, request_budget_index=True, restore=True)
     assert restored is not None and restored["state"] == "restored"
     assert index.read_bytes() == before
+
+
+def test_startup_replay_header_upgrade_resumes_and_restores(
+    tmp_path: Path, startup_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    rollout_v37_schema: Callable[[sqlite3.Connection], None],
+) -> None:
+    workspace = tmp_path / "workspace"
+    sessions = workspace / ".boxteam/sessions"
+    session_id = session_id_at(datetime(2026, 11, 29, tzinfo=UTC))
+    thread_id = seed_catalog_session_bundle(sessions, session_id).main_thread_id
+    storage = RolloutContextStore(sessions).storage
+    storage.initialize(session_id, thread_id=thread_id)
+    index = storage.index_path(session_id, thread_id=thread_id)
+    jsonl = storage.jsonl_path(session_id, thread_id=thread_id)
+    with closing(sqlite3.connect(index)) as connection, connection:
+        rollout_v37_schema(connection)
+    before, body = index.read_bytes(), jsonl.read_bytes()
+    body_mtime = jsonl.stat().st_mtime_ns
+    journal = workspace / ".boxteam" / REPLAY_HEADER_INDEX_JOURNAL
+    arguments = ["boxteam", "initialize", "--workspace", str(workspace)]
+    monkeypatch.setattr("sys.argv", [*arguments, "--preview"])
+    main()
+    assert json.loads(capsys.readouterr().out)["upgrades"]["replay_header_index"]["state"] == "migration_required"
+    assert not journal.exists() and not startup_home.exists() and index.read_bytes() == before
+
+    monkeypatch.setattr("sys.argv", arguments)
+    with monkeypatch.context() as patch:
+        atomic_write = publisher.atomic_write
+
+        def fail_on_index(path: Path, data: bytes, mode: int) -> None:
+            if path == index:
+                raise OSError("模拟 Replay 索引发布中断")
+            atomic_write(path, data, mode)
+
+        patch.setattr(publisher, "atomic_write", fail_on_index)
+        with pytest.raises(OSError, match="发布中断"):
+            main()
+    frozen = json.loads(journal.read_bytes())
+    assert frozen["state"] == "applying" and index.read_bytes() == before
+
+    main()
+    assert json.loads(capsys.readouterr().out)["upgrades"]["replay_header_index"]["state"] == "completed"
+    completed = json.loads(journal.read_bytes())
+    assert completed["backup_root"] == frozen["backup_root"]
+    assert completed["source_commit"] == "a878cacd7ff092c4af182f7b81b9ec6673cfe23b"
+    original, = completed["assets"]
+    assert Path(original["before"]).read_bytes() == before
+    with storage.open_read_snapshot(session_id, thread_id) as snapshot:
+        assert snapshot.connection.execute(
+            "SELECT schema_version,rollout_format_version FROM database_meta",
+        ).fetchone() == (38, 4)
+    upgraded = index.read_bytes()
+    main()
+    assert json.loads(capsys.readouterr().out)["upgrades"] == {}
+    assert index.read_bytes() == upgraded
+
+    restored = migrate_session_history(workspace, replay_header_index=True, restore=True)
+    assert restored is not None and restored["state"] == "restored" and index.read_bytes() == before
+    assert jsonl.read_bytes() == body and jsonl.stat().st_mtime_ns == body_mtime
+    with pytest.raises(RuntimeError, match="已显式回退"):
+        main()
+
 
 
 @pytest.mark.parametrize(

@@ -22,6 +22,8 @@ def needs_request_budget_index(
         "SELECT session_id,thread_id,schema_version,rollout_format_version,database_state "
         "FROM database_meta WHERE singleton_id=1"
     ).fetchone()
+    if owner is not None and tuple(owner) == (session_id, thread_id, 38, 4, "active"):
+        return False
     if owner is None or tuple(owner) != (session_id, thread_id, 37, 4, "active"):
         raise ValueError(f"预算索引维护要求已提交的原 Thread rollout v37/v4，保留原件: {jsonl}")
     if connection.execute(

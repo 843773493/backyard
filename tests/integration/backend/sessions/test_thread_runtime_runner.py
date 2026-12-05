@@ -125,6 +125,9 @@ from app.services.infrastructure.resource_platform.registry.semantic_registry im
 from app.services.infrastructure.rollout_context.checkpoint.codec.message_channel import (
     acheckpoint_messages,
 )
+from app.services.infrastructure.rollout_context.checkpoint.durable import (
+    persistence as checkpoint_persistence,
+)
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -1101,23 +1104,57 @@ async def test_real_http_queued_child_turn_is_readable_and_fenced_from_active_ex
                 source_jsonl = storage.jsonl_path(session_id, "", thread_id=thread_id)
                 reads: dict[str, list[tuple[int, int]]] = {}
                 sqlite_steps: dict[str, int] = {}
+                sqlite_statements: dict[str, dict[str, int]] = {}
+                observed_steps: dict[str, int] = {}
                 warm = []
                 stage = ""
+                active_operation = ""
                 open_path = Path.open
                 connect = storage._connect
+                checkpoints = saver._storage.checkpoints
+
+                def observe_operation(name, operation):
+                    @wraps(operation)
+                    def observed(*args, **kwargs):
+                        nonlocal active_operation
+                        before = sqlite_steps.get(stage, 0)
+                        previous_operation = active_operation
+                        active_operation = name
+                        try:
+                            result = operation(*args, **kwargs)
+                        finally:
+                            active_operation = previous_operation
+                        key = f"{stage}/{name}"
+                        observed_steps[key] = observed_steps.get(key, 0) + sqlite_steps.get(stage, 0) - before
+                        return result
+
+                    return observed
 
                 def observe_connect(target_thread_id, checkpoint_ns="", *, session_id, **kwargs):
                     connection = connect(target_thread_id, checkpoint_ns, session_id=session_id, **kwargs)
                     if target_thread_id == thread_id:
+                        statement = ""
+
+                        def trace(sql):
+                            nonlocal statement
+                            statement = sql
+
                         def count():
                             sqlite_steps[stage] = sqlite_steps.get(stage, 0) + 10
+                            if stage in {"warm-0", "public-replay"}:
+                                label = f"{stage}/{active_operation}" if active_operation else stage
+                                statements = sqlite_statements.setdefault(label, {})
+                                statements[statement] = statements.get(statement, 0) + 10
                             return 0
+
                         connection.set_progress_handler(count, 10)
+                        if stage in {"warm-0", "public-replay"}:
+                            connection.set_trace_callback(trace)
                     return connection
 
                 def observe_open(path, mode="r", *args, **kwargs):
                     stream = open_path(path, mode, *args, **kwargs)
-                    if mode == "rb" and path == source_jsonl:
+                    if mode == "rb" and path == source_jsonl and stage != "generation":
                         read = stream.read
 
                         def observe_read(size=-1):
@@ -1133,6 +1170,15 @@ async def test_real_http_queued_child_turn_is_readable_and_fenced_from_active_ex
                 with monkeypatch.context() as observe:
                     observe.setattr(Path, "open", observe_open)
                     observe.setattr(storage, "_connect", observe_connect)
+                    observe.setattr(checkpoints, "_checkpoint_for_turn_prefix", observe_operation(
+                        "checkpoint-header", checkpoints._checkpoint_for_turn_prefix,
+                    ))
+                    observe.setattr(checkpoints, "create_context_boundary", observe_operation(
+                        "branch-creation", checkpoints.create_context_boundary,
+                    ))
+                    observe.setattr(checkpoint_persistence, "write_checkpoint_rewind_index", observe_operation(
+                        "checkpoint-index-write", checkpoint_persistence.write_checkpoint_rewind_index,
+                    ))
                     for sample in range(20):
                         stage = f"warm-{sample}"
                         started = clock()
@@ -1146,25 +1192,46 @@ async def test_real_http_queued_child_turn_is_readable_and_fenced_from_active_ex
                     replay = await client.post(f"/api/v1/sessions/{session_id}/turns/{second['turn_id']}/replay",
                         json={"action": "edit_and_continue", "content": replacement, "acknowledge_context_only": True})
                     elapsed = clock() - started
+                    replayed = replay.json()["data"] if replay.status_code == 200 else None
+                    job = container.job_service._jobs[replayed["job_id"]] if replayed is not None else None
+                    if job is not None:
+                        stage = "generation"
+                        await asyncio.wait_for(asyncio.shield(job.task), 20)
                 context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
                 times = sorted(sample["seconds"] for sample in warm)
                 context.artifacts_dir.joinpath("replay-source-jsonl.json").write_text(json.dumps({
                     "tail_turns": tail_turns, "status": replay.status_code, "request_id": replay.headers["X-Request-ID"],
-                    "public_replay_seconds": elapsed, "public_replay_vm_steps": sqlite_steps[stage],
+                    "public_replay_seconds": elapsed, "public_replay_vm_steps": sqlite_steps["public-replay"],
                     "warm_reader_samples": warm, "p50_seconds": times[math.ceil(len(times) * .5) - 1],
                     "p95_seconds": times[math.ceil(len(times) * .95) - 1], "max_seconds": times[-1],
                     "read_ranges": reads, "excluded_ranges": excluded_ranges,
-                    "public_replay_read_bytes": sum(end - start for start, end in reads[stage]),
+                    "public_replay_read_bytes": sum(end - start for start, end in reads["public-replay"]),
+                    "operation_vm_steps": observed_steps,
                 }, indent=2) + "\n", encoding="utf-8")
+                warm_statements = {**sqlite_statements["warm-0"], **sqlite_statements["warm-0/checkpoint-header"]}
+                with connect(thread_id, session_id=session_id, read_only=True) as connection:
+                    plans = [
+                        {"sql": sql, "vm_steps": steps, "plan": connection.execute("EXPLAIN QUERY PLAN " + sql).fetchall()}
+                        for sql, steps in warm_statements.items() if sql.startswith(("SELECT ", "WITH "))
+                    ]
+                context.artifacts_dir.joinpath("replay-warm-query-plan.json").write_text(
+                    json.dumps(plans, indent=2) + "\n", encoding="utf-8",
+                )
+                work = {
+                    label: [{"sql": sql[:500], "vm_steps": steps} for sql, steps in
+                            sorted(statements.items(), key=lambda value: -value[1])[:30]]
+                    for label, statements in sqlite_statements.items() if label.startswith("public-replay")
+                }
+                context.artifacts_dir.joinpath("replay-public-sqlite-work.json").write_text(
+                    json.dumps(work, indent=2) + "\n", encoding="utf-8",
+                )
                 assert replay.status_code == 200, replay.text
+                assert replayed is not None and job is not None
                 assert len(reads) == 21 and all(not (start < excluded_end and end > excluded_start)
                     for ranges in reads.values() for start, end in ranges
                     for excluded_start, excluded_end in excluded_ranges), reads
-                replayed = replay.json()["data"]
                 assert replayed["replaced_message_id"] == second["message_id"]
                 assert "removed_message_count" not in replayed
-                job = container.job_service._jobs[replayed["job_id"]]
-                await asyncio.wait_for(asyncio.shield(job.task), 20)
                 assert job.status == JobStatus.completed, job.error_message
                 messages = case.model_requests[-1]["messages"]
                 call, = [i for i, message in enumerate(messages)

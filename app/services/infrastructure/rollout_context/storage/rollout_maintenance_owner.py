@@ -17,6 +17,9 @@ from app.domain.itemized.errors import FormatDispatchError
 from app.services.infrastructure.rollout_context.storage import (
     schema as storage_version,
 )
+from app.services.infrastructure.rollout_context.storage.checkpoint_lineage import (
+    rebuild_checkpoint_rewind_indexes,
+)
 from app.services.infrastructure.rollout_context.storage.format_dispatch import (
     require_current_rollout_format,
 )
@@ -51,6 +54,7 @@ from app.services.infrastructure.rollout_context.storage.rollout_schema_introspe
 )
 from app.services.infrastructure.rollout_context.storage.schema import (
     ASSEMBLY_CONTENT_SCHEMA_SQL,
+    CHECKPOINT_REWIND_SCHEMA_SQL,
     EXECUTION_PAUSE_SCHEMA_SQL,
     EXECUTION_QUEUE_SCHEMA_SQL,
     EXECUTION_SCHEDULING_MIGRATION_SQL,
@@ -60,6 +64,7 @@ from app.services.infrastructure.rollout_context.storage.schema import (
     TEAM_OBSERVATIONS_MIGRATION_SQL,
     VIEW_CREATION_MIGRATION_SQL,
     VIEW_MEMBERSHIP_MIGRATION_SQL,
+    ensure_fork_indexes,
     ensure_query_indexes,
     initialize_rollout_schema,
 )
@@ -163,7 +168,14 @@ def migrate_schema_snapshot(
         migration_sql != RESPONSE_OUTLINE_MIGRATION_SQL
     ):
         raise ValueError("schema migration 29→30 必须使用登记的v30轮廓 SQL")
+    upgrades_rewind_headers = (current_version, to_version) == (37, 38)
+    if upgrades_rewind_headers and migration_sql != CHECKPOINT_REWIND_SCHEMA_SQL:
+        raise ValueError("schema migration 37→38 必须使用登记的 Replay header 定位 SQL")
     execute_atomic_schema_sql(connection, migration_sql)
+    if upgrades_rewind_headers:
+        ensure_query_indexes(connection)
+        ensure_fork_indexes(connection)
+        rebuild_checkpoint_rewind_indexes(connection)
     if (current_version, to_version) == (29, 30):
         migrate_response_outlines(connection, jsonl_path)
         execute_atomic_schema_sql(connection, load_sql(__package__, "migrations/checkpoint/message_projections_029_030_finish.sql"))
@@ -207,7 +219,7 @@ def migrate_schema_snapshot(
         raise RuntimeError("SQLite migration control sequence 更新失败")
     RolloutSchemaIntrospectionMixin._validate_schema_state(connection, expected_version=to_version)
     RolloutSchemaIntrospectionMixin._validate_commit_offsets(
-        connection, jsonl_path,
+        connection, jsonl_path, validate_jsonl_items=not upgrades_rewind_headers,
     )
 
 

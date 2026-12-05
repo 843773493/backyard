@@ -149,13 +149,18 @@ def append_members(connection: sqlite3.Connection, view_id: str, members: Iterab
     )
 
 
-def clone_members(connection: sqlite3.Connection, source_view: str, target_view: str) -> None:
+def clone_members(
+    connection: sqlite3.Connection, source_view: str, target_view: str, *, copy_rewind_headers: bool = False,
+) -> None:
     if not connection.in_transaction:
         raise RuntimeError("view members 克隆必须位于原事务内")
     connection.execute(
-        "INSERT INTO context_view_item_blocks(view_id,block_ordinal,block_id) "
-        "SELECT ?,block_ordinal,block_id FROM context_view_item_blocks WHERE view_id=?",
-        (target_view, source_view),
+        "INSERT INTO context_view_item_blocks(view_id,block_ordinal,block_id,rewind_root_headers_control_sequence) "
+        "SELECT ?,refs.block_ordinal,refs.block_id,CASE WHEN ? THEN COALESCE("
+        "refs.rewind_root_headers_control_sequence,CASE WHEN refs.rewind_root_headers_json IS NOT NULL THEN view.control_sequence END"
+        ") END FROM context_views view CROSS JOIN context_view_item_blocks refs ON refs.view_id=view.view_id "
+        "WHERE view.view_id=?",
+        (target_view, copy_rewind_headers, source_view),
     )
 
 

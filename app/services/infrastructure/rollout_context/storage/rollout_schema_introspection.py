@@ -324,6 +324,14 @@ class RolloutSchemaIntrospectionMixin:
                 raise RuntimeError("schema-incompatible: rollout 缺少 view 创建顺序结构")
             if connection.execute("SELECT 1 FROM context_views WHERE creation_sequence<=0 LIMIT 1").fetchone() is not None:
                 raise RuntimeError("source-mismatch: context view 缺少已提交创建顺序")
+        if schema_version >= 38 and connection.execute(
+            "SELECT 1 FROM pragma_table_info('checkpoints') "
+            "WHERE name='rewind_base_control_sequence' AND EXISTS ("
+            "SELECT COUNT(*) FROM pragma_table_info('context_view_item_blocks') "
+            "WHERE name IN ('rewind_root_headers_json','rewind_root_headers_control_sequence') "
+            "HAVING COUNT(*)=2)",
+        ).fetchone() is None:
+            raise RuntimeError("schema-incompatible: rollout 缺少 Replay header 定位结构")
         validate_schema_journal(connection, schema_version)
 
     @staticmethod

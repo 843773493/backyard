@@ -11,8 +11,10 @@ from datetime import datetime
 
 from app.abstractions.state_conflict import ClientStateConflictError
 from app.core.identifier import create_prefixed_id
+from app.core.resource_uri import parse_session_thread_uri
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.core.time_schedule import evaluate_schedule
+from app.domain.background_work import AutomationEvaluationOwner
 from app.domain.itemized.execution_queue import ExecutionCompletionPage
 from app.domain.itemized.hashing import sha256_jcs
 from app.schemas.internal_v2.goal import goal_public_view
@@ -585,13 +587,28 @@ class PersistentTaskStore(TaskGoals, TaskProgress):
     def record_evaluation(self, run: PersistentTaskRunDTO, evaluation: TaskEvaluationDTO, now: datetime) -> None:
         """只登记原准入回执；正文仍由canonical owner持有。"""
         with self._transaction() as connection:
-            row = connection.execute("SELECT evaluation_json FROM persistent_task_runs WHERE run_id=? AND phase='checking'", (run.run_id,)).fetchone()
+            row = connection.execute("SELECT evaluation_json FROM persistent_task_runs WHERE run_id=? AND phase IN ('pending','checking')", (run.run_id,)).fetchone()
             if row is None:
                 raise RuntimeError("判断执行引用缺少checking运行")
-            if row[0] is not None and TaskEvaluationDTO.model_validate_json(row[0]) != evaluation:
-                raise RuntimeError("判断执行引用与原准入身份冲突")
-            connection.execute("UPDATE persistent_task_runs SET evaluation_json=?,updated_at=? WHERE run_id=?",
-                               (evaluation.model_dump_json(), now.isoformat(), run.run_id))
+            if row[0] is not None:
+                if TaskEvaluationDTO.model_validate_json(row[0]) != evaluation:
+                    raise RuntimeError("判断执行引用与原准入身份冲突")
+                return
+            connection.execute("UPDATE persistent_task_runs SET phase='checking',evaluation_json=?,updated_at=? WHERE run_id=?",
+                               (evaluation.model_dump_json(exclude_none=True), now.isoformat(), run.run_id))
+
+    def authorize_evaluation(self, owner: AutomationEvaluationOwner, session_id: str, thread_id: str) -> None:
+        run = self.run(owner.task_id, owner.run_id)
+        task = self.get_automation(owner.task_id)
+        if (run.phase not in {"pending", "checking"} or task.revision != run.task_revision
+                or (task.lifecycle != "active" and not run.check_only)):
+            raise ValueError("任务运行资格已变化，派生模型判断未开始")
+        model = self.configuration(run).condition.model
+        if model is None:
+            raise ValueError("冻结任务运行没有模型判断")
+        resource, expected_session, expected_thread = parse_session_thread_uri(model.thread_uri)
+        if (resource.scope_id, expected_session, expected_thread) != (self.workspace_id, session_id, thread_id):
+            raise ValueError("派生模型判断与冻结 Thread 不一致")
 
     def advance(self, run: PersistentTaskRunDTO, *, phase: TaskRunPhase, now: datetime,
                 decision: TaskDecisionDTO | None = None, delivery: TaskDeliveryDTO | None = None,

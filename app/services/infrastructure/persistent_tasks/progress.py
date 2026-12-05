@@ -79,12 +79,17 @@ class TaskProgress:
             self._write_progress(connection, row, state, now)
 
     def account_execution(self, task_id: str, *, job_id: str, tokens: int, elapsed_seconds: int,
-                          settled: bool, now: datetime) -> bool:
+                          settled: bool, now: datetime, evaluation: TaskExecutionReferenceDTO | None = None) -> bool:
         with self._transaction() as connection:
             row = self._progress_row(connection, task_id)
             if row["application_type"] != "automation":
                 raise ValueError("Goal 结算必须应用原 Goal 状态规则")
             state = TaskUsageStateDTO.model_validate(task_application(row))
+            if evaluation is not None:
+                previous = state.accounted_jobs.get(job_id, TaskJobAccountingDTO())
+                if previous.execution is not None and previous.execution != evaluation:
+                    raise RuntimeError("任务判断用量与原执行归属冲突")
+                state.accounted_jobs[job_id] = previous.model_copy(update={"execution": evaluation})
             if job_id not in state.accounted_jobs or state.accounted_jobs[job_id].execution is None:
                 raise RuntimeError("任务用量缺少原执行归属")
             current = account_usage(state, job_id=job_id, tokens=tokens, elapsed_seconds=elapsed_seconds,

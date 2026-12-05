@@ -9,7 +9,7 @@ from boxteam_plugin_sdk.request_context import get_current_request_id
 
 from app.core.resource_uri import parse_session_thread_uri, thread_resource_uri
 from app.core.trace_middleware import get_current_gateway_id
-from app.domain.itemized.records import RuntimeNoticePayload
+from app.domain.itemized.records import RuntimeNoticePayload, task_input_notice
 from app.schemas.internal_v2.persistent_task import (
     PersistentTaskChangedDTO,
     PersistentTaskCheckRequest,
@@ -281,10 +281,11 @@ class PersistentTaskService:
                 item = saver.get_canonical_item(session_id, thread_id=thread_id, item_id=run.delivery.item_id)
                 if item is None:
                     raise RuntimeError("任务发布的canonical正文缺失")
-                if isinstance(item.payload, str):
-                    content = item.payload
-                elif isinstance(item.payload, Mapping):
-                    content = RuntimeNoticePayload.from_dict(item.payload).prompt
+                payload = task_input_notice(item.payload) if item.semantic_kind == "task_input" else item.payload
+                if isinstance(payload, str):
+                    content = payload
+                elif isinstance(payload, Mapping):
+                    content = RuntimeNoticePayload.from_dict(payload).prompt
                 else:
                     raise TypeError("任务发布的canonical正文类型无效")
             consumption = saver.runtime_input_consumption(

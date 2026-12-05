@@ -823,6 +823,7 @@ def _build_app_container(
     derived_handler = DerivedExecutionHandler(
         saver=checkpointer, config=config_service, trace_sink=trace_event_store,
         workspace_id=workspace_id, workspace_root=resolved_workspace_root, session_catalog=session_catalog,
+        authorize_evaluation=persistent_task_store.authorize_evaluation,
         activation=ResourceActivationCoordinator(
             registry=ResourceRegistry(), saver=checkpointer, body_store=resource_activation_body,
         ),
@@ -1074,6 +1075,7 @@ def _build_app_container(
     )
     persistent_task_runtime = PersistentTaskRuntime(
         store=persistent_task_store,
+        derived=derived_execution_service,
         orchestrator=session_orchestrator, dispatcher=runtime_source_dispatcher, sessions=session_service,
         events=TaskObservation(job_event_bus.event_channel_service, workspace_id), clock=clock_ports.wall,
         workspace_root=resolved_workspace_root, saver=checkpointer, job_events=job_event_bus,

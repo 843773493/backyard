@@ -7,9 +7,10 @@ from datetime import datetime
 
 from app.core.sqlite_state import utc_now_text
 from app.domain.itemized.compaction import FrozenSummaryResult, summary_output_text
-from app.domain.itemized.derived_execution import FrozenDerivedInput
+from app.domain.itemized.derived_execution import DerivedUsage, FrozenDerivedInput
 from app.domain.itemized.dispatch_ref import SealedContextDispatchRef
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
+from app.domain.itemized.execution_admission import DerivedExecutionReference
 from app.domain.itemized.identity.detail_ref import DetailRef
 from app.domain.itemized.identity.refs import ContextRef, ref_identity
 from app.domain.itemized.plans.contributions import ContextContribution
@@ -186,6 +187,20 @@ class DerivedExecutionOwnerMixin:
         return FrozenSummaryResult(text=text, dispatch_ref=SealedContextDispatchRef.from_dict(body["dispatch_ref"]),
                                    result_ref=ref, output_refs=outputs,
                                    coverage=tuple(parse_context_ref(value) for value in body["coverage"]))
+
+    def derived_usage(self, frozen: FrozenDerivedInput, execution_id: str) -> DerivedUsage | None:
+        with self._storage.storage.read_connection(frozen.session_id, frozen.thread_id, frozen.checkpoint_ns) as connection:
+            row = connection.execute(
+                "SELECT job_id, COALESCE(started_at,created_at) FROM executions WHERE session_id=? AND thread_id=? AND execution_id=?",
+                (frozen.session_id, frozen.thread_id, execution_id),
+            ).fetchone()
+            if row is None:
+                return None
+            tokens = self._storage.executions.execution_tokens(connection, execution_id)
+        reference = self.derived_execution_reference(frozen.session_id, thread_id=frozen.thread_id, execution_id=execution_id)
+        if reference != DerivedExecutionReference(frozen.task_id, frozen.plan_id):
+            raise RuntimeError("派生用量与原执行准入不一致")
+        return DerivedUsage(execution_id, row[0], datetime.fromisoformat(row[1]), tokens)
 
     def completed_derived_result(
         self, session_id: str, thread_id: str, execution_id: str, *, checkpoint_ns: str = "",

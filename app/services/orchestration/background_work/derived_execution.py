@@ -13,6 +13,7 @@ from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 from pydantic import JsonValue
 
 from app.abstractions.background_task_registry import BackgroundTaskRegistryProtocol
+from app.abstractions.internal_message import PreparedInternalMessage
 from app.abstractions.trace_event_sink import TraceEventSinkProtocol
 from app.agents.model_call_execution import DerivedModelRequest, ModelCallExecution
 from app.agents.model_call_graph import run_derived_agent
@@ -20,9 +21,11 @@ from app.core.execution_admission_context import execution_admission_scope
 from app.core.identifier import create_uuid_hex
 from app.core.job_context import reset_current_model_plan, set_current_model_plan
 from app.core.path_utils import SessionCatalogComponents, workspace_context
+from app.core.phase_observer import observe_phase
 from app.core.session_thread_context import session_thread_owner_scope
 from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.background_work import (
+    AutomationEvaluationOwner,
     BackgroundTaskDescriptor,
     BackgroundTaskHandle,
     BackgroundTaskStep,
@@ -36,6 +39,7 @@ from app.domain.itemized.identity.detail_ref import DetailRef
 from app.domain.itemized.identity.refs import ref_identity
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.resource_activation import ResourceActivationPolicySnapshot
+from app.prompting import internal_message_factory
 from app.runtime.agent_runtime import build_model_plan_candidates
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
@@ -62,7 +66,8 @@ class DerivedExecutionHandler:
                  registry: Callable[[], BackgroundTaskRegistryProtocol], workspace_id: str,
                  workspace_root: Path, session_catalog: SessionCatalogComponents,
                  trace_sink: TraceEventSinkProtocol, tool_settings: Callable[[], AgentToolSettingsService],
-                 tool_runtime: Callable[[FrozenDerivedInput], tuple[tuple[BaseTool, ...], tuple[AgentMiddleware, ...]]]) -> None:
+                 tool_runtime: Callable[[FrozenDerivedInput], tuple[tuple[BaseTool, ...], tuple[AgentMiddleware, ...]]],
+                 authorize_evaluation: Callable[[AutomationEvaluationOwner, str, str], None] | None = None) -> None:
         self._saver = saver
         self._config = config
         self._activation = activation
@@ -71,12 +76,15 @@ class DerivedExecutionHandler:
         self._session_catalog = session_catalog
         self._tool_settings, self._tool_runtime = tool_settings, tool_runtime
         self._trace_sink = trace_sink
+        self._authorize_evaluation = authorize_evaluation
 
     @staticmethod
     def descriptor_input(descriptor: BackgroundTaskDescriptor) -> tuple[DetailRef, str, datetime]:
         payload = descriptor.payload
-        if set(payload) != {"input_ref", "checkpoint_ns", "deadline"}:
-            raise ValueError("派生 descriptor 只能保存输入引用、namespace 和绝对期限")
+        if set(payload) - {"evaluation_owner"} != {"input_ref", "checkpoint_ns", "deadline"}:
+            raise ValueError("派生 descriptor 字段无效")
+        if "evaluation_owner" in payload:
+            AutomationEvaluationOwner.model_validate(payload["evaluation_owner"])
         namespace, deadline = payload["checkpoint_ns"], payload["deadline"]
         if not isinstance(namespace, str) or not isinstance(deadline, str):
             raise TypeError("派生 descriptor 缺少合法 namespace 或期限")
@@ -135,6 +143,18 @@ class DerivedExecutionHandler:
 
     async def _execute(self, handle: BackgroundTaskHandle) -> BackgroundTaskStep:
         frozen = await run_sync_shielded(self.read_input, handle)
+        instruction: str | PreparedInternalMessage = frozen.instruction
+        if "evaluation_owner" in handle.descriptor.payload:
+            evaluation = AutomationEvaluationOwner.model_validate(handle.descriptor.payload["evaluation_owner"])
+            if self._authorize_evaluation is None:
+                raise RuntimeError("派生模型判断未安装原 Run 校验")
+            await observe_phase(evaluation.run_id, "task.check.before_derived_start", details={
+                "task_id": evaluation.task_id, "derived_task_id": handle.task_id,
+            })
+            await run_sync_shielded(self._authorize_evaluation, evaluation, handle.session_id, handle.thread_id)
+            instruction = PreparedInternalMessage(
+                frozen.instruction, internal_message_factory.metadata_for(kind="persistent_task_check"),
+            )
         async with AsyncExitStack() as resources:
             resources.push_async_callback(run_cleanup_shielded, lambda: run_sync_shielded(
                 self._saver.release_derived_input, frozen.session_id, frozen.thread_id,
@@ -166,7 +186,7 @@ class DerivedExecutionHandler:
             summary = await run_sync_shielded(self._saver.read_derived_summary, frozen)
             plan, preparation, bodies = await run_sync_shielded(
                 owner.compile_derived_request, reference=reference, checkpoint_ns=frozen.checkpoint_ns,
-                model=model, instruction=frozen.instruction, items=items, source_refs=frozen.refs,
+                model=model, instruction=instruction, items=items, source_refs=frozen.refs,
                 source_assembly_id=frozen.source_assembly_id,
                 initial_sources=frozen.initial_sources,
                 initial_tool_set=frozen.initial_tool_set,

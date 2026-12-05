@@ -48,9 +48,12 @@ class AgentToolSettingsService:
         self._test_supported_tools = set(test_supported_tools)
         self._lock = asyncio.Lock()
 
-    def derived_tools(self, agent_id: str, tool_ids: tuple[str, ...]) -> tuple[dict[str, ToolCapabilityPolicy], ToolSetSnapshot]:
+    def derived_tools(
+        self, agent_id: str, tool_ids: tuple[str, ...] | None,
+    ) -> tuple[dict[str, ToolCapabilityPolicy], ToolSetSnapshot]:
         """派生无 Graph 工具只从原目录解析；执行前重新读取策略和用户撤销。"""
-        unsupported = set(tool_ids) - {"read_file", "glob", "grep"}
+        supported = {"read_file", "glob", "grep"}
+        unsupported = set(tool_ids or ()) - supported
         if unsupported:
             raise ValueError(f"derived-tool-context-unsupported: {', '.join(sorted(unsupported))}")
         snapshot, definitions = self._tool_catalog.list_tool_definitions(agent_id)
@@ -60,16 +63,19 @@ class AgentToolSettingsService:
             selection = self._selection_store.snapshot(agent_id)
             by_id = {definition["id"]: definition for definition in definitions}
             result = {}
-            for tool_id in tool_ids:
+            candidates = sorted(supported.intersection(by_id)) if tool_ids is None else tool_ids
+            for tool_id in candidates:
                 definition = by_id.get(tool_id)
                 if definition is None or definition.get("origin", "builtin") != "builtin":
                     raise ValueError(f"derived-tool-context-unsupported: 原内置目录不存在 {tool_id!r}")
-                result[tool_id] = resolver.resolve(
+                policy = resolver.resolve(
                     ToolMetadata(tool_id, "builtin", definition.get("kind", DEFAULT_TOOL_GROUP.kind),
                                  definition.get("group_id", DEFAULT_TOOL_GROUP.group_id)),
                     execution_override=selection.execution_overrides.get(tool_id),
                     model_visibility_override=selection.model_visibility_overrides.get(tool_id),
                 )
+                if tool_ids is not None or (policy.execution_enabled and policy.model_visible and not policy.confirmation_required):
+                    result[tool_id] = policy
             visible = [by_id[name] for name in sorted(result) if result[name].model_visible]
             return result, ToolSetSnapshot(
                 selection_revision=selection.revision,

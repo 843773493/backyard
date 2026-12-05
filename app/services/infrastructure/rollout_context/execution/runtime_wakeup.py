@@ -201,17 +201,16 @@ class RuntimeWakeupStorageMixin:
             ).fetchone()
             if execution is None:
                 raise KeyError(f"execution 输出来源不存在: {execution_id}")
-            rows = connection.execute(
-                "SELECT item_id FROM item_catalog WHERE execution_id = ? "
-                "AND semantic_kind = 'assistant_output' ORDER BY item_sequence", (execution_id,),
-            ).fetchall()
+            sql = "SELECT item_id FROM item_catalog WHERE execution_id=? AND semantic_kind='assistant_output'"
+            args = (execution_id,)
+            if final_only:
+                sql += " AND status='completed' AND json_extract(projection_manifest_json,'$.projection_identity.model_call_id')=?"
+                args = (execution_id, execution[0])
+            rows = connection.execute(sql + " ORDER BY item_sequence", args).fetchall()
             # 同一执行的输出共用 JSONL 流与本次提交/归属校验，不逐块重开和重复核验。
             items = tuple(self._storage.read_items(
                 session_id, thread_id, item_ids=(row[0] for row in rows), connection=connection,
             )) if rows else ()
-            if final_only:
-                items = tuple(item for item in items if execution[0] is not None and item.projection_identity is not None
-                              and item.projection_identity.model_call_id == execution[0] and item.status == "completed")
         superseded = superseded_item_ids(items)
         items = tuple(item for item in items if item.item_id not in superseded)
         codec = self._storage._codec()
@@ -310,20 +309,24 @@ class RuntimeWakeupStorageMixin:
             admission = record.cursor.admission
             if admission.execution_id != execution_id:
                 raise RuntimeError("runtime 进度与原准入 identity 不一致")
-            # 元数据来自原 canonical catalog；计量不必重新载入工具结果和长正文。
-            usage_path = '$.extensions."boxteam.checkpoint.annotations".value.model_token_usage'
-            rows = connection.execute(
-                "SELECT json_extract(projection_manifest_json,'$.projection_identity.model_call_id'),"
-                "json_extract(projection_manifest_json,?),json_type(projection_manifest_json,?) "
-                "FROM item_catalog WHERE execution_id=? AND json_type(projection_manifest_json,?) IS NOT NULL",
-                (usage_path, usage_path, execution_id, usage_path),
-            ).fetchall()
-            usage_by_call: dict[str, int] = {}
-            for model_call_id, usage, usage_type in rows:
-                if usage_type != "integer" or usage < 0 or not model_call_id:
-                    raise ValueError("canonical ModelCall 用量非法")
-                usage_by_call[model_call_id] = max(usage_by_call.get(model_call_id, 0), usage)
-            return RuntimeExecutionProgress(record.outcome, record.updated_at, sum(usage_by_call.values()))
+            return RuntimeExecutionProgress(record.outcome, record.updated_at, self.execution_tokens(connection, execution_id))
+
+    @staticmethod
+    def execution_tokens(connection: Connection, execution_id: str) -> int:
+        """按原 canonical ModelCall 累计，同一调用的多条投影只计一次。"""
+        usage_path = '$.extensions."boxteam.checkpoint.annotations".value.model_token_usage'
+        rows = connection.execute(
+            "SELECT json_extract(projection_manifest_json,'$.projection_identity.model_call_id'),"
+            "json_extract(projection_manifest_json,?),json_type(projection_manifest_json,?) "
+            "FROM item_catalog WHERE execution_id=? AND json_type(projection_manifest_json,?) IS NOT NULL",
+            (usage_path, usage_path, execution_id, usage_path),
+        ).fetchall()
+        usage_by_call: dict[str, int] = {}
+        for model_call_id, usage, usage_type in rows:
+            if usage_type != "integer" or usage < 0 or not model_call_id:
+                raise ValueError("canonical ModelCall 用量非法")
+            usage_by_call[model_call_id] = max(usage_by_call.get(model_call_id, 0), usage)
+        return sum(usage_by_call.values())
 
     def claim_runtime_wakeup(self, wakeup: RuntimeExecutionWakeup) -> int:
         with self._execution_input_transaction(wakeup.session_id, wakeup.thread_id) as connection:

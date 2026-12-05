@@ -27,6 +27,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, ToolCall, ToolMessage
 from langchain_core.runnables import Runnable, RunnableBinding
 
+from app.abstractions.internal_message import PreparedInternalMessage
 from app.agents.llm_logging_middleware import LLMLoggingMiddleware, ModelCallLogRequest
 from app.agents.model_capability_routing import (
     MODEL_FAILED_CUSTOM_EVENT,
@@ -560,7 +561,7 @@ class ModelCallExecution:
 
     def compile_derived_request(
         self, *, reference: DerivedExecutionReference, checkpoint_ns: str, model: BaseChatModel,
-        instruction: str, items: Sequence[CanonicalItemRecord], source_refs: Sequence[ContextRef],
+        instruction: str | PreparedInternalMessage, items: Sequence[CanonicalItemRecord], source_refs: Sequence[ContextRef],
         source_assembly_id: str | None = None,
         initial_sources: Sequence[ContextContribution] = (),
         initial_tool_set: ToolSetSnapshot | None = None,
@@ -568,7 +569,7 @@ class ModelCallExecution:
     ) -> tuple[ContextRequestPlan, ContextSealPreparation, dict[str, object]]:
         from app.domain.itemized.hashing import contribution_content_hash
         from app.domain.itemized.plans.contributions import SourceBinding
-        from app.prompting import internal_message_factory
+        from app.prompting import internal_message_factory, validate_internal_message
         from app.services.infrastructure.rollout_context.runtime.derived_compiler import (
             closed_source_boundaries,
             compile_derived_request,
@@ -576,7 +577,11 @@ class ModelCallExecution:
 
         if items and (not (boundaries := closed_source_boundaries(items)) or boundaries[-1] != len(items)):
             raise ValueError("derived-source-unavailable: 派生执行必须读取冻结闭合范围")
-        prepared_instruction = internal_message_factory.build(kind="derived_task_instruction", control=instruction)
+        prepared_instruction = (
+            internal_message_factory.build(kind="derived_task_instruction", control=instruction)
+            if isinstance(instruction, str) else instruction
+        )
+        validate_internal_message(prepared_instruction.content, prepared_instruction.metadata)
         body = prepared_instruction.content
         identity = f"derived-instruction:{sha256_jcs(body)}"
         source = ContextContribution(

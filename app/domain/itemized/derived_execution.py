@@ -17,6 +17,14 @@ from app.domain.itemized.validation import _non_empty_string
 
 
 @dataclass(frozen=True, slots=True)
+class DerivedUsage:
+    execution_id: str
+    job_id: str
+    started_at: datetime
+    tokens: int
+
+
+@dataclass(frozen=True, slots=True)
 class FrozenDerivedInput:
     task_id: str
     plan_id: str

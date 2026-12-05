@@ -61,6 +61,7 @@ from app.services.infrastructure.rollout_context.storage.catalog.message_revisio
     validate_message_revision_source,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.view_items.store import (
+    dispatched_reminder_anchors,
     prune_members,
 )
 from app.services.infrastructure.rollout_context.storage.checkpoint_lineage import (
@@ -218,6 +219,20 @@ def select_view_prefix(
         f"SELECT item_id,logical_item_ordinal FROM ({EFFECTIVE_PREFIX_SQL})",
         (anchor_item_id, source_view_id, int(anchor_mode == "before")),
     )
+    reminders = tuple(row[0] for row in connection.execute(
+        "SELECT item.item_id FROM fork_selected_items selected CROSS JOIN item_catalog item USING(item_id) "
+        "WHERE item.semantic_kind='runtime_notice' AND item.turn_scope='pending_next_turn'",
+    ))
+    anchors = dispatched_reminder_anchors(connection, source_view_id, reminders)
+    for notice_id in reminders:
+        anchor = anchors.get(notice_id)
+        if anchor is None or connection.execute(
+            "SELECT 1 FROM context_view_items root WHERE root.view_id=? AND root.item_id=? AND root.visible=1 "
+            "AND (root.context_selected=0 OR EXISTS (SELECT 1 FROM fork_selected_items selected "
+            "WHERE selected.item_id=root.item_id))",
+            (source_view_id, anchor[0]),
+        ).fetchone() is None:
+            connection.execute("DELETE FROM fork_selected_items WHERE item_id=?", (notice_id,))
     if anchor_item_id is None and source_checkpoint_id is not None:
         binding = connection.execute(
             "SELECT json_extract(metadata_json,'$.boxteam_execution_binding') "

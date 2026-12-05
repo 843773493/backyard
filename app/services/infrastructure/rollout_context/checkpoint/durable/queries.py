@@ -30,6 +30,9 @@ from app.services.infrastructure.rollout_context.execution.terminal_helpers impo
 from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
     require_historical_scope,
 )
+from app.services.infrastructure.rollout_context.storage.catalog.view_items.store import (
+    dispatched_reminder_anchors,
+)
 from app.services.infrastructure.rollout_context.storage.checkpoint_lineage import (
     delta_history_path,
 )
@@ -357,11 +360,10 @@ class RolloutCheckpointQueriesMixin:
         if not include_pending_notices:
             return tuple(item_ids), excluded
         inherited = ()
-        if (
-            predecessor is not None
-            and (predecessor.session_id, predecessor.thread_id) == (session_id, thread_id)
-            and self._pending_context_epoch_row(connection, checkpoint_ns) is None
-        ):
+        same_owner = predecessor is not None and (predecessor.session_id, predecessor.thread_id) == (session_id, thread_id)
+        rebuild = self._pending_context_epoch_row(connection, checkpoint_ns)
+        restore_reminders = rebuild is not None or predecessor is not None and not same_owner
+        if same_owner and rebuild is None:
             inherited = tuple(
                 entry.ref.ref_id for entry in predecessor.selection
                 if entry.included and entry.ref.ref_type == "canonical_item" and entry.ref.ref_id not in excluded
@@ -387,26 +389,39 @@ class RolloutCheckpointQueriesMixin:
             connection, execution_id=prior_execution_id, turn_id=earlier[1],
         )
         pending = connection.execute(
-            "SELECT item.item_id, member.context_ordinal, item.execution_id FROM context_view_items member "
-            "JOIN item_catalog item ON item.item_id=member.item_id "
-            "JOIN executions execution ON execution.execution_id=item.execution_id "
-            "WHERE member.view_id=? AND member.visible=1 AND member.context_selected=1 "
-            "AND member.source_kind='display_only' "
-            "AND (item.execution_id=? AND (item.turn_scope IS NOT 'pending_next_turn' "
+            "SELECT * FROM (SELECT item.item_id, member.context_ordinal, item.execution_id, "
+            "item.semantic_kind='runtime_notice' AND item.turn_scope='pending_next_turn' AS reminder, "
+            "(item.execution_id=? AND (item.turn_scope IS NOT 'pending_next_turn' "
             "OR execution.execution_origin='internal') OR ? "
             "AND member.context_ordinal<COALESCE(?, member.context_ordinal+1) "
             "AND execution.session_id=? AND execution.thread_id=? AND execution.execution_origin='turn' "
             "AND item.semantic_kind='runtime_notice' AND item.turn_scope='pending_next_turn' "
-            "AND (item.commit_id<=? OR item.execution_id=? AND item.commit_id<=?)) "
-            "ORDER BY member.context_ordinal",
-            (view_id, admission.execution_id, root_id not in inherited_ids, root_ordinal, session_id, thread_id,
-             cursor.commit_id, prior_execution_id, None if terminal is None else terminal.commit_id),
-        )
+            "AND (item.commit_id<=? OR item.execution_id=? AND item.commit_id<=?)) AS eligible "
+            "FROM context_view_items member "
+            "JOIN item_catalog item ON item.item_id=member.item_id "
+            "JOIN executions execution ON execution.execution_id=item.execution_id "
+            "WHERE member.view_id=? AND member.visible=1 AND member.context_selected=1 "
+            "AND member.source_kind='display_only') WHERE eligible OR ? AND reminder ORDER BY context_ordinal",
+            (admission.execution_id, root_id not in inherited_ids, root_ordinal, session_id, thread_id,
+             cursor.commit_id, prior_execution_id, None if terminal is None else terminal.commit_id,
+             view_id, restore_reminders),
+        ).fetchall()
+        restored = dispatched_reminder_anchors(
+            connection, view_id, (item_id for item_id, _, _, reminder, _ in pending if reminder),
+        ) if restore_reminders else {}
         order = {item_id: (ordinal, 0, ordinal) for item_id, ordinal in item_ids.items()}
-        for item_id, ordinal, execution_id in pending:
+        for item_id, ordinal, execution_id, _reminder, eligible in pending:
             if item_id in excluded or item_id in inherited_ids:
                 continue
-            if execution_id != admission.execution_id and root_ordinal is not None:
+            if item_id in restored:
+                prior_root, notice_ordinal = restored[item_id]
+                if prior_root in item_ids:
+                    order[item_id] = (item_ids[prior_root], -1, notice_ordinal)
+                else:
+                    order[item_id] = (ordinal, 0, ordinal)
+            elif not eligible:
+                continue
+            elif execution_id != admission.execution_id and root_ordinal is not None:
                 order[item_id] = (root_ordinal, -1, ordinal)
             else:
                 order[item_id] = (ordinal, 0, ordinal)

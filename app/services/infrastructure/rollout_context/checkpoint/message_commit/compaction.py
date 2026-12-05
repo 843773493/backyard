@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections import defaultdict
 from collections.abc import Mapping
 
 from app.core.execution_admission_context import require_current_execution_admission
@@ -34,6 +35,9 @@ from app.services.infrastructure.rollout_context.checkpoint.codec.metadata impor
 from app.services.infrastructure.rollout_context.checkpoint.message_commit.prepare import (
     MessageBatch,
 )
+from app.services.infrastructure.rollout_context.storage.catalog.view_items.store import (
+    dispatched_reminder_anchors,
+)
 from app.services.infrastructure.rollout_context.storage.primitives import MessageCodec
 from app.services.infrastructure.rollout_context.storage.serialization import (
     canonical_json_text,
@@ -58,7 +62,7 @@ def read_summary_sources(
 def prepare_candidate_compaction(
     *, connection: sqlite3.Connection, codec: MessageCodec, batch: MessageBatch,
     frozen: FrozenCompactionRange, result: FrozenSummaryResult, selected_item_ids: tuple[str, ...],
-    checkpoint_id: str, timestamp: str,
+    checkpoint_id: str, timestamp: str, view_id: str,
 ) -> tuple[tuple[str, ...], int]:
     """只替换已核验范围；新输入和未替换成员保持当前 view 的真实顺序。"""
     selected = selected_item_ids
@@ -74,7 +78,35 @@ def prepare_candidate_compaction(
     )
     sequence = _register_summary(connection=connection, codec=codec, batch=batch, item=item,
                                  execution_id=admission.execution_id)
-    return (*selected[:start], item.item_id, *selected[start + len(covered):]), sequence
+    retained = (*selected[:start], item.item_id, *selected[start + len(covered):])
+    reminders = dict(connection.execute(
+        "SELECT item.item_id,member.context_ordinal FROM item_catalog item INDEXED BY item_catalog_semantic_index "
+        "CROSS JOIN context_view_items member ON member.item_id=item.item_id "
+        "WHERE item.semantic_kind='runtime_notice' AND item.turn_scope='pending_next_turn' "
+        "AND member.view_id=? AND member.visible=1 AND member.context_selected=1",
+        (view_id,),
+    ))
+    anchors = dispatched_reminder_anchors(connection, view_id, reminders)
+    before: dict[str | None, list[tuple[int, str]]] = defaultdict(list)
+    original = set(selected)
+    removed = set(covered)
+    for notice_id, position in reminders.items():
+        root_id, ordinal = anchors.get(notice_id, (None, position))
+        if root_id not in original:
+            # 待生效提醒还没有注入锚点；前次已压缩的根也只能沿当前选集保留相对位置。
+            next_member = connection.execute(
+                "SELECT item_id FROM context_view_items WHERE view_id=? AND source_kind='canonical' "
+                "AND visible=1 AND context_selected=1 AND context_ordinal>? ORDER BY context_ordinal LIMIT 1",
+                (view_id, position),
+            ).fetchone()
+            root_id = None if next_member is None else next_member[0]
+        before[item.item_id if root_id in removed else root_id].append((ordinal, notice_id))
+    ordered = []
+    for item_id in retained:
+        ordered.extend(notice_id for _ordinal, notice_id in sorted(before[item_id]))
+        ordered.append(item_id)
+    ordered.extend(notice_id for _ordinal, notice_id in sorted(before[None]))
+    return tuple(ordered), sequence
 
 
 def build_candidate_summary_item(

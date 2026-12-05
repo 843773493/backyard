@@ -239,7 +239,7 @@ class RolloutCheckpointPersistenceMixin:
                     selected_item_ids=self._context.compactions.selected_item_ids(
                         connection, compaction_intent.frozen, view_id=compaction_intent.expected_view_id,
                     ), checkpoint_id=checkpoint_id,
-                    timestamp=checkpoint_timestamp_value,
+                    timestamp=checkpoint_timestamp_value, view_id=compaction_intent.expected_view_id,
                 )
                 messages_state = "snapshot"
             prepared = batch.prepared

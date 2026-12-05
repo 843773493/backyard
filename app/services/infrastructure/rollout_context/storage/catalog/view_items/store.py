@@ -10,6 +10,9 @@ from app.domain.itemized.hashing import sha256_jcs
 from app.services.infrastructure.rollout_context.storage.primitives import (
     RolloutViewPrefix,
 )
+from app.services.infrastructure.rollout_context.storage.serialization import (
+    canonical_json_text,
+)
 
 Member = tuple[str, int, int, str, int, int | None]
 COLUMNS = "item_id,logical_item_ordinal,visible,source_kind,context_selected,context_ordinal"
@@ -196,3 +199,30 @@ def prune_members(connection: sqlite3.Connection) -> None:
             (view_id,),
         ).fetchall()
         replace_members(connection, view_id, retained)
+
+
+def dispatched_reminder_anchors(
+    connection: sqlite3.Connection, view_id: str, item_ids: Iterable[str],
+) -> dict[str, tuple[str, int]]:
+    """从指定提醒定点查首次实际派发及其前置根，登记事实本身不给予上下文资格。"""
+    ids = tuple(item_ids)
+    if not ids:
+        return {}
+    return {item_id: (root_id, ordinal) for item_id, root_id, ordinal in connection.execute(
+        "SELECT item_id,root_id,plan_ordinal FROM ("
+        "SELECT selected.ref_id AS item_id,turn.root_input_item_id AS root_id,selected.plan_ordinal,"
+        "ROW_NUMBER() OVER (PARTITION BY selected.ref_id ORDER BY call.rowid) AS first_dispatch "
+        "FROM json_each(?) notice CROSS JOIN context_assembly_selections selected "
+        "ON selected.ref_type='canonical_item' AND selected.ref_id=notice.value AND selected.included=1 "
+        "CROSS JOIN model_calls call ON call.assembly_id=selected.assembly_id "
+        "CROSS JOIN executions execution ON execution.execution_id=call.execution_id "
+        "CROSS JOIN turn_records turn ON turn.turn_id=execution.turn_id "
+        "JOIN context_assembly_selections root ON root.assembly_id=selected.assembly_id "
+        "AND root.ref_type='canonical_item' AND root.ref_id=turn.root_input_item_id AND root.included=1 "
+        "AND root.plan_ordinal>selected.plan_ordinal "
+        "WHERE call.dispatch_state IN ('dispatched','completed','failed') "
+        "AND EXISTS (SELECT 1 FROM context_view_items member "
+        "WHERE member.view_id=? AND member.item_id=turn.root_input_item_id AND member.visible=1)"
+        ") WHERE first_dispatch=1",
+        (canonical_json_text(ids), view_id),
+    )}

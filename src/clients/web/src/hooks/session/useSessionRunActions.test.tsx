@@ -212,6 +212,8 @@ describe("发送消息状态更新", () => {
     const otherScope = sessionScopeKey(WORKSPACE_B, SESSION_ID);
     initial.sessionAttachmentSummaries.set(otherScope, { count: 1, names: ["其它工作区.txt"], latestAt: null });
     const uploaded = { file_id: attachment.file_id, name: attachment.name, content_type: "text/plain", size: 1 };
+    const transfers = "/api/v1/workspace/files/transfers";
+    let transfer: { operation_id: string; result_key: string } | undefined;
     let uploads = 0;
     installGatewayFetch(async (request) => {
       if (request.url === attachment.data_url) {
@@ -219,13 +221,22 @@ describe("发送消息状态更新", () => {
         expect(request.init).toBeUndefined();
         return new Response(new Uint8Array([0x41]), { headers: { "Content-Type": "text/plain" } });
       }
-      if (request.path === `/api/v1/sessions/${SESSION_ID}/threads/thr_run_actions/attachments`) {
+      if (request.path === `${transfers}/attachments`) {
         expect(request.method).toBe("POST");
-        expect(new URL(request.url, "http://localhost").searchParams.get("name")).toBe(attachment.name!);
-        expect(new Headers(request.init?.headers).get("Content-Type")).toBe("text/plain");
-        expect(await (request.init!.body as Blob).text()).toBe("A");
+        const payload = JSON.parse(String(request.init?.body));
+        expect(payload).toMatchObject({ session_id: SESSION_ID, thread_id: "thr_run_actions",
+          client_id: "test-transfer-client", content_type: "text/plain;charset=utf-8",
+          file: { path: attachment.name, size: 1 } });
+        expect(payload.operation_id).toMatch(/^op_/);
+        expect(payload.result_key).toMatch(/^op_/);
+        transfer = payload;
         uploads += 1;
-        return apiSuccessResponse(uploaded);
+        return apiSuccessResponse({ state: "committed" });
+      }
+      if (transfer && request.path === `${transfers}/${transfer.operation_id}`) {
+        expect(request.method).toBe("GET");
+        expect(new Headers(request.init?.headers).get("X-BoxTeam-Attachment-Result-Key")).toBe(transfer.result_key);
+        return apiSuccessResponse({ result: uploaded });
       }
       if (request.path !== MESSAGES_PATH || request.method !== "POST") return undefined;
       const body = JSON.parse(String(request.init?.body)) as MessageRunRequest;
@@ -242,14 +253,21 @@ describe("发送消息状态更新", () => {
       return sent;
     });
     const mounted = runActions(session(), initial);
-    const sending = mounted.actions.sendMessage("带附件输入", [attachment]);
-    expect(mounted.state().pendingConversations.get(CACHE_KEY)?.[0]?.userMessage?.thread_id).toBe("thr_run_actions");
-    expect(mounted.state().sessionAttachmentSummaries.get(CACHE_KEY)?.names).toEqual([attachment.name!]);
-    expect(mounted.state().sessionAttachmentSummaries.get(otherScope)?.names).toEqual(["其它工作区.txt"]);
-    resolveSend(apiSuccessResponse({ session_id: SESSION_ID, message_id: "msg_owner_accepted", job_id: "job_owner_accepted",
-      turn_id: "turn_owner_accepted", thread_id: "thr_run_actions", status: "running",
-      dispatch: dispatchFacts({ job_id: "job_owner_accepted", active_job_id: "job_owner_accepted" }) }));
-    await sending;
+    const storage = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+    Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: { getItem: () => "test-transfer-client" } });
+    try {
+      const sending = mounted.actions.sendMessage("带附件输入", [attachment]);
+      expect(mounted.state().pendingConversations.get(CACHE_KEY)?.[0]?.userMessage?.thread_id).toBe("thr_run_actions");
+      expect(mounted.state().sessionAttachmentSummaries.get(CACHE_KEY)?.names).toEqual([attachment.name!]);
+      expect(mounted.state().sessionAttachmentSummaries.get(otherScope)?.names).toEqual(["其它工作区.txt"]);
+      resolveSend(apiSuccessResponse({ session_id: SESSION_ID, message_id: "msg_owner_accepted", job_id: "job_owner_accepted",
+        turn_id: "turn_owner_accepted", thread_id: "thr_run_actions", status: "running",
+        dispatch: dispatchFacts({ job_id: "job_owner_accepted", active_job_id: "job_owner_accepted" }) }));
+      await sending;
+    } finally {
+      if (storage) Object.defineProperty(globalThis, "sessionStorage", storage);
+      else Reflect.deleteProperty(globalThis, "sessionStorage");
+    }
     expect(uploads).toBe(1);
     const accepted = mounted.state().pendingConversations.get(CACHE_KEY)?.[0];
     expect(accepted?.threadId).toBe("thr_run_actions");

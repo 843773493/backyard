@@ -114,11 +114,13 @@ try {
   let started = performance.now();
   await page.goto(base, { waitUntil: 'domcontentloaded' }); await ready('zh-Hans');
   result.timings.push({ operation: 'cold-start', elapsedMs: performance.now() - started });
+  // 插件目标菜单与会话共用已恢复的工作区列表；在断言前等待 Gateway 的真实回执。
+  const listing = await api('/api/gateway/workspaces');
   await verifyPluginLanguage('zh-cn');
   expect(await page.evaluate(() => navigator.language)).toBe('en-US');
   expect(await page.evaluate(() => localStorage.getItem('vscode.nls.locale'))).toBeNull();
   result.defaultChinese = true;
-  const health = await api('/api/gateway/health'), listing = await api('/api/gateway/workspaces');
+  const health = await api('/api/gateway/health');
   const owner = { gatewayId: health.gateway_id, workspaceId: listing.active_workspace.workspace_id };
   expect((await api('/api/v1/workspace', owner)).workspace_id).toBe(owner.workspaceId);
   const identities = [];

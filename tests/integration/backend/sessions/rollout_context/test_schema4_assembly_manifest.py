@@ -340,8 +340,6 @@ def _candidate(
 def _with_admission_root_binding(
     snapshot: ContextAssemblySnapshot, case: AssemblyCase,
 ) -> ContextAssemblySnapshot:
-    admission = case.saver.execution_admission(case.session_id, thread_id=case.thread_id, execution_id=case.execution_id)
-    notice_ref, _selection = case.saver._storage.executions.runtime_notice_acceptance(admission, connection=case.connection)
     tool_ref = next(
         entry.ref
         for entry in snapshot.selection
@@ -397,7 +395,6 @@ def _with_admission_root_binding(
             applied_toolset_revision=tool_ref.source_revision,
             selection_revision=sha256_jcs({"plan_id": snapshot.plan_id}),
             previous_assembly_id=None,
-            notice_acceptance=notice_ref,
         ),
     )
 
@@ -496,7 +493,7 @@ def test_sibling_omission_seals_only_the_exact_identity(
 
         monkeypatch.setattr(cold._detail_store, "prepare", reject_allocation)
         monkeypatch.setattr(
-            "app.services.infrastructure.rollout_context.checkpoint.seal.lifecycle.uuid4",
+            "app.services.infrastructure.rollout_context.checkpoint.seal.lifecycle.create_uuid_hex",
             reject_allocation,
         )
         retry = cold.seal_context_plan(
@@ -762,14 +759,16 @@ def test_schema18_migration_rebuilds_unique_keys_and_backfills_snapshot_threads(
         case.thread_id, session_id=case.session_id, to_version=28,
         migration_name="team_observations_027_028", migration_sql=TEAM_OBSERVATIONS_MIGRATION_SQL,
     )
+    # 此装具只还原并验证明确的 schema18→28 分段，生产冷读要求当前登记格式。
     cold = RolloutCheckpointSaver(case.sessions)
-    assert cold.get_context_assembly(case.session_id, thread_id=case.thread_id, assembly_id=snapshot.assembly_id).to_dict() == snapshot.to_dict()
+    with pytest.raises(RuntimeError, match=rf"schema-incompatible.*current=28, target={ROLLOUT_SCHEMA_VERSION}"):
+        cold.get_context_assembly(case.session_id, thread_id=case.thread_id, assembly_id=snapshot.assembly_id)
     for table in ("assembly_item_refs", "context_assembly_selections"):
         unique_columns = [tuple(row[2] for row in case.connection.execute(f"PRAGMA index_info({index[1]})"))
                           for index in case.connection.execute(f"PRAGMA index_list({table})") if index[2]]
         assert ("assembly_id", "ref_type", "ref_id", "ref_thread_id") in unique_columns
         assert ("assembly_id", "ref_type", "ref_id") not in unique_columns
-    assert case.connection.execute("SELECT schema_version,database_state FROM database_meta").fetchone() == (ROLLOUT_SCHEMA_VERSION, "active")
+    assert case.connection.execute("SELECT schema_version,database_state FROM database_meta").fetchone() == (28, "active")
 
 
 def test_schema18_migration_preserves_foreign_ref_thread_from_frozen_snapshot(assembly_case):
@@ -908,7 +907,7 @@ def test_seal_rejects_missing_foreign_or_noncanonical_admission_root(
 
     before = _state(case)
     expected_message = (
-        "source-mismatch: canonical item 的 Turn/execution 历史 owner 不一致"
+        "assembly Turn 不存在"
         if corruption == "wrong_turn_owner"
         else "source-cut-frontier-conflict|assembly Turn 不存在"
     )

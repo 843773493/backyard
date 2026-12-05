@@ -29,9 +29,6 @@ from app.domain.itemized.execution_queue import (
     TurnExecutionState,
 )
 from app.domain.itemized.hashing import sha256_jcs
-from app.services.infrastructure.rollout_context.execution.runtime_notice_consumption import (
-    freeze_runtime_notice_selection,
-)
 from app.services.infrastructure.rollout_context.execution.terminal_helpers import (
     has_execution_preparation,
     read_terminal_result,
@@ -246,6 +243,15 @@ class RolloutExecutionQueueMixin:
         admission = self._read_execution_admission_connection(
             connection, session_id=session_id, thread_id=thread_id, execution_id=row[0], checkpoint_ns=checkpoint_ns,
         )
+        # TODO：旧开发版仅保留历史读取；待退役其 rollout 格式后移除这个切换检查。
+        if admission.turn_id is None and row[5] != "terminal" and connection.execute(
+            "SELECT 1 FROM runtime_execution_wakeups WHERE admission_idempotency_key=?",
+            (admission.admission_idempotency_key,),
+        ).fetchone() is not None:
+            raise RuntimeError(
+                "旧无 Turn 运行时任务须在旧 runtime 结算后再升级: "
+                f"session_id={session_id}, thread_id={thread_id}, job_id={job_id}"
+            )
         cursor = self.execution_admission_cursor(admission, connection=connection, checkpoint_ns=checkpoint_ns)
         payload = json.loads(row[2])
         if row[1] != cursor.commit_id or sha256_jcs(payload) != row[3]:
@@ -519,24 +525,13 @@ class RolloutExecutionQueueMixin:
             return claimed
 
     def _activate_queued_context(self, connection: sqlite3.Connection, record: ExecutionQueueRecord, *, checkpoint_ns: str) -> None:
-        """首次领取冻结消费上下文；恢复领取不重排历史，也不重新选择 notice。"""
+        """首次领取发布任务根和消费顺序；恢复保留原顺序。"""
         admission = record.cursor.admission
-        branch_id = connection.execute(
-            "SELECT active_branch_id FROM checkpoint_namespace_state WHERE checkpoint_ns=?", (checkpoint_ns,),
-        ).fetchone()[0]
-        selection = None
-        if admission.execution_origin == "turn":
-            selection = freeze_runtime_notice_selection(
-                connection, storage=self._storage, session_id=admission.session_id, thread_id=admission.thread_id,
-                checkpoint_ns=checkpoint_ns, branch_id=branch_id, execution_id=admission.execution_id,
-                admission_key=admission.admission_idempotency_key,
-            )
-            if record.cursor.commit_kind == "acceptance":
-                self._publish_queued_turn(connection, admission, checkpoint_ns=checkpoint_ns)
+        if record.cursor.commit_kind == "acceptance":
+            self._publish_queued_turn(connection, admission, checkpoint_ns=checkpoint_ns)
         order = connection.execute("SELECT COALESCE(MAX(dispatch_order),0)+1 FROM execution_queue").fetchone()[0]
         connection.execute(
-            "UPDATE execution_queue SET dispatch_order=?,notice_selection_json=? WHERE job_id=?",
-            (order, canonical_json_text(selection) if selection is not None else None, admission.job_id),
+            "UPDATE execution_queue SET dispatch_order=? WHERE job_id=?", (order, admission.job_id),
         )
 
     def _publish_queued_turn(self, connection: sqlite3.Connection, admission: ExecutionAdmission, *, checkpoint_ns: str) -> None:

@@ -33,9 +33,8 @@ from app.domain.itemized.identity.item_projection import (
 )
 from app.domain.itemized.records import CanonicalItemRecord
 from app.domain.itemized.schema import validate_extensions
-from app.services.infrastructure.rollout_context.execution.runtime_notice_consumption import (
+from app.services.infrastructure.rollout_context.execution.admission_reads import (
     acceptance_metadata,
-    freeze_runtime_notice_selection,
 )
 from app.services.infrastructure.rollout_context.storage.serialization import (
     canonical_json_text as _json,
@@ -537,12 +536,6 @@ class RolloutTurnsMixin:
                 turn_scope=TurnScope.TURN_ROOT,
                 wire_role="user",
             )
-            notice_selection = None if queue_input is not None else freeze_runtime_notice_selection(
-                connection, storage=self._storage, session_id=session_id,
-                thread_id=owner_thread_id, checkpoint_ns=checkpoint_ns,
-                branch_id=branch_value, execution_id=execution_id,
-                admission_key=admission_key,
-            )
             commit_id, _offset = self._storage._append_v2_records_transaction(
                 connection,
                 owner_thread_id,
@@ -556,7 +549,6 @@ class RolloutTurnsMixin:
                 metadata={
                     "accepted_ingress_id": accepted_ingress_id,
                     "turn_id": turn_value,
-                    "runtime_notice_selection": notice_selection,
                 },
             )
             self._storage._bind_canonical_item_execution(

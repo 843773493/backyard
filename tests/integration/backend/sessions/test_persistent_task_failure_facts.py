@@ -1,4 +1,4 @@
-"""持久任务的失败由真实准入生成，普通记录保留事实，原生位置只留诊断。"""
+"""持久任务的失败由真实准入生成并保留可诊断的位置及原归属。"""
 
 from __future__ import annotations
 
@@ -18,12 +18,12 @@ from tests.integration.backend.sessions.test_persistent_task_execution_events im
 )
 from tests.integration.backend.sessions.test_persistent_task_generations import (
     generation_configuration,
-    generation_run,
     generation_state,
 )
 from tests.integration.backend.sessions.test_persistent_task_models import (
     _answer,
     _begin,
+    _derived_receipt,
     _model_configuration,
 )
 from tests.integration.backend.sessions.test_persistent_tasks import (
@@ -50,7 +50,7 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     "delivery-reconcile", "context-admission", "execution-admission",
     "model-check-reconcile", "model-check-admission",
 ])
-async def test_failed_admission_keeps_native_diagnostics_out_of_persistent_task_records(
+async def test_failed_admission_preserves_native_diagnostics_in_task_errors(
     source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture, stage: str,
 ) -> None:
@@ -77,7 +77,9 @@ async def test_failed_admission_keeps_native_diagnostics_out_of_persistent_task_
         if stage == "delivery-reconcile":
             fault.setattr(runtime._dispatcher, "context_published", fail_read)
         elif stage == "model-check-reconcile":
-            fault.setattr(runtime._dispatcher, "submitted", fail_read)
+            fault.setattr(runtime._derived, "find_evaluation", fail_admission)
+        elif stage == "model-check-admission":
+            fault.setattr(runtime._derived, "submit", fail_admission)
         else:
             method = "publish_runtime_context" if stage == "context-admission" else "submit_runtime_event"
             fault.setattr(runtime._orchestrator, method, fail_admission)
@@ -98,12 +100,13 @@ async def test_failed_admission_keeps_native_diagnostics_out_of_persistent_task_
     detail_response = await case.client.get(f"{ROOT}/{task['task_id']}/runs/{run['run_id']}")
     assert detail_response.status_code == 200, detail_response.text
     assert detail_response.headers["X-Request-ID"] == detail_response.json()["request_id"]
-    serialized = json.dumps([current, failed, detail_response.json()], ensure_ascii=False)
-    assert all(path not in serialized for path in private_paths) and "task-store.sqlite" not in serialized
+    assert private_paths[0] in failed["error"]
+    assert detail_response.json()["data"]["run"]["error"] == failed["error"]
     with sqlite3.connect((case.workspace / ".boxteam/state/workspace.sqlite").as_uri() + "?mode=ro", uri=True) as connection:
         assert connection.execute("SELECT error FROM persistent_task_runs WHERE run_id=?", (run["run_id"],)).fetchone() == (failed["error"],)
         assert connection.execute("SELECT reason FROM persistent_tasks WHERE task_id=?", (task["task_id"],)).fetchone() == (failed["error"],)
-    assert any(record.exc_info is not None and record.exc_info[1] is raw_error for record in caplog.records)
+    assert any(record.name == "app.core.failures" and f"{type(raw_error).__name__}:" in record.getMessage()
+               and private_paths[0] in record.getMessage() for record in caplog.records)
     assert private_paths[0] in caplog.text and "task-store.sqlite" in caplog.text
     assert case.requests() == []
 
@@ -162,9 +165,10 @@ async def test_execution_source_failure_preserves_committed_history_and_resumes_
 
     reason = current["reason"]
     assert "stage=execution-source" in reason and "error=NotFoundError" in reason
-    assert task["task_id"] in reason and source in reason and "completion-store.sqlite" not in response.text
+    assert task["task_id"] in reason and source in reason and "/private/completion-store.sqlite" in reason
     assert response.headers["X-Request-ID"] == response.json()["request_id"]
-    assert any(record.exc_info is not None and record.exc_info[1] is raw_error for record in caplog.records)
+    assert any(record.name == "app.core.failures" and f"{type(raw_error).__name__}:" in record.getMessage()
+               and "/private/completion-store.sqlite" in record.getMessage() for record in caplog.records)
     with sqlite3.connect((case.workspace / ".boxteam/state/workspace.sqlite").as_uri() + "?mode=ro", uri=True) as connection:
         assert connection.execute("SELECT reason FROM persistent_tasks WHERE task_id=?", (task["task_id"],)).fetchone() == (reason,)
         assert connection.execute("SELECT COUNT(*) FROM persistent_task_runs WHERE task_id=?", (task["task_id"],)).fetchone() == (0,)
@@ -200,9 +204,9 @@ async def test_model_result_read_failure_retains_accepted_evaluation_without_rep
     receipt = await asyncio.to_thread(case.control.acknowledged_match, "judge-accepted")
     details = receipt["details"]
     assert isinstance(details, dict)
-    job_id = details["job_id"]
-    assert isinstance(job_id, str)
-    await _job(case, job_id)
+    derived_id = details["derived_task_id"]
+    assert isinstance(derived_id, str)
+    completed = await _derived_receipt(case, judge_id, judge_thread, derived_id)
     raw_error = NotFoundError({"native_location": "/private/evaluation-store.sqlite"})
     saver = case.container.checkpointer
 
@@ -210,19 +214,18 @@ async def test_model_result_read_failure_retains_accepted_evaluation_without_rep
         raise raw_error
 
     with monkeypatch.context() as fault, caplog.at_level(logging.ERROR):
-        fault.setattr(saver, "runtime_execution_outcome", fail_result)
+        fault.setattr(saver, "execution_output", fail_result)
         _release_match(case, "judge-accepted")
         failed = await _run(case, task, run, "failed")
-    assert failed["delivery"] is None and failed["evaluation"]["job_id"] == job_id
-    assert failed["evaluation"]["execution_id"] == details["execution_id"]
+    assert failed["delivery"] is None and failed["evaluation"]["derived_task_id"] == derived_id
     assert "stage=model-check-result" in failed["error"] and "error=NotFoundError" in failed["error"]
     assert run["run_id"] in failed["error"] and judge in failed["error"]
-    assert "evaluation-store.sqlite" not in json.dumps(failed)
-    assert any(record.exc_info is not None and record.exc_info[1] is raw_error for record in caplog.records)
-    assert saver.runtime_execution_outcome(judge_id, judge_thread, failed["evaluation"]["execution_id"]) == "completed"
+    assert "/private/evaluation-store.sqlite" in failed["error"]
+    assert any(record.name == "app.core.failures" and f"{type(raw_error).__name__}:" in record.getMessage()
+               and "/private/evaluation-store.sqlite" in record.getMessage() for record in caplog.records)
+    assert await _derived_receipt(case, judge_id, judge_thread, derived_id) == completed
     assert await case.container.job_service.list(session_id=work_id) == []
-    jobs = await case.container.job_service.list(session_id=judge_id)
-    assert len(jobs) == 1 and jobs[0].job_id == failed["evaluation"]["job_id"]
+    assert await case.container.job_service.list(session_id=judge_id) == []
     response = await case.client.get(f"{ROOT}/{task['task_id']}/runs/{run['run_id']}")
     assert response.status_code == 200 and response.json()["data"]["run"] == failed
     assert response.headers["X-Request-ID"] == response.json()["request_id"]
@@ -283,10 +286,11 @@ async def test_generation_failure_preserves_state_policy_and_accepted_job(
                 fault.setattr(saver, "runtime_execution_outcome", fail_outcome)
                 _release_match(case, "generation-accepted")
             failed = await _run(case, task, run, "failed")
-        assert "generation-store.sqlite" not in failed["error"]
+        assert native_locations[0] in failed["error"]
         assert "stage=generation-action" in failed["error"] and f"error={type(raw_error).__name__}" in failed["error"]
         assert all(identity in failed["error"] for identity in (task["task_id"], run["run_id"], workspace_id))
-        assert any(record.exc_info is not None and record.exc_info[1] is raw_error for record in caplog.records)
+        assert any(record.name == "app.core.failures" and f"{type(raw_error).__name__}:" in record.getMessage()
+               and native_locations[0] in record.getMessage() for record in caplog.records)
         assert native_locations[0] in caplog.text and "generation-store.sqlite" in caplog.text
         response = await case.client.get(f"{ROOT}/{task['task_id']}")
         assert response.status_code == 200 and response.headers["X-Request-ID"] == response.json()["request_id"]
@@ -334,13 +338,13 @@ async def test_generation_failure_preserves_state_policy_and_accepted_job(
     if mount_missing == "pause":
         current = await _control(case, current, "resume")
     retry = await _check(case, current, "retry-generation")
-    recovered = await generation_run(case, current, retry)
+    recovered = await _run(case, current, retry)
     assert recovered["run_id"] != failed["run_id"] and recovered["error"] is None
     assert await _check(case, current, "retry-generation") == recovered
     response = await case.client.get(f"{ROOT}/{task['task_id']}/runs/{run['run_id']}")
     assert response.status_code == 200 and response.json()["data"]["run"] == failed
     assert response.headers["X-Request-ID"] == response.json()["request_id"]
-    assert "generation-store.sqlite" not in response.text
+    assert native_locations[0] in response.json()["data"]["run"]["error"]
     with sqlite3.connect((case.workspace / ".boxteam/state/workspace.sqlite").as_uri() + "?mode=ro", uri=True) as connection:
         assert connection.execute("SELECT error,generation_json FROM persistent_task_runs WHERE run_id=?", (run["run_id"],)).fetchone() == (stored_error, frozen_state)
     expected_calls = 1 if boundary == "before-state" else 2
@@ -349,7 +353,7 @@ async def test_generation_failure_preserves_state_policy_and_accepted_job(
 
 
 @pytest.mark.parametrize("error_kind", ["not-found", "key", "value"])
-async def test_generator_import_validation_keeps_native_diagnostics_out_of_task_reason(
+async def test_generator_import_validation_preserves_native_diagnostics_in_task_reason(
     source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture, error_kind: str,
 ) -> None:
@@ -382,9 +386,9 @@ async def test_generator_import_validation_keeps_native_diagnostics_out_of_task_
     reason = current["reason"]
     assert "stage=generator-import-validation" in reason and f"error={type(raw_error).__name__}" in reason
     assert workspace_id in reason and "gen_history" in reason
-    assert "import-store.sqlite" not in json.dumps([installed.json(), current], ensure_ascii=False)
-    assert any(record.name == "app.core.failures" and record.exc_info is not None
-               and record.exc_info[1] is raw_error for record in caplog.records)
+    assert locations[0] in reason
+    assert any(record.name == "app.core.failures" and f"{type(raw_error).__name__}:" in record.getMessage()
+               and locations[0] in record.getMessage() for record in caplog.records)
     assert str(raw_error) in caplog.text
     with sqlite3.connect((case.workspace / ".boxteam/state/workspace.sqlite").as_uri() + "?mode=ro", uri=True) as connection:
         assert connection.execute("SELECT reason FROM persistent_tasks WHERE task_id='gen_history'").fetchone() == (reason,)

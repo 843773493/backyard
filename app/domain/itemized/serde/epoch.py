@@ -25,6 +25,7 @@ from app.domain.itemized.epoch.root_compilation import (
 from app.domain.itemized.epoch.seal_binding import (
     AppliedSourceRevision,
     ContextSealBinding,
+    SealBindingVersion,
 )
 from app.domain.itemized.epoch.source_protocol import (
     SOURCE_PROTOCOLS,
@@ -70,7 +71,7 @@ def _source_protocol(raw: Mapping[str, object]) -> SourceProtocolVersion | None:
     return cast(SourceProtocolVersion, value)
 
 
-def _item_ref(value: object, version: Literal[1, 2, 3, 4]) -> AppendedItemRef:
+def _item_ref(value: object, version: SealBindingVersion) -> AppendedItemRef:
     tracking_field = "tracking_state" if version == 1 else "source_tracking_at_seal"
     raw = _object(
         value,
@@ -99,7 +100,7 @@ def _item_ref(value: object, version: Literal[1, 2, 3, 4]) -> AppendedItemRef:
     )
 
 
-def _item_ref_to_dict(ref: AppendedItemRef, version: Literal[1, 2, 3, 4]) -> dict[str, object]:
+def _item_ref_to_dict(ref: AppendedItemRef, version: SealBindingVersion) -> dict[str, object]:
     fields = asdict(ref)
     # TODO：按读取时的版本复现旧封存，不能把历史引用重写为新字段。
     if version == 1:
@@ -108,7 +109,7 @@ def _item_ref_to_dict(ref: AppendedItemRef, version: Literal[1, 2, 3, 4]) -> dic
     return fields
 
 
-def _state_to_dict(state: PrefixEpochState, version: Literal[1, 2, 3, 4]) -> dict[str, object]:
+def _state_to_dict(state: PrefixEpochState, version: SealBindingVersion) -> dict[str, object]:
     fields = state.to_dict()
     # TODO：v1—v3 只重编码原历史合同；新准备与所有消费者共用有序 item_refs。
     if version < 4:
@@ -135,6 +136,8 @@ def context_seal_binding_to_dict(binding: ContextSealBinding) -> dict[str, objec
     stored_transition = asdict(transition) if transition is not None else None
     if stored_transition is not None:
         stored_transition["reason"] = transition.reason.value
+        if binding.format_version >= 5:
+            stored_transition.pop("notice_acceptance")
     root = None
     if binding.root is not None:
         root = asdict(binding.root)
@@ -157,38 +160,40 @@ def context_seal_binding_to_dict(binding: ContextSealBinding) -> dict[str, objec
         "selection_revision": binding.selection_revision,
         "previous_assembly_id": binding.previous_assembly_id,
         "source_revisions": tuple(asdict(source) for source in binding.source_revisions),
-        "notice_acceptance": asdict(binding.notice_acceptance) if binding.notice_acceptance is not None else None,
     }
+    # TODO：v1—v4 按原字节形态冷读和重编码，退出条件随原历史合同。
+    if binding.format_version < 5:
+        stored["notice_acceptance"] = asdict(binding.notice_acceptance) if binding.notice_acceptance is not None else None
     if binding.format_version >= 2:
         stored["format_version"] = binding.format_version
     return stored
 
 
-def consumed_transition_from_dict(value: object) -> PendingPrefixEpochTransition | None:
+def consumed_transition_from_dict(value: object, version: SealBindingVersion) -> PendingPrefixEpochTransition | None:
     if value is None:
         return None
     raw = _object(
-        value, {"transition_id", "reason", "turn_id", "consumed", "notice_acceptance"},
+        value, {"transition_id", "reason", "turn_id", "consumed"} | ({"notice_acceptance"} if version < 5 else set()),
         "PendingPrefixEpochTransition",
     )
     return PendingPrefixEpochTransition(
         transition_id=raw["transition_id"], reason=EpochReason(raw["reason"]),
         turn_id=raw["turn_id"], consumed=raw["consumed"],
-        notice_acceptance=_notice_acceptance(raw["notice_acceptance"]),
+        notice_acceptance=_notice_acceptance(raw.get("notice_acceptance")),
     )
 
 
-def seal_binding_format_version(payload: Mapping[str, object]) -> Literal[1, 2, 3, 4]:
+def seal_binding_format_version(payload: Mapping[str, object]) -> SealBindingVersion:
     # TODO：无版本标签唯一对应已封存的 v1；不按局部字段猜测或兼容混合格式。
-    version: Literal[1, 2, 3, 4] = 1
+    version: SealBindingVersion = 1
     if "format_version" in payload:
-        if type(payload["format_version"]) is not int or payload["format_version"] not in {2, 3, 4}:
+        if type(payload["format_version"]) is not int or payload["format_version"] not in {2, 3, 4, 5}:
             raise ItemSchemaError("未知 ContextSealBinding.format_version")
-        version = cast(Literal[2, 3, 4], payload["format_version"])
+        version = cast(SealBindingVersion, payload["format_version"])
     return version
 
 
-def provider_frame_from_dict(value: object, version: Literal[1, 2, 3, 4]) -> ProviderProfileItemFrame:
+def provider_frame_from_dict(value: object, version: SealBindingVersion) -> ProviderProfileItemFrame:
     frame = _object(
         value,
         {"ordinal", "provider_profile", "role", "payload_kind", "content"}
@@ -216,8 +221,8 @@ def context_seal_binding_from_dict(payload: object) -> ContextSealBinding:
         payload,
         {
             "prefix", "root", "tool_set_snapshot_id", "applied_toolset_revision",
-            "selection_revision", "previous_assembly_id", "source_revisions", "notice_acceptance",
-        } | ({"format_version"} if version >= 2 else set()),
+            "selection_revision", "previous_assembly_id", "source_revisions",
+        } | ({"format_version"} if version >= 2 else set()) | ({"notice_acceptance"} if version < 5 else set()),
         "ContextSealBinding",
     )
     prefix = _object(
@@ -236,7 +241,7 @@ def context_seal_binding_from_dict(payload: object) -> ContextSealBinding:
         },
         "PrefixEpochState",
     )
-    transition = consumed_transition_from_dict(prefix["consumed_transition"])
+    transition = consumed_transition_from_dict(prefix["consumed_transition"], version)
     sealed_prefix = SealedPrefixAssembly(
         assembly_id=prefix["assembly_id"],
         state=PrefixEpochState(
@@ -298,6 +303,6 @@ def context_seal_binding_from_dict(payload: object) -> ContextSealBinding:
         selection_revision=raw["selection_revision"],
         previous_assembly_id=raw["previous_assembly_id"],
         source_revisions=tuple(revisions),
-        notice_acceptance=_notice_acceptance(raw["notice_acceptance"]),
+        notice_acceptance=_notice_acceptance(raw.get("notice_acceptance")),
         format_version=version,
     )

@@ -179,11 +179,6 @@ def seal_inputs(registry_db):
             previous_assembly_id=None if previous is None else previous.assembly_id,
             source_revisions=applied, transition=transition,
         )
-        admission = saver.execution_admission(session, thread_id=thread, execution_id=str(accepted["initial_execution_id"]))
-        with saver._storage.storage.read_connection(session, thread, "") as connection:
-            notice_ref, _selection = saver._storage.executions.runtime_notice_acceptance(admission, connection=connection)
-        preparation = replace(preparation, notice_acceptance=notice_ref,
-                              transition=None if transition is None else replace(transition, notice_acceptance=notice_ref))
         registered = saver.create_context_plan(session, replace(
             plan, plan_creation_idempotency_key="create:" + name,
         ))

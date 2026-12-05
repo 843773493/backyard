@@ -234,7 +234,6 @@ def build_detail(
         root_input_item_id=projection.get("root_input_item_id") if projection is not None else None,
         started_at=projection.get("started_at") if projection is not None else None,
         task_trigger=projection.get("task_trigger") if projection is not None else None,
-        task_notice=projection.get("task_notice") if projection is not None else None,
         session_id=session_id,
         ordinal=ordinal,
         root_logical_item_ordinal=root_logical_item_ordinal,

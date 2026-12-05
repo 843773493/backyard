@@ -12,7 +12,6 @@ from app.domain.itemized.epoch.prefix_epoch import (
     EpochReason,
     PendingPrefixEpochTransition,
     ProviderProfileItemFrame,
-    RuntimeNoticeAcceptanceRef,
     append_items,
     initial_epoch_state,
     open_rebuild_epoch,
@@ -188,7 +187,6 @@ def compile_prefix_context(
     retained_source_refs: frozenset[tuple[str, str]] = frozenset(),
     rewind_source_refs: frozenset[tuple[str, str]] = frozenset(),
     retained_source_bodies: Mapping[str, object] | None = None,
-    notice_acceptance: RuntimeNoticeAcceptanceRef | None = None,
     allow_provider_reprojection: bool = False,
     deselected_source_ids: frozenset[str] = frozenset(),
 ) -> tuple[ContextRequestPlan, ContextSealPreparation]:
@@ -235,7 +233,7 @@ def compile_prefix_context(
                 and retained_binding.prefix.state.tool_compatibility_key == compatibility_key):
             rewind_binding = retained_binding
     if rebuilding and not source_rebuild and previous_binding is not None and not initial_assembly:
-        # ToolSet/notice rebase 不修改 source 状态；已封存的 untracked 用户来源仍属于
+        # ToolSet 重建不修改 source 状态；已封存的 untracked 用户来源仍属于
         # 当前 owner 的有效上下文。复用真实 selection/frame，不重新观察来源。
         retained_source_assembly = previous
         retained_source_refs = frozenset(
@@ -244,23 +242,6 @@ def compile_prefix_context(
             if frame.role == "user" and ref.ref_type == "source_item"
             and ref.source_tracking_at_seal == "untracked"
         )
-        if transition is not None and transition.reason == EpochReason.RUNTIME_NOTICE_CONSUMED:
-            retained_source_refs |= frozenset(
-                (ref.ref_id, ref.source_revision)
-                for frame in previous_binding.prefix.state.frames for ref in frame.item_refs
-                if frame.role == "user" and ref.ref_type == "source_item"
-            )
-            prior_roots = {(source.source_identity, source.revision) for source in (
-                () if previous_binding.root is None else previous_binding.root.sources
-            ) if source.included_reason != "toolset_policy"}
-            previous_contributions = ContributionResolver(previous.contributions)
-            retained_source_refs |= frozenset(
-                (entry.ref.ref_id, source.source_revision)
-                for entry in previous.selection if entry.included
-                and (source := previous_contributions.resolve(entry.ref)) is not None
-                and source.source_binding is not None and source.root_placement == "root_eligible"
-                and (source.source_binding.source_ref, source.source_revision) in prior_roots
-            )
     if any(ref.ref_type == "canonical_item" and ref.thread_id != plan.thread_id for ref in plan.refs):
         raise ValueError("source-mismatch: stable prefix 不得跨 thread 拼接 canonical refs")
     by_identity = {selection_ref_identity(ref): ref for ref in plan.refs}
@@ -636,6 +617,5 @@ def compile_prefix_context(
             ) for delta in batch.deltas)
         ),
         transition=transition,
-        notice_acceptance=notice_acceptance,
     )
     return selected_plan, preparation

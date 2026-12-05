@@ -13,6 +13,7 @@ import pytest
 
 from app.core.path_utils import get_session_path_resolver
 from app.core.resource_uri import thread_resource_uri
+from app.services.infrastructure.rollout_context.checkpoint.saver import RolloutCheckpointSaver
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     ModelReplayCase,
     RestartRuntimeSourceCase,
@@ -273,28 +274,74 @@ async def test_run_inspection_uses_frozen_definition_after_target_and_content_ed
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
 async def test_after_delivery_task_runs_accepted_work_after_automatic_completion(source_case: RuntimeSourceCase) -> None:
     case = source_case
     session_id, thread_id, target = await _target(case)
     configuration = _configuration(target, "context_and_run")
     configuration["policies"]["completion"] = "after_delivery"
     task = await _create(case, configuration)
-    user_call, task_call = await case.plan(session_id, [{"content": "用户工作完成"}, {"content": "已接受的单次工作完成"}])
+    tool_call_id = "automation-read"
+    user_call, task_call, task_result_call, following_call = await case.plan(session_id, [
+        {"content": "用户工作完成"},
+        _tool_reply("read_file", {"path": "README.md"}, tool_call_id),
+        {"content": "已接受的单次工作完成"},
+        {"content": "用户续发完成"},
+    ])
     case.control.arm(user_call, "model.response_ready")
     user = await _send(case, session_id, "先处理用户请求")
+    saver = case.container.checkpointer
+
+    def sealed(call: str, reader: RolloutCheckpointSaver):
+        row, = case.sql(session_id, thread_id,
+            "SELECT call.assembly_id, assembly.request_hash FROM model_calls call "
+            "JOIN context_assemblies assembly ON assembly.assembly_id=call.assembly_id WHERE call.model_call_id=?", (call,))
+        assembly = reader.get_context_assembly(session_id, thread_id, assembly_id=row[0])
+        assert assembly.request_hash == row[1]
+        return assembly
+
     try:
         await asyncio.to_thread(case.control.acknowledged, user_call, "model.response_ready", 30)
+        user_wire = case.request(user_call)
+        user_seal = sealed(user_call, saver).to_dict()
         run = await _check(case, task)
         actual = await _run(case, task, run)
         current = (await case.client.get(f"{ROOT}/{task['task_id']}")).json()["data"]
         assert current["lifecycle"] == "complete" and current["revision"] == task["revision"] + 1
         assert case.call_count(session_id, thread_id) == 1
+        assert "task-original-private" not in _wire_text(user_wire["messages"])
+        assert "task-original-private" not in _wire_text(user_seal["request_hash_preimage"])
     finally:
         case.control.release(user_call, "model.response_ready")
     await _job(case, user["job_id"])
     await _job(case, actual["delivery"]["job_id"])
-    assert _wire_text(case.request(task_call)["messages"]).count("task-original-private") == 1
-    assert case.call_count(session_id, thread_id) == 2
+    task_wire = case.request(task_call)
+    task_seal = sealed(task_call, saver).to_dict()
+    following = await _send(case, session_id, "工具任务完成后再处理这条用户消息")
+    await _job(case, following["job_id"])
+    following_wire = case.request(following_call)
+    system = [message for message in user_wire["messages"] if message["role"] == "system"]
+    for wire in (task_wire, case.request(task_result_call), following_wire):
+        assert [message for message in wire["messages"] if message["role"] == "system"] == system
+        assert wire["tools"] == user_wire["tools"]
+    messages = following_wire["messages"]
+    assert messages[:len(task_wire["messages"])] == task_wire["messages"]
+    task_index, = [index for index, message in enumerate(messages)
+                   if "task-original-private" in _wire_text(message.get("content", ""))]
+    call_index, = [index for index, message in enumerate(messages)
+                   if [call["id"] for call in message.get("tool_calls", [])] == [tool_call_id]]
+    result_index, = [index for index, message in enumerate(messages) if message.get("tool_call_id") == tool_call_id]
+    answer_index, = [index for index, message in enumerate(messages)
+                     if message["role"] == "assistant" and "已接受的单次工作完成" in _wire_text(message.get("content"))]
+    following_index, = [index for index, message in enumerate(messages) if message.get("content") == "工具任务完成后再处理这条用户消息"]
+    assert task_index < call_index < result_index < answer_index < following_index
+    assert messages[task_index]["role"] == "user" and messages[result_index]["role"] == "tool"
+    assert not _wire_text(messages[result_index]["content"]).startswith("Error:")
+    assert case.call_count(session_id, thread_id) == 4
+    with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
+        assert sealed(user_call, cold).to_dict() == user_seal
+        assert sealed(task_call, cold).to_dict() == task_seal
+        assert sealed(following_call, cold).request_hash == sealed(following_call, saver).request_hash
 
 
 @pytest.mark.asyncio

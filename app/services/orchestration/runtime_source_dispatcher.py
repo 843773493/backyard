@@ -34,7 +34,6 @@ from app.core.trace_middleware import (
 from app.domain.itemized.execution_admission import (
     InternalExecutionIntent,
     TaskTrigger,
-    TurnExecutionIdentity,
 )
 from app.domain.itemized.execution_queue import ExecutionQueuePause
 from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
@@ -94,9 +93,10 @@ class RuntimeSourceDispatcher:
             return job_id
         original = self._saver.execution_queue_record(pause.session_id, pause.thread_id, admission.job_id).input
         accepted = await self.submit(
-            pause.session_id, pause.thread_id, message, source_id="execution_resume",
+            pause.session_id, pause.thread_id, message, source_id=f"execution_resume:{pause.execution_id}",
             idempotency_key=f"execution-resume:{pause.pause_id}",
             continuation_selection=ThreadSelection(original.agent_id, original.model_plan_id),
+            task_trigger="follow_up",
         )
         return accepted.job_id
 
@@ -234,7 +234,7 @@ class RuntimeSourceDispatcher:
         background: bool = False,
         expected_agent_id: str | None = None,
         continuation_selection: ThreadSelection | None = None,
-        task_trigger: TaskTrigger | None = None,
+        task_trigger: TaskTrigger,
     ) -> MessageRunAccepted:
         validate_internal_message(message.content, message.metadata)
         state_message = message if context_mode == "state" else None
@@ -249,9 +249,6 @@ class RuntimeSourceDispatcher:
                     if key in state_message.metadata
                 }},
             )
-        kind = message.metadata["structured_prompt_kind"]
-        if not isinstance(kind, str):
-            raise TypeError("runtime source kind 必须是字符串")
         digest = self._digest(session_id, thread_id, idempotency_key)
         intent = InternalExecutionIntent(
             message_id=f"rmsg_{digest}", execution_id=f"rexec_{digest}",
@@ -320,7 +317,7 @@ class RuntimeSourceDispatcher:
                     lease_fencing_token=lease.fencing_token,
                 )
                 wakeup = self._saver.commit_runtime_source_wakeup(
-                    wakeup, source_kind=kind, intent=intent,
+                    wakeup, intent=intent,
                     message=HumanMessage(
                         id=intent.message_id, content=message.content,
                         response_metadata={
@@ -390,7 +387,6 @@ class RuntimeSourceDispatcher:
                 dispatch = await self._jobs.start_job(
                     wakeup.session_id, str(message.content), thread_id=wakeup.thread_id,
                     execution_binding=binding,
-                    reserved_job_id=None if isinstance(binding, TurnExecutionIdentity) else wakeup.job_id,
                     agent_id=wakeup.agent_id, message_id=message_id,
                     message_created_at=wakeup.message_created_at,
                     message_metadata=dict(message.response_metadata),

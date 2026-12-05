@@ -5,6 +5,8 @@ import sys
 from pathlib import Path
 
 import pytest
+from langchain_core.messages import HumanMessage
+from langgraph.checkpoint.base import empty_checkpoint
 
 from app.domain.itemized.epoch.prefix_epoch import AppendedItemRef, EpochReason
 from app.domain.itemized.epoch.source_protocol import parse_source_blocks
@@ -30,7 +32,7 @@ def test_root_rebuild_visits_retained_source_refs_linearly(
     notice_case, monkeypatch, request, source_count, revisions,
 ):
     case = notice_case
-    internal, _intent = case.internal("retained-sources")
+    accepted, admission = case.user("retained-sources")
     manager = ContextSourceManager(owner=ContextSourceOwnerKey(case.session, case.thread), control_state_port=case.saver)
     expected = {}
     for index in range(source_count):
@@ -41,18 +43,30 @@ def test_root_rebuild_visits_retained_source_refs_linearly(
         ), tracking_status="tracked")
         expected[name] = f"冻结正文 {name}\n"
         manager.observe(name, expected[name], revision="retained:1")
-    first = case.prepare(internal, "retained-initial", manager=manager)
+    first = case.prepare(admission, "retained-initial", manager=manager)
     assert {source.source_identity for source in first.seal_binding.root.sources} == set(expected)
     for revision in revisions:
         for name, initial_body in expected.items():
             body = initial_body if revision == 1 else f"后续正文 {revision} {name}\n"
             manager.observe(name, body, revision=f"retained:{revision}")
-        activated = case.prepare(internal, f"retained-updated:{revision}", manager=manager)
+        activated = case.prepare(admission, f"retained-updated:{revision}", manager=manager)
     before = canonical_json_bytes(activated.to_dict())
     for name in expected:
         assert manager.load_skill(name, mode="untrack").tracked is False
-    _accepted, user = case.user("retained-user")
-    # 用户入口消费 notice 并重建 epoch；重启确保来源来自已封存 detail。
+    case.saver.update_model_call_outcome(case.session, thread_id=case.thread,
+        model_call_id=activated.model_call_id, outcome="unknown", dispatch_state="dispatched")
+    checkpoint = empty_checkpoint()
+    checkpoint["id"] = "retained-source-cut"
+    checkpoint["channel_values"] = {"messages": [
+        HumanMessage(id=accepted["root_input_item_id"].removeprefix("item-"), content="真正的用户输入"),
+    ]}
+    checkpoint["channel_versions"] = {"messages": checkpoint["id"]}
+    with case.scope(admission):
+        config = case.saver.put({"configurable": {"thread_id": case.thread}}, checkpoint,
+                                {"source": "loop", "step": 1}, checkpoint["channel_versions"])
+    with case.scope(admission):
+        case.saver.rewind(config, checkpoint_id=checkpoint["id"])
+    # 冷读回退来源，复用该切点已生效的正文。
     case.restart()
     reads = 0
     original_attribute = AppendedItemRef.__getattribute__
@@ -65,8 +79,8 @@ def test_root_rebuild_visits_retained_source_refs_linearly(
         return original_attribute(ref, name)
 
     monkeypatch.setattr(AppendedItemRef, "__getattribute__", observe_attribute)
-    promoted = case.prepare(user, "retained-user-rebuilt")
-    assert promoted.seal_binding.prefix.state.epoch.reason == EpochReason.RUNTIME_NOTICE_CONSUMED
+    promoted = case.prepare(admission, "retained-source-rebuilt")
+    assert promoted.seal_binding.prefix.state.epoch.reason == EpochReason.REWIND
     assert {
         source["source_identity"]: source["body"]
         for source in parse_root_section(promoted.seal_binding.root.content, tag="context_sources")["sources"]

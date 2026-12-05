@@ -23,6 +23,8 @@ from app.domain.itemized.errors import ItemSchemaError
 from app.domain.itemized.hashing import sha256_jcs, validate_hash_token
 from app.domain.itemized.validation import _non_empty_string
 
+SealBindingVersion = Literal[1, 2, 3, 4, 5]
+
 
 @dataclass(frozen=True, slots=True)
 class AppliedSourceRevision:
@@ -57,15 +59,14 @@ class ContextSealPreparation:
     previous_assembly_id: str | None
     source_revisions: tuple[AppliedSourceRevision, ...] = ()
     transition: PendingPrefixEpochTransition | None = None
-    notice_acceptance: RuntimeNoticeAcceptanceRef | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.prefix_state, PrefixEpochState):
             raise ItemSchemaError("ContextSealPreparation.prefix_state 类型非法")
         if not isinstance(self.tool_set, ToolSetSnapshot):
             raise ItemSchemaError("ContextSealPreparation.tool_set 类型非法")
-        if self.notice_acceptance is not None and not isinstance(self.notice_acceptance, RuntimeNoticeAcceptanceRef):
-            raise ItemSchemaError("prepared notice acceptance 必须是 typed ref")
+        if self.transition is not None and self.transition.notice_acceptance is not None:
+            raise ItemSchemaError("新的 seal 不接受历史通知消费边界")
         if self.previous_assembly_id is not None:
             _non_empty_string(self.previous_assembly_id, "previous_assembly_id")
         if self.root is not None and (
@@ -86,15 +87,15 @@ class ContextSealPreparation:
     def input_hash(self) -> str:
         """随机 assembly identity 分配前冻结完整准备 preimage。"""
         return sha256_jcs({
-            "schema": "context-seal-preparation:v3",
+            "schema": "context-seal-preparation:v4",
             "prefix_state": self.prefix_state.to_dict(),
             "root": self.root.frame_manifest() if self.root is not None else None,
             "tool_set_snapshot_id": self.tool_set.snapshot_id,
             "selection_revision": self.tool_set.selection_revision,
             "previous_assembly_id": self.previous_assembly_id,
             "source_revisions": [asdict(source) for source in self.source_revisions],
-            "transition": asdict(self.transition) if self.transition is not None else None,
-            "notice_acceptance": asdict(self.notice_acceptance) if self.notice_acceptance is not None else None,
+            "transition": ({name: getattr(self.transition, name) for name in ("transition_id", "reason", "turn_id", "consumed")}
+                           if self.transition is not None else None),
         })
 
     def bind(self, assembly_id: str) -> ContextSealBinding:
@@ -109,7 +110,6 @@ class ContextSealPreparation:
             selection_revision=self.tool_set.selection_revision,
             previous_assembly_id=self.previous_assembly_id,
             source_revisions=self.source_revisions,
-            notice_acceptance=self.notice_acceptance,
         )
 
 
@@ -130,12 +130,12 @@ class ContextSealBinding:
     previous_assembly_id: str | None
     source_revisions: tuple[AppliedSourceRevision, ...] = ()
     notice_acceptance: RuntimeNoticeAcceptanceRef | None = None
-    format_version: Literal[1, 2, 3, 4] = 4
+    format_version: SealBindingVersion = 5
     """只标识封存引用的编码版本，不改变 Provider frame 或 request hash。"""
 
     def __post_init__(self) -> None:
-        if type(self.format_version) is not int or self.format_version not in {1, 2, 3, 4}:
-            raise ItemSchemaError("ContextSealBinding.format_version 必须是 1、2、3 或 4")
+        if type(self.format_version) is not int or self.format_version not in {1, 2, 3, 4, 5}:
+            raise ItemSchemaError("未知 ContextSealBinding.format_version")
         if self.format_version < 4 and any(len(frame.item_refs) != 1 for frame in self.prefix.state.frames):
             raise ItemSchemaError("旧封存版本不得携带多 item 分组")
         if self.format_version < 3 and (
@@ -150,6 +150,8 @@ class ContextSealBinding:
         prefix = self.prefix
         if self.notice_acceptance is not None and not isinstance(self.notice_acceptance, RuntimeNoticeAcceptanceRef):
             raise ItemSchemaError("sealed notice acceptance 必须是 typed ref")
+        if self.format_version == 5 and self.notice_acceptance is not None:
+            raise ItemSchemaError("v5 封存不接受旧通知消费引用")
         if prefix.consumed_transition is not None and prefix.consumed_transition.notice_acceptance != self.notice_acceptance:
             raise ItemSchemaError("sealed transition 与 acceptance 引用不一致")
         # 对恢复帧重新执行同一领域校验，避免序列化绕过追加顺序和来源冲突。

@@ -155,7 +155,6 @@ const renderChatPanelItem: ItemContent<
             onReplayTurn={state.onReplayTurn}
             onOpenAttachment={state.onOpenAttachment}
             onForkConversation={state.onForkConversation}
-            onOpenChildReport={state.onOpenChildReport}
           />
         </ChatTurnErrorBoundary>
       </div>

@@ -135,7 +135,7 @@ export function mergeConversation(
     // 当前控制面已确认新执行时保留历史成员，旧终态只属于前一执行。
     return pending.activeJobOverlay
       ? { ...persisted, ...pending, userMessage: persisted.userMessage, responseItems: persisted.responseItems,
-          turnStartedAt: persisted.turnStartedAt, taskTrigger: persisted.taskTrigger, taskNotice: persisted.taskNotice,
+          turnStartedAt: persisted.turnStartedAt, taskTrigger: persisted.taskTrigger,
           turnStatus: pending.turnStatus ?? "running" }
       : persisted;
   }
@@ -172,7 +172,6 @@ export function mergeConversation(
       executionId: persisted.executionId ?? pending.executionId,
       turnStartedAt: persisted.turnStartedAt ?? pending.turnStartedAt,
       taskTrigger: persisted.taskTrigger ?? pending.taskTrigger,
-      taskNotice: persisted.taskNotice ?? pending.taskNotice,
       turnRevision: persisted.turnRevision,
       turnOrdinal: persisted.turnOrdinal,
       turnItemsView: persisted.turnItemsView,

@@ -83,7 +83,7 @@ async def test_interrupt_continue_and_reopen_context_markers(
     assert result.returncode == 0, result.stdout + result.stderr
     actual = json.loads(result_path.read_text())
     assert actual["phase"] == "complete" and actual["pageErrors"] == []
-    assert len(actual["opened"]) == 3
+    assert len(actual["opened"]) == 4
     assert len(actual["copied"]) == 1
     assert len(actual["apiPerformance"]["samples"]) == 20
     owner = actual["owner"]

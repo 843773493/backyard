@@ -14,9 +14,6 @@ from app.domain.itemized.execution_admission import (
 )
 from app.domain.itemized.hashing import sha256_jcs, validate_hash_token
 from app.domain.itemized.records import CanonicalItemRecord
-from app.services.infrastructure.rollout_context.execution.runtime_notice_consumption import (
-    acceptance_metadata,
-)
 from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
     current_scope,
     require_historical_scope,
@@ -34,6 +31,31 @@ from app.services.infrastructure.rollout_context.storage.transaction import (
     strict_optional_text,
     strict_text,
 )
+
+
+def acceptance_metadata(
+    connection: sqlite3.Connection, *, turn_id: str, ingress_id: str | None, acceptance_key: str,
+) -> tuple[dict[str, object], int] | None:
+    rows = connection.execute(
+        "SELECT metadata_json FROM storage_commits WHERE commit_kind=? AND subject_id=? AND idempotency_key=?",
+        (CommitKind.ACCEPTANCE.value, turn_id, acceptance_key),
+    ).fetchall()
+    if not rows:
+        return None
+    if len(rows) != 1:
+        raise RuntimeError("acceptance commit 不唯一")
+    metadata = dict(json_mapping(rows[0][0], field="acceptance.metadata"))
+    identity = {"accepted_ingress_id": ingress_id, "turn_id": turn_id}
+    # TODO：旧已封存准入的可选选集仅参与原提交校验，历史保留期间不改写。
+    if {key: value for key, value in metadata.items() if key != "runtime_notice_selection"} != identity:
+        raise RuntimeError("acceptance metadata identity 不一致")
+    commit = load_committed_idempotency_commit(
+        connection, commit_kind=CommitKind.ACCEPTANCE.value, subject_id=turn_id,
+        idempotency_key=acceptance_key, commit_mode="item_bearing", outcome=None, metadata=metadata, item_count=1,
+    )
+    if commit is None:
+        raise RuntimeError("acceptance 未提交")
+    return metadata, commit.commit_id
 
 
 class RolloutExecutionAdmissionReadMixin:
@@ -218,7 +240,7 @@ class RolloutExecutionAdmissionReadMixin:
         dispatch = connection.execute(
             "SELECT dispatch_order FROM execution_queue WHERE execution_id=?", (admission.execution_id,),
         ).fetchone()
-        excluded = set(self.runtime_notice_excluded_item_ids(admission, connection=connection))
+        excluded: set[str] = set()
         if dispatch is not None:
             if dispatch[0] is None:
                 raise RuntimeError("执行尚未领取，不能组装上下文")

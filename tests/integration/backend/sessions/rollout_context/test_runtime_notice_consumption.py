@@ -1,4 +1,4 @@
-"""真实 admission→prepare→seal→冷恢复的 notice 消费闭包。"""
+"""真实 admission、seal 与冷恢复的上下文边界。"""
 
 from __future__ import annotations
 
@@ -20,10 +20,9 @@ from app.core.identifier import create_uuid_hex
 from app.core.session_thread_context import session_thread_owner_scope
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.epoch.prefix_epoch import EpochReason
-from app.domain.itemized.epoch.source_protocol import parse_source_blocks
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.execution_admission import InternalExecutionIntent
-from app.domain.itemized.hashing import canonical_json_bytes, content_hash, sha256_jcs
+from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
 from app.domain.itemized.identity.item_projection import (
     ItemProjectionIdentity,
     ItemProvenanceRelation,
@@ -52,7 +51,6 @@ from tests.harness.python.run_context import TestRunContext
 from tests.support.rollout.itemized_projection import (
     copy_rollout_snapshot,
 )
-from tests.support.rollout.view_mutations import mutate_view_members
 
 
 @dataclass
@@ -255,32 +253,24 @@ def _wire_ids(snapshot):
                  if frame.item_refs[0].ref_type == "canonical_item")
 
 
-def test_acceptance_freezes_ordered_notice_outputs_cut_and_replay(notice_case):
+def test_acceptance_replay_does_not_select_unsealed_private_output(notice_case):
     case = notice_case
     internal, intent = case.internal("old")
     output_id = case.output(internal, "old")
     first, admission = case.user("first")
     frozen = case.metadata(first)
-    selected = frozen["runtime_notice_selection"]
-    assert [item["notice_item_id"] for item in selected["notices"]] == [intent.notice_item_id]
-    assert selected["notices"][0]["private_output_item_ids"] == [output_id]
-    assert selected["notices"][0]["execution_id"] == internal.execution_id
-    assert first["admission_payload_hash"] != selected["selection_hash"]
-    assert content_hash("text", "真正的用户输入") != selected["selection_hash"]
+    assert frozen == {"accepted_ingress_id": "ingress-first", "turn_id": admission.turn_id}
     late_output = case.output(internal, "late")
     _late_admission, late_intent = case.internal("late")
     replay, repeated_admission = case.user("first")
     assert replay["idempotent"] and repeated_admission == admission
     assert case.metadata(replay) == frozen
-    second, _ = case.user("second")
-    later = case.metadata(second)["runtime_notice_selection"]
-    assert [item["notice_item_id"] for item in later["notices"]] == [intent.notice_item_id, late_intent.notice_item_id]
-    assert later["notices"][0]["private_output_item_ids"] == [output_id, late_output]
-    assert case.rows() == []
     sealed = case.prepare(admission, "first-user-with-late-admission")
     assert {intent.notice_item_id, output_id, late_output, late_intent.notice_item_id}.isdisjoint(_wire_ids(sealed))
-    assert sealed.seal_binding.notice_acceptance.selection_hash == selected["selection_hash"]
+    assert first["root_input_item_id"] in _wire_ids(sealed)
+    assert sealed.seal_binding.notice_acceptance is None
     assert case.metadata(first) == frozen
+    assert case.rows() == []
     case.restart()
     with case.scope(admission), case.saver._storage.storage.read_connection(case.session, case.thread, "") as connection:
         view_id = connection.execute("SELECT head_view_id FROM branches WHERE status='active'").fetchone()[0]
@@ -290,54 +280,30 @@ def test_acceptance_freezes_ordered_notice_outputs_cut_and_replay(notice_case):
     assert all(message.id not in {intent.message_id, late_intent.message_id, "private-old", "private-late"} for message in restored)
 
 
-def test_continuous_internal_prefix_then_first_user_removes_private_wire_once(notice_case):
+def test_next_user_extends_a_dispatched_prefix_in_the_same_epoch(notice_case):
     case = notice_case
-    internal_a, intent_a = case.internal("a")
-    first = case.prepare(internal_a, "internal-a-first")
-    output_a = case.output(internal_a, "a")
-    with_output = case.prepare(internal_a, "internal-a-output")
-    internal_b, intent_b = case.internal("b")
-    second = case.prepare(internal_b, "internal-b")
-    assert second.seal_binding.prefix.state.frames[:len(with_output.seal_binding.prefix.state.frames)] == with_output.seal_binding.prefix.state.frames
-    assert {intent_a.notice_item_id, output_a, intent_b.notice_item_id}.issubset(_wire_ids(second))
-    output_b = case.output(internal_b, "b")
-    last_internal = case.prepare(internal_b, "internal-b-output")
-    old_sealed_bytes = canonical_json_bytes(last_internal.to_dict())
+    internal, _intent = case.internal("prior")
+    before = case.prepare(internal, "prior-first")
+    case.saver.update_model_call_outcome(case.session, thread_id=case.thread,
+        model_call_id=before.model_call_id, outcome="completed", dispatch_state="completed")
+    output_id = case.output(internal, "prior")
+    prior_seal = case.prepare(internal, "prior-result")
+    case.saver.update_model_call_outcome(case.session, thread_id=case.thread,
+        model_call_id=prior_seal.model_call_id, outcome="completed", dispatch_state="completed")
+    assert output_id in _wire_ids(prior_seal)
+    old_sealed_bytes = canonical_json_bytes(prior_seal.to_dict())
     accepted, user = case.user("user")
-    frozen = case.metadata(accepted)
     case.restart()
     sealed = case.prepare(user, "user-first")
-    assert sealed.seal_binding.prefix.state.epoch.reason == EpochReason.RUNTIME_NOTICE_CONSUMED
-    assert sealed.seal_binding.prefix.state.epoch.ordinal == first.seal_binding.prefix.state.epoch.ordinal + 1
-    removed = {intent_a.notice_item_id, intent_b.notice_item_id, output_a, output_b}
-    assert removed.isdisjoint(_wire_ids(sealed))
-    assert removed.issubset(_wire_ids(last_internal))
-    assert case.rows() == [("runtime_notice_consumed", None, None, None, accepted["commit_id"],
-                           frozen["runtime_notice_selection"]["selection_hash"], "consumed", sealed.assembly_id)]
-    again = case.prepare(user, "user-second")
-    assert again.seal_binding.prefix.state.epoch == sealed.seal_binding.prefix.state.epoch
-    assert len(case.rows()) == 1
-    overlapping, next_user = case.user("queued")
-    assert case.metadata(overlapping)["runtime_notice_selection"]["notices"] == frozen["runtime_notice_selection"]["notices"]
-    next_seal = case.prepare(next_user, "queued-first")
-    assert next_seal.seal_binding.prefix.state.epoch == sealed.seal_binding.prefix.state.epoch
-    assert next_seal.seal_binding.notice_acceptance.acceptance_commit_id == overlapping["commit_id"]
-    assert next_seal.seal_binding.notice_acceptance.selection_hash == case.metadata(overlapping)["runtime_notice_selection"]["selection_hash"]
-    assert next_seal.seal_binding.prefix.consumed_transition is None
-    assert len(case.rows()) == 1
-    with case.saver._storage.storage.read_connection(case.session, case.thread, "") as connection:
-        assert {row[0] for row in connection.execute("SELECT item_id FROM item_catalog WHERE item_id IN (?,?,?,?)", tuple(removed))} == removed
-        assert all(row[0] == "display_only" for row in connection.execute(
-            "SELECT source_kind FROM context_view_items WHERE item_id IN (?,?,?,?)", tuple(removed)))
-    assert case.saver.load_context_source_rebuild_state(ContextSourceOwnerKey(case.session, case.thread)) is None
-    case.saver.converge_execution(case.session, thread_id=case.thread, turn_id=user.turn_id,
-        execution_id=user.execution_id, outcome="cancelled", turn_status="cancelled")
-    assert case.rows()[0][-1] == sealed.assembly_id
+    prior = prior_seal.seal_binding.prefix.state
+    current = sealed.seal_binding.prefix.state
+    assert current.epoch == prior.epoch
+    assert current.frames[:len(prior.frames)] == prior.frames
+    assert _wire_ids(sealed).count(accepted["root_input_item_id"]) == 1
+    assert case.rows() == []
     assert canonical_json_bytes(case.saver.get_context_assembly(
-        case.session, case.thread, assembly_id=last_internal.assembly_id,
+        case.session, case.thread, assembly_id=prior_seal.assembly_id,
     ).to_dict()) == old_sealed_bytes
-    with pytest.raises(ValueError, match="turn_not_resumable"):
-        case.saver.resume_turn(case.session, thread_id=case.thread, job_id="resume-cancelled", turn_id=user.turn_id)
 
 
 def test_seal_failure_then_unknown_restart_retains_acceptance_owner(notice_case):
@@ -347,9 +313,8 @@ def test_seal_failure_then_unknown_restart_retains_acceptance_owner(notice_case)
     accepted, user = case.user("recover-user")
     frozen = case.metadata(accepted)
     with sqlite3.connect(case.saver._storage.storage.index_path(case.session, thread_id=case.thread)) as connection:
-        connection.execute("CREATE TRIGGER refuse_notice_consumption BEFORE INSERT ON context_epoch_transitions "
-            "WHEN NEW.reason='runtime_notice_consumed' BEGIN SELECT RAISE(ABORT,'notice-seal-rejected'); END")
-    with pytest.raises(sqlite3.IntegrityError, match="notice-seal-rejected"):
+        connection.execute("CREATE TRIGGER refuse_seal BEFORE INSERT ON context_assemblies BEGIN SELECT RAISE(ABORT,'seal-rejected'); END")
+    with pytest.raises(sqlite3.IntegrityError, match="seal-rejected"):
         case.prepare(user, "recover-user-failed")
     assert case.rows() == []
     assert case.saver.runtime_execution_outcome(case.session, case.thread, user.execution_id) == "unknown"
@@ -357,16 +322,15 @@ def test_seal_failure_then_unknown_restart_retains_acceptance_owner(notice_case)
     assert case.user("recover-user")[0]["idempotent"]
     assert case.metadata(accepted) == frozen
     with sqlite3.connect(case.saver._storage.storage.index_path(case.session, thread_id=case.thread)) as connection:
-        connection.execute("DROP TRIGGER refuse_notice_consumption")
+        connection.execute("DROP TRIGGER refuse_seal")
     sealed = case.prepare(user, "recover-user-retry")
-    assert case.rows()[0][4] == accepted["commit_id"]
-    assert case.rows()[0][-1] == sealed.assembly_id
+    assert accepted["root_input_item_id"] in _wire_ids(sealed)
+    assert case.rows() == []
     with case.saver._storage.storage.read_connection(case.session, case.thread, "") as connection:
         assert connection.execute("SELECT COUNT(*) FROM context_assemblies WHERE execution_id=?", (user.execution_id,)).fetchone() == (1,)
 
 
-@pytest.mark.parametrize("reason", ["rewind"])
-def test_source_boundary_keeps_primary_reason_and_confirms_notice_in_same_seal(notice_case, reason):
+def test_real_rewind_consumes_only_its_source_transition(notice_case):
     case = notice_case
     internal, _intent = case.internal("source")
     case.prepare(internal, "source-internal")
@@ -380,11 +344,11 @@ def test_source_boundary_keeps_primary_reason_and_confirms_notice_in_same_seal(n
             {"source": "loop", "step": 1}, checkpoint["channel_versions"])
         case.saver.rewind(config, checkpoint_id=checkpoint["id"])
     sealed = case.prepare(user, "source-user-first")
-    assert sealed.seal_binding.prefix.state.epoch.reason.value == reason
+    assert sealed.seal_binding.prefix.state.epoch.reason == EpochReason.REWIND
     rows = case.rows()
     assert len(rows) == 1
-    assert rows[0][0] == reason and rows[0][1] == checkpoint["id"] and rows[0][2] > 0
-    assert rows[0][4] == accepted["commit_id"] and rows[0][-1] == sealed.assembly_id
+    assert rows[0][0] == "rewind" and rows[0][1] == checkpoint["id"] and rows[0][2] > 0
+    assert rows[0][4:6] == (None, None) and rows[0][-1] == sealed.assembly_id
     assert case.saver.load_context_source_rebuild_state(ContextSourceOwnerKey(case.session, case.thread)) is None
 
 
@@ -401,9 +365,9 @@ def test_v17_database_is_rejected_without_rewrite(notice_case):
     assert hashlib.sha256(path.read_bytes()).hexdigest() == before
 
 
-def test_three_typed_carriers_freeze_only_selected_private_output(notice_case):
+def test_three_typed_carriers_include_only_the_final_projection(notice_case):
     case = notice_case
-    internal, intent = case.internal("carriers")
+    internal, _intent = case.internal("carriers")
     initial = case.prepare(internal, "carriers-first")
     call_id = initial.model_call_id
     checkpoint_message_id = "checkpoint-shadow"
@@ -427,44 +391,10 @@ def test_three_typed_carriers_freeze_only_selected_private_output(notice_case):
     internal_seal = case.prepare(internal, "carriers-output")
     assert set(_wire_ids(internal_seal)) & {item.item_id for item in carriers} == {"item-carrier-final"}
     assert independent in _wire_ids(internal_seal)
-    accepted, user = case.user("carriers-user")
-    selection = case.metadata(accepted)["runtime_notice_selection"]
-    assert selection["notices"][0]["private_output_item_ids"] == ["item-carrier-final", independent]
-    sealed = case.prepare(user, "carriers-user-first")
-    assert {intent.notice_item_id, *(item.item_id for item in carriers)}.isdisjoint(_wire_ids(sealed))
-    assert independent not in _wire_ids(sealed)
     assert case.saver.execution_output(case.session, case.thread, internal.execution_id)[0] == "相同的私有正文\n私有输出 independent"
 
 
-@pytest.mark.parametrize("hidden_column", ["visible", "context_selected"])
-def test_acceptance_ignores_output_outside_frozen_head_selection(notice_case, hidden_column):
-    case = notice_case
-    internal, _intent = case.internal("membership")
-    selected_id = case.output(internal, "selected")
-    hidden_id = case.output(internal, "hidden")
-    with sqlite3.connect(case.saver._storage.storage.index_path(case.session, thread_id=case.thread)) as connection:
-        # 显式构造已提交 selection 的反例；仍经真实 acceptance 入口冻结。
-        mutate_view_members(connection, f"UPDATE context_view_items SET {hidden_column}=0 WHERE item_id=?", (hidden_id,))
-    accepted, _user = case.user("membership-user")
-    assert case.metadata(accepted)["runtime_notice_selection"]["notices"][0]["private_output_item_ids"] == [selected_id]
-
-
-def test_empty_notice_readback_rejects_detached_source_branch_after_restart(notice_case):
-    case = notice_case
-    accepted, _admission = case.user("empty")
-    metadata = case.metadata(accepted)
-    selection = metadata["runtime_notice_selection"]
-    assert selection["notices"] == []
-    selection["source_branch_id"] = "branch-detached"
-    selection["selection_hash"] = sha256_jcs({key: value for key, value in selection.items() if key != "selection_hash"})
-    with sqlite3.connect(case.saver._storage.storage.index_path(case.session, thread_id=case.thread)) as connection:
-        connection.execute("UPDATE storage_commits SET metadata_json=? WHERE commit_id=?", (canonical_json_bytes(metadata).decode(), accepted["commit_id"]))
-    case.restart()
-    with pytest.raises(RuntimeError, match="冻结 source view/branch 不一致"):
-        case.user("empty")
-
-
-def test_interrupted_resume_seals_original_acceptance_without_reselection(notice_case):
+def test_interrupted_resume_keeps_original_task_root(notice_case):
     case = notice_case
     internal, _intent = case.internal("resume")
     case.prepare(internal, "resume-internal")
@@ -478,17 +408,17 @@ def test_interrupted_resume_seals_original_acceptance_without_reselection(notice
     resumed = case.saver.resume_turn(case.session, thread_id=case.thread, job_id="job-resumed", turn_id=user.turn_id)
     resumed_admission = case.saver.execution_admission(case.session, thread_id=case.thread, execution_id=resumed["execution_id"])
     sealed = case.prepare(resumed_admission, "resume-user-seal")
-    assert sealed.seal_binding.notice_acceptance.acceptance_commit_id == accepted["commit_id"]
+    assert _wire_ids(sealed).count(accepted["root_input_item_id"]) == 1
     assert case.metadata(accepted) == frozen
-    assert case.rows()[0][4] == accepted["commit_id"]
+    assert case.rows() == []
 
 
 @pytest.mark.parametrize("outcome", ["cancelled", "failed"])
-def test_terminal_owner_before_seal_cannot_consume_next_acceptance(notice_case, outcome):
+def test_terminal_owner_before_seal_cannot_seal_next_task(notice_case, outcome):
     case = notice_case
     internal, _intent = case.internal("terminal")
     case.prepare(internal, "terminal-internal")
-    abandoned, user = case.user("abandoned")
+    _abandoned, user = case.user("abandoned")
     case.saver.converge_execution(case.session, thread_id=case.thread, turn_id=user.turn_id,
         execution_id=user.execution_id, outcome=outcome, turn_status=outcome)
     case.restart()
@@ -497,48 +427,12 @@ def test_terminal_owner_before_seal_cannot_consume_next_acceptance(notice_case, 
     assert case.rows() == []
     next_acceptance, next_admission = case.user("new-owner")
     sealed = case.prepare(next_admission, "new-owner-seal")
-    assert case.rows()[0][4] == next_acceptance["commit_id"] != abandoned["commit_id"]
-    assert sealed.seal_binding.notice_acceptance.acceptance_commit_id == next_acceptance["commit_id"]
-
-
-def test_notice_rebase_preserves_applied_untracked_root_and_tail_after_restart(notice_case):
-    case = notice_case
-    internal, _intent = case.internal("sources")
-    manager = ContextSourceManager(owner=ContextSourceOwnerKey(case.session, case.thread), control_state_port=case.saver)
-    for identity, placement, content in (("snapshot-root", "root_eligible", "已封存根来源"),
-                                         ("snapshot-tail", "tail_only", "已封存尾部来源")):
-        manager.register(ContextSourceDescriptor(source_id=identity, source_kind="skill", name=identity,
-            description=identity, internal_locator=f"runtime:{identity}", root_placement=placement), tracking_status="tracked")
-        manager.observe(identity, content, revision="snapshot:1")
-    previous = case.prepare(internal, "sources-internal", manager=manager)
-    previous_bytes = canonical_json_bytes(previous.to_dict())
-    for name in ("snapshot-root", "snapshot-tail"):
-        manager.load_skill(name, mode="untrack")
-    _accepted, user = case.user("sources-user")
-    case.restart()
-    sealed = case.prepare(user, "sources-user-first")
-    assert sealed.seal_binding.prefix.state.epoch.reason == EpochReason.RUNTIME_NOTICE_CONSUMED
-    assert {source.source_identity for source in sealed.seal_binding.root.sources} == {"snapshot-root"}
-    assert [(ref.source_identity, block.body) for frame in sealed.seal_binding.prefix.state.frames
-            if frame.role == "user" and frame.source_protocol is not None
-            for ref, block in zip(frame.item_refs, parse_source_blocks(frame.content), strict=True)] == [
-        ("snapshot-tail", "已封存尾部来源"),
-    ]
-    assert sealed.seal_binding.source_revisions == ()
-    before, = parse_source_blocks(previous.seal_binding.root.content)
-    restored, = parse_source_blocks(sealed.seal_binding.root.content)
-    assert (before.source_identity, before.revision, before.body) == (
-        restored.source_identity, restored.revision, restored.body,
-    ) == ("snapshot-root", "snapshot:1", "已封存根来源")
-    assert (before.operation, before.source_tracking_at_seal) == ("activate", "tracked")
-    assert (restored.operation, restored.source_tracking_at_seal) == ("restore", "untracked")
-    assert canonical_json_bytes(case.saver.get_context_assembly(
-        case.session, case.thread, assembly_id=previous.assembly_id,
-    ).to_dict()) == previous_bytes
+    assert next_acceptance["root_input_item_id"] in _wire_ids(sealed)
+    assert case.rows() == []
 
 
 @pytest.mark.asyncio
-async def test_fork_copies_notice_epoch_without_source_boundary_and_new_user_binds_target_acceptance(
+async def test_fork_keeps_frozen_assembly_and_targets_its_own_next_task(
     notice_case, session_bundle_factory, fork_deadlines,
 ):
     case = notice_case
@@ -547,7 +441,7 @@ async def test_fork_copies_notice_epoch_without_source_boundary_and_new_user_bin
     accepted, user = case.user("fork-user")
     sealed = case.prepare(user, "fork-user-first")
     checkpoint = empty_checkpoint()
-    checkpoint["id"] = "checkpoint-after-notice-consumption"
+    checkpoint["id"] = "checkpoint-after-first-request"
     checkpoint["channel_values"] = {"messages": [
         HumanMessage(content="真正的用户输入", id=accepted["root_input_item_id"].removeprefix("item-")),
         AIMessage(content="公开回答", id="fork-public-answer", response_metadata={"model_call_id": sealed.model_call_id}),
@@ -568,5 +462,5 @@ async def test_fork_copies_notice_epoch_without_source_boundary_and_new_user_bin
     target = NoticeCase(target_saver, target_session, target_thread, case.sessions, case.wire, case.activation)
     target_accepted, target_user = target.user("fork-target")
     target_sealed = target.prepare(target_user, "fork-target-first")
-    assert target_sealed.seal_binding.notice_acceptance.acceptance_commit_id == target_accepted["commit_id"]
-    assert target_sealed.seal_binding.notice_acceptance != sealed.seal_binding.notice_acceptance
+    assert target_accepted["root_input_item_id"] in _wire_ids(target_sealed)
+    assert target_sealed.seal_binding.notice_acceptance is None

@@ -3296,7 +3296,6 @@ export interface TurnDetailDTO {
   root_input_item_id?: string | undefined;
   started_at?: string | undefined;
   task_trigger?: string | undefined;
-  task_notice: InternalExecutionDisplayItemDTO | undefined;
   last_model_request: TurnModelRequestDTO | undefined;
 }
 
@@ -3656,7 +3655,6 @@ export interface TurnSummaryDTO {
   root_input_item_id?: string | undefined;
   started_at?: string | undefined;
   task_trigger?: string | undefined;
-  task_notice: InternalExecutionDisplayItemDTO | undefined;
   last_model_request: TurnModelRequestDTO | undefined;
 }
 
@@ -25330,7 +25328,6 @@ function createBaseTurnDetailDTO(): TurnDetailDTO {
     root_input_item_id: undefined,
     started_at: undefined,
     task_trigger: undefined,
-    task_notice: undefined,
     last_model_request: undefined,
   };
 }
@@ -25391,7 +25388,6 @@ export const TurnDetailDTO: MessageFns<TurnDetailDTO> = {
       root_input_item_id: isSet(object.root_input_item_id) ? globalThis.String(object.root_input_item_id) : undefined,
       started_at: isSet(object.started_at) ? globalThis.String(object.started_at) : undefined,
       task_trigger: isSet(object.task_trigger) ? globalThis.String(object.task_trigger) : undefined,
-      task_notice: isSet(object.task_notice) ? InternalExecutionDisplayItemDTO.fromJSON(object.task_notice) : undefined,
       last_model_request: isSet(object.last_model_request)
         ? TurnModelRequestDTO.fromJSON(object.last_model_request)
         : undefined,
@@ -25499,9 +25495,6 @@ export const TurnDetailDTO: MessageFns<TurnDetailDTO> = {
     if (message.task_trigger !== undefined) {
       obj.task_trigger = message.task_trigger;
     }
-    if (message.task_notice !== undefined) {
-      obj.task_notice = InternalExecutionDisplayItemDTO.toJSON(message.task_notice);
-    }
     if (message.last_model_request !== undefined) {
       obj.last_model_request = TurnModelRequestDTO.toJSON(message.last_model_request);
     }
@@ -25550,9 +25543,6 @@ export const TurnDetailDTO: MessageFns<TurnDetailDTO> = {
     message.root_input_item_id = object.root_input_item_id ?? undefined;
     message.started_at = object.started_at ?? undefined;
     message.task_trigger = object.task_trigger ?? undefined;
-    message.task_notice = (object.task_notice !== undefined && object.task_notice !== null)
-      ? InternalExecutionDisplayItemDTO.fromPartial(object.task_notice)
-      : undefined;
     message.last_model_request = (object.last_model_request !== undefined && object.last_model_request !== null)
       ? TurnModelRequestDTO.fromPartial(object.last_model_request)
       : undefined;
@@ -27399,7 +27389,6 @@ function createBaseTurnSummaryDTO(): TurnSummaryDTO {
     root_input_item_id: undefined,
     started_at: undefined,
     task_trigger: undefined,
-    task_notice: undefined,
     last_model_request: undefined,
   };
 }
@@ -27461,7 +27450,6 @@ export const TurnSummaryDTO: MessageFns<TurnSummaryDTO> = {
       root_input_item_id: isSet(object.root_input_item_id) ? globalThis.String(object.root_input_item_id) : undefined,
       started_at: isSet(object.started_at) ? globalThis.String(object.started_at) : undefined,
       task_trigger: isSet(object.task_trigger) ? globalThis.String(object.task_trigger) : undefined,
-      task_notice: isSet(object.task_notice) ? InternalExecutionDisplayItemDTO.fromJSON(object.task_notice) : undefined,
       last_model_request: isSet(object.last_model_request)
         ? TurnModelRequestDTO.fromJSON(object.last_model_request)
         : undefined,
@@ -27572,9 +27560,6 @@ export const TurnSummaryDTO: MessageFns<TurnSummaryDTO> = {
     if (message.task_trigger !== undefined) {
       obj.task_trigger = message.task_trigger;
     }
-    if (message.task_notice !== undefined) {
-      obj.task_notice = InternalExecutionDisplayItemDTO.toJSON(message.task_notice);
-    }
     if (message.last_model_request !== undefined) {
       obj.last_model_request = TurnModelRequestDTO.toJSON(message.last_model_request);
     }
@@ -27624,9 +27609,6 @@ export const TurnSummaryDTO: MessageFns<TurnSummaryDTO> = {
     message.root_input_item_id = object.root_input_item_id ?? undefined;
     message.started_at = object.started_at ?? undefined;
     message.task_trigger = object.task_trigger ?? undefined;
-    message.task_notice = (object.task_notice !== undefined && object.task_notice !== null)
-      ? InternalExecutionDisplayItemDTO.fromPartial(object.task_notice)
-      : undefined;
     message.last_model_request = (object.last_model_request !== undefined && object.last_model_request !== null)
       ? TurnModelRequestDTO.fromPartial(object.last_model_request)
       : undefined;

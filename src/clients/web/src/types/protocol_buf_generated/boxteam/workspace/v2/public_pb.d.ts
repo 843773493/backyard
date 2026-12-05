@@ -14040,11 +14040,6 @@ export declare type TurnDetailDTO = Message<"boxteam.workspace.v2.TurnDetailDTO"
   taskTrigger?: string | undefined;
 
   /**
-   * @generated from field: boxteam.workspace.v2.InternalExecutionDisplayItemDTO task_notice = 35;
-   */
-  taskNotice?: InternalExecutionDisplayItemDTO | undefined;
-
-  /**
    * @generated from field: boxteam.workspace.v2.TurnModelRequestDTO last_model_request = 36;
    */
   lastModelRequest?: TurnModelRequestDTO | undefined;
@@ -15512,11 +15507,6 @@ export declare type TurnSummaryDTO = Message<"boxteam.workspace.v2.TurnSummaryDT
    * @generated from field: optional string task_trigger = 35;
    */
   taskTrigger?: string | undefined;
-
-  /**
-   * @generated from field: boxteam.workspace.v2.InternalExecutionDisplayItemDTO task_notice = 36;
-   */
-  taskNotice?: InternalExecutionDisplayItemDTO | undefined;
 
   /**
    * @generated from field: boxteam.workspace.v2.TurnModelRequestDTO last_model_request = 37;

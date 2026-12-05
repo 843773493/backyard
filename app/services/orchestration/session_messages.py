@@ -100,7 +100,7 @@ class SessionMessageOrchestrator:
         queue_dispatch_policy: QueueDispatchPolicy = "after_execution",
         context_mode: RuntimeContextMode = "event",
         background: bool = False,
-        task_trigger: TaskTrigger | None = None,
+        task_trigger: TaskTrigger,
     ) -> MessageRunAccepted:
         if self._runtime_source_dispatcher is None:
             raise RuntimeError("runtime source dispatcher unavailable")

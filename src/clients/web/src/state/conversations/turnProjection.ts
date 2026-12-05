@@ -88,7 +88,6 @@ export function conversationFromTurn(turn: TurnRecord, threadId: string): Conver
     executionId: turn.execution_id ?? undefined,
     turnStartedAt: turn.started_at ?? undefined,
     taskTrigger: turn.task_trigger ?? undefined,
-    taskNotice: turn.task_notice ?? undefined,
     turnRevision: turn.revision,
     bodyEvicted: turn.bodyEvicted,
     sourceViewId: turn.source_view_id,

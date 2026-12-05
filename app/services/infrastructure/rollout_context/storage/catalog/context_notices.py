@@ -123,7 +123,8 @@ def _notice_query(scope: str) -> str:
                  THEN json_extract(item.producer_ref_json,'$.producer_id')
                  ELSE COALESCE(json_extract(source.binding_manifest_json,'$.source_binding.source_ref'),
                                source.contribution_id) END AS source_id,
-            CASE WHEN selected.ref_type='canonical_item'
+            CASE WHEN item.semantic_kind='task_input' THEN 'task_input'
+                 WHEN selected.ref_type='canonical_item'
                  THEN COALESCE(json_extract(item.projection_manifest_json,
                    '$.extensions."boxteam.checkpoint.annotations".value.structured_prompt_kind'),'runtime_notice')
                  ELSE source.source_kind END AS kind
@@ -133,7 +134,15 @@ def _notice_query(scope: str) -> str:
         LEFT JOIN context_assembly_contributions source
           ON source.assembly_id=selected.assembly_id AND source.contribution_id=selected.contribution_id
         WHERE selected.included=1 AND selected.protection='public'
-          AND ((selected.ref_type='canonical_item' AND item.semantic_kind='runtime_notice')
+          AND ((selected.ref_type='canonical_item' AND (
+                item.semantic_kind='runtime_notice' OR (item.semantic_kind='task_input'
+                  AND item.turn_id=call.turn_id AND item.turn_scope='turn_root'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM executions owner CROSS JOIN model_calls earlier
+                        ON earlier.execution_id=owner.execution_id
+                      WHERE owner.turn_id=call.turn_id AND earlier.rowid<call.call_order
+                        AND earlier.dispatch_state IN ('dispatched','completed','failed')
+                  ))))
                OR (selected.ref_type='request_only'
                    AND source.contribution_kind IN ('prompt','notice','overlay_base','overlay_delta')))
     ), effective AS MATERIALIZED (

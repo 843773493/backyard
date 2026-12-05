@@ -117,6 +117,13 @@ class IndexedRecordQueryMixin:
                     connection=owned_connection,
                 )
         predicates = ["m.turn_id IN (" + ",".join("?" for _ in ids) + ")"]
+        # 任务根由已派发的 ContextNotice 投影；消息分页只返回真实用户正文。
+        predicates.append(
+            "(m.role<>'user' OR NOT EXISTS (SELECT 1 FROM turn_records owner "
+            "JOIN item_catalog root ON root.item_id=owner.root_input_item_id "
+            "WHERE owner.turn_id=m.turn_id AND root.semantic_kind='task_input' "
+            "AND root.jsonl_offset=m.jsonl_offset AND root.jsonl_length=m.jsonl_length))"
+        )
         params: list[object] = list(ids)
         roles = tuple(
             dict.fromkeys(

@@ -403,11 +403,14 @@ def read_snapshot_seal_lineage(
         return None, None
     with _AssemblyContentStore(connection, manifest["session_id"], manifest["thread_id"]) as store:
         fields = store.fields(reference)
+        version = seal_binding_format_version(
+            {"format_version": store.decode(fields["format_version"])} if "format_version" in fields else {},
+        )
         previous = store.decode(fields["previous_assembly_id"])
         transition = store.decode(store.fields(fields["prefix"])["consumed_transition"])
     if previous is not None and (not isinstance(previous, str) or not previous or previous == manifest["assembly_id"]):
         raise ValueError("source-mismatch: fork seal predecessor 非法")
-    return previous, consumed_transition_from_dict(transition)
+    return previous, consumed_transition_from_dict(transition, version)
 
 
 def load_snapshot(connection: sqlite3.Connection, raw: str) -> dict[str, object]:

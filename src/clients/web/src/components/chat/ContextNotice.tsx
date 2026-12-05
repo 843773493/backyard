@@ -28,7 +28,7 @@ function noticeLabel(notice: TurnResponseItem): string {
   if (kind === "checkpoint_reminder") return t("chat.contextNotice.interruption");
   if (kind.endsWith("_retry")) return t("chat.contextNotice.retry");
   if (kind.startsWith("goal_")) return t("chat.contextNotice.goal");
-  if (kind.startsWith("persistent_task")) return t("chat.contextNotice.task");
+  if (kind === "task_input" || kind.startsWith("persistent_task")) return t("chat.contextNotice.task");
   if (kind === "terminal_execution_completed" || kind === "mcp_connection_completed") return t("chat.contextNotice.connection");
   if (kind.startsWith("team_") || kind === "session_message") return t("chat.contextNotice.team");
   return notice.context_kind && notice.context_kind !== "runtime_notice"

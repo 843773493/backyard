@@ -33,7 +33,7 @@ class SessionMessageOrchestratorProtocol(Protocol):
         queue_dispatch_policy: QueueDispatchPolicy = "after_execution",
         context_mode: RuntimeContextMode = "event",
         background: bool = False,
-        task_trigger: TaskTrigger | None = None,
+        task_trigger: TaskTrigger,
     ) -> MessageRunAccepted: ...
 
     def reserve_user_execution_identity(self) -> TurnExecutionIdentity: ...

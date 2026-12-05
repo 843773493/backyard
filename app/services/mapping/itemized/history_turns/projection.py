@@ -295,7 +295,6 @@ def summary(detail: TurnDetailDTO) -> TurnSummaryDTO:
                 "root_input_item_id",
                 "started_at",
                 "task_trigger",
-                "task_notice",
                 "last_model_request",
                 "session_id",
                 "ordinal",

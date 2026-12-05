@@ -917,9 +917,11 @@ async def test_provider_build_failure_is_publicly_safe_and_same_session_recovers
 
 
 @pytest.mark.asyncio
-async def test_runtime_notice_plain_text_containing_display_part_stays_text(
-    source_case: RuntimeSourceCase,
+async def test_task_input_plain_text_containing_display_part_stays_text(
+    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from app.services.infrastructure.rollout_context.storage.catalog import item_reader, items
+
     case = source_case
     session_id = await create_session(case.client, "普通 runtime notice 文本分类")
     thread_id = await case.container.session_service.resolve_main_thread(session_id)
@@ -941,6 +943,7 @@ async def test_runtime_notice_plain_text_containing_display_part_stays_text(
         thread_id=thread_id,
         source_id="r1520-plain-text",
         idempotency_key="r1520-plain-text-display-part",
+        task_trigger="communication",
     )
     await _job(case, accepted.job_id)
 
@@ -956,7 +959,7 @@ async def test_runtime_notice_plain_text_containing_display_part_stays_text(
         session_id,
         thread_id,
         "SELECT item_id FROM item_catalog "
-        "WHERE execution_id = ? AND semantic_kind = 'runtime_notice'",
+        "WHERE execution_id = ? AND semantic_kind = 'task_input'",
         (execution_id,),
     )
     assert len(notice_rows) == 1
@@ -966,13 +969,13 @@ async def test_runtime_notice_plain_text_containing_display_part_stays_text(
         thread_id,
         item_ids=(notice_id,),
     )
-    assert notice.payload_kind == "text"
-    assert notice.payload == prepared.content
+    assert notice.payload_kind == "structured_content"
+    assert notice.payload == {"trigger": "communication", "source_id": "r1520-plain-text", "input": prepared.content}
     assert case.sql(
         session_id,
         thread_id,
         "SELECT COUNT(*) FROM context_view_items "
-        "WHERE item_id = ? AND source_kind = 'display_only'",
+        "WHERE item_id = ? AND visible=1",
         (notice_id,),
     )[0][0] > 0
 
@@ -983,19 +986,36 @@ async def test_runtime_notice_plain_text_containing_display_part_stays_text(
         for message in provider_messages
     )
 
-    history_response = await case.client.post(
-        f"/api/v1/sessions/{session_id}/threads/{thread_id}/history",
-        json={"execution_id": execution_id, "include": ["internal"]},
-    )
+    thread_endpoint = f"/api/v1/sessions/{session_id}/threads/{thread_id}"
+    reads = []
+    read = items.read_catalog_body
+
+    def observe_read(*args, **kwargs):
+        item = read(*args, **kwargs)
+        if item.item_id == notice_id:
+            reads.append(item.item_id)
+        return item
+
+    monkeypatch.setattr(items, "read_catalog_body", observe_read)
+    monkeypatch.setattr(item_reader, "read_catalog_body", observe_read)
+    history_response = await case.client.post(f"{thread_endpoint}/history", json={"turn_ids": [accepted.turn_id]})
     assert history_response.status_code == 200, history_response.text
     assert history_response.headers["X-Request-ID"] == history_response.json()["request_id"]
     page = history_response.json()["data"]
     assert page["thread_id"] == thread_id
-    execution_history = next(
-        entry for entry in page["internal_executions"]
-        if entry["execution_id"] == execution_id
-    )
-    assert execution_history["display_items"] == []
+    assert all(entry["execution_id"] != execution_id for entry in page["internal_executions"])
+    turn, = page["items"]
+    task_marker, = [part for part in turn["response_items"] if part.get("context_kind") == "task_input"]
+    assert task_marker["source"]["item_id"] == task_marker["context_before_item_id"] == notice_id
+    assert task_marker["context_anchor_ordinal"] == turn["root_logical_item_ordinal"]
+    assert not turn["user_messages"] and marker not in history_response.text
+    assert reads == []
+    inspected = await case.client.post(f"{thread_endpoint}/items/inspect", json={
+        "operation": "content", "content_ref": task_marker["context_content_ref"],
+    })
+    assert inspected.status_code == 200, inspected.text
+    assert marker in inspected.json()["data"]["contents"][0]["content"]
+    assert reads == [notice_id]
 
 
 @pytest.mark.asyncio
@@ -1030,6 +1050,7 @@ async def test_runtime_wakeup_before_provider_preserves_started_job_and_frozen_a
         accepted = await case.container.session_orchestrator.submit_runtime_event(
             session_id, prepared, thread_id=thread_id,
             source_id="before-provider-source", idempotency_key="before-provider-admission",
+            task_trigger="communication",
         )
         await asyncio.wait_for(entered.wait(), 30)
         job = case.container.job_service._jobs[accepted.job_id]
@@ -1079,7 +1100,7 @@ async def test_runtime_wakeup_before_provider_preserves_started_job_and_frozen_a
         "SELECT execution_id,job_id,admission_idempotency_key,admission_payload_hash FROM executions",
     ) == [before[0][:-1]]
     assert case.sql(session_id, thread_id,
-        "SELECT COUNT(*) FROM item_catalog WHERE semantic_kind='runtime_notice'",
+        "SELECT COUNT(*) FROM item_catalog WHERE semantic_kind='task_input'",
     ) == [(1,)]
     assert len(case.requests()) == 1
 
@@ -1845,8 +1866,15 @@ async def test_h4_generated_branch_returns_to_frozen_child_thread(source_case: R
     history = history_response.json()["data"]
     (report_history,) = history["items"]
     assert report_history["turn_id"] == report_admission.turn_id
-    assert report_history["task_notice"]["text"] == "生成分支已结束，主会话正在处理返回结果。"
-    assert report_history["task_notice"]["provenance"]["source_turn_id"] == generated_execution[0][2]
+    task_marker, = [part for part in report_history["response_items"] if part.get("context_kind") == "task_input"]
+    assert task_marker["context_before_item_id"] == child_notices[0][0]
+    inspected = await case.client.post(
+        f"/api/v1/sessions/{session_id}/threads/{child_thread_id}/items/inspect",
+        json={"operation": "content", "content_ref": task_marker["context_content_ref"]},
+    )
+    assert inspected.status_code == 200, inspected.text
+    assert inspected.json()["data"]["contents"][0]["content"] == "生成分支已结束，主会话正在处理返回结果。"
+    assert "H4-generated-result" not in inspected.text and "H4-private-generator-prompt" not in inspected.text
     assert all(private not in canonical_json_bytes(history).decode()
                for private in ("H4-generated-result", "H4-private-generator-prompt"))
     current_task_response = await case.client.get(f"/api/v1/persistent-tasks/{task['task_id']}")

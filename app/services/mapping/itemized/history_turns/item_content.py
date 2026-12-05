@@ -47,7 +47,9 @@ def item_contents(item: CanonicalItemRecord, *, tool_output: str | None = None, 
     payload = item.payload
     if item.semantic_kind == "task_input":
         notice = task_input_notice(payload)
-        display = RuntimeNoticePayload.from_dict(notice).display_part if isinstance(notice, Mapping) else None
+        if isinstance(notice, str):
+            return [_text_content("task", notice)]
+        display = RuntimeNoticePayload.from_dict(notice).display_part
         return [] if display is None else [_text_content("task", display.text)]
     if item.semantic_kind == "runtime_notice":
         # 保留控制提示原文；XML 标签不能被 Markdown 渲染吞掉。

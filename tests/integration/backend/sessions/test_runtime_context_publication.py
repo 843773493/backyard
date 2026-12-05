@@ -58,12 +58,15 @@ async def test_temporary_stop_fences_runtime_acceptance_and_keeps_original_ident
     async def submit(key: str):
         return await orchestrator.submit_runtime_event(
             session_id, message, thread_id=thread_id, source_id="stop-fence", idempotency_key=key,
+            task_trigger="follow_up",
         )
 
     # 模拟队列提交后、本地调度前退出；恢复必须消费原 wakeup。
-    with patch.object(dispatcher, "dispatch", side_effect=RuntimeError("dispatch interrupted")):
-        with pytest.raises(RuntimeError, match="dispatch interrupted"):
-            await submit("original")
+    with (
+        patch.object(dispatcher, "dispatch", side_effect=RuntimeError("dispatch interrupted")),
+        pytest.raises(RuntimeError, match="dispatch interrupted"),
+    ):
+        await submit("original")
     original = dispatcher.submitted(session_id, thread_id, idempotency_key="original")
     assert original is not None
 
@@ -100,6 +103,7 @@ async def test_runtime_priority_is_explicit_and_preserved_by_real_admission(
         accepted = await case.container.session_orchestrator.submit_runtime_event(
             session_id, message, thread_id=thread_id, source_id=source_id,
             idempotency_key=source_id, background=background, context_mode=context_mode,
+            task_trigger="automation",
         )
         record = case.container.checkpointer.execution_queue_record(session_id, thread_id, accepted.job_id)
         assert record.phase == "queued" and record.input.background is background
@@ -109,6 +113,7 @@ async def test_runtime_priority_is_explicit_and_preserved_by_real_admission(
         retried = await case.container.session_orchestrator.submit_runtime_event(
             session_id, message, thread_id=thread_id, source_id=source_id,
             idempotency_key=source_id, background=background, context_mode=context_mode,
+            task_trigger="automation",
         )
         assert retried.job_id == accepted.job_id
     assert case.call_count(session_id, thread_id) == 0
@@ -146,6 +151,7 @@ async def test_idle_publication_is_durable_without_execution_and_consumed_by_rea
         await orchestrator.submit_runtime_event(
             session_id, message, thread_id=thread_id,
             source_id=arguments["source_id"], idempotency_key=arguments["idempotency_key"],
+            task_trigger="automation",
         )
 
     first_call, second_call = await case.plan(session_id, [{"content": "首次消费状态。"}, {"content": "继续沿用状态。"}])

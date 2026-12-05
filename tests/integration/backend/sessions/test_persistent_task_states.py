@@ -216,7 +216,7 @@ async def test_state_and_wakeup_rollback_together_and_retry_does_not_revert_newe
     session_id, thread_id, _target_uri = await _target(case)
     orchestrator = case.container.session_orchestrator
     message = internal_message_factory.build(kind="checkpoint_reminder", control="atomic-state-original-private")
-    arguments = {"thread_id": thread_id, "source_id": "state:rollback", "idempotency_key": "atomic-state", "context_mode": "state"}
+    arguments = {"thread_id": thread_id, "source_id": "state:rollback", "idempotency_key": "atomic-state", "context_mode": "state", "task_trigger": "automation"}
     writer = case.container.checkpointer._storage.checkpoints
     original = writer._apply_source_lifecycle_decision_transaction
 
@@ -249,5 +249,5 @@ async def test_state_and_wakeup_rollback_together_and_retry_does_not_revert_newe
     assert case.sql(session_id, thread_id, "SELECT execution_id,job_id,source_item_id FROM runtime_execution_wakeups") == frozen
     assert case.sql(session_id, thread_id, "SELECT latest_revision FROM context_source_control_states WHERE source_id='state:rollback'") == [(newer.revision,)]
     assert case.call_count(session_id, thread_id) == 1
-    assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(0,)]
+    assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(1,)]
     case.write_actual("state-atomic-retry", {"accepted": accepted.model_dump(mode="json"), "retry": retried.model_dump(mode="json")})

@@ -44,28 +44,23 @@ class RuntimeWakeupStorageMixin:
 
     def commit_runtime_source_wakeup(
         self,
-        decision: ApplySourceLifecycleDecision,
         item: CanonicalItemRecord,
         wakeup: RuntimeExecutionWakeup,
         *, queue_input: ExecutionQueueInput,
         state_decision: ApplySourceLifecycleDecision | None = None,
         state_item: CanonicalItemRecord | None = None,
-        task_trigger: TaskTrigger | None = None,
+        task_trigger: TaskTrigger,
     ) -> RuntimeExecutionWakeup:
         if (
-            wakeup.session_id != decision.owner.session_id
-            or wakeup.thread_id != decision.owner.thread_id
-            or wakeup.source_item_id != item.item_id
-            or wakeup.source_id != decision.source_id
-            or decision.execution_id != wakeup.execution_id
-            or decision.decision_kind != "observe_pending"
-            or not decision.pending_only
+            wakeup.source_item_id != item.item_id
+            or wakeup.admission_idempotency_key != queue_input.execution_binding.admission_idempotency_key
         ):
             raise ValueError("runtime source/wakeup owner、input 或 execution identity 不一致")
         if (state_decision is None) != (state_item is None):
             raise ValueError("runtime state 必须同时提供来源决策与canonical正文")
         if state_decision is not None and (
-            state_decision.owner != decision.owner or state_decision.source_id != wakeup.source_id
+            (state_decision.owner.session_id, state_decision.owner.thread_id) != (wakeup.session_id, wakeup.thread_id)
+            or state_decision.source_id != wakeup.source_id
             or state_decision.source_kind != "runtime_state" or state_decision.execution_id is not None
         ):
             raise ValueError("runtime state 与wakeup来源归属不一致")
@@ -83,34 +78,22 @@ class RuntimeWakeupStorageMixin:
                         raise ValueError("runtime wakeup 幂等请求 identity 漂移")
                 queue_input = replace(queue_input, agent_id=frozen.agent_id,
                                       gateway_id=frozen.gateway_id, request_id=frozen.request_id)
-            if task_trigger is not None:
-                turn_binding = TurnExecutionIdentity(
-                    wakeup.job_id, f"turn-{wakeup.execution_id}", wakeup.admission_idempotency_key,
-                )
-                self.accept_turn(
-                    wakeup.session_id, thread_id=wakeup.thread_id, accepted_ingress_id=None,
-                    acceptance_idempotency_key=wakeup.admission_idempotency_key, job_id=wakeup.job_id,
-                    admission_idempotency_key=wakeup.admission_idempotency_key,
-                    turn_id=turn_binding.turn_id, root_item_id=item.item_id, initial_execution_id=wakeup.execution_id,
-                    payload_kind="structured_content",
-                    payload={"trigger": task_trigger, "source_id": wakeup.source_id, "input": item.payload},
-                    extensions=item.extensions, provenance_relations=item.provenance_relations,
-                    queue_input=replace(queue_input, execution_binding=turn_binding),
-                    writer_connection=connection,
-                )
-            else:
-                admission = self._admit_internal_execution_transaction(
-                    connection, wakeup.session_id, thread_id=wakeup.thread_id,
-                    execution_id=wakeup.execution_id, job_id=wakeup.job_id,
-                    admission_idempotency_key=wakeup.admission_idempotency_key,
-                    runtime_notice_item=item,
-                    request_input={"kind": "runtime_notice", "payload": item.payload},
-                )
-                self.publish_execution_queue_input(connection, admission, queue_input, checkpoint_ns="")
+            turn_binding = TurnExecutionIdentity(
+                wakeup.job_id, f"turn-{wakeup.execution_id}", wakeup.admission_idempotency_key,
+            )
+            self.accept_turn(
+                wakeup.session_id, thread_id=wakeup.thread_id, accepted_ingress_id=None,
+                acceptance_idempotency_key=wakeup.admission_idempotency_key, job_id=wakeup.job_id,
+                admission_idempotency_key=wakeup.admission_idempotency_key,
+                turn_id=turn_binding.turn_id, root_item_id=item.item_id, initial_execution_id=wakeup.execution_id,
+                payload_kind="structured_content",
+                payload={"trigger": task_trigger, "source_id": wakeup.source_id, "input": item.payload},
+                extensions=item.extensions, provenance_relations=item.provenance_relations,
+                queue_input=replace(queue_input, execution_binding=turn_binding),
+                writer_connection=connection,
+            )
             if existing is not None:
                 return frozen
-            if task_trigger is None:
-                self._context.checkpoints._apply_source_lifecycle_decision_transaction(connection, decision, item)
             if state_decision is not None:
                 self._context.checkpoints._apply_source_lifecycle_decision_transaction(connection, state_decision, state_item)
             expected = tuple(values[column] for column in _COLUMNS)
@@ -119,8 +102,7 @@ class RuntimeWakeupStorageMixin:
                 f"VALUES ({','.join('?' for _ in _COLUMNS)},'pending',?)",
                 (*expected, utc_now_text()),
             )
-        if task_trigger is not None:
-            self._storage.notify_thread_task_changed(wakeup.session_id, wakeup.thread_id)
+        self._storage.notify_thread_task_changed(wakeup.session_id, wakeup.thread_id)
         return wakeup
 
     def runtime_wakeup_for_admission(

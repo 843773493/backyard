@@ -4,8 +4,7 @@ import React from "react";
 import { TurnLeadingContext } from "../ContextNotice";
 import { MessageSearchLocation } from "../messageSearchLocation";
 import type { TurnHistoryInclude } from "../../../api/session/sessionTurnHistory";
-import type { AttachmentRef, InternalDisplayProvenance } from "../../../types/backend";
-import InternalExecutionTranscriptItem from "../InternalExecutionTranscriptItem";
+import type { AttachmentRef } from "../../../types/backend";
 import { isLiveConversationView } from "../../../state/trace/traceAggregation";
 import type { ConversationView } from "../../../types/frontend";
 import ChatTurnResponseBody from "./ChatTurnResponseBody";
@@ -37,7 +36,6 @@ export interface ChatTurnProps extends ChatTurnHandlers {
     selection?: ProcessDetailSelection,
   ) => Promise<void>;
   onOpenAttachment?: (sessionId: string, attachment: AttachmentRef) => void;
-  onOpenChildReport?: (source: InternalDisplayProvenance) => void;
 }
 
 function ChatTurn({
@@ -51,7 +49,6 @@ function ChatTurn({
   onReplayTurn,
   onOpenAttachment,
   onForkConversation,
-  onOpenChildReport,
 }: ChatTurnProps): React.ReactNode {
   const actions = useChatTurnActions({
     conversation,
@@ -61,8 +58,6 @@ function ChatTurn({
   return (
     <ChatItemOwnerContext.Provider value={conversation.threadId ? { sessionId: conversation.sessionId, threadId: conversation.threadId } : null}><article className="chat-turn" data-conversation-id={conversation.conversationId} data-turn-id={conversation.turnId} data-root-logical-item-ordinal={conversation.rootLogicalItemOrdinal}>
       <MessageSearchLocation turnId={conversation.turnId} supplementalInputs={conversation.supplementalInputs} />
-      {conversation.taskNotice && <InternalExecutionTranscriptItem displayPart={conversation.taskNotice}
-        sessionId={conversation.sessionId} threadId={conversation.threadId} onOpenReport={onOpenChildReport} />}
       <TurnLeadingContext parts={conversation.responseItems} />
       <ChatTurnUserSection
         apiPort={apiPort}
@@ -165,7 +160,6 @@ export function areChatTurnPropsEqual(
     || previous.onReplayTurn !== next.onReplayTurn
     || previous.onOpenAttachment !== next.onOpenAttachment
     || previous.onForkConversation !== next.onForkConversation
-    || previous.onOpenChildReport !== next.onOpenChildReport
   ) {
     return false;
   }
@@ -187,7 +181,6 @@ export function areChatTurnPropsEqual(
     && left.executionId === right.executionId
     && left.turnStartedAt === right.turnStartedAt
     && left.taskTrigger === right.taskTrigger
-    && left.taskNotice === right.taskNotice
     && left.turnRevision === right.turnRevision
     && left.turnStatus === right.turnStatus
     && left.turnFailure === right.turnFailure

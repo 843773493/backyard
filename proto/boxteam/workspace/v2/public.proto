@@ -3233,7 +3233,8 @@ message TurnDetailDTO {
   optional string root_input_item_id = 32;
   optional google.protobuf.Timestamp started_at = 33;
   optional string task_trigger = 34;
-  InternalExecutionDisplayItemDTO task_notice = 35;
+  reserved 35;
+  reserved "task_notice";
   TurnModelRequestDTO last_model_request = 36;
 }
 
@@ -3577,7 +3578,8 @@ message TurnSummaryDTO {
   optional string root_input_item_id = 33;
   optional google.protobuf.Timestamp started_at = 34;
   optional string task_trigger = 35;
-  InternalExecutionDisplayItemDTO task_notice = 36;
+  reserved 36;
+  reserved "task_notice";
   TurnModelRequestDTO last_model_request = 37;
 }
 

@@ -25,6 +25,9 @@ from app.services.infrastructure.resource_platform.registry.semantic_registry im
 from app.services.infrastructure.rollout_context.activation.body import (
     ResourceActivationBodyStore,
 )
+from app.services.infrastructure.rollout_context.checkpoint.codec.message_channel import (
+    checkpoint_messages,
+)
 from app.services.infrastructure.rollout_context.checkpoint.message_codec import (
     LangChainMessageCodec,
 )
@@ -91,8 +94,9 @@ async def test_compaction_preserves_all_parallel_tool_group_members(
             assert before_selected.index(group[-1].item_id) < before_selected.index(results[0].item_id)
             assert before_selected.index(group[-1].item_id) < before_selected.index(results[1].item_id)
 
-            final = next(item for item in source_items if item.projection_identity is not None
-                         and item.projection_identity.projection_message_id == "final-1")
+            final, = [item for item in source_items if item.semantic_kind == "assistant_output"
+                      and item.item_id not in group_ids]
+            assert final.projection_identity is not None
             candidate_items = [item for item in source_items if retain_final or item.item_id != final.item_id]
             candidate = saver._storage.compactions.freeze(
                 session_id, thread_id, candidate_id=f"group-{retain_final}-{explicit_tail_id}",
@@ -124,7 +128,7 @@ async def test_compaction_preserves_all_parallel_tool_group_members(
             with RolloutCheckpointSaver(tmp_path) as cold:
                 restored = cold.get_tuple(applied.config)
                 assert restored is not None
-                restored_messages = restored.checkpoint["channel_values"]["messages"]
+                restored_messages = checkpoint_messages(cold, restored)
                 summary, = [message for message in restored_messages
                             if message.response_metadata.get("structured_prompt_kind") == "compaction_summary"]
                 assert result.text in summary.content

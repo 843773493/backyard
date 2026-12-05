@@ -43,21 +43,13 @@ try {
   const headers = { 'X-BoxTeam-Target-Gateway-Id': owner.gateway_id, 'X-BoxTeam-Workspace-Id': owner.workspace_id };
   expect((await api('/api/v1/workspace', { headers })).workspace_id).toBe(owner.workspace_id);
   result.phase = 'create-session';
-  const sessionHeader = page.locator('.pane-header').filter({ hasText: /^(会话|Sessions)$/ });
-  await sessionHeader.hover();
-  const [createResponse] = await Promise.all([
-    page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/v1/sessions'),
-    sessionHeader.getByRole('button', { name: /^(新建会话|New session)$/ }).click(),
-  ]);
-  expect(createResponse.ok()).toBe(true);
-  expect(createResponse.request().postDataJSON()).not.toHaveProperty('agent_id');
-  await expect(page.locator('.quick-input-widget')).toBeHidden();
-  const session = (await createResponse.json()).data;
+  const session = await api('/api/v1/sessions', { method: 'POST', headers, body: JSON.stringify({ title: '上下文标记' }) });
   expect(session.initial_thread_selection.agent_id).toBeTruthy();
   result.owner = { ...owner, session_id: session.session_id, thread_id: session.thread_id };
   const base = `/api/v1/sessions/${session.session_id}`, threadBase = `${base}/threads/${session.thread_id}`;
   const uri = `boxteam://${owner.gateway_id}/workspace/${owner.workspace_id}/resources/session/${session.session_id}/threads/${session.thread_id}`;
   const surface = () => page.locator(`section.boxteam-thread[data-session-id="${session.session_id}"][data-thread-id="${session.thread_id}"]`);
+  await command('_workbench.open', uri);
   await expect(surface()).toBeVisible({ timeout: 30_000 });
   const send = async text => {
     const composer = surface().locator('[data-testid="composer-input"]');
@@ -69,7 +61,9 @@ try {
     expect(response.ok()).toBe(true);
     return (await response.json()).data;
   };
-  const history = () => api(`${threadBase}/history`, { method: 'POST', headers, body: JSON.stringify({ direction: 'tail' }) });
+  const history = (selection = { direction: 'tail' }) => api(`${threadBase}/history`, {
+    method: 'POST', headers, body: JSON.stringify(selection),
+  });
   const acceptMenu = async name => {
     const target = page.getByRole('menuitem', { name, exact: true });
     await expect(target).toBeVisible();
@@ -158,6 +152,7 @@ try {
   const planned = await planChatCalls(session.session_id, session.thread_id, [
     { label: 'marker-tool', calls: [{ id: 'marker-read', name: 'read_file', arguments: { path: 'README.md' } }] },
     { label: 'marker-first', text: '首轮等待中断。' }, { label: 'marker-second', text: '续发已完成。' },
+    { label: 'marker-task', text: '这条任务输出在派发后被打断。' },
   ], 'browser-chat-tool-loop-stub', process.env.BOXTEAM_BROWSER_MODEL_ENDPOINT);
   const arm = async id => { gates.add(id); await testControl({ action: 'arm', operation_id: id, phase: 'model.response_ready' }); };
   const release = async id => { await testControl({ action: 'release', operation_id: id, phase: 'model.response_ready' }); gates.delete(id); };
@@ -322,6 +317,70 @@ try {
   await command('workbench.action.toggleLightDarkThemes');
   await expect.poll(dark).toBe(originalDark);
   await page.setViewportSize({ width: 1440, height: 1000 });
+  result.phase = 'task-root';
+  const taskText = '只有明确查看才读取的工作台任务正文';
+  const tasks = '/api/v1/persistent-tasks';
+  const post = (path, payload) => api(path, { method: 'POST', headers, body: JSON.stringify(payload) });
+  const task = await post(tasks, {
+    enabled: true, idempotency_key: 'marker-task-definition',
+    configuration: {
+      name: '任务输入标记', trigger: { type_id: 'builtin.manual', version: '1' },
+      condition: { type_id: 'builtin.always', version: '1' },
+      context: { type_id: 'builtin.literal', version: '1', content: taskText, mode: 'event' },
+      action: { type_id: 'builtin.runtime_source', version: '1', target_uri: uri,
+        delivery_mode: 'context_and_run', queue_dispatch_policy: 'after_execution' },
+      policies: { completion: 'continuous', misfire: 'skip', match_mode: 'each_match' },
+    },
+  });
+  const readsBeforeTask = result.reads.length;
+  await arm(planned[3]);
+  const run = await post(`${tasks}/${task.task_id}/checks`, {
+    expected_revision: task.revision, idempotency_key: 'marker-task-check', check_only: false,
+  });
+  await testControl({ action: 'acknowledged', operation_id: planned[3], phase: 'model.response_ready' });
+  const liveTaskPage = await history({ direction: 'tail', turns: 1 });
+  const taskMarkers = markers(liveTaskPage).filter(part => part.context_kind === 'task_input');
+  expect(taskMarkers).toHaveLength(1);
+  const [taskMarker] = taskMarkers;
+  const taskTurn = surface().locator(`[data-turn-id="${taskMarker.turn_id}"]`);
+  expect(JSON.stringify(liveTaskPage)).not.toContain(taskText);
+  expect(taskMarker.context_before_item_id).toBe(taskMarker.source.item_id);
+  await expect(markerElement(taskMarker)).toBeVisible();
+  await expect(taskTurn.locator('.chat-user-row')).toHaveCount(0);
+  expect(result.reads).toHaveLength(readsBeforeTask);
+  const runPath = `${tasks}/${task.task_id}/runs/${run.run_id}`;
+  await expect.poll(async () => (await api(runPath, { headers })).run.phase).toBe('delivered');
+  const detail = await api(runPath, { headers });
+  const active = detail.run.delivery;
+  expect(active.state).toBe('accepted');
+  await post(`/api/v1/jobs/control?session_id=${session.session_id}&thread_id=${session.thread_id}`, {
+    action: 'interrupt', expected_execution_id: active.execution_id,
+  });
+  await expect.poll(async () => (await api(`/api/v1/jobs/${active.job_id}`, { headers })).status).toBe('cancelled');
+  await release(planned[3]);
+  const checkTaskPage = async () => {
+    const tail = await history({ direction: 'tail', turns: 1 });
+    expect(markers(tail).filter(part => part.context_kind === 'task_input')).toEqual(taskMarkers);
+    expect(tail.items[0].user_messages).toEqual([]);
+    expect(tail.items[0].response_items.some(part => part.content?.includes('任务输出在派发后被打断'))).toBe(false);
+    expect(tail.before_cursor).toBeTruthy();
+    const older = await history({ direction: 'before', cursor: tail.before_cursor, turns: 1 });
+    expect(older.items.map(turn => turn.turn_id)).toEqual([second.turn_id]);
+    expect(markers(older).filter(part => part.context_kind === 'task_input')).toEqual([]);
+    await expect(markerElement(taskMarker)).toHaveCount(1);
+    await expect(markerElement(taskMarker)).toBeVisible();
+    await expect(taskTurn.locator('.chat-user-row')).toHaveCount(0);
+    expect(result.reads).toHaveLength(readsBeforeTask);
+  };
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await checkTaskPage();
+  await command('workbench.action.closeActiveEditor');
+  await command('_workbench.open', uri);
+  await checkTaskPage();
+  await viewSource(taskMarker, markers(await history()));
+  expect(result.opened.at(-1).text).toContain(taskText);
+  result.taskMarker = taskMarker;
+  await page.screenshot({ path: join(artifacts, '06-task-root-reopened.png') });
   const samples = [];
   for (let index = 0; index < 20; index++) {
     const started = performance.now();

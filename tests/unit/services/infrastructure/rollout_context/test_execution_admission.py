@@ -23,6 +23,7 @@ from app.domain.itemized.execution_admission import (
     InternalExecutionIntent,
     internal_execution_request_preimage,
 )
+from app.domain.itemized.execution_queue import ExecutionQueueInput
 from app.domain.itemized.execution_steering import SteerConflictError
 from app.domain.itemized.hashing import content_hash, sha256_jcs
 from app.domain.itemized.identity.item_projection import (
@@ -141,7 +142,7 @@ def test_steer_rejects_accepted_turn_before_execution_starts(
 
 
 @pytest.mark.parametrize("timing", ["prior_before_acceptance", "prior_after_acceptance", "current_after_acceptance"])
-def test_pending_notice_selection_preserves_acceptance_cut_and_internal_owner(
+def test_committed_context_preserves_acceptance_cut_and_internal_owner(
     saver: RolloutCheckpointSaver,
     notice_turn_factory: Callable[[str], ExecutionAdmission],
     timing: str,
@@ -176,7 +177,8 @@ def test_pending_notice_selection_preserves_acceptance_cut_and_internal_owner(
     stored, = saver._storage.storage.read_items(SESSION_ID, thread_id, item_ids=(notice_id,))
     original_hash = stored.content_hash
     # 先前执行的晚到通知到下一次真实 acceptance 才可见；当前请求仍沿原 cut。
-    checks = [(current, set() if timing == "prior_after_acceptance" else {notice_id})]
+    # 重试来源由真正的重试请求读取，不出现在通用执行上下文中。
+    checks = [(current, {notice_id} if timing == "prior_before_acceptance" else set())]
     if timing == "prior_after_acceptance":
         checks.append((notice_turn_factory("following"), {notice_id}))
     tools = ToolSetSnapshot(selection_revision=sha256_jcs({}), tools=())
@@ -265,7 +267,7 @@ def test_pending_runtime_wakeups_keep_admission_order_after_restart(
             message.response_metadata["created_at"] = created_at
             message.response_metadata["boxteam_model_plan_id"] = "default"
             accepted.append(saver.commit_runtime_source_wakeup(
-                wakeup, source_kind="generated_session_result", intent=intent, message=message,
+                wakeup, intent=intent, message=message, task_trigger="follow_up",
             ))
             control.settle_lease(lease_id=lease.lease_id, expected_fencing_token=lease.fencing_token, outcome="completed")
     sessions_dir = saver._storage.storage.sessions_dir
@@ -284,9 +286,10 @@ def test_pending_runtime_wakeups_keep_admission_order_after_restart(
         # dispatch generation/CAS 与 Job started 不能释放 canonical unknown owner。
         assert restarted.pending_runtime_wakeups(SESSION_ID, thread_id) == tuple(accepted)
         cancelled = accepted[0]
+        admission = restarted.execution_admission(SESSION_ID, thread_id=thread_id, execution_id=cancelled.execution_id)
         restarted.converge_execution(
-            SESSION_ID, thread_id=thread_id, turn_id=None, execution_id=cancelled.execution_id,
-            outcome="cancelled", turn_status=None,
+            SESSION_ID, thread_id=thread_id, turn_id=admission.turn_id, execution_id=cancelled.execution_id,
+            outcome="cancelled", turn_status="cancelled",
         )
     with RolloutCheckpointSaver(sessions_dir=sessions_dir) as restarted:
         assert restarted.pending_runtime_wakeups(SESSION_ID, thread_id) == (accepted[1],)
@@ -303,6 +306,51 @@ def test_pending_runtime_wakeups_keep_admission_order_after_restart(
         with pytest.raises(RuntimeError, match="原准入 identity"):
             restarted.execution_progress(accepted[1].session_id, accepted[1].thread_id,
                                          job_id=accepted[1].job_id, execution_id="another-execution")
+
+
+def test_old_turnless_wakeup_keeps_history_but_blocks_unsettled_queue_on_cold_start(
+    saver: RolloutCheckpointSaver,
+) -> None:
+    storage = saver._storage.storage
+    thread_id = storage.main_thread_id(SESSION_ID)
+    intent = InternalExecutionIntent("old-message", "old-execution", "old-admission")
+    message = _internal_notice(intent.message_id)
+    created_at = message.response_metadata["created_at"]
+    frozen = ExecutionQueueInput(intent, intent.message_id, "default", "default", "after_execution",
+                                 None, None, created_at)
+    admission = saver.admit_internal_execution(
+        SESSION_ID, thread_id=thread_id, job_id="old-job", intent=intent, message=message, queue_input=frozen,
+    )
+    wakeup = RuntimeExecutionWakeup(
+        session_id=SESSION_ID, thread_id=thread_id, source_id="old-source",
+        source_item_id=intent.notice_item_id, execution_id=admission.execution_id, job_id=admission.job_id,
+        admission_idempotency_key=admission.admission_idempotency_key, agent_id="default",
+        message_created_at=created_at, gateway_id=None, request_id=None, lease_id="old-lease",
+        lifecycle_generation=1, lease_fencing_token=1,
+    )
+    with closing(sqlite3.connect(storage.index_path(SESSION_ID, thread_id=thread_id))) as connection, connection:
+        # 只补旧入口特有的 wakeup 行；队列、原执行和私有正文来自真实准入。
+        connection.execute(
+            "INSERT INTO runtime_execution_wakeups (session_id,thread_id,source_id,source_item_id,execution_id,"
+            "job_id,admission_idempotency_key,agent_id,message_created_at,lease_id,lifecycle_generation,"
+            "lease_fencing_token,queue_dispatch_policy,state,updated_at) VALUES ("
+            ":session_id,:thread_id,:source_id,:source_item_id,:execution_id,:job_id,:admission_idempotency_key,"
+            ":agent_id,:message_created_at,:lease_id,:lifecycle_generation,:lease_fencing_token,"
+            ":queue_dispatch_policy,'pending',:message_created_at)", asdict(wakeup),
+        )
+    with RolloutCheckpointSaver(storage.sessions_dir) as cold:
+        assert cold.runtime_wakeup_for_admission(SESSION_ID, thread_id, intent.admission_idempotency_key) == wakeup
+        assert cold.runtime_wakeup_message(wakeup).content == message.content
+        with pytest.raises(RuntimeError, match="旧无 Turn 运行时任务须在旧 runtime 结算后再升级"):
+            cold.execution_queue_snapshot(SESSION_ID, thread_id, validate_inputs=True)
+        assert cold.runtime_execution_outcome(SESSION_ID, thread_id, admission.execution_id) == "unknown"
+    commit = saver.converge_execution(SESSION_ID, thread_id=thread_id, turn_id=None,
+        execution_id=admission.execution_id, outcome="execution_lost", turn_status=None)
+    with RolloutCheckpointSaver(storage.sessions_dir) as cold:
+        assert cold.execution_queue_record(SESSION_ID, thread_id, admission.job_id).input == frozen
+        result = cold.execution_terminal_result(admission)
+        assert result is not None and result.commit_id == commit and result.outcome == "execution_lost"
+        assert cold.runtime_wakeup_message(wakeup).content == message.content
 
 
 def test_internal_admission_creates_turnless_execution_and_reuses_exact_identity(

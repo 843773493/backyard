@@ -200,7 +200,7 @@
         "tests/integration/backend/sessions/test_compaction_message_groups.py",
         "tests/integration/backend/sessions/test_rollout_fork_modes.py::test_compaction_fork_keeps_only_required_body_backing",
         "tests/integration/backend/sessions/rollout_context/test_context_epoch_transition.py::test_full_copy_preserves_original_versions_transition_and_prefix",
-        "tests/integration/backend/sessions/rollout_context/test_runtime_notice_consumption.py::test_fork_copies_notice_epoch_without_source_boundary_and_new_user_binds_target_acceptance"
+        "tests/integration/backend/sessions/rollout_context/test_runtime_notice_consumption.py::test_fork_keeps_frozen_assembly_and_targets_its_own_next_task"
       ]
     },
     {
@@ -434,7 +434,7 @@
         "tests/integration/backend/sessions/test_rollout_fork_protected.py",
         "tests/integration/backend/sessions/test_rollout_fork_plan_registry.py",
         "tests/unit/services/infrastructure/rollout_context/test_turn_activity_projection.py",
-        "tests/integration/backend/sessions/rollout_context/test_runtime_notice_consumption.py::test_fork_copies_notice_epoch_without_source_boundary_and_new_user_binds_target_acceptance",
+        "tests/integration/backend/sessions/rollout_context/test_runtime_notice_consumption.py::test_fork_keeps_frozen_assembly_and_targets_its_own_next_task",
         "tests/integration/backend/sessions/test_rollout_fork_modes.py::test_native_cold_history_rejects_hidden_canonical_final",
         "tests/integration/backend/sessions/test_rollout_fork_modes.py::test_fork_rejects_orphan_tool_result_before_publication",
         "tests/integration/backend/sessions/test_rollout_fork_modes.py::test_fork_preserves_stream_member_time_across_checkpoint_carriers",

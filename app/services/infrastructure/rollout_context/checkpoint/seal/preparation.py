@@ -319,7 +319,7 @@ def freeze_registered_context(
         ) or admission.execution_origin != "internal" or turn_id is not None:
             raise ValueError("source-mismatch: 派生请求归属或 selection 非法")
         if (context_preparation.previous_assembly_id is not None or context_preparation.source_revisions
-                or context_preparation.transition is not None or context_preparation.notice_acceptance is not None
+                or context_preparation.transition is not None
 ):
             raise ValueError("source-mismatch: 派生请求不得消费主上下文来源、通知或epoch切换")
     elif context_preparation is not None or request_only_content is not None:
@@ -580,12 +580,6 @@ def freeze_registered_context(
                         input_tokens = owner._storage.executions.reported_input_tokens(
                             read_snapshot.connection, assembly_id=previous.assembly_id,
                         )
-                    notice_acceptance, _notice_selection = owner._storage.executions.runtime_notice_acceptance(
-                        admission, connection=read_snapshot.connection,
-                    )
-                    excluded_notices = owner._storage.executions.runtime_notice_excluded_item_ids(
-                        admission, connection=read_snapshot.connection,
-                    )
                     full_plan = owner._compose_committed_context_plan(
                         read_snapshot, plan_id=plan_id, tool_set=tool_set, committed_items=items,
                         predecessor=previous,
@@ -618,19 +612,6 @@ def freeze_registered_context(
                     bodies.update(retained_bodies)
                 compile_plan = full_plan
                 transition = rebuild.transition if rebuild is not None else None
-                if notice_acceptance is not None:
-                    applied_ids = set() if previous is None or previous.seal_binding is None else {
-                        frame.item_refs[0].ref_id for frame in previous.seal_binding.prefix.state.frames
-                        if frame.item_refs[0].ref_type == "canonical_item"
-                    }
-                    if transition is not None:
-                        transition = replace(transition, notice_acceptance=notice_acceptance)
-                    elif applied_ids & excluded_notices:
-                        transition = PendingPrefixEpochTransition(
-                            transition_id=f"epoch-notice:{notice_acceptance.acceptance_commit_id}",
-                            reason=EpochReason.RUNTIME_NOTICE_CONSUMED, turn_id=turn_id,
-                            notice_acceptance=notice_acceptance,
-                        )
                 plan, preparation = compile_prefix_context(
                     compile_plan, items, batch, tool_set, overlay_bodies=overlay_bodies,
                     source_message_grouping=source_message_grouping,
@@ -642,7 +623,6 @@ def freeze_registered_context(
                     rewind_source_refs=rewind_refs,
                     retained_source_bodies=retained_bodies,
                     provider_profile=f"{target_format}:{provider_version}", turn_id=turn_id,
-                    notice_acceptance=notice_acceptance,
                     allow_provider_reprojection=allow_provider_reprojection,
                     deselected_source_ids=context_source_manager.deselected_skill_source_ids(),
                 )
@@ -698,14 +678,13 @@ def freeze_registered_context(
                     previous=previous, initial_assembly=initial_assembly,
                     transition=PendingPrefixEpochTransition(
                         transition_id=f"preview-compaction:{identity}", reason=EpochReason.COMPACTION,
-                        turn_id=turn_id, notice_acceptance=notice_acceptance,
+                        turn_id=turn_id,
                     ),
                     retained_source_assembly=previous,
                     retained_source_refs=frozenset((ref_id, identity[1]) for ref_id, identity
                                                   in _frozen_source_refs(previous)[0].items()) if previous is not None else frozenset(),
                     retained_source_bodies=previous_bodies,
                     provider_profile=f"{target_format}:{provider_version}", turn_id=turn_id,
-                    notice_acceptance=notice_acceptance,
                     allow_provider_reprojection=allow_provider_reprojection,
                     deselected_source_ids=context_source_manager.deselected_skill_source_ids(),
                 )
@@ -769,7 +748,7 @@ def freeze_registered_context(
                     current_plan, current_items, current_batch, tool_set,
                     overlay_bodies=overlay_bodies, source_message_grouping=source_message_grouping,
                     previous=sealed_snapshot, provider_profile=f"{target_format}:{provider_version}",
-                    turn_id=turn_id, notice_acceptance=notice_acceptance,
+                    turn_id=turn_id,
                     deselected_source_ids=context_source_manager.deselected_skill_source_ids(),
                 )
                 request = _project_prepared_context(

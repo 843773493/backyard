@@ -298,7 +298,6 @@ class TurnBaseDTO(BaseModel):
     execution_id: str | None = None
     started_at: datetime | None = None
     task_trigger: str | None = None
-    task_notice: InternalExecutionDisplayItemDTO | None = None
     last_model_request: TurnModelRequestDTO | None = None
     # revision 精确绑定 Session/thread rollout 的 database_meta.history_view_revision；不是单 view、Turn 或 projection_epoch。
     # 同一 owner 的 COW 换 view 仍可比较，跨 owner 不可比；逐行冻结绑定，接受新页不会改写旧行。

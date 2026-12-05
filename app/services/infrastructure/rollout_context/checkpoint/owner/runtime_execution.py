@@ -459,23 +459,16 @@ class RuntimeExecutionOwnerMixin:
         return notice, request_input
 
     def commit_runtime_source_wakeup(
-        self, wakeup: RuntimeExecutionWakeup, *, source_kind: str,
-        intent: InternalExecutionIntent, message: HumanMessage,
+        self, wakeup: RuntimeExecutionWakeup, *, intent: InternalExecutionIntent, message: HumanMessage,
         state_message: PreparedInternalMessage | None = None,
         background: bool = False,
-        task_trigger: TaskTrigger | None = None,
+        task_trigger: TaskTrigger,
     ) -> RuntimeExecutionWakeup:
+        if wakeup.execution_id != intent.execution_id:
+            raise ValueError("runtime wakeup 与原执行身份不一致")
         notice, _request = self._internal_execution_input(intent, message)
         if notice is None:
             raise ValueError("runtime source wakeup 必须绑定真实 notice")
-        decision = ApplySourceLifecycleDecision(
-            owner=MutationIntentOwner(session_id=wakeup.session_id, thread_id=wakeup.thread_id),
-            source_id=wakeup.source_id, source_kind=source_kind, name=source_kind,
-            decision_kind="observe_pending", revision=sha256_jcs(notice.payload),
-            pending_only=True, content=message.content,
-            item_id=notice.item_id, runtime_notice_payload=(notice.payload if isinstance(notice.payload, dict) else None),
-            execution_id=intent.execution_id,
-        )
         queue_input = ExecutionQueueInput(
             execution_binding=intent, message_id=intent.message_id, agent_id=wakeup.agent_id,
             model_plan_id=message.response_metadata["boxteam_model_plan_id"],
@@ -488,7 +481,7 @@ class RuntimeExecutionOwnerMixin:
             item_id="item-rstate_" + intent.message_id.removeprefix("rmsg_"), context_mode="state",
         )
         return self._storage.executions.commit_runtime_source_wakeup(
-            decision, notice, wakeup, queue_input=queue_input,
+            notice, wakeup, queue_input=queue_input,
             state_decision=state, state_item=None if state is None else source_lifecycle_item(state),
             task_trigger=task_trigger,
         )

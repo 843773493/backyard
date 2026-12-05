@@ -21,6 +21,7 @@ import httpx
 import pytest
 import uvicorn
 from fastapi import FastAPI
+from langchain_core.messages import AIMessage, ToolMessage
 
 from app import main
 from app.abstractions.job_executor import JobRuntimeStateProtocol
@@ -67,6 +68,9 @@ from app.services.infrastructure.resource_platform.virtual_resources import (
 )
 from app.services.infrastructure.rollout_context.assembly.detail_identity import (
     detail_ref_from_key,
+)
+from app.services.infrastructure.rollout_context.checkpoint.codec.message_channel import (
+    acheckpoint_messages,
 )
 from app.services.infrastructure.rollout_context.checkpoint.message_codec import (
     LangChainMessageCodec,
@@ -640,6 +644,8 @@ async def test_execution_steer_waits_for_entire_tool_batch(source_case: RuntimeS
     fast_tool, slow_tool = first + ":tool-call:fast-read", first + ":tool-call:slow-read"
     case.control.arm(fast_tool, "test.tool_result.committed")
     case.control.arm(slow_tool, "canonical.tool_result.before_commit")
+    if control_action == "pause":
+        case.control.arm(following, "model.response_ready")
     accepted = await _send(case, session_id, "并发读取两次文件")
     try:
         await asyncio.to_thread(case.control.acknowledged, fast_tool, "test.tool_result.committed", 20)
@@ -689,18 +695,57 @@ async def test_execution_steer_waits_for_entire_tool_batch(source_case: RuntimeS
             resumed = await case.client.post("/api/v1/jobs/control", params=params,
                 json={"action": "resume", "expected_execution_id": execution_id})
             assert resumed.status_code == 200, resumed.text
+            await asyncio.to_thread(case.control.acknowledged, following, "model.response_ready", 20)
+            saver = case.container.checkpointer
+            admission = saver.execution_admission_for_job(session_id, thread_id=thread_id, job_id=accepted["job_id"])
+            with (session_thread_owner_scope(MutationIntentOwner(session_id, thread_id), langgraph_thread_id=thread_id),
+                  execution_admission_scope(admission, langgraph_thread_id=thread_id)):
+                checkpoint = await saver.aget_tuple(build_checkpoint_config(thread_id))
+                assert checkpoint is not None
+                recovered = await acheckpoint_messages(saver, checkpoint)
+            recovered_protocol = [
+                entry for message in recovered for entry in (
+                    [("tool_call", call["id"]) for call in message.tool_calls] if isinstance(message, AIMessage)
+                    else [("tool_result", message.tool_call_id)] if isinstance(message, ToolMessage) else []
+                )
+            ]
+            case.control.release(following, "model.response_ready")
         await _job(case, accepted["job_id"], "cancelled" if control_action == "interrupt" else "completed")
         final = (await case.client.get(path + "/batch-steer")).json()["data"]
         assert final["status"] == ("applied" if control_action is None else "not_applied")
         if control_action != "interrupt":
             messages = case.request(following)["messages"]
-            results = [message for message in messages if message.get("role") == "tool"]
-            assert len(results) == 2
-            assert ("必须等完整工具批次" in _wire_text(messages)) is (control_action is None)
+            wire_protocol = [
+                (index, kind, call_id) for index, message in enumerate(messages)
+                for kind, call_ids in (
+                    ("tool_call", [call["id"] for call in message.get("tool_calls", ())]),
+                    ("tool_result", [message["tool_call_id"]] if message["role"] == "tool" else []),
+                ) for call_id in call_ids
+            ]
+            expected = [("tool_call", "fast-read"), ("tool_call", "slow-read"),
+                        ("tool_result", "fast-read"), ("tool_result", "slow-read")]
+            assert [(kind, call_id) for _, kind, call_id in wire_protocol] == expected
+            selected = case.sql(session_id, thread_id,
+                "SELECT selected.plan_ordinal,item.semantic_kind,item.tool_call_id FROM model_calls call "
+                "JOIN context_assembly_selections selected ON selected.assembly_id=call.assembly_id "
+                "JOIN item_catalog item ON item.item_id=selected.ref_id "
+                "WHERE call.model_call_id=? AND selected.included=1 AND selected.ref_type='canonical_item' "
+                "AND item.semantic_kind IN ('tool_call','tool_result') ORDER BY selected.plan_ordinal", (following,))
+            assert [(kind, call_id) for _, kind, call_id in selected] == expected
+            steer_positions = [index for index, message in enumerate(messages)
+                               if _wire_text(message.get("content", "")) == "必须等完整工具批次"]
+            if control_action is None:
+                steer_position, = steer_positions
+                assert wire_protocol[-1][0] < steer_position
+            else:
+                assert steer_positions == []
+                assert recovered_protocol == expected
         case.write_actual(f"execution-steer-batch-{control_action}", {"accepted": accepted, "receipt": final})
     finally:
         case.control.release(fast_tool, "test.tool_result.committed")
         case.control.release(slow_tool, "canonical.tool_result.before_commit")
+        if control_action == "pause":
+            case.control.release(following, "model.response_ready")
 
 
 def _wire_text(value: object) -> str:

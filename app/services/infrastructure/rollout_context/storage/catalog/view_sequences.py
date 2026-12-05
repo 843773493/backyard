@@ -17,6 +17,39 @@ from app.services.infrastructure.rollout_context.storage.transaction import (
 
 
 class RolloutViewSequenceMixin:
+    @staticmethod
+    def appended_tool_message_sequences(
+        connection: sqlite3.Connection, *, assembly_id: str, thread_id: str, item_ids: tuple[str, ...],
+    ) -> list[int] | None:
+        """按实际新增 canonical refs 查询消息序位及同 ModelCall 的原封存载体。"""
+        suffix = connection.execute(
+            "SELECT message.message_sequence, item.semantic_kind, "
+            "json_extract(item.projection_manifest_json,'$.projection_identity.model_call_id') "
+            "FROM json_each(?) ref CROSS JOIN item_catalog item ON item.item_id=ref.value "
+            "LEFT JOIN messages message ON message.jsonl_offset=item.jsonl_offset "
+            "AND message.jsonl_length=item.jsonl_length ORDER BY ref.key", (json.dumps(item_ids),),
+        ).fetchall()
+        scopes = {scope for _, kind, scope in suffix if kind in {"tool_call", "tool_result"}}
+        if None in scopes:
+            # 没有 ModelCall 身份的导入工具消息沿精确选集验证。
+            return None
+        if not scopes:
+            return []
+        affected = connection.execute(
+            "SELECT message.message_sequence FROM json_each(?) scope "
+            "CROSS JOIN item_catalog item INDEXED BY item_catalog_model_tool_index "
+            "ON json_extract(item.projection_manifest_json,'$.projection_identity.model_call_id')=scope.value "
+            "CROSS JOIN context_assembly_selections prior ON prior.assembly_id=? "
+            "AND prior.ref_type='canonical_item' AND prior.ref_id=item.item_id AND prior.ref_thread_id=? "
+            "CROSS JOIN messages message ON message.jsonl_offset=item.jsonl_offset "
+            "AND message.jsonl_length=item.jsonl_length "
+            "WHERE prior.included=1 ORDER BY prior.plan_ordinal",
+            (json.dumps(sorted(scopes)), assembly_id, thread_id),
+        ).fetchall()
+        return [sequence for (sequence,) in affected] + [
+            sequence for sequence, _, _ in suffix if sequence is not None
+        ]
+
     def _view_message_sequences(
         self,
         thread_id: str,

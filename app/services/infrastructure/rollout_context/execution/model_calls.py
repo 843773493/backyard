@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from typing import TYPE_CHECKING
 
 from app.core.sqlite_state import utc_now_text as _now
 from app.domain.itemized.enums import (
@@ -26,6 +27,9 @@ from app.services.infrastructure.rollout_context.storage.transaction import (
     strict_text,
 )
 
+if TYPE_CHECKING:
+    from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
+
 _V2_TO_HISTORY_STATUS = {
     TurnStatus.OPEN.value: "accepted",
     TurnStatus.ACTIVE.value: "running",
@@ -40,6 +44,18 @@ _V2_TO_HISTORY_STATUS = {
 
 class RolloutModelCallsMixin:
     """Provider model-call identity/outcome owner。"""
+
+    @staticmethod
+    def has_dispatched_assembly(
+        connection: sqlite3.Connection, assembly: ContextAssemblySnapshot, *, branch_id: str,
+    ) -> bool:
+        return connection.execute(
+            "SELECT 1 FROM model_calls WHERE assembly_id=? AND session_id=? "
+            "AND thread_id=? AND execution_id=? AND dispatch_state IN ('dispatched','completed') "
+            "AND EXISTS (SELECT 1 FROM context_views WHERE view_id=? AND branch_id=?) LIMIT 1",
+            (assembly.assembly_id, assembly.session_id, assembly.thread_id, assembly.execution_id,
+             assembly.active_view_id, branch_id),
+        ).fetchone() is not None
 
     @staticmethod
     def reported_input_tokens(

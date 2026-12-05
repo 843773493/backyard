@@ -33,13 +33,16 @@ from app.domain.itemized.identity.item_projection import (
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.records import CanonicalItemRecord
 from app.prompting.factory import PromptSection, internal_message_factory
-from app.services.business.runtime_reminder import submit_execution_interruption_reminder
+from app.services.business.runtime_reminder import (
+    submit_execution_interruption_reminder,
+)
 from app.services.infrastructure.rollout_context.checkpoint.boundary.tool_protocol_boundary import (
     ToolProtocolBoundary,
 )
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
+from app.services.infrastructure.rollout_context.checkpoint.seal import preparation
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_control_state import (
     ContextSourceOwnerKey,
 )
@@ -353,11 +356,19 @@ def test_next_user_extends_a_dispatched_prefix_in_the_same_epoch(
     messages = ()
     predecessor = prior_seal
     if tool_loop:
-        predecessor = case.prepare(user, "user-before-tool")
+        emitting = case.prepare(user, "user-before-tool")
+        case.saver.update_model_call_outcome(case.session, thread_id=case.thread,
+            model_call_id=emitting.model_call_id, outcome="completed", dispatch_state="completed")
+        earlier_pair = (
+            AIMessage(content="", id="earlier-assistant", response_metadata={"model_call_id": emitting.model_call_id},
+                      tool_calls=[{"name": "read_file", "args": {"path": "AGENTS.md"}, "id": "earlier-read"}]),
+            ToolMessage(content="首次工具结果", id="earlier-tool", tool_call_id="earlier-read", name="read_file"),
+        )
+        predecessor = case.prepare(user, "user-with-tool", request_messages=earlier_pair)
         case.saver.update_model_call_outcome(case.session, thread_id=case.thread,
             model_call_id=predecessor.model_call_id, outcome="completed", dispatch_state="completed")
         messages = (
-            AIMessage(content="", id="warm-assistant", tool_calls=[
+            AIMessage(content="", id="warm-assistant", response_metadata={"model_call_id": emitting.model_call_id}, tool_calls=[
                 {"name": "read_file", "args": {"path": "README.md"}, "id": "warm-read"},
             ]),
             ToolMessage(content="本次工具结果", id="warm-tool", tool_call_id="warm-read", name="read_file"),
@@ -454,14 +465,85 @@ def test_next_user_extends_a_dispatched_prefix_in_the_same_epoch(
             offsets = dict(connection.execute("SELECT item_id,jsonl_offset FROM item_catalog"))
             ranges = [(item_id, offsets[item_id], offsets[item_id] + length) for item_id, length in body_reads]
     elapsed = sorted(sample["milliseconds"] for sample in samples)
+    provider_closure_samples = []
+    provider_closure_plans = []
+    provider_projection_ms = []
+    probe_ns = 0
+    validate_boundary = preparation._validate_provider_tool_boundary
+    project_context = preparation._project_prepared_context
+
+    def observe_provider_closure(owner, snapshot, items, **binding):
+        nonlocal probe_ns
+        validate_boundary(owner, snapshot, items, **binding)
+        probe_started = time.perf_counter_ns()
+        connection = snapshot.connection
+        statements = []
+        instructions = 0
+
+        def count_instruction():
+            nonlocal instructions
+            instructions += 1
+            return 0
+
+        for _ in range(20):
+            statements.clear()
+            body_reads.clear()
+            instructions = 0
+            connection.set_trace_callback(statements.append)
+            connection.set_progress_handler(count_instruction, 1)
+            started = time.perf_counter_ns()
+            try:
+                validate_boundary(owner, snapshot, items, **binding)
+            finally:
+                connection.set_trace_callback(None)
+                connection.set_progress_handler(None, 0)
+            provider_closure_samples.append({
+                "milliseconds": (time.perf_counter_ns() - started) / 1_000_000,
+                "vm_steps": instructions,
+                "old_prefix_jsonl_bytes": sum(length for item_id, length in body_reads if item_id in prefix_ids),
+            })
+        provider_closure_plans.extend((sql, connection.execute("EXPLAIN QUERY PLAN " + sql).fetchall())
+                                      for sql in statements)
+        probe_ns = time.perf_counter_ns() - probe_started
+
+    def observe_provider_projection(*args, **kwargs):
+        projection_started = time.perf_counter_ns()
+        result = project_context(*args, **kwargs)
+        provider_projection_ms.append((time.perf_counter_ns() - projection_started) / 1_000_000)
+        return result
+
+    appended_sequences = []
+    select_appended = case.saver._storage.storage.appended_tool_message_sequences
+
+    def observe_appended(connection, **selection):
+        sequences = select_appended(connection, **selection)
+        appended_sequences[:] = sequences if sequences is not None else []
+        return sequences
+
     started = time.perf_counter_ns()
-    sealed = case.prepare(user, "user-first", request_messages=messages)
-    prepare_ms = (time.perf_counter_ns() - started) / 1_000_000
+    with monkeypatch.context() as observe:
+        observe.setattr(catalog_items, "read_catalog_body", observe_body)
+        observe.setattr(preparation, "_validate_provider_tool_boundary", observe_provider_closure)
+        observe.setattr(preparation, "_project_prepared_context", observe_provider_projection)
+        observe.setattr(case.saver._storage.storage, "appended_tool_message_sequences", observe_appended)
+        sealed = case.prepare(user, "user-first", request_messages=messages)
+    prepare_ms = (time.perf_counter_ns() - started - probe_ns) / 1_000_000
+    if tool_loop:
+        with case.saver._storage.storage.read_connection(case.session, case.thread, "") as connection:
+            message_ids = dict(connection.execute("SELECT message_sequence, message_id FROM messages"))
+        assert [message_ids[sequence] for sequence in appended_sequences] == [
+            "earlier-assistant", "earlier-tool", "warm-assistant", "warm-tool",
+        ]
+        assert any(sql.startswith("WITH selected(sequence) AS (VALUES") for sql, _ in provider_closure_plans)
+        assert all(0 < sample["vm_steps"] < 750 for sample in provider_closure_samples)
+        assert all(sample["old_prefix_jsonl_bytes"] == 0 for sample in provider_closure_samples)
+    assert len(provider_projection_ms) == 1
     started = time.perf_counter_ns()
     wire_bytes = canonical_json_bytes(sealed.request_hash_preimage)
     encode_ms = (time.perf_counter_ns() - started) / 1_000_000
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    (context.artifacts_dir / f"warm-prefix-{'tool-loop-' if tool_loop else ''}{additional_items}.json").write_text(
+    context.performance_dir.mkdir(parents=True, exist_ok=True)
+    (context.performance_dir / f"warm-prefix-{'tool-loop-' if tool_loop else ''}{additional_items}.json").write_text(
         json.dumps({
             "additional_items": additional_items,
             "prefix_items": len(prefix_ids),
@@ -472,6 +554,9 @@ def test_next_user_extends_a_dispatched_prefix_in_the_same_epoch(
             "query_plans": plans,
             "last_sample_jsonl_ranges": ranges,
             "prepare_and_seal_ms": prepare_ms,
+            "provider_closure_samples": provider_closure_samples,
+            "provider_closure_query_plans": provider_closure_plans,
+            "provider_request_materialization_ms": provider_projection_ms[0],
             "full_request_encode_ms": encode_ms,
             "encoded_request_bytes": len(wire_bytes),
             "samples": samples,

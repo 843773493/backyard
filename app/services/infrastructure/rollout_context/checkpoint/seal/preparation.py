@@ -139,6 +139,9 @@ from app.services.infrastructure.rollout_context.runtime.prefix_compiler import 
 from app.services.infrastructure.rollout_context.runtime.summary_compiler import (
     compaction_history_items,
 )
+from app.services.infrastructure.rollout_context.storage.primitives import (
+    RolloutReadSnapshot,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -265,6 +268,44 @@ def prepared_context_plan_id(creation_key: str) -> str:
 
     require_key(creation_key, field="plan_creation_idempotency_key")
     return "plan-prepared:" + sha256_jcs({"creation_key": creation_key})
+
+
+def _validate_provider_tool_boundary(
+    owner, snapshot: RolloutReadSnapshot, items: Sequence[CanonicalItemRecord], *,
+    execution_id: str, previous: ContextAssemblySnapshot | None, preparation: ContextSealPreparation,
+) -> None:
+    previous_binding = None if previous is None else previous.seal_binding
+    scoped_boundary = None
+    if previous_binding is not None:
+        assert previous is not None
+        prefix = previous_binding.prefix.state
+        state = preparation.prefix_state
+        # 同 epoch 和 parent 的编译只追加帧，seal 仍会校验冻结 parent hash。
+        if ((previous.session_id, previous.thread_id, previous.execution_id)
+                == (snapshot.session_id, snapshot.thread_id, execution_id)
+                and preparation.previous_assembly_id == previous.assembly_id
+                and state.parent == prefix.parent and state.epoch == prefix.epoch
+                and owner._storage.executions.has_dispatched_assembly(
+                    snapshot.connection, previous, branch_id=snapshot.manifest.active_branch_id,
+                )):
+            ids = tuple(
+                item_id for frame in state.frames[len(prefix.frames):]
+                if frame.item_refs[0].ref_type == "canonical_item"
+                for item_id in frame.content["item_ids"]
+            )
+            sequences = owner._storage.storage.appended_tool_message_sequences(
+                snapshot.connection, assembly_id=previous.assembly_id, thread_id=previous.thread_id, item_ids=ids,
+            )
+            if sequences is not None:
+                scoped_boundary = ToolProtocolBoundary(snapshot.connection, sequences)
+                if scoped_boundary.is_safe(len(sequences)):
+                    return
+    # 首次封存和真实重建校验完整选集。尾部冲突沿同一 validator 找全选集安全锚点。
+    full_sequences = owner._storage.checkpoints.selected_context_message_sequences(snapshot, items=items)
+    ToolProtocolBoundary(snapshot.connection, full_sequences).validate(len(full_sequences))
+    if scoped_boundary is not None:
+        # 当前完整投影可能已经改变，不能推翻实际尾部已确认的冲突。
+        scoped_boundary.validate(len(sequences))
 
 
 def freeze_registered_context(
@@ -584,48 +625,48 @@ def freeze_registered_context(
                         read_snapshot, plan_id=plan_id, tool_set=tool_set, committed_items=items,
                         predecessor=previous,
                     )
-                    sequences = owner._storage.checkpoints.selected_context_message_sequences(
-                        read_snapshot, items=items,
+                    overlay_bodies = {}
+                    contribution_resolver = ContributionResolver(full_plan.contributions)
+                    for ref in full_plan.refs:
+                        if ref.base_delta_role not in {"base", "delta"} or ref.availability != "available":
+                            continue
+                        contribution = contribution_resolver.resolve(ref)
+                        body = owner._draft_request_body(
+                            session_id, thread_id, checkpoint_ns, full_plan, ref,
+                            contribution=contribution,
+                        )
+                        overlay_bodies[ref.ref_id] = body
+                        bodies[contribution.contribution_id] = body
+                    previous_bodies = {} if previous is None else owner._request_content_for_plan(
+                        session_id, thread_id, checkpoint_ns, previous.as_sealed_plan(), None, snapshot=read_snapshot,
                     )
-                    ToolProtocolBoundary(read_snapshot.connection, sequences).validate(len(sequences))
-                overlay_bodies = {}
-                contribution_resolver = ContributionResolver(full_plan.contributions)
-                for ref in full_plan.refs:
-                    if ref.base_delta_role not in {"base", "delta"} or ref.availability != "available":
-                        continue
-                    contribution = contribution_resolver.resolve(ref)
-                    body = owner._draft_request_body(
-                        session_id, thread_id, checkpoint_ns, full_plan, ref,
-                        contribution=contribution,
+                    bodies.update(previous_bodies)
+                    retained_bodies = previous_bodies
+                    if retained is not None and (retained_refs or rewind_refs) and retained is not previous:
+                        retained_bodies = owner._request_content_for_plan(
+                            session_id, thread_id, checkpoint_ns, retained.as_sealed_plan(), None, snapshot=read_snapshot,
+                        )
+                        bodies.update(retained_bodies)
+                    compile_plan = full_plan
+                    transition = rebuild.transition if rebuild is not None else None
+                    plan, preparation = compile_prefix_context(
+                        compile_plan, items, batch, tool_set, overlay_bodies=overlay_bodies,
+                        source_message_grouping=source_message_grouping,
+                        previous=previous,
+                        initial_assembly=initial_assembly,
+                        transition=transition,
+                        retained_source_assembly=retained,
+                        retained_source_refs=retained_refs,
+                        rewind_source_refs=rewind_refs,
+                        retained_source_bodies=retained_bodies,
+                        provider_profile=f"{target_format}:{provider_version}", turn_id=turn_id,
+                        allow_provider_reprojection=allow_provider_reprojection,
+                        deselected_source_ids=context_source_manager.deselected_skill_source_ids(),
                     )
-                    overlay_bodies[ref.ref_id] = body
-                    bodies[contribution.contribution_id] = body
-                previous_bodies = {} if previous is None else owner._request_content_for_plan(
-                    session_id, thread_id, checkpoint_ns, previous.as_sealed_plan(), None,
-                )
-                bodies.update(previous_bodies)
-                retained_bodies = previous_bodies
-                if retained is not None and (retained_refs or rewind_refs) and retained is not previous:
-                    retained_bodies = owner._request_content_for_plan(
-                        session_id, thread_id, checkpoint_ns, retained.as_sealed_plan(), None,
+                    _validate_provider_tool_boundary(
+                        owner, read_snapshot, items, execution_id=execution_id,
+                        previous=previous, preparation=preparation,
                     )
-                    bodies.update(retained_bodies)
-                compile_plan = full_plan
-                transition = rebuild.transition if rebuild is not None else None
-                plan, preparation = compile_prefix_context(
-                    compile_plan, items, batch, tool_set, overlay_bodies=overlay_bodies,
-                    source_message_grouping=source_message_grouping,
-                    previous=previous,
-                    initial_assembly=initial_assembly,
-                    transition=transition,
-                    retained_source_assembly=retained,
-                    retained_source_refs=retained_refs,
-                    rewind_source_refs=rewind_refs,
-                    retained_source_bodies=retained_bodies,
-                    provider_profile=f"{target_format}:{provider_version}", turn_id=turn_id,
-                    allow_provider_reprojection=allow_provider_reprojection,
-                    deselected_source_ids=context_source_manager.deselected_skill_source_ids(),
-                )
                 omitted = ()
             if derived:
                 # 派生请求沿显式块计划封存，不触发主会话自动压缩。

@@ -9,7 +9,8 @@
 
 - [x] 2.1 运行 Launcher 检查、Electron 类型检查和 NSIS 编译。
 - [x] 2.2 在 Windows 隔离实例验证托盘启动、原生窗口控件、关窗后重开及退出时释放实时连接。
-- [ ] 2.3 在 Windows 安装新版后点验实际快捷方式及托盘菜单的「打开 Web 端」。
-  - `hyf_win` 的 0.0.47 已通过实际桌面快捷方式启动托盘，实际开始菜单快捷方式复用同一个托盘和 Gateway。仍需在可交互桌面点验「打开 Web 端」。原件为 `out/tests/temp/2026/12/05/openspec_completion/artifacts/windows-restore-installed-shortcuts-047-01.log`。
+- [x] 2.3 在 Windows 安装新版后点验实际快捷方式及托盘菜单的「打开 Web 端」。
+  - 独立 Windows VM 使用校验过 SHA-256 的 0.0.47 安装包和独立 Home。桌面与开始菜单快捷方式复用托盘 PID 1440 和 Gateway PID 1516。实际点击通知区「打开 Web 端」后，默认 Edge 进入 `http://127.0.0.1:8014/` 并显示已初始化的本地工作台。原件位于 `out/tests/temp/2026/12/05/openspec_completion/artifacts/` 的 `windows-isolated-vm-install-04.log`、`windows-isolated-vm-tray-02.log`、`windows-isolated-vm-tray-close-menu-10.png` 和 `windows-isolated-vm-lifecycle-before-close-02.log`。
 - [x] 2.4 对照 Web 和 Windows Electron，验证标题栏材质、图标配色和焦点更新。
-- [ ] 2.5 在原生 Windows 验证托盘「关闭客户端」保留后台，「退出」等待所属服务组退出，以及工作台拒绝关闭时继续运行。
+- [x] 2.5 在原生 Windows 验证托盘「关闭客户端」保留后台，「退出」等待所属服务组退出，以及工作台拒绝关闭时继续运行。
+  - 在同一 VM 点「关闭客户端」后 Electron 退出，原 Gateway 1516 和 Workspace 后端 4996 均继续监听，Gateway 健康请求返回 200。重开 0.0.47 工作台后，测试在真实 renderer 中登记一次 `beforeunload` 拒绝，点击托盘「退出」触发该拒绝并保留客户端和两个后台 PID。移除测试监听后在同一个工作台再次点「退出」，原 Workspace 后端于 `15:45:42.694Z`、Gateway 于 `15:45:47.107Z` 退出，Electron 于 `15:45:47.588Z` 以退出码 0 结束，三个监听端口均已释放。原件为同目录的 `windows-isolated-vm-lifecycle-after-close.log`、`windows-isolated-vm-debug-tray-veto-observed.log` 和 `windows-isolated-vm-debug-tray-exit-watch.log`。

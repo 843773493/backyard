@@ -2287,7 +2287,7 @@ async def test_real_preparation_worker_keeps_loop_and_admission_until_settled(
         "read": "find_sealed_context_for_provider_creation",
         "boundary": "prepare_model_call_boundary",
         "activation_boundary": "prepare_model_call_boundary",
-        "commit": "prepare_context_for_provider",
+        "commit": "seal_context_for_provider",
     }[stage]
     actual = getattr(case.saver, method_name)
     observed_admissions = []

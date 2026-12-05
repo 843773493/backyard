@@ -17,10 +17,12 @@ pytestmark = pytest.mark.parametrize("registry_db", ["protected"], indirect=True
 def predecessor_reads(production_context, monkeypatch):
     saver = production_context[0]
     assemblies = saver._storage.assemblies
+    checkpoints = saver._storage.checkpoints
     original_id = assemblies._latest_context_assembly_id_connection
     original_read = assemblies._read_context_assembly_connection
+    original_select = checkpoints.committed_context_items
     original_compose = saver._compose_committed_context_plan
-    identities, reads, compositions = [], [], []
+    identities, reads, selections, compositions = [], [], [], []
 
     def latest_id(connection, *args, **kwargs):
         result = original_id(connection, *args, **kwargs)
@@ -31,14 +33,27 @@ def predecessor_reads(production_context, monkeypatch):
         reads.append((connection, kwargs["assembly_id"]))
         return original_read(connection, *args, **kwargs)
 
+    def select(snapshot, *args, **kwargs):
+        items = original_select(snapshot, *args, **kwargs)
+        selections.append((snapshot.connection, kwargs["predecessor"], items))
+        return items
+
     def compose(snapshot, *args, **kwargs):
-        compositions.append((snapshot.connection, kwargs["predecessor"]))
+        # 核对 compose 实际消费的选集对象。来源登记后另开 compose 快照，
+        # 新前驱必须在取得 canonical 选集的连接内完成深读。
+        (selection_connection, selection_predecessor), = [
+            (connection, predecessor) for connection, predecessor, items in selections
+            if items is kwargs["committed_items"]
+        ]
+        assert selection_predecessor is kwargs["predecessor"]
+        compositions.append((snapshot.connection, selection_predecessor, selection_connection))
         return original_compose(snapshot, *args, **kwargs)
 
     monkeypatch.setattr(assemblies, "_latest_context_assembly_id_connection", latest_id)
     monkeypatch.setattr(assemblies, "_read_context_assembly_connection", read)
+    monkeypatch.setattr(checkpoints, "committed_context_items", select)
     monkeypatch.setattr(saver, "_compose_committed_context_plan", compose)
-    return identities, reads, compositions
+    return identities, reads, selections, compositions
 
 
 @pytest.mark.parametrize("target_format", ["chat_completions", "responses"])
@@ -51,7 +66,7 @@ def test_prepare_rejects_predecessor_manifest_damage_at_its_fresh_boundary(
     manager.observe("instruction:R01", "尚未确认的第二版", revision="instructions:2")
     pending = manager.prepare_pending()
     original_register = saver.register_context_contribution
-    identities, reads, compositions = predecessor_reads
+    identities, reads, _selections, compositions = predecessor_reads
     for calls in predecessor_reads:
         calls.clear()
     damaged = []
@@ -88,7 +103,8 @@ def test_prepare_rejects_predecessor_manifest_damage_at_its_fresh_boundary(
         assert [assembly_id for _connection, assembly_id, _excluded in identities] == [first["assembly_id"]] * 3
         assert [assembly_id for _connection, assembly_id in reads] == [first["assembly_id"]] * 2
         assert len(compositions) == 1
-        assert all(read_connection is not compositions[0][0] for read_connection, _assembly_id in reads)
+        assert all(read_connection not in (compositions[0][0], compositions[0][2])
+                   for read_connection, _assembly_id in reads)
         assert identities[-1][2] is not None
     else:
         assert len(identities) == len(reads) == 1
@@ -116,7 +132,7 @@ def test_prepare_follows_predecessor_advanced_during_contribution_registration(
     saver, _session, _thread, connection, manager, prepare = production_context
     first = prepare("advance-base", target_format=target_format)
     original_register = saver.register_context_contribution
-    identities, reads, compositions = predecessor_reads
+    identities, reads, selections, compositions = predecessor_reads
     for calls in predecessor_reads:
         calls.clear()
     registering, competing = [], []
@@ -145,9 +161,17 @@ def test_prepare_follows_predecessor_advanced_during_contribution_registration(
         (winner["assembly_id"], first["assembly_id"]),
         (continued["assembly_id"], winner["assembly_id"]),
     ]
-    assert [previous.assembly_id for _connection, previous in compositions] == [first["assembly_id"], winner["assembly_id"]]
-    # 变化后的 winner 必须在 compose 所属连接内深读，不能只把 ID 填进 binding。
-    assert (compositions[-1][0], winner["assembly_id"]) in reads
+    assert [previous.assembly_id for _compose, previous, _select in compositions] == [first["assembly_id"], winner["assembly_id"]]
+    winner_predecessor = compositions[-1][1]
+    # 竞争者推进 canonical 后，外层从准入预检重试。预检必须在取得新选集的
+    # 同一连接深读 winner，后续组装只可复用这份值并在自己连接重核资格。
+    boundary_connection, selection_connection = [
+        snapshot_connection for snapshot_connection, predecessor, _items in selections
+        if predecessor is winner_predecessor
+    ]
+    assert (boundary_connection, winner["assembly_id"]) in reads
+    assert selection_connection is compositions[-1][2]
+    assert (selection_connection, winner["assembly_id"], None) in identities
     first_ids, winner_ids, continued_ids = (
         {entry.ref.ref_id for entry in result["snapshot"].selection if entry.included and entry.ref.ref_type == "canonical_item"}
         for result in (first, winner, continued)
@@ -179,7 +203,7 @@ def test_prepare_exact_predecessor_identity_comparison_handles_none(
     first = prepare("none-base")
     for calls in predecessor_reads:
         calls.clear()
-    identities, reads, compositions = predecessor_reads
+    identities, reads, _selections, compositions = predecessor_reads
     assemblies = saver._storage.assemblies
     original_id = assemblies._latest_context_assembly_id_connection
     queried = []
@@ -196,13 +220,14 @@ def test_prepare_exact_predecessor_identity_comparison_handles_none(
     if missing_stage == "guidance":
         result = prepare("none-to-id")
         assert result["snapshot"].seal_binding.previous_assembly_id == first["assembly_id"]
-        assert (compositions[0][0], first["assembly_id"]) in reads
-        assert len(reads) == 2  # compose 新前驱与 writer 独立读取
+        assert (compositions[0][2], first["assembly_id"]) in reads
+        assert len(reads) == 2  # 新选集前驱与 writer 各自读取
     else:
         with pytest.raises(RuntimeError, match="context-seal-predecessor-conflict"):
             prepare("id-to-none")
         assert compositions[0][1] is None
-        assert all(read_connection is not compositions[0][0] for read_connection, _assembly_id in reads)
+        assert all(read_connection not in (compositions[0][0], compositions[0][2])
+                   for read_connection, _assembly_id in reads)
         assert connection.execute("SELECT assembly_id FROM context_assemblies").fetchall() == [(first["assembly_id"],)]
         assert list(saver._prepared_dispatches.values()) == [[first]]
     assert queried == [first["assembly_id"]] * 3

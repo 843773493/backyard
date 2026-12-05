@@ -6,9 +6,11 @@ LangChain message，也不读取 v1 数据。
 
 from __future__ import annotations
 
+import json
 import sqlite3
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
+from app.core.hashing import sha256_hex
 from app.domain.itemized.records import CanonicalItemRecord
 from app.services.infrastructure.rollout_context.storage.transaction import (
     strict_non_negative_int,
@@ -20,6 +22,7 @@ from app.services.infrastructure.rollout_context.storage.transaction import (
 if TYPE_CHECKING:
     from app.services.infrastructure.rollout_context.storage.primitives import (
         RolloutReadSnapshot,
+        RolloutReplayTarget,
         RolloutTurnAnchor,
     )
 
@@ -40,10 +43,97 @@ _VISIBLE_NORMAL_TURN_PREDICATE = (
     "AND visible_user_message.role = 'user' "
     "AND visible_user_message.visibility = 'visible')"
 )
+_EMPTY_LIST_CONTENT_HASH = sha256_hex(b"[]")
+# 与 str.strip() 使用相同的空白字符，包括 Unicode 空白。
+_MESSAGE_WHITESPACE = "char(9,10,11,12,13,28,29,30,31,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)"
 
 
 class RolloutViewAnchorMixin:
     """active context view、Turn anchor 与 item 读取 owner。"""
+
+    def resolve_replay_target(
+        self, snapshot: RolloutReadSnapshot, target_id: str, *, target_kind: Literal["message", "turn"],
+    ) -> tuple[RolloutReplayTarget, tuple[int, ...]] | None:
+        """定点定位目标，沿冻结消息索引统计并返回需要核对正文的回执成员。"""
+        from app.services.infrastructure.rollout_context.storage.primitives import (
+            RolloutReplayTarget,
+        )
+
+        connection = snapshot.connection
+        checkpoint = self._checkpoint_row(connection, snapshot.checkpoint_ns, snapshot.manifest.latest_checkpoint_id)
+        if checkpoint is None:
+            return None
+        channel = connection.execute(
+            "SELECT context_view_id,channel_version FROM checkpoint_channels "
+            "WHERE checkpoint_id=? AND channel_name='messages'", (checkpoint[0],),
+        ).fetchone()
+        if channel is None:
+            raise RuntimeError(f"Replay checkpoint 缺少冻结 messages channel: {checkpoint[0]}")
+        messages_view_id = self._require_checkpoint_messages_view(
+            connection, checkpoint_id=checkpoint[0], history_view_id=checkpoint[6],
+            branch_id=checkpoint[7], messages_view_id=channel[0],
+        )
+        active_view_id = self.active_view_id(snapshot)
+        if target_kind == "message":
+            target_index = "messages_logical_identity"
+            target_selector = "message.message_id=?"
+        else:
+            target_index = "messages_turn_index"
+            target_selector = "message.turn_id=? AND message.role='user' AND item.turn_scope='turn_root'"
+        target = connection.execute(
+            "SELECT message.message_sequence, frozen.context_ordinal, message.turn_id, message.role, message.visibility "
+            f"FROM messages message INDEXED BY {target_index} "
+            "CROSS JOIN item_catalog item ON item.jsonl_offset=message.jsonl_offset AND item.jsonl_length=message.jsonl_length "
+            "CROSS JOIN context_membership_items frozen ON frozen.item_id=item.item_id "
+            "CROSS JOIN context_view_item_blocks refs ON refs.block_id=frozen.block_id AND refs.view_id=? "
+            "CROSS JOIN context_view_items active ON active.view_id=? AND active.item_id=item.item_id "
+            f"WHERE {target_selector} AND frozen.visible=1 AND frozen.context_selected=1 AND active.visible=1 "
+            "AND (message.role='user' OR message.role='assistant' AND EXISTS ("
+            "SELECT 1 FROM message_projections projection WHERE projection.message_sequence=message.message_sequence "
+            f"AND projection.has_tool_calls=0 AND TRIM(projection.visible_text, {_MESSAGE_WHITESPACE})<>'')) "
+            "ORDER BY frozen.context_ordinal LIMIT 1",
+            (messages_view_id, active_view_id, target_id),
+        ).fetchone()
+        if target is None:
+            return None
+        if target[3] != "user":
+            raise ValueError("轮次操作只能以用户消息为目标")
+        if target[2] is None:
+            raise RuntimeError(f"目标用户消息缺少权威 Turn identity: sequence={target[0]}")
+        if target[4] != "visible":
+            return None
+        anchor = self.resolve_turn_anchor(snapshot, target[2], anchor_mode="before")
+        removed, later_user, later_assistant, unresolved = connection.execute(
+            "WITH suffix AS (SELECT message.message_sequence, message.role, message.visibility, "
+            "member.context_ordinal, projection.has_tool_calls, "
+            f"TRIM(projection.visible_text, {_MESSAGE_WHITESPACE})<>'' AS has_visible_text, "
+            "CASE WHEN message.role='user' THEN 1 "
+            "WHEN message.role<>'assistant' OR projection.has_tool_calls=1 THEN 0 "
+            f"WHEN TRIM(projection.visible_text, {_MESSAGE_WHITESPACE})<>'' "
+            "OR item.semantic_kind='reasoning' OR message.content_hash=? "
+            "OR json_extract(item.projection_manifest_json,'$.projection_group.content_form')='list' THEN 1 "
+            "WHEN projection.visible_text_truncated=1 OR item.payload_kind<>'text' THEN NULL "
+            "ELSE 0 END AS counts_for_receipt "
+            "FROM context_view_item_blocks refs "
+            "CROSS JOIN context_membership_items member ON member.block_id=refs.block_id "
+            "CROSS JOIN item_catalog item ON item.item_id=member.item_id "
+            "CROSS JOIN messages message ON message.jsonl_offset=item.jsonl_offset AND message.jsonl_length=item.jsonl_length "
+            "LEFT JOIN message_projections projection ON projection.message_sequence=message.message_sequence "
+            "WHERE refs.view_id=? AND member.visible=1 AND member.context_selected=1 AND member.context_ordinal>=? "
+            "AND (? OR EXISTS (SELECT 1 FROM context_view_items active "
+            "WHERE active.view_id=? AND active.item_id=item.item_id AND active.visible=1))) "
+            "SELECT COALESCE(SUM(counts_for_receipt),0), "
+            "COALESCE(MAX(role='user' AND visibility='visible' AND context_ordinal>?),0), "
+            "COALESCE(MAX(role='assistant' AND has_tool_calls=0 AND has_visible_text),0), "
+            "json_group_array(message_sequence) FILTER (WHERE counts_for_receipt IS NULL) FROM suffix",
+            (_EMPTY_LIST_CONTENT_HASH, messages_view_id, target[1],
+             checkpoint[7] == snapshot.manifest.active_branch_id, active_view_id, target[1]),
+        ).fetchone()
+        return RolloutReplayTarget(
+            message_sequence=target[0], message_ordinal=target[1], anchor=anchor,
+            message_version=strict_text(channel[1], field="checkpoint_channels.channel_version"),
+            is_latest_user=not later_user, has_assistant_reply=bool(later_assistant), removed_message_count=removed,
+        ), tuple(json.loads(unresolved))
 
 
     def read_items_for_view(

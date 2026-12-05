@@ -144,6 +144,18 @@ class RolloutTurnAnchor:
     history_view_revision: int
 
 
+@dataclass(frozen=True, slots=True)
+class RolloutReplayTarget:
+    """公开 Replay 使用同一 SQLite 快照的定位、校验和回执数据。"""
+
+    message_sequence: int
+    message_ordinal: int
+    anchor: RolloutTurnAnchor
+    message_version: str
+    is_latest_user: bool
+    has_assistant_reply: bool
+    removed_message_count: int
+
 
 @dataclass(frozen=True, slots=True)
 class ContextTurnItemWindow:

@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from copy import deepcopy
 from typing import Literal, Protocol
 from uuid import uuid4
-
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
-from langgraph.checkpoint.base import CheckpointTuple
 
 from app.abstractions.job_service import JobServiceProtocol
 from app.core.checkpoint_config import build_checkpoint_config
@@ -33,13 +30,19 @@ from app.services.business.job.lifecycle import (
 )
 from app.services.business.message_service import MessageService
 from app.services.business.session_service import SessionService
-from app.services.business.session_turn_history.visible_page import visible_message_page
 from app.services.infrastructure.rollout_context.checkpoint.codec.message_channel import (
     message_snapshot,
     message_snapshot_metadata,
 )
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
+)
+from app.services.infrastructure.rollout_context.storage.primitives import (
+    RolloutTurnAnchor,
+)
+from app.services.mapping.message_content import (
+    checkpoint_message_to_dto,
+    is_user_visible_message,
 )
 
 CONTEXT_ONLY_NOTICE = "已移除目标消息及其后的会话上下文；工作区文件修改不会被撤销。"
@@ -120,47 +123,23 @@ class SessionTurnReplayService:
                 selection = await self._session_service.resolve_thread_input_selection(
                     session_id, owner.thread_id, expected_revision=request.selection_revision,
                 )
-                # 同一次输入准入内，目标验证与回退共用已恢复的完整快照。
-                latest = await self._message_service.load_checkpoint_tuple(
-                    session_id, owner.thread_id,
+                resolved = await run_sync_shielded(
+                    self._checkpointer.read_replay_target, session_id, owner.thread_id,
+                    target_id, target_kind=target_kind,
                 )
-                visible_messages: list[MessageDTO] = []
-                if latest is not None:
-                    visible_messages = visible_message_page(
-                        self._message_service.visible_messages_from_checkpoint(
-                            session_id, owner.thread_id, latest,
-                        ),
-                        session_id=session_id,
-                        thread_id=owner.thread_id,
-                        checkpoint_id=latest.checkpoint["id"],
-                        limit=100_000,
-                        cursor=None,
-                    ).items
-                target_index = next(
-                    (
-                        index
-                        for index, message in enumerate(visible_messages)
-                        if (
-                            message.role == MessageRole.user
-                            and message.metadata.get("turn_id") == target_id
-                            if target_kind == "turn"
-                            else message.message_id == target_id
-                        )
-                    ),
-                    -1,
-                )
-                if latest is None or target_index < 0:
+                if resolved is None or not is_user_visible_message(resolved[1]):
                     if target_kind == "turn":
                         raise ValueError(f"当前有效上下文中不存在目标 Turn: turn_id={target_id}")
                     raise ValueError(
                         f"目标用户消息不在当前有效上下文中: message_id={target_id}"
                     )
-                target = visible_messages[target_index]
+                replay, message = resolved
+                target = checkpoint_message_to_dto(session_id, owner.thread_id, replay.message_ordinal, message)
                 target_message_id = target.message_id
                 if target.role != MessageRole.user:
                     raise ValueError("轮次操作只能以用户消息为目标")
                 target_turn_id = target.metadata.get("turn_id")
-                if not isinstance(target_turn_id, str) or not target_turn_id:
+                if target_turn_id != replay.anchor.turn_id:
                     raise RuntimeError(f"目标用户消息缺少权威 Turn identity: message_id={target_message_id}")
 
                 attachments = (
@@ -171,8 +150,8 @@ class SessionTurnReplayService:
                     session_id=session_id,
                     request=request,
                     target=target,
-                    target_index=target_index,
-                    visible_messages=visible_messages,
+                    is_latest_user=replay.is_latest_user,
+                    has_assistant_reply=replay.has_assistant_reply,
                     attachments=attachments,
                 )
                 content = target.content if request.content is None else request.content.strip()
@@ -188,16 +167,13 @@ class SessionTurnReplayService:
                         },
                     ),
                 )
-                removed_message_count = 0
-
                 async def rewind() -> None:
-                    nonlocal removed_message_count
                     with session_thread_owner_scope(owner, langgraph_thread_id=owner.thread_id):
-                        removed_message_count = await self._rewind_and_write_checkpoint(
+                        await self._rewind_and_write_checkpoint(
                             owner=owner,
-                            latest=latest,
+                            anchor=replay.anchor,
+                            message_version=replay.message_version,
                             target_message_id=target_message_id,
-                            target_turn_id=target_turn_id,
                             action=request.action,
                         )
                 accepted = await self._dispatcher.dispatch_prepared_message(
@@ -210,7 +186,7 @@ class SessionTurnReplayService:
                     session_id=session_id,
                     action=request.action,
                     replaced_message_id=target_message_id,
-                    removed_message_count=removed_message_count,
+                    removed_message_count=replay.removed_message_count,
                     workspace_changes_reverted=False,
                     notice=CONTEXT_ONLY_NOTICE,
                 )
@@ -231,8 +207,8 @@ class SessionTurnReplayService:
         session_id: str,
         request: MessageReplayRequest,
         target: MessageDTO,
-        target_index: int,
-        visible_messages: list[MessageDTO],
+        is_latest_user: bool,
+        has_assistant_reply: bool,
         attachments: Sequence[AttachmentRef],
     ) -> None:
         if request.action == "edit_and_continue":
@@ -240,17 +216,13 @@ class SessionTurnReplayService:
                 raise ValueError("编辑并从此处继续需要正文或附件")
             return
 
-        user_messages = [
-            message for message in visible_messages if message.role == MessageRole.user
-        ]
-        if not user_messages or user_messages[-1].message_id != target.message_id:
+        if not is_latest_user:
             raise ValueError("重试或重新生成只能作用于当前最后一个用户轮次")
         if request.content is not None or request.attachment_selection is not None:
             raise ValueError("重试或重新生成不接受替换正文或附件")
 
-        following = visible_messages[target_index + 1 :]
         if request.action == "regenerate":
-            if not any(message.role == MessageRole.assistant for message in following):
+            if not has_assistant_reply:
                 raise ValueError("目标轮次没有可重新生成的 Assistant 回复")
             return
 
@@ -306,35 +278,24 @@ class SessionTurnReplayService:
         self,
         *,
         owner: MutationIntentOwner,
-        latest: CheckpointTuple,
+        anchor: RolloutTurnAnchor,
+        message_version: str,
         target_message_id: str,
-        target_turn_id: str,
         action: str,
-    ) -> int:
-        latest_messages = latest.checkpoint["channel_values"]["messages"]
-        target_raw_index = self._message_index(latest_messages, target_message_id)
-        if target_raw_index < 0:
-            raise ValueError(
-                f"目标用户消息不在最新 checkpoint 中: message_id={target_message_id}"
-            )
-
-        latest_versions = latest.checkpoint.get("channel_versions")
-        if not isinstance(latest_versions, dict):
-            raise TypeError("最新 checkpoint.channel_versions 必须是 dict")
+    ) -> None:
         # 先解析所有 replay 必需的下一版本。这个校验必须发生在 rewind
         # 之前，否则损坏的 channel version 会留下只有回退、没有新 checkpoint
         # 的半完成状态。
         next_messages_version = self._checkpointer.get_next_version(
-            latest_versions.get("messages"),
+            message_version,
             None,
         )
 
         # 消息入口与 Turn 入口共用 canonical anchor；固定 checkpoint 的
         # messages channel 可以为空，不能据此推断历史 selection 的截断点。
-        anchor, base_messages = await self._checkpointer.amaterialize_turn_anchor(
-            latest.config,
-            turn_id=target_turn_id,
-            anchor_mode="before",
+        config = build_checkpoint_config(owner.thread_id)
+        base_messages = await run_sync_shielded(
+            self._checkpointer.read_replay_prefix, owner.session_id, owner.thread_id, anchor,
         )
         # 框架状态与 CSM 追踪控制态取输入前的冻结 header；canonical 正文及
         # activation 引用仍由来源 checkpoint 和精确 cut 独立决定。
@@ -346,8 +307,8 @@ class SessionTurnReplayService:
         if base is None:
             raise RuntimeError("Turn replay 无法读取截断前的冻结状态 header")
         active_config = await self._checkpointer.arewind_to_turn(
-            latest.config,
-            turn_id=target_turn_id,
+            config,
+            turn_id=anchor.turn_id,
             anchor_mode="before",
             frozen_anchor=anchor,
         )
@@ -357,9 +318,7 @@ class SessionTurnReplayService:
         channel_versions = checkpoint.get("channel_versions")
         if not isinstance(channel_values, dict):
             raise TypeError("回退 checkpoint.channel_values 必须是 dict")
-        if not isinstance(channel_versions, dict) or not isinstance(
-            latest_versions, dict
-        ):
+        if not isinstance(channel_versions, dict):
             raise TypeError("回退 checkpoint.channel_versions 必须是 dict")
 
         channel_values["messages"] = message_snapshot(base_messages)
@@ -385,32 +344,3 @@ class SessionTurnReplayService:
             },
             new_versions=new_versions,
         )
-        return sum(
-            1
-            for message in latest_messages[target_raw_index:]
-            if self._is_visible_message(message)
-        )
-
-    @staticmethod
-    def _message_index(messages: list[object], message_id: str) -> int:
-        for index, message in enumerate(messages):
-            if isinstance(message, BaseMessage):
-                metadata = message.response_metadata or {}
-            elif isinstance(message, Mapping):
-                metadata = message.get("response_metadata") or {}
-            else:
-                continue
-            if (
-                isinstance(metadata, Mapping)
-                and metadata.get("message_id") == message_id
-            ):
-                return index
-        return -1
-
-    @staticmethod
-    def _is_visible_message(message: object) -> bool:
-        if isinstance(message, HumanMessage):
-            return True
-        if isinstance(message, AIMessage):
-            return not bool(message.tool_calls) and bool(str(message.content).strip())
-        return False

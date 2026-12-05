@@ -219,6 +219,8 @@ async def _build_service(
     session_bundle_factory,
     jobs: list[dict[str, object]],
     trace_events: list[object] | None = None,
+    *,
+    extra_replies: tuple[AIMessage, ...] = (),
 ):
     session_bundle_factory(tmp_path, "ses_019c205391bb7a4b81b6728df70f63e6")
     saver = RolloutCheckpointSaver(sessions_dir=tmp_path)
@@ -271,6 +273,7 @@ async def _build_service(
         ),
         ToolMessage(id="tool-result-1", content="partial", tool_call_id="call_1"),
         AIMessage(id="assistant_2", content="第二答", response_metadata=_metadata("assistant_2")),
+        *extra_replies,
     ]
     await _put_checkpoint(
         saver,
@@ -306,6 +309,38 @@ async def _read_latest(saver: RolloutCheckpointSaver):
     owner = saver.forks.source.resolve_main_thread_owner("ses_019c205391bb7a4b81b6728df70f63e6")
     with session_thread_owner_scope(owner, langgraph_thread_id=owner.thread_id):
         return await saver.aget_tuple(build_checkpoint_config(owner.thread_id))
+
+
+@pytest.mark.asyncio
+async def test_replay_receipt_counts_graph_content_with_no_visible_text(
+    tmp_path, session_bundle_factory, frozen_provider_prepare,
+) -> None:
+    service, saver, _ = await _build_service(
+        frozen_provider_prepare, tmp_path, session_bundle_factory, [],
+        extra_replies=(
+            AIMessage(id="assistant-reasoning", content=[{"type": "reasoning", "reasoning": "过程"}]),
+            AIMessage(id="assistant-empty-list", content=[]),
+            AIMessage(id="assistant-whitespace", content="\t\u00a0\u3000"),
+            AIMessage(id="assistant-truncated", content=" " * (64 * 1024) + "截断后有正文"),
+        ),
+    )
+    owner = saver.forks.source.resolve_main_thread_owner("ses_019c205391bb7a4b81b6728df70f63e6")
+    latest = await _read_latest(saver)
+    assert latest is not None
+    with session_thread_owner_scope(owner, langgraph_thread_id=owner.thread_id):
+        raw = checkpoint_messages(saver, latest)
+    start = next(index for index, message in enumerate(raw) if message.id == "msg_2")
+    expected = sum(
+        isinstance(message, HumanMessage)
+        or isinstance(message, AIMessage) and not message.tool_calls and bool(str(message.content).strip())
+        for message in raw[start:]
+    )
+    assert expected == 5
+    result = await service.replay_message(
+        owner.session_id, "msg_2",
+        MessageReplayRequest(action="edit_and_continue", content="第二问修订", acknowledge_context_only=True),
+    )
+    assert result.removed_message_count == expected
 
 
 @pytest.mark.asyncio

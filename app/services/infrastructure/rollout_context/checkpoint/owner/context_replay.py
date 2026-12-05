@@ -2,9 +2,56 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+from typing import Literal
+
+from langchain_core.messages import AIMessage, BaseMessage
+
+from app.services.infrastructure.rollout_context.storage.primitives import (
+    RolloutNotMaterializedError,
+    RolloutReplayTarget,
+    RolloutTurnAnchor,
+)
+
 
 class ContextReplayMixin:
     """把显式 replay 暴露为 Saver port，不拥有 Turn 持久化事实。"""
+
+    def read_replay_target(
+        self, session_id: str, thread_id: str, target_id: str, *, target_kind: Literal["message", "turn"],
+    ) -> tuple[RolloutReplayTarget, BaseMessage] | None:
+        try:
+            snapshot = self._context_reader.open_snapshot(session_id, thread_id, "")
+        except RolloutNotMaterializedError:
+            return None
+        with snapshot:
+            checkpoints = self._storage.checkpoints
+            resolved = checkpoints.resolve_replay_target(snapshot, target_id, target_kind=target_kind)
+            if resolved is None:
+                return None
+            target, unresolved = resolved
+            value, *receipt_members = checkpoints._read_messages(
+                session_id, thread_id, "", (target.message_sequence, *unresolved), connection=snapshot.connection,
+            )
+            codec = self._storage.storage._codec()
+            message = codec.from_dict(value)
+            if not isinstance(message, BaseMessage):
+                raise TypeError("Replay 目标缺少 canonical message")
+            if receipt_members:
+                # 截断的空白预览或无效工具调用包装不能证明原 content 是否非空。
+                extra_count = sum(
+                    isinstance(item, AIMessage) and not item.tool_calls and bool(str(item.content).strip())
+                    for item in map(codec.from_dict, receipt_members)
+                )
+                target = replace(target, removed_message_count=target.removed_message_count + extra_count)
+            return target, message
+
+    def read_replay_prefix(self, session_id: str, thread_id: str, anchor: RolloutTurnAnchor) -> list[BaseMessage]:
+        with self._context_reader.open_snapshot(session_id, thread_id, "") as snapshot:
+            if (snapshot.manifest.history_view_revision != anchor.history_view_revision
+                    or self._storage.checkpoints.active_view_id(snapshot) != anchor.active_view_id):
+                raise ValueError("replay-source-conflict: 读取后 active view 或源范围已变化")
+            return self._context_reader.read_turn_anchor_messages(snapshot, anchor)
 
     def replay_as_new_turn(
         self,

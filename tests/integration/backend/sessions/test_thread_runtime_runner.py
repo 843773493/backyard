@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import threading
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from copy import deepcopy
@@ -24,6 +25,7 @@ from boxteam_plugin_sdk.request_context import (
     set_current_request_id,
 )
 from fastapi import FastAPI
+from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import BaseTool
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt.tool_node import ToolCallRequest
@@ -960,10 +962,13 @@ async def thread_message_history_client(runtime_case: RuntimeCase, gateway_skill
         yield client
 
 
-@pytest.mark.parametrize("replay_main", [False, True])
+@pytest.mark.parametrize(("replay_main", "tail_turns"), [
+    pytest.param(False, 0, id="False"), pytest.param(True, 0, id="True"),
+    pytest.param(True, 6, id="True-tail"),
+])
 async def test_real_http_queued_child_turn_is_readable_and_fenced_from_active_execution(
     runtime_case: RuntimeCase, thread_message_history_client: httpx.AsyncClient,
-    monkeypatch: pytest.MonkeyPatch, replay_main: bool,
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, replay_main: bool, tail_turns: int,
 ) -> None:
     """HTTP 接受 queued root 后立即可读，旧执行继续工具循环仍排除它。"""
     case = runtime_case
@@ -1075,10 +1080,101 @@ async def test_real_http_queued_child_turn_is_readable_and_fenced_from_active_ex
             assert dispatched["root_input_item_id"] == accepted["root_input_item_id"]
             if replay_main:
                 replacement = "替换在工具期间排队的输入。"
-                replay = await client.post(f"/api/v1/sessions/{session_id}/turns/{second['turn_id']}/replay",
-                    json={"action": "edit_and_continue", "content": replacement, "acknowledge_context_only": True})
+                unrelated_turns = [second["turn_id"]]
+                for number in range(tail_turns):
+                    submitted = await client.post(endpoint + "/messages", json=with_message_run_operation_id({
+                        "message": {"content": f"切点外的后续输入 {number}"}, "run": {},
+                    }))
+                    assert submitted.status_code == 200, submitted.text
+                    later = submitted.json()["data"]
+                    unrelated_turns.append(later["turn_id"])
+                    later_job = container.job_service._jobs[later["job_id"]]
+                    await asyncio.wait_for(asyncio.shield(later_job.task), 20)
+                    assert later_job.status == JobStatus.completed, later_job.error_message
+                # 单独对照原冻结 Graph channel 的回执语义；该冷读发生在计量窗口之外。
+                saver = case.runner.saver
+                with session_thread_owner_scope(MutationIntentOwner(session_id, thread_id), langgraph_thread_id=thread_id):
+                    latest = await saver.aget_tuple(build_checkpoint_config(thread_id))
+                    assert latest is not None
+                    raw_messages = await acheckpoint_messages(saver, latest)
+                original_index = next(index for index, message in enumerate(raw_messages)
+                                      if message.response_metadata.get("message_id") == second["message_id"])
+                original_count = sum(
+                    isinstance(message, HumanMessage)
+                    or isinstance(message, AIMessage) and not message.tool_calls and bool(str(message.content).strip())
+                    for message in raw_messages[original_index:]
+                )
+                with storage._connect(thread_id, session_id=session_id, read_only=True) as connection:
+                    excluded_ranges = connection.execute(
+                        "SELECT jsonl_offset,jsonl_offset+jsonl_length FROM item_catalog "
+                        "WHERE turn_id IN (SELECT value FROM json_each(?)) AND item_id<>?",
+                        (json.dumps(unrelated_turns), dispatched["root_input_item_id"]),
+                    ).fetchall()
+                assert excluded_ranges
+                source_jsonl = storage.jsonl_path(session_id, "", thread_id=thread_id)
+                reads: dict[str, list[tuple[int, int]]] = {}
+                sqlite_steps: dict[str, int] = {}
+                warm = []
+                stage = ""
+                open_path = Path.open
+                connect = storage._connect
+
+                def observe_connect(target_thread_id, checkpoint_ns="", *, session_id, **kwargs):
+                    connection = connect(target_thread_id, checkpoint_ns, session_id=session_id, **kwargs)
+                    if target_thread_id == thread_id:
+                        def count():
+                            sqlite_steps[stage] = sqlite_steps.get(stage, 0) + 10
+                            return 0
+                        connection.set_progress_handler(count, 10)
+                    return connection
+
+                def observe_open(path, mode="r", *args, **kwargs):
+                    stream = open_path(path, mode, *args, **kwargs)
+                    if mode == "rb" and path == source_jsonl:
+                        read = stream.read
+
+                        def observe_read(size=-1):
+                            offset = stream.tell()
+                            data = read(size)
+                            reads.setdefault(stage, []).append((offset, offset + len(data)))
+                            return data
+
+                        stream.read = observe_read
+                    return stream
+
+                clock = asyncio.get_running_loop().time
+                with monkeypatch.context() as observe:
+                    observe.setattr(Path, "open", observe_open)
+                    observe.setattr(storage, "_connect", observe_connect)
+                    for sample in range(20):
+                        stage = f"warm-{sample}"
+                        started = clock()
+                        selected = saver.read_replay_target(
+                            session_id, thread_id, second["turn_id"], target_kind="turn",
+                        )
+                        assert selected is not None and selected[0].anchor.prefix.item_id == dispatched["root_input_item_id"]
+                        warm.append({"seconds": clock() - started, "vm_steps": sqlite_steps[stage]})
+                    stage = "public-replay"
+                    started = clock()
+                    replay = await client.post(f"/api/v1/sessions/{session_id}/turns/{second['turn_id']}/replay",
+                        json={"action": "edit_and_continue", "content": replacement, "acknowledge_context_only": True})
+                    elapsed = clock() - started
+                context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
+                times = sorted(sample["seconds"] for sample in warm)
+                context.artifacts_dir.joinpath("replay-source-jsonl.json").write_text(json.dumps({
+                    "tail_turns": tail_turns, "status": replay.status_code, "request_id": replay.headers["X-Request-ID"],
+                    "public_replay_seconds": elapsed, "public_replay_vm_steps": sqlite_steps[stage],
+                    "warm_reader_samples": warm, "p50_seconds": times[math.ceil(len(times) * .5) - 1],
+                    "p95_seconds": times[math.ceil(len(times) * .95) - 1], "max_seconds": times[-1],
+                    "read_ranges": reads, "excluded_ranges": excluded_ranges,
+                    "public_replay_read_bytes": sum(end - start for start, end in reads[stage]),
+                }, indent=2) + "\n", encoding="utf-8")
                 assert replay.status_code == 200, replay.text
+                assert len(reads) == 21 and all(not (start < excluded_end and end > excluded_start)
+                    for ranges in reads.values() for start, end in ranges
+                    for excluded_start, excluded_end in excluded_ranges), reads
                 replayed = replay.json()["data"]
+                assert replayed["removed_message_count"] == original_count
                 job = container.job_service._jobs[replayed["job_id"]]
                 await asyncio.wait_for(asyncio.shield(job.task), 20)
                 assert job.status == JobStatus.completed, job.error_message

@@ -12,6 +12,7 @@ from app.api.deps import get_llm_request_log_reader
 from app.core.path_utils import workspace_context
 from app.core.trace_middleware import TraceMiddleware
 from app.domain.itemized.hashing import contribution_content_hash_and_length
+from app.prompting import internal_message_factory
 from app.prompting.validation import parse_root_section
 from app.schemas.internal_v2.session import SessionCreateRequest
 from app.schemas.internal_v2.turn import TurnHistoryLoadRequest
@@ -351,11 +352,11 @@ async def test_context_marker_after_metadata_first_page_is_located_in_original_h
             nonlocal first_call
             if first_call:
                 first_call = False
-                # 第一个请求已封存；该提示由同一 Turn 的下一个请求消费。
-                submit_runtime_reminder(checkpointer=container.checkpointer, session_id=session_id, thread_id=thread_id,
-                    reminder="恢复定位到第二个请求的标记", response_metadata={"source": "interrupt"},
-                    checkpoint_source="interrupt", event_identity="anchor-later",
-                    execution_id=case.model_admissions[-1].execution_id)
+                # 装入一个合法的当前执行来源；历史定位仍读取下一次真实派发留下的封存。
+                container.checkpointer.register_execution_source(
+                    case.model_admissions[-1], source_id="anchor-later", message_id="anchor-later",
+                    message=internal_message_factory.build(kind="checkpoint_reminder", control="定位到第二个请求"),
+                )
                 return [
                     {"choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [{
                         "index": 0, "id": "context-anchor-read", "type": "function",
@@ -369,9 +370,10 @@ async def test_context_marker_after_metadata_first_page_is_located_in_original_h
             ]
 
         case.response_chunks = model_reply
+        first_dispatch = len(case.model_dispatches)
         consumed = await send("消费来源并继续一个工具步骤")
-        calls = [value.snapshot.model_call_id for value in case.model_dispatches[-2:]]
-        assert len(set(calls)) == 2
+        calls = [value.snapshot.model_call_id for value in case.model_dispatches[first_dispatch:]]
+        assert len(calls) == len(set(calls)) == 2
         window = {"direction": "around", "anchor_turn_id": consumed["turn_id"], "before_turns": 0, "after_turns": 0}
         response = await notice_client.post(base + "/history", json=window)
         assert response.status_code == 200, response.text
@@ -381,7 +383,7 @@ async def test_context_marker_after_metadata_first_page_is_located_in_original_h
         assert all(part["context_model_call_id"] == calls[0] and part["context_anchor"] == "before_user_message"
                    for part in markers)
 
-        # 同一 Turn 中后来采纳的提醒位于消费它的请求前。
+        # 同轮来源定位到实际派发的第二个请求，首个请求保持原标记。
         reference = {"model_call_id": calls[1], "anchor": "before_model_call"}
         response = await notice_client.post(base + "/history", json={**window, "anchor_context": reference})
         assert response.status_code == 200, response.text
@@ -389,6 +391,7 @@ async def test_context_marker_after_metadata_first_page_is_located_in_original_h
         target = [part for turn in located["items"] for part in turn["response_items"] if part["kind"] == "context_notice"]
         assert len(target) == 1
         assert target[0]["context_model_call_id"] == calls[1]
+        assert target[0]["context_source_id"] == "anchor-later"
         assert target[0]["context_anchor"] == "before_model_call"
         turn = located["items"][0]
         final = next(part for part in turn["response_items"] if part["kind"] == "final_text")

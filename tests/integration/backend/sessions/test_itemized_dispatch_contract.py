@@ -2272,7 +2272,13 @@ def preparation_session_service(toolset_dispatch_case):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("target_format", ["chat_completions"])
-@pytest.mark.parametrize("stage", ["read", "boundary", "activation_boundary", "commit"])
+@pytest.mark.parametrize(("stage", "dispatch_saver"), [
+    ("read", None),
+    ("boundary", ResourceActivationPolicySnapshot(default_boundary="model_call", boundaries={})),
+    ("activation_boundary", ResourceActivationPolicySnapshot(default_boundary="model_call", boundaries={})),
+    ("seal_boundary", None),
+    ("commit", None),
+], indirect=["dispatch_saver"])
 @pytest.mark.parametrize("cancelled", [False, True])
 async def test_real_preparation_worker_keeps_loop_and_admission_until_settled(
     toolset_dispatch_case, preparation_session_service, monkeypatch, stage, cancelled, target_format,
@@ -2287,6 +2293,7 @@ async def test_real_preparation_worker_keeps_loop_and_admission_until_settled(
         "read": "find_sealed_context_for_provider_creation",
         "boundary": "prepare_model_call_boundary",
         "activation_boundary": "prepare_model_call_boundary",
+        "seal_boundary": "prepare_model_call_boundary",
         "commit": "seal_context_for_provider",
     }[stage]
     actual = getattr(case.saver, method_name)
@@ -2357,6 +2364,8 @@ async def test_real_preparation_worker_keeps_loop_and_admission_until_settled(
         if queued is not None:
             await asyncio.wait_for(queued, 20)
     assert settled.is_set()
+    if stage == "seal_boundary":
+        assert boundary_calls == 1
     assert all(admission == observed_admissions[0] for admission in observed_admissions)
     assert case.controller.transport.call_count == (0 if cancelled else 1)
     with closing(SessionControlStore(control_path)) as control:
@@ -2364,7 +2373,7 @@ async def test_real_preparation_worker_keeps_loop_and_admission_until_settled(
         for operation in operations:
             assert control.find_lease_by_operation(f"context-control:{operation}").state == "completed"
     assemblies = case.saver.list_context_assemblies(case.session, case.thread)
-    assert len(assemblies) == (0 if cancelled and stage != "commit" else 1)
+    assert len(assemblies) == (0 if cancelled and stage not in {"seal_boundary", "commit"} else 1)
     for assembly in assemblies:
         assert "worker 结算后接受的队列输入" not in json.dumps(assembly.request_hash_preimage, ensure_ascii=False)
 

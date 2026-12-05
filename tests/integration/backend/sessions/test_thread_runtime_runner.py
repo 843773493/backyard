@@ -1175,6 +1175,14 @@ async def test_real_http_queued_child_turn_is_readable_and_fenced_from_active_ex
                     return stream
 
                 clock = asyncio.get_running_loop().time
+                allow_generation = asyncio.Event()
+                run_background = container.job_service._run_job_background
+
+                async def start_after_receipt(*args, **kwargs):
+                    # 调度可以先于 HTTP 回执返回，单独计量新 Job 的读取和重建。
+                    await allow_generation.wait()
+                    return await run_background(*args, **kwargs)
+
                 with monkeypatch.context() as observe:
                     observe.setattr(Path, "open", observe_open)
                     observe.setattr(storage, "_connect", observe_connect)
@@ -1198,16 +1206,20 @@ async def test_real_http_queued_child_turn_is_readable_and_fenced_from_active_ex
                         )
                         assert selected is not None and selected[0].anchor.prefix.item_id == dispatched["root_input_item_id"]
                         warm.append({"seconds": clock() - started, "vm_steps": sqlite_steps[stage]})
+                    observe.setattr(container.job_service, "_run_job_background", start_after_receipt)
                     stage = "public-replay"
                     started = clock()
-                    replay = await client.post(f"/api/v1/sessions/{session_id}/turns/{second['turn_id']}/replay",
-                        json={"action": "edit_and_continue", "content": replacement, "acknowledge_context_only": True})
+                    try:
+                        replay = await client.post(f"/api/v1/sessions/{session_id}/turns/{second['turn_id']}/replay",
+                            json={"action": "edit_and_continue", "content": replacement, "acknowledge_context_only": True})
+                    finally:
+                        stage = "generation"
+                        allow_generation.set()
                     elapsed = clock() - started
                     replayed = replay.json()["data"] if replay.status_code == 200 else None
                     job = container.job_service._jobs[replayed["job_id"]] if replayed is not None else None
                     generation_seconds = None
                     if job is not None:
-                        stage = "generation"
                         generation_started = clock()
                         await asyncio.wait_for(asyncio.shield(job.task), 20)
                         generation_seconds = clock() - generation_started

@@ -952,7 +952,9 @@ class ModelCallExecution:
                 # 结束再退出 read gate，不能让删除提前隔离 worker 的目录。
                 await run_cleanup_shielded(settle_read)
         pending = None
-        if sealed is None:
+        # 沿用 Turn 冻结资源时，直接在 seal 的写准入内核对 canonical 边界。
+        # 只有要跨 gate 等待 Registry 才需要提前检查并在登记资源前复核。
+        if sealed is None and frozen.activation_policy.has_model_call_boundary():
             preflight_id = "provider-boundary:" + sha256_jcs({
                 "schema": "provider-boundary-input:v2",
                 "creation_key": context.creation_key,
@@ -981,9 +983,7 @@ class ModelCallExecution:
              "checkpoint_ns": context.checkpoint_ns, "seal_key": context.seal_key},
             context.seal_key,
         ):
-            if sealed is None:
-                if pending is None:
-                    raise RuntimeError("resource-activation-unavailable: model-call capture 缺失")
+            if pending is not None:
                 # 等待来源时释放过 gate，提交 snapshot 前必须先核最新 canonical 边界。
                 conflict, cancelled = await self._settle_boundary(request, context)
                 if conflict is None and cancelled is None:

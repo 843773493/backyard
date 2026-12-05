@@ -204,7 +204,7 @@ async def _assert_main_replay_isolated(case: CommunicationCase, *, action: str, 
         "child_successor": successor.model_dump(mode="json"), "request_audit": proofs,
         "active_child_did_not_block_main_replay": True,
         "active_main_replay_rejection": rejected.json(),
-        "scope": "真实 Gateway/Backend、消息/fork/main regenerate、完整 SQLite/JSONL、硬重启及 child 续聊；不代替 compaction、Web、Windows 或全部 8.3",
+        "scope": "真实 Gateway/Backend、消息、Fork 和 main Replay，核对完整 SQLite/JSONL、硬重启及 child 续聊",
     })
 
 

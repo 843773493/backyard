@@ -1064,8 +1064,6 @@ class ModelCallExecution:
         self, request: ModelRequest[Any], context: _ProviderPreparation,
         activation: ResourceActivationSnapshotRef, callback_id: str, work: _CompactionPreparation,
     ) -> _PreparedModelCall:
-        # TODO: 大历史热采用仍有 checkpoint 长尾；保持原 500ms p95／1500ms
-        # 预算，继续按阶段证据优化，不能删掉等待后的重评、采用 CAS 或最终 seal。
         from app.runtime.context_compaction import compaction_deadline
 
         runtime = self._compaction_runtime

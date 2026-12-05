@@ -23,7 +23,7 @@
 
 - [x] 4.1 用真实 Gateway／Backend 和手工可控的上游流式装具验证后台生成时继续发送、ready 后第一个安全 seal、竞争时的新增尾部、手动及自动关闭、实际缩窗回退、分块覆盖和明确输出耗尽。核对实际发送体、CSM／rollout、请求身份和输出参数。对比有缓存读数和无读数两种调用，保存重复尾部与观测的原始证据。
 - [x] 4.2 复用同一流式装具验证工作负载资格、双向调整、实际备用与同名端点隔离及重启恢复。真实 Workbench 设置验证继承、目录预览／采用／恢复、显式值优先、无匹配、非法或不可达目录。通过独立客户端或现有多端装具确认更新沿统一入口，空闲无新增业务轮询。
-- [ ] 4.3 热采用性能 TODO（用户已同意延期）。使用已有 50k／100k 语义 Item 历史装具，各采集至少 20 个独立可比样本，计至完整可派发 seal，目标维持 p95≤500ms、max≤1500ms。记录原始样本、数据规模、request_id 与读取范围，外部等待和冷读单列。
+- [x] 4.3 使用已有 50k／100k 语义 Item 历史装具，各采集 20 个独立可比样本，计至完整可派发 seal，验证 p95≤500ms、max≤1500ms。记录原始样本、数据规模、请求封存身份与读取范围，外部等待和冷读单列。该计时在进程内由模型准备入口开始，样本以 `assembly_id` 和 `request_hash` 关联封存。
 - [x] 4.4 沿真实请求及摘要入口核对调用与采集边界：连续稳定提交只合并评估、摘要内部输出不触发嵌套压缩、观测失败不重发且原业务错误仍传播、重复结算不重复学习、策略更新不改变在途计划。覆盖分块／合并、回退和失败重试的共享计数及期限耗尽，核对真实派发次数；关闭／换代不留下观察任务或提交过期结果。复用现有装具，不另建模型实现。
 - [x] 4.5 设置暖读计至完整响应／可操作 UI。保留原始样本、数据规模、p95／max、request_id、命令、源码指纹和退出码。完成受影响静态检查、前端类型检查和 Web 构建，复审单链路及重复状态。
 
@@ -31,9 +31,11 @@
 
 4.1 的真实产品证据：`workbench-cache-07.log` 通过 cache-known／cache-unknown 两个参数实例（2 项，502.71 秒，退出 0），测试起止生产源码指纹一致，两份浏览器结果均为 `phase=complete` 且 `pageErrors=[]`。真实 Gateway／Workbench 与可控 model-stream 覆盖后台摘要阻塞时主对话继续、ready 后首个安全请求采用、竞争新增尾部在实际发送体中各保留一次、自动关闭后仍可手动生成并采用，以及容量拒绝在派发前透明失败。原始观测分别记录重复尾部 2662 tokens；有缓存读数为 `24000/1000 → 600/2000`、摘要 `6000/100`，无读数实例对应字段保持 `null`。浏览器结果、模型请求、CSM／rollout 和观测 JSON 保存在 `out/tests/integration/clients/web/itemized_context/test_compaction_derived_execution/runs/run-84b29e6afbda/`；分块／合并、输出档位及明确耗尽拒绝由上述 preparation／generation 组合补齐。
 
-热采用性能仍未达标：正式性能测试 `run-a713445acec6` 各 20 次独立 SDK 生成后采用，50k 历史 p95=1889.89ms、max=7285.83ms，100k 历史 p95=1353.44ms、max=7889.64ms，退出 1。追加阶段测量 `run-c0a89d10764e` 的 50k／20 样本 p95=1411.14ms、max=1722.97ms，同样退出 1，源码前后指纹一致。每次只读至多 8 个活动／候选 Item，未扫描物理历史；阶段记录显示三次完整准备及五次 canonical 边界读取，部分长尾位于采用 checkpoint。原始 JSON 位于 `out/tests/integration/backend/sessions/rollout_context/test_compaction_preparation_performance/artifacts/2026/11/30/`。已在原采用链登记性能 TODO；不放宽 500ms／1500ms 预算，不将该项记为通过。
+初次热采用性能测试 `run-a713445acec6` 各 20 次独立 SDK 生成后采用，50k 历史 p95=1889.89ms、max=7285.83ms，100k 历史 p95=1353.44ms、max=7889.64ms，退出 1。追加阶段测量 `run-c0a89d10764e` 的 50k／20 样本 p95=1411.14ms、max=1722.97ms，同样退出 1，源码前后指纹一致。阶段记录显示三次完整准备及五次 canonical 边界读取，部分长尾位于采用 checkpoint。原始 JSON 位于 `out/tests/integration/backend/sessions/rollout_context/test_compaction_preparation_performance/artifacts/2026/11/30/`。
 
 用户确认将 4.3 的热采用延迟延期为 TODO。采用链由三次准备收敛为两次后，`run-a9236e2c3df4` 在 50k／100k 物理历史上各采集 20 个样本，p95 为 739.70／689.19ms，最大值为 987.29／709.06ms。同步采用复用 locator 与正文校验作用域后，重测 `run-f5fb9632a4ba`（`3d6892ff2`，退出 1），两组各 20 个独立样本，p50／p95／max 分别为 496.79／558.50／581.52ms 和 604.44／948.67／1535.79ms。两组均完成真实摘要生成和主请求封存，每次正文读取至多 7 个 Item，源码指纹前后一致。冷读为 28.23／46.33ms，摘要生成等待为 1100.95／1160.01ms，均单列。原始样本、封存身份、读取范围及指纹位于 `out/tests/integration/backend/sessions/rollout_context/test_compaction_preparation_performance/artifacts/2026/12/05/run-f5fb9632a4ba/`，命令及退出码见 `out/tests/temp/2026/12/05/openspec_completion/artifacts/compaction-performance-corrected.log`。
+
+4.3 最终验收 `run-1843cc6f86a4`（退出 0）：SQLite v39 用无 Turn Item 的部分索引限定执行查找，同次准备复用已校验前驱和候选结果。50k／100k 各 20 次生成并采用，p50／p95／max 分别为 415.13／475.85／500.68ms 和 403.85／474.60／519.78ms。单次正文读取至多 7 个 Item，SQLite VM 计数低于 88,000 步。冷读为 30.50／41.50ms，摘要等待为 1255.07／982.96ms，均单列。上一轮 `run-3c0ec91c93bc` 的 100k p95 为 536.01ms，长样本耗时集中在 checkpoint 写入和封存。两轮原始数据及源码指纹位于 `out/tests/integration/backend/sessions/rollout_context/test_compaction_preparation_performance/artifacts/2026/12/05/`，命令和退出码见 `out/tests/temp/2026/12/05/openspec_completion/artifacts/compaction-performance-v39-0{1,2}.log`。v38→v39 的停写备份、中断续跑和显式回退由 `compaction-index-v39-startup-02.log` 验证，历史续写、实际缩窗回退与完整复制由同目录 `compaction-index-v39-regressions-03.log`、`compaction-index-v39-epoch-copy-01.log` 验证。
 
 目录与设置暖读验收通过：真实 Gateway、托管 Backend、离线与受信 HTTPS 目录的 Workbench 用例 `run-373418ba3be1` 退出 0。两个独立浏览器上下文均显示显式值优先，目录预览、采用、无匹配、无效／不可达及恢复均通过；同一客户端同目标共享一条配置订阅，关闭一端后另一端仍可采用，稳定空闲窗口内业务 HTTP 和订阅重建均为 0。HTTPS 请求收据验证无本地凭据或业务正文。设置状态暖读 20 次的 p95／最大值为 33.70／39.20ms，首次完整响应为 24.10ms，两端首次目录控件可操作为 2238／1015ms。处于 7 个可验证端点、4 个受信来源的单工作区，原始样本、request_id、源码指纹与退出阶段在 `out/tests/integration/clients/web/test_compaction_policy_catalog/runs/run-373418ba3be1/`。
 

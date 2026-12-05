@@ -267,6 +267,7 @@ class DetailRegistryMixin(DetailRetentionMixin):
         detail_ref: DetailRef,
         checkpoint_ns: str = "",
         snapshot: RolloutReadSnapshot | None = None,
+        connection: sqlite3.Connection | None = None,
     ) -> DetailRecord:
         """读取并完整校验 SQLite manifest，直接返回 typed record，不读取正文。"""
         session_id = strict_text(session_id, field="get_context_plan_detail.session_id")
@@ -274,14 +275,13 @@ class DetailRegistryMixin(DetailRetentionMixin):
         checkpoint_ns = strict_text(checkpoint_ns, field="checkpoint_ns", allow_empty=True)
         key = detail_ref_key(detail_ref)
         with self._storage.read_connection(
-            session_id, thread_id, checkpoint_ns, snapshot=snapshot,
-        ) as connection:
-            self._storage._require_current_rollout_format(connection)
+            session_id, thread_id, checkpoint_ns, snapshot=snapshot, connection=connection,
+        ) as reader:
             require_historical_scope(
-                connection, detail_ref.session_id, detail_ref.thread_id,
+                reader, detail_ref.session_id, detail_ref.thread_id,
                 current_owner=(session_id, thread_id),
             )
-            row = connection.execute(
+            row = reader.execute(
                 f"SELECT {','.join(_COLUMNS)} FROM context_plan_details "
                 "WHERE detail_ref = ? AND session_id = ? AND thread_id = ? AND checkpoint_ns = ?",
                 (key, detail_ref.session_id, detail_ref.thread_id, checkpoint_ns),

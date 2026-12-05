@@ -344,8 +344,8 @@ def rebuild_reads(monkeypatch):
     reads: list[ContextSourceRebuildState | None] = []
     load = RolloutCheckpointSaver.load_context_source_rebuild_state
 
-    def observe(saver, owner, *, checkpoint_ns=""):
-        result = load(saver, owner, checkpoint_ns=checkpoint_ns)
+    def observe(saver, owner, **options):
+        result = load(saver, owner, **options)
         reads.append(result)
         return result
 

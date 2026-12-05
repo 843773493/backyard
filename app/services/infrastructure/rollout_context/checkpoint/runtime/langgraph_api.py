@@ -254,23 +254,24 @@ class RolloutLangGraphCheckpointMixin:
         if (frozen.session_id, frozen.thread_id, frozen.checkpoint_ns) != (owner.session_id, thread_id, checkpoint_ns):
             raise ValueError("source-mismatch: 候选采用必须属于本 checkpoint owner")
         with self._storage.storage.read_connection(owner.session_id, thread_id, checkpoint_ns) as connection:
-            stored, _result, _discarded = self._storage.compactions._read(
-                connection, owner.session_id, thread_id, frozen.candidate_id, checkpoint_ns,
-            )
-            if stored != frozen:
-                raise ValueError("compaction-candidate-conflict: 采用输入与冻结候选不一致")
             applied = connection.execute(
                 "SELECT candidate.applied_view_id,checkpoint.checkpoint_id,view.parent_view_id FROM context_compaction_candidates candidate "
                 "LEFT JOIN checkpoints checkpoint ON checkpoint.view_id=candidate.applied_view_id "
                 "LEFT JOIN context_views view ON view.view_id=candidate.applied_view_id "
-                "WHERE candidate.candidate_id=?", (frozen.candidate_id,),
+                "WHERE candidate.candidate_id=? AND candidate.applied_view_id IS NOT NULL", (frozen.candidate_id,),
             ).fetchone()
-            if applied is not None and applied[0] is not None:
+            if applied is not None:
+                stored, _result, _discarded = self._storage.compactions._read(
+                    connection, owner.session_id, thread_id, frozen.candidate_id, checkpoint_ns,
+                )
+                if stored != frozen:
+                    raise ValueError("compaction-candidate-conflict: 采用输入与冻结候选不一致")
                 if applied[1] is None:
                     raise RuntimeError("compaction-checkpoint-unavailable: 已采用候选缺少恢复 checkpoint")
                 if applied[2] != intent.expected_view_id:
                     raise ValueError("compaction-view-conflict: 幂等采用不是同一个预算基准")
                 return {"configurable": {"thread_id": thread_id, "checkpoint_ns": checkpoint_ns, "checkpoint_id": applied[1]}}
+        # 首次采用由原 writer 在 CAS 事务中校验完整冻结候选。
         return self._put_checkpoint(config, checkpoint, metadata, new_versions, compaction_intent=intent)
 
     def adopt_candidate(self, config: RunnableConfig, intent: ApplyCompactionCandidateIntent) -> CheckpointTuple:

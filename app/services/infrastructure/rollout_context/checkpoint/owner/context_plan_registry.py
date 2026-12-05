@@ -19,9 +19,6 @@ class ContextPlanRegistryOwnerMixin:
         """提交无正文草稿；重复 creation key 返回同一份实际持久 identity。"""
         self._require_context_plan_owner(session_id, plan.thread_id, plan)
         checkpoint_ns = self.context_owner_namespace(checkpoint_ns)
-        self._find_runtime_context_plan(
-            session_id, plan.thread_id, plan.plan_id, checkpoint_ns
-        )
         registered = self._storage.assemblies.create_context_plan(
             plan, checkpoint_ns=checkpoint_ns
         )
@@ -97,18 +94,3 @@ class ContextPlanRegistryOwnerMixin:
                         item.contribution_id,
                     )
                 ] = candidate.body
-
-    def _find_runtime_context_plan(
-        self, session_id: str, thread_id: str, plan_id: str, checkpoint_ns: str
-    ) -> ContextPlanRegistration | None:
-        """只把不存在视为可显式创建，历史读取与损坏校验仍由 storage owner 完成。"""
-        try:
-            registered = self.get_context_plan_registration(
-                session_id,
-                thread_id=thread_id,
-                plan_id=plan_id,
-                checkpoint_ns=checkpoint_ns,
-            )
-        except KeyError:
-            return None
-        return registered

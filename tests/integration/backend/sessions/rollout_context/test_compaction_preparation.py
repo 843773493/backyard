@@ -136,7 +136,8 @@ async def model_preparation_case(generation_case, compaction_runtime_case, produ
     if media_mode:
         model.image_input_replay = True
     # 先接受旧内容再接受新目标；摘要只能替换最新用户输入以前的闭合范围。
-    history_size = 120000 if workload == "large-window" else 1200
+    # 中文样本按最终 wire 的 UTF-8 字节估算，约 270k tokens 落在 200k／400k 之间。
+    history_size = 40000 if workload == "large-window" else 1200
     current_goal = "保留新的最终目标" * (2000 if workload == "large-latest" else 1)
     for label, text in (("large-history", "需要保留的旧约束。" * history_size), ("current-goal", current_goal)):
         payload = ([{"type": "text", "text": text},

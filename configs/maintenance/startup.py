@@ -34,10 +34,12 @@ from configs.maintenance.session_history import (
     REPLAY_HEADER_INDEX_JOURNAL,
     REQUEST_BUDGET_INDEX_JOURNAL,
     SESSION_ARCHIVE_JOURNAL,
+    TURNLESS_EXECUTION_INDEX_JOURNAL,
     migrate_session_history,
     preview_fork_indexes,
     preview_replay_header_index,
     preview_session_archive,
+    preview_turnless_execution_index,
 )
 from configs.maintenance.workspace_identity_commit import (
     commit_workspace_identity_migration,
@@ -126,6 +128,7 @@ def prepare_startup_migrations(
     rollout_index_plans = (
         ("fork_indexes", FORK_INDEX_JOURNAL, preview_fork_indexes),
         ("replay_header_index", REPLAY_HEADER_INDEX_JOURNAL, preview_replay_header_index),
+        ("turnless_execution_index", TURNLESS_EXECUTION_INDEX_JOURNAL, preview_turnless_execution_index),
     )
     index_upgrades: dict[str, list[Path]] = {key: [] for key, _, _ in rollout_index_plans}
     index_recoveries: dict[str, list[Path]] = {key: [] for key, _, _ in rollout_index_plans}
@@ -148,7 +151,11 @@ def prepare_startup_migrations(
             if index_state not in {None, "completed"}:
                 index_recoveries[key].append(root)
             elif index_state is None and (
-                root in session_upgrades or root in session_recoveries or preview_index(root) is not None
+                root in session_upgrades or root in session_recoveries
+                or key == "turnless_execution_index" and (
+                    root in index_upgrades["replay_header_index"] or root in index_recoveries["replay_header_index"]
+                )
+                or preview_index(root) is not None
             ):
                 index_upgrades[key].append(root)
     recovering = (*session_recoveries, *(root for paths in index_recoveries.values() for root in paths))

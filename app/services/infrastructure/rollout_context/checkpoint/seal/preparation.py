@@ -481,6 +481,7 @@ def freeze_registered_context(
                     )
                 rebuild = owner.load_context_source_rebuild_state(
                     ContextSourceOwnerKey(session_id, thread_id), checkpoint_ns=checkpoint_ns,
+                    validated_predecessors=validated_predecessors,
                 )
                 context_source_manager.refresh_context_rebuild_state(rebuild)
                 owner.install_runtime_context_sources(session_id, thread_id, context_source_manager)

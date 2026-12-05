@@ -35,6 +35,9 @@ from app.services.infrastructure.rollout_context.storage.transaction import (
 )
 
 if TYPE_CHECKING:
+    from app.services.infrastructure.rollout_context.assembly.plans.registry import (
+        _ValidatedPredecessors,
+    )
     from app.services.infrastructure.rollout_context.store import RolloutContextStore
 
 _SOURCE_COLUMNS = (
@@ -394,6 +397,7 @@ class ContextSourceVersionsStorageMixin:
         thread_id: str,
         *,
         checkpoint_ns: str,
+        validated_predecessors: _ValidatedPredecessors | None = None,
     ) -> tuple[
         tuple[object, ...], tuple[tuple[object, ...], ...], ContextAssemblySnapshot | None,
         frozenset[tuple[str, str]], frozenset[tuple[str, str]],
@@ -432,6 +436,7 @@ class ContextSourceVersionsStorageMixin:
                         source_assembly = self._context.assemblies._read_context_assembly_connection(
                             connection, session_id, thread_id,
                             assembly_id=assembly_id, checkpoint_ns=checkpoint_ns,
+                            validated_predecessors=validated_predecessors,
                         )[0]
                         if source_assembly.seal_binding is None:
                             raise RuntimeError("checkpoint-context-state-conflict: 目标 source assembly 缺少 immutable prefix")

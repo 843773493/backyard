@@ -35,6 +35,7 @@ from configs.maintenance.session_history import (
     FORK_INDEX_JOURNAL,
     REPLAY_HEADER_INDEX_JOURNAL,
     SESSION_ARCHIVE_JOURNAL,
+    TURNLESS_EXECUTION_INDEX_JOURNAL,
     migrate_session_history,
     preview_request_budget_index,
 )
@@ -59,6 +60,7 @@ def startup_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def rollout_v37_schema() -> Callable[[sqlite3.Connection], None]:
     """按当时的新库 DDL 形态预备停写升级的来源。"""
     def prepare(connection: sqlite3.Connection) -> None:
+        connection.execute("DROP INDEX item_catalog_turnless_execution_index")
         connection.execute("DROP INDEX checkpoints_active_parent")
         connection.execute("DROP INDEX checkpoint_commit_index")
         connection.execute("CREATE INDEX checkpoint_commit_index ON checkpoints(commit_id DESC)")
@@ -280,9 +282,10 @@ def test_explicit_request_budget_index_upgrade_preserves_original(
     assert index.read_bytes() == before
 
 
-def test_startup_replay_header_upgrade_resumes_and_restores(
+@pytest.mark.parametrize("interrupted_step", ["replay_header_index", "turnless_execution_index"])
+def test_startup_rollout_index_upgrade_resumes_and_restores(
     tmp_path: Path, startup_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
-    rollout_v37_schema: Callable[[sqlite3.Connection], None],
+    rollout_v37_schema: Callable[[sqlite3.Connection], None], interrupted_step: str,
 ) -> None:
     workspace = tmp_path / "workspace"
     sessions = workspace / ".boxteam/sessions"
@@ -294,13 +297,19 @@ def test_startup_replay_header_upgrade_resumes_and_restores(
     jsonl = storage.jsonl_path(session_id, thread_id=thread_id)
     with closing(sqlite3.connect(index)) as connection, connection:
         rollout_v37_schema(connection)
+    if interrupted_step == "turnless_execution_index":
+        # 验证已有 v37→v38 完成 journal 的实例能自动进入下一阶。
+        migrate_session_history(workspace, replay_header_index=True)
     before, body = index.read_bytes(), jsonl.read_bytes()
     body_mtime = jsonl.stat().st_mtime_ns
-    journal = workspace / ".boxteam" / REPLAY_HEADER_INDEX_JOURNAL
+    journal = workspace / ".boxteam" / (
+        REPLAY_HEADER_INDEX_JOURNAL if interrupted_step == "replay_header_index"
+        else TURNLESS_EXECUTION_INDEX_JOURNAL
+    )
     arguments = ["boxteam", "initialize", "--workspace", str(workspace)]
     monkeypatch.setattr("sys.argv", [*arguments, "--preview"])
     main()
-    assert json.loads(capsys.readouterr().out)["upgrades"]["replay_header_index"]["state"] == "migration_required"
+    assert json.loads(capsys.readouterr().out)["upgrades"][interrupted_step]["state"] == "migration_required"
     assert not journal.exists() and not startup_home.exists() and index.read_bytes() == before
 
     monkeypatch.setattr("sys.argv", arguments)
@@ -319,22 +328,26 @@ def test_startup_replay_header_upgrade_resumes_and_restores(
     assert frozen["state"] == "applying" and index.read_bytes() == before
 
     main()
-    assert json.loads(capsys.readouterr().out)["upgrades"]["replay_header_index"]["state"] == "completed"
+    assert json.loads(capsys.readouterr().out)["upgrades"][interrupted_step]["state"] == "completed"
     completed = json.loads(journal.read_bytes())
     assert completed["backup_root"] == frozen["backup_root"]
-    assert completed["source_commit"] == "a878cacd7ff092c4af182f7b81b9ec6673cfe23b"
     original, = completed["assets"]
     assert Path(original["before"]).read_bytes() == before
     with storage.open_read_snapshot(session_id, thread_id) as snapshot:
         assert snapshot.connection.execute(
             "SELECT schema_version,rollout_format_version FROM database_meta",
-        ).fetchone() == (38, 4)
+        ).fetchone() == (39, 4)
+        assert snapshot.connection.execute(
+            "SELECT partial FROM pragma_index_list('item_catalog') WHERE name='item_catalog_turnless_execution_index'",
+        ).fetchone() == (1,)
     upgraded = index.read_bytes()
     main()
     assert json.loads(capsys.readouterr().out)["upgrades"] == {}
     assert index.read_bytes() == upgraded
 
-    restored = migrate_session_history(workspace, replay_header_index=True, restore=True)
+    restored = migrate_session_history(workspace, turnless_execution_index=True, restore=True)
+    if interrupted_step == "replay_header_index":
+        restored = migrate_session_history(workspace, replay_header_index=True, restore=True)
     assert restored is not None and restored["state"] == "restored" and index.read_bytes() == before
     assert jsonl.read_bytes() == body and jsonl.stat().st_mtime_ns == body_mtime
     with pytest.raises(RuntimeError, match="已显式回退"):

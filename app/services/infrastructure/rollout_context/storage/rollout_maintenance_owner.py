@@ -169,8 +169,11 @@ def migrate_schema_snapshot(
     ):
         raise ValueError("schema migration 29→30 必须使用登记的v30轮廓 SQL")
     upgrades_rewind_headers = (current_version, to_version) == (37, 38)
+    adds_turnless_execution_index = (current_version, to_version) == (38, 39)
     if upgrades_rewind_headers and migration_sql != CHECKPOINT_REWIND_SCHEMA_SQL:
         raise ValueError("schema migration 37→38 必须使用登记的 Replay header 定位 SQL")
+    if adds_turnless_execution_index and migration_sql != storage_version.TURNLESS_EXECUTION_INDEX_SQL:
+        raise ValueError("schema migration 38→39 必须使用登记的无 Turn Item 执行索引 SQL")
     execute_atomic_schema_sql(connection, migration_sql)
     if upgrades_rewind_headers:
         ensure_query_indexes(connection)
@@ -219,7 +222,7 @@ def migrate_schema_snapshot(
         raise RuntimeError("SQLite migration control sequence 更新失败")
     RolloutSchemaIntrospectionMixin._validate_schema_state(connection, expected_version=to_version)
     RolloutSchemaIntrospectionMixin._validate_commit_offsets(
-        connection, jsonl_path, validate_jsonl_items=not upgrades_rewind_headers,
+        connection, jsonl_path, validate_jsonl_items=not (upgrades_rewind_headers or adds_turnless_execution_index),
     )
 
 

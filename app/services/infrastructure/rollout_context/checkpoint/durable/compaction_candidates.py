@@ -199,12 +199,15 @@ class RolloutCompactionCandidates:
                 return "predecessor-summary-changed"
         return _source_version_error(connection, frozen, frozen.source_versions)
 
-    def _candidate_error(self, connection: sqlite3.Connection, frozen: FrozenCompactionRange, result: str | None) -> str | None:
+    def _applicable_result_manifest(
+        self, connection: sqlite3.Connection, frozen: FrozenCompactionRange, result: str | None,
+    ) -> tuple[str | None, dict[str, object] | None]:
+        """在调用方快照内核对来源，并交付同一份已校验结果。"""
         error = self._range_error(connection, frozen)
         if error is not None or result is None:
-            return error
-        body = self._read_result_manifest(frozen, detail_ref_from_key(result))
-        return _source_version_error(connection, frozen, tuple(tuple(pair) for pair in body["source_versions"]))
+            return error, None
+        body = self._read_result_manifest(connection, frozen, detail_ref_from_key(result))
+        return _source_version_error(connection, frozen, tuple(tuple(pair) for pair in body["source_versions"])), body
 
     def freeze(
         self, session_id: str, thread_id: str, *, candidate_id: str, task_id: str,
@@ -353,12 +356,14 @@ class RolloutCompactionCandidates:
                 frozen, _result, _discarded = self._read(connection, session_id, thread_id, candidate_id, checkpoint_ns)
                 selected = compaction_selection_ids(frozen, ids)
                 if summary_id is not None and ids and ids[0] == summary_id:
-                    body = self._read_result_manifest(frozen, detail_ref_from_key(_result))
+                    body = self._read_result_manifest(connection, frozen, detail_ref_from_key(_result))
                     versions = (*frozen.source_versions, *(tuple(pair) for pair in body["source_versions"]))
                     if _source_version_error(connection, frozen, versions) is None:
                         return frozen
-                if selected is not None and ids[:len(selected)] == selected and self._candidate_error(connection, frozen, _result) is None:
-                    return frozen
+                if selected is not None and ids[:len(selected)] == selected:
+                    error, _ = self._applicable_result_manifest(connection, frozen, _result)
+                    if error is None:
+                        return frozen
         return None
 
     def existing_proposal(self, session_id: str, thread_id: str, item_ids: Sequence[str], *, model_config_hash: str,
@@ -374,8 +379,10 @@ class RolloutCompactionCandidates:
             ).fetchall()
             for (candidate_id,) in rows:
                 frozen, _result, _discarded = self._read(connection, session_id, thread_id, candidate_id, checkpoint_ns)
-                if compaction_selection_ids(frozen, ids) == ids and self._candidate_error(connection, frozen, _result) is None:
-                    return frozen
+                if compaction_selection_ids(frozen, ids) == ids:
+                    error, _ = self._applicable_result_manifest(connection, frozen, _result)
+                    if error is None:
+                        return frozen
         return None
 
     def request_application(self, session_id: str, thread_id: str, task_id: str, *, checkpoint_ns: str = "") -> None:
@@ -412,10 +419,11 @@ class RolloutCompactionCandidates:
             ).fetchall()
             for candidate_id, requested in rows:
                 frozen, result, _discarded = self._read(connection, session_id, thread_id, candidate_id, checkpoint_ns)
-                if self._candidate_error(connection, frozen, result) is None:
+                error, body = self._applicable_result_manifest(connection, frozen, result)
+                if error is None and body is not None:
                     ref = detail_ref_from_key(result)
                     return ReadyCompactionCandidate(
-                        frozen, self._read_summary_result(connection, frozen, ref, self._read_result_manifest(frozen, ref)), bool(requested),
+                        frozen, self._read_summary_result(connection, frozen, ref, body), bool(requested),
                     )
         return None
 
@@ -431,7 +439,7 @@ class RolloutCompactionCandidates:
                     or discarded is not None and discarded != "superseded-by-successor"
                     or previous.refs != frozen.refs[:dependency.coverage_count]):
                 raise ValueError("source-mismatch: 前序结果与冻结扁平覆盖不一致")
-            body = self._read_result_manifest(previous, dependency.result_ref)
+            body = self._read_result_manifest(connection, previous, dependency.result_ref)
             if _source_version_error(connection, frozen, tuple(tuple(pair) for pair in body["source_versions"])) is not None:
                 raise ValueError("source-version-changed: 前序摘要实际读取的来源已改变")
             return self._read_summary_result(connection, previous, dependency.result_ref, body)
@@ -591,13 +599,15 @@ class RolloutCompactionCandidates:
             raise ValueError("compaction-view-conflict: 预算模拟后的 active view 已改变")
         if row[1] is not None:
             raise ValueError("compaction-candidate-consumed: 候选已经采用")
-        error = discarded or self._candidate_error(connection, frozen, result)
+        if discarded is not None:
+            raise ValueError(f"compaction-candidate-discarded: {discarded}")
+        error, body = self._applicable_result_manifest(connection, frozen, result)
         if error is not None:
             raise ValueError(f"compaction-candidate-discarded: {error}")
-        if result is None:
+        if body is None:
             raise ValueError("compaction-result-unavailable: 候选尚无完整 ready 结果")
         ref = detail_ref_from_key(result)
-        return self._read_summary_result(connection, frozen, ref, self._read_result_manifest(frozen, ref))
+        return self._read_summary_result(connection, frozen, ref, body)
 
     def consume_application(
         self, connection: sqlite3.Connection, intent: ApplyCompactionCandidateIntent, *, view_id: str, summary_item_id: str,
@@ -721,7 +731,10 @@ class RolloutCompactionCandidates:
     def applicability(self, session_id: str, thread_id: str, candidate_id: str, *, checkpoint_ns: str = "") -> str | None:
         with self._storage.read_connection(session_id, thread_id, checkpoint_ns) as connection:
             frozen, result, discarded = self._read(connection, session_id, thread_id, candidate_id, checkpoint_ns)
-            return discarded or self._candidate_error(connection, frozen, result)
+            if discarded is not None:
+                return discarded
+            error, _ = self._applicable_result_manifest(connection, frozen, result)
+            return error
 
     def discard(self, session_id: str, thread_id: str, candidate_id: str, *, reason: str, checkpoint_ns: str = "") -> None:
         if not isinstance(reason, str) or not reason.strip():
@@ -798,7 +811,7 @@ class RolloutCompactionCandidates:
                 raise ValueError("compaction-candidate-discarded: source-version-changed")
             if ready and existing is not None:
                 ref = detail_ref_from_key(existing)
-                if self._read_result_manifest(frozen, ref) != body:
+                if self._read_result_manifest(connection, frozen, ref) != body:
                     raise ValueError("compaction-candidate-conflict: 同一候选已有不同结果")
                 return self._read_summary_result(connection, frozen, ref, body)
             completed = connection.execute(
@@ -988,9 +1001,12 @@ class RolloutCompactionCandidates:
                 versions[source_id] = revision
         return tuple(versions.items())
 
-    def _read_result_manifest(self, frozen: FrozenCompactionRange, ref: DetailRef) -> dict[str, object]:
+    def _read_result_manifest(
+        self, connection: sqlite3.Connection, frozen: FrozenCompactionRange, ref: DetailRef,
+    ) -> dict[str, object]:
         record = self._context.assemblies.get_context_plan_detail(
             frozen.session_id, frozen.thread_id, detail_ref=ref, checkpoint_ns=frozen.checkpoint_ns,
+            connection=connection,
         )
         if (record.detail_kind, record.retention_class) != ("compaction_result", "compaction_candidate"):
             raise ValueError("source-mismatch: 候选结果 detail 用途错误")
@@ -1006,11 +1022,16 @@ class RolloutCompactionCandidates:
         with self._storage.read_connection(session_id, thread_id, checkpoint_ns) as connection:
             frozen, result, discarded = self._read(connection, session_id, thread_id, candidate_id, checkpoint_ns)
             applied = connection.execute("SELECT applied_view_id FROM context_compaction_candidates WHERE candidate_id=?", (candidate_id,)).fetchone()[0]
-            if discarded is not None or applied is None and self._candidate_error(connection, frozen, result) is not None:
+            if discarded is not None:
                 return None
-            if result is None:
-                return None
-            body = self._read_result_manifest(frozen, detail_ref_from_key(result))
+            if applied is None:
+                error, body = self._applicable_result_manifest(connection, frozen, result)
+                if error is not None or body is None:
+                    return None
+            else:
+                if result is None:
+                    return None
+                body = self._read_result_manifest(connection, frozen, detail_ref_from_key(result))
             return self._read_summary_result(connection, frozen, detail_ref_from_key(result), body)
 
     def select_ready_for_refs(
@@ -1027,13 +1048,16 @@ class RolloutCompactionCandidates:
         for (candidate_id,) in rows:
             frozen, result, _discarded = self._read(connection, session_id, thread_id, candidate_id, checkpoint_ns)
             actual = compaction_selection_ids(frozen, [ref.ref_id for ref in selected])
-            if actual is None or self._candidate_error(connection, frozen, result) is not None:
+            if actual is None:
+                continue
+            error, body = self._applicable_result_manifest(connection, frozen, result)
+            if error is not None or body is None:
                 continue
             actual_refs = {ref.ref_id: ref for ref in selected}
             if any(actual_refs.get(ref.ref_id) != ref for ref in frozen.refs if ref.ref_id in actual):
                 continue
             ref = detail_ref_from_key(result)
-            return self._read_summary_result(connection, frozen, ref, self._read_result_manifest(frozen, ref))
+            return self._read_summary_result(connection, frozen, ref, body)
         return None
 
     def _read_summary_result(

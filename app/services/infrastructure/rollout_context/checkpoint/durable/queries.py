@@ -387,11 +387,10 @@ class RolloutCheckpointQueriesMixin:
         terminal = None if earlier is None else read_terminal_result(
             connection, execution_id=prior_execution_id, turn_id=earlier[1],
         )
-        # 先按执行或提醒种类点取候选，再查块成员。普通对话历史没有候选身份，
-        # 不必为筛出 display_only 来源而遍历其成员块。
         pending = connection.execute(
             "WITH possible AS ("
-            "SELECT item_id FROM item_catalog WHERE ? IS NULL AND execution_id=? AND turn_id IS NULL "
+            "SELECT item_id FROM item_catalog INDEXED BY item_catalog_turnless_execution_index "
+            "WHERE ? IS NULL AND turn_id IS NULL AND execution_id=? "
             "UNION SELECT item_id FROM item_catalog WHERE ? AND semantic_kind='runtime_notice' "
             "AND turn_scope='pending_next_turn' UNION SELECT value FROM json_each(?)), candidates AS MATERIALIZED ("
             "SELECT possible.item_id FROM possible WHERE NOT EXISTS ("

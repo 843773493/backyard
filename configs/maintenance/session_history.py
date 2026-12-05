@@ -113,6 +113,13 @@ from app.services.infrastructure.rollout_context.storage.migrations.v37_sqlite_t
     needs_checkpoint_rewind_index,
     upgrade_rollout_v37,
 )
+from app.services.infrastructure.rollout_context.storage.migrations.v38_sqlite_to_v39_sqlite import (
+    needs_turnless_execution_index,
+    # boxteam.migrations:rollout.schema:38:39
+    # boxteam.plan:session-turnless-execution-index
+    # boxteam.source:_TURNLESS_EXECUTION_INDEX_SOURCE
+    upgrade_rollout_v38,
+)
 from app.services.infrastructure.session_trace.migrations.v1_jsonl_to_v3_sqlite import (
     LEGACY_FILES,
     # boxteam.migrations:trace.sqlite:1:3
@@ -143,6 +150,8 @@ _REQUEST_BUDGET_INDEX_SOURCE = "6c76bab3d14c9d579ccbbc6af9fda3ca4e03f5b4"
 REQUEST_BUDGET_INDEX_JOURNAL = ".session-request-budget-index-migration.json"
 _REPLAY_HEADER_INDEX_SOURCE = "a878cacd7ff092c4af182f7b81b9ec6673cfe23b"
 REPLAY_HEADER_INDEX_JOURNAL = ".session-replay-header-index-migration.json"
+_TURNLESS_EXECUTION_INDEX_SOURCE = "461d43d9fa2a2cd50308e84c1afc04d203e98faf"
+TURNLESS_EXECUTION_INDEX_JOURNAL = ".session-turnless-execution-index-migration.json"
 
 
 @dataclass(frozen=True)
@@ -229,6 +238,12 @@ def preview_request_budget_index(workspace: Path) -> SessionHistoryPlan | None:
 def preview_replay_header_index(workspace: Path) -> SessionHistoryPlan | None:
     return _preview_rollout_indexes(
         workspace, needs_checkpoint_rewind_index, upgrade_rollout_v37, _REPLAY_HEADER_INDEX_SOURCE,
+    )
+
+
+def preview_turnless_execution_index(workspace: Path) -> SessionHistoryPlan | None:
+    return _preview_rollout_indexes(
+        workspace, needs_turnless_execution_index, upgrade_rollout_v38, _TURNLESS_EXECUTION_INDEX_SOURCE,
     )
 
 
@@ -412,6 +427,7 @@ def _prepare(plan: SessionHistoryPlan) -> SessionHistoryJournal:
         _FORK_INDEX_SOURCE: "只补建 v37 rollout 定位索引，保留原始 SQLite，消息正文与提交偏移不变。",
         _REQUEST_BUDGET_INDEX_SOURCE: "只补建 v37 输入用量索引，保留原始 SQLite，消息正文与提交偏移不变。",
         _REPLAY_HEADER_INDEX_SOURCE: "将 rollout SQLite v37 升至 v38 并保留原库，消息正文与提交偏移不变。",
+        _TURNLESS_EXECUTION_INDEX_SOURCE: "将 rollout SQLite v38 升至 v39 并保留原库，消息正文与提交偏移不变。",
     }.get(plan.source_commit, "原 catalog 创建意图和 preimage、SQLite 与 Trace JSONL 全部保存在 backup_root；消息及请求正文不重写。")
     return {"format_version": 1, "action": "session-history",
             "state": "prepared", "workspaces": [str(plan.workspace)],
@@ -500,7 +516,7 @@ def preview_task_turns(workspace: Path) -> SessionHistoryPlan:
 def migrate_session_history(
     workspace: Path, *, restore: bool = False, queue_dispatch: bool = False, thread_selection: bool = False,
     task_turns: bool = False, archive: bool = False, fork_indexes: bool = False, request_budget_index: bool = False,
-    replay_header_index: bool = False,
+    replay_header_index: bool = False, turnless_execution_index: bool = False,
 ) -> dict[str, object] | None:
     workspace = workspace.expanduser().resolve()
     journal_name = ".session-history-migration.json"
@@ -526,6 +542,9 @@ def migrate_session_history(
     if replay_header_index:
         journal_name = REPLAY_HEADER_INDEX_JOURNAL
         plan_builder = preview_replay_header_index
+    if turnless_execution_index:
+        journal_name = TURNLESS_EXECUTION_INDEX_JOURNAL
+        plan_builder = preview_turnless_execution_index
     journal_path = workspace / ".boxteam" / journal_name
     with ExitStack() as stack:
         # 与真实 Workspace 启动共用同一进程 ownership；未停写时不创建备份或候选。
@@ -572,10 +591,13 @@ if __name__ == "__main__":
     source.add_argument("--fork-indexes", action="store_true", help="核对或恢复启动使用的 v37 Fork 索引维护")
     source.add_argument("--request-budget-index", action="store_true", help="显式补建 v37 输入用量索引并保留原库")
     source.add_argument("--replay-header-index", action="store_true", help="核对或恢复启动使用的 v37→v38 Replay header 索引升级")
+    source.add_argument("--turnless-execution-index", action="store_true", help="核对或恢复启动使用的 v38→v39 无 Turn Item 执行索引升级")
     args = parser.parse_args()
     if args.preview:
         workspace = args.workspace.expanduser().resolve(strict=True)
-        if args.replay_header_index:
+        if args.turnless_execution_index:
+            plan = preview_turnless_execution_index(workspace)
+        elif args.replay_header_index:
             plan = preview_replay_header_index(workspace)
         elif args.request_budget_index:
             plan = preview_request_budget_index(workspace)
@@ -601,5 +623,6 @@ if __name__ == "__main__":
         result = migrate_session_history(args.workspace, restore=args.restore, queue_dispatch=args.queue_dispatch,
                                          thread_selection=args.thread_selection, task_turns=args.task_turns,
                                          archive=args.archive, fork_indexes=args.fork_indexes,
-                                         request_budget_index=args.request_budget_index, replay_header_index=args.replay_header_index)
+                                         request_budget_index=args.request_budget_index, replay_header_index=args.replay_header_index,
+                                         turnless_execution_index=args.turnless_execution_index)
     print(json.dumps(result, ensure_ascii=False))

@@ -53,6 +53,9 @@ from app.services.mapping.itemized.carrier_dedup import select_item_carriers
 
 if TYPE_CHECKING:
     from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
+    from app.services.infrastructure.rollout_context.storage.catalog.view_sequences import (
+        ProviderPreflightPrefix,
+    )
     from app.services.infrastructure.rollout_context.storage.primitives import (
         RolloutCheckpointIndex,
         RolloutReadSnapshot,
@@ -258,6 +261,7 @@ class RolloutCheckpointQueriesMixin:
         *,
         predecessor: ContextAssemblySnapshot | None,
         include_pending_notices: bool = True,
+        selected_tail: tuple[str, ...] | None = None,
     ) -> tuple[CanonicalItemRecord, ...]:
         """canonical 历史加当前准入来源；已 applied 前缀只精确继承。"""
         view_id = self.active_view_id(snapshot)
@@ -269,12 +273,17 @@ class RolloutCheckpointQueriesMixin:
             raise RuntimeError(
                 "rollout active view 缺失，拒绝从 item_catalog 物理顺序推导 context"
             )
-        selected_ids, _ = self.execution_context_selection(
-            snapshot.connection, session_id=snapshot.session_id, thread_id=snapshot.thread_id,
-            checkpoint_ns=snapshot.checkpoint_ns, view_id=view_id,
-            predecessor=predecessor,
-            include_pending_notices=include_pending_notices,
-        )
+        if selected_tail is not None:
+            assert predecessor is not None
+            selected_ids = (*(entry.ref.ref_id for entry in predecessor.selection
+                              if entry.included and entry.ref.ref_type == "canonical_item"), *selected_tail)
+        else:
+            selected_ids, _ = self.execution_context_selection(
+                snapshot.connection, session_id=snapshot.session_id, thread_id=snapshot.thread_id,
+                checkpoint_ns=snapshot.checkpoint_ns, view_id=view_id,
+                predecessor=predecessor,
+                include_pending_notices=include_pending_notices,
+            )
         by_id = {item.item_id: item for item in self._storage.read_items(
             snapshot.session_id, snapshot.thread_id, checkpoint_ns=snapshot.checkpoint_ns,
             item_ids=selected_ids, snapshot=snapshot,
@@ -312,16 +321,27 @@ class RolloutCheckpointQueriesMixin:
         self, connection: sqlite3.Connection, *, session_id: str, thread_id: str,
         checkpoint_ns: str, view_id: str, include_pending_notices: bool = True,
         predecessor: ContextAssemblySnapshot | None,
+        sealed_prefix: ProviderPreflightPrefix | None = None,
     ) -> tuple[tuple[str, ...], frozenset[str]]:
         """Provider 与 LangGraph 共用一次计算的有序选集及准入排除集。"""
-        selected = connection.execute(
-            "SELECT item_id, context_ordinal FROM context_view_items WHERE view_id=? "
-            "AND visible=1 AND context_selected=1 AND source_kind='canonical' "
-            "ORDER BY context_ordinal", (view_id,),
-        ).fetchall()
+        admission = current_execution_admission(langgraph_thread_id=thread_id)
+        tail_notices = None
+        if sealed_prefix is None:
+            selected = connection.execute(
+                "SELECT item_id, context_ordinal FROM context_view_items WHERE view_id=? "
+                "AND visible=1 AND context_selected=1 AND source_kind='canonical' "
+                "ORDER BY context_ordinal", (view_id,),
+            ).fetchall()
+        else:
+            candidates = self._storage.provider_preflight_members(
+                connection, assembly_id=sealed_prefix.assembly_id, thread_id=thread_id,
+                view_id=view_id, tail=sealed_prefix.tail,
+            )
+            selected = [(item_id, ordinal) for item_id, ordinal, kind in candidates if kind == "canonical"]
+            if admission is not None and sealed_prefix.execution_id == admission.execution_id:
+                tail_notices = json.dumps([item_id for item_id, _, kind in candidates if kind == "display_only"])
         if any(type(ordinal) is not int or ordinal < 0 for _item_id, ordinal in selected):
             raise RuntimeError("active context selection 缺少合法顺序")
-        admission = current_execution_admission(langgraph_thread_id=thread_id)
         if admission is None:
             return tuple(item_id for item_id, _ordinal in selected), frozenset()
         if (admission.session_id, admission.thread_id) != (session_id, thread_id):
@@ -334,7 +354,7 @@ class RolloutCheckpointQueriesMixin:
             return tuple(item_ids), excluded
         inherited = ()
         same_owner = predecessor is not None and (predecessor.session_id, predecessor.thread_id) == (session_id, thread_id)
-        rebuild = self._pending_context_epoch_row(connection, checkpoint_ns)
+        rebuild = self._pending_context_epoch_row(connection, checkpoint_ns) if sealed_prefix is None else None
         restore_reminders = rebuild is not None or predecessor is not None and not same_owner
         if same_owner and rebuild is None:
             inherited = tuple(
@@ -342,13 +362,17 @@ class RolloutCheckpointQueriesMixin:
                 if entry.included and entry.ref.ref_type == "canonical_item" and entry.ref.ref_id not in excluded
             )
         inherited_assembly_id = predecessor.assembly_id if same_owner and rebuild is None else None
+        if sealed_prefix is not None:
+            inherited_assembly_id = sealed_prefix.assembly_id
         inherited_ids = set(inherited)
         root = connection.execute(
             "SELECT root_input_item_id FROM turn_records WHERE turn_id=?", (admission.turn_id,),
         ).fetchone()
         root_id = None if root is None else root[0]
         root_ordinal = item_ids.get(root_id)
-        needs_reminders = root_id not in inherited_ids
+        # 范围读取已核验旧请求继承其所属 Turn 根。下一 Turn 根仍沿原规则选提醒。
+        needs_reminders = (root_id not in inherited_ids if sealed_prefix is None
+                           else sealed_prefix.turn_id != admission.turn_id)
         # B 的根在首次领取才进入 view。只有实际前序执行在收敛时已提交的
         # 提醒，可以越过 B 可能更早的 acceptance cursor。
         earlier = connection.execute(
@@ -358,7 +382,7 @@ class RolloutCheckpointQueriesMixin:
             "JOIN executions execution ON execution.execution_id=queue.execution_id "
             "WHERE target.checkpoint_ns=? AND target.execution_id=? "
             "ORDER BY queue.dispatch_order DESC LIMIT 1", (checkpoint_ns, admission.execution_id),
-        ).fetchone()
+        ).fetchone() if needs_reminders else None
         prior_execution_id = None if earlier is None else earlier[0]
         terminal = None if earlier is None else read_terminal_result(
             connection, execution_id=prior_execution_id, turn_id=earlier[1],
@@ -367,9 +391,9 @@ class RolloutCheckpointQueriesMixin:
         # 不必为筛出 display_only 来源而遍历其成员块。
         pending = connection.execute(
             "WITH possible AS ("
-            "SELECT item_id FROM item_catalog WHERE execution_id=? AND turn_id IS NULL "
+            "SELECT item_id FROM item_catalog WHERE ? IS NULL AND execution_id=? AND turn_id IS NULL "
             "UNION SELECT item_id FROM item_catalog WHERE ? AND semantic_kind='runtime_notice' "
-            "AND turn_scope='pending_next_turn'), candidates AS MATERIALIZED ("
+            "AND turn_scope='pending_next_turn' UNION SELECT value FROM json_each(?)), candidates AS MATERIALIZED ("
             "SELECT possible.item_id FROM possible WHERE NOT EXISTS ("
             "SELECT 1 FROM context_assembly_selections prior "
             "WHERE prior.assembly_id=? AND prior.ref_type='canonical_item' AND prior.ref_id=possible.item_id "
@@ -388,7 +412,7 @@ class RolloutCheckpointQueriesMixin:
             "CROSS JOIN context_view_item_blocks block ON block.block_id=member.block_id AND block.view_id=? "
             "WHERE member.visible=1 AND member.context_selected=1 "
             "AND member.source_kind='display_only') WHERE eligible OR ? AND reminder ORDER BY context_ordinal",
-            (admission.execution_id, restore_reminders or needs_reminders, inherited_assembly_id,
+            (tail_notices, admission.execution_id, restore_reminders or needs_reminders, tail_notices, inherited_assembly_id,
              admission.execution_id, needs_reminders, root_ordinal, session_id, thread_id,
              cursor.commit_id, prior_execution_id, None if terminal is None else terminal.commit_id,
              view_id, restore_reminders),

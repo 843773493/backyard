@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import NamedTuple
 
 from app.domain.itemized.identity.item_projection import ItemProjectionManifest
 from app.services.infrastructure.rollout_context.storage.primitives import (
@@ -16,10 +18,91 @@ from app.services.infrastructure.rollout_context.storage.transaction import (
 )
 
 
+class ProviderPreflightTail(NamedTuple):
+    """实际 Provider 封存时由同一事务固定的成员与投影坐标。"""
+
+    block_ordinal: int
+    logical_item_ordinal: int
+    message_sequence: int
+    control_sequence: int
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderPreflightPrefix:
+    assembly_id: str
+    execution_id: str
+    turn_id: str | None
+    view_id: str
+    tail: ProviderPreflightTail
+
+
 class RolloutViewSequenceMixin:
+    @staticmethod
+    def provider_preflight_tail(
+        connection: sqlite3.Connection, *, checkpoint_ns: str, view_id: str, history_view_revision: int,
+    ) -> ProviderPreflightTail | None:
+        row = connection.execute(
+            "SELECT refs.block_ordinal,member.logical_item_ordinal,meta.last_message_sequence,meta.last_control_sequence "
+            "FROM checkpoint_namespace_state namespace CROSS JOIN branches branch "
+            "ON branch.branch_id=namespace.active_branch_id AND branch.head_view_id=? "
+            "CROSS JOIN database_meta meta ON meta.singleton_id=1 AND meta.history_view_revision=? "
+            "CROSS JOIN context_view_item_blocks refs ON refs.view_id=branch.head_view_id "
+            "CROSS JOIN context_membership_items member ON member.block_id=refs.block_id "
+            "WHERE namespace.checkpoint_ns=? "
+            "ORDER BY refs.block_ordinal DESC,member.logical_item_ordinal DESC LIMIT 1",
+            (view_id, history_view_revision, checkpoint_ns),
+        ).fetchone()
+        return None if row is None else ProviderPreflightTail(*row)
+
+    @staticmethod
+    def provider_preflight_prefix_changed(
+        connection: sqlite3.Connection, *, assembly_id: str, thread_id: str,
+        branch_id: str, tail: ProviderPreflightTail,
+    ) -> bool:
+        """判断旧成员或其消息投影是否变化。"""
+        if connection.execute(
+            "SELECT 1 FROM control_events WHERE control_sequence>? AND branch_id=? "
+            "AND control_kind='checkpoint_created' "
+            "AND json_type(payload_json,'$.context_append_only') IS NOT 'true' LIMIT 1",
+            (tail.control_sequence, branch_id),
+        ).fetchone() is not None:
+            return True
+        # 新消息可能投影先前已提交的 Item，或让既有声明绑定另一条结果。
+        # 未追加新 canonical Item 不能单独证明旧配对未被影响。
+        return connection.execute(
+            "WITH changed(sequence) AS ("
+            "SELECT assistant_message_sequence FROM tool_calls WHERE result_message_sequence>? "
+            "AND assistant_message_sequence<=? "
+            "UNION ALL SELECT message_sequence FROM messages WHERE message_sequence>? AND role IN ('assistant','tool')) "
+            "SELECT 1 FROM changed CROSS JOIN messages message ON message.message_sequence=changed.sequence "
+            "CROSS JOIN item_catalog item ON item.jsonl_offset=message.jsonl_offset "
+            "AND item.jsonl_length=message.jsonl_length "
+            "CROSS JOIN context_assembly_selections prior ON prior.assembly_id=? AND prior.ref_type='canonical_item' "
+            "AND prior.ref_id=item.item_id AND prior.ref_thread_id=? WHERE prior.included=1 LIMIT 1",
+            (tail.message_sequence, tail.message_sequence, tail.message_sequence, assembly_id, thread_id),
+        ).fetchone() is not None
+
+    @staticmethod
+    def provider_preflight_members(
+        connection: sqlite3.Connection, *, assembly_id: str, thread_id: str, view_id: str,
+        tail: ProviderPreflightTail,
+    ) -> list[tuple[str, int, str]]:
+        """按冻结逻辑尾点取现有选集 owner 的候选范围。"""
+        return connection.execute(
+            "SELECT member.item_id,member.context_ordinal,member.source_kind FROM context_view_item_blocks refs "
+            "CROSS JOIN context_membership_items member ON member.block_id=refs.block_id "
+            "WHERE refs.view_id=? AND refs.block_ordinal>=? AND member.logical_item_ordinal>? "
+            "AND member.visible=1 AND member.context_selected=1 "
+            "AND NOT EXISTS (SELECT 1 FROM context_assembly_selections prior WHERE prior.assembly_id=? "
+            "AND prior.ref_type='canonical_item' AND prior.ref_id=member.item_id "
+            "AND prior.ref_thread_id=? AND prior.included=1) ORDER BY member.context_ordinal",
+            (view_id, tail.block_ordinal, tail.logical_item_ordinal, assembly_id, thread_id),
+        ).fetchall()
+
     @staticmethod
     def appended_tool_message_sequences(
         connection: sqlite3.Connection, *, assembly_id: str, thread_id: str, item_ids: tuple[str, ...],
+        require_new_tool_groups: bool = False,
     ) -> list[int] | None:
         """按实际新增 canonical refs 查询消息序位及同 ModelCall 的原封存载体。"""
         suffix = connection.execute(
@@ -46,6 +129,9 @@ class RolloutViewSequenceMixin:
             "WHERE prior.included=1 ORDER BY prior.plan_ordinal",
             (json.dumps(sorted(scopes)), assembly_id, thread_id),
         ).fetchall()
+        if require_new_tool_groups and affected:
+            # 早期尚无实际编译结果。涉及旧组时须按当前完整选集完成载体择一。
+            return None
         return [sequence for (sequence,) in affected] + [
             sequence for sequence, _, _ in suffix if sequence is not None
         ]

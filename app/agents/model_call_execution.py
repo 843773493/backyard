@@ -910,6 +910,7 @@ class ModelCallExecution:
             turn_id=context.admission.turn_id, execution_id=context.admission.execution_id,
             messages=request.messages, checkpoint_ns=context.checkpoint_ns,
             validated_predecessors={},
+            load_predecessor=False,
         ))
 
         async def settle() -> None:

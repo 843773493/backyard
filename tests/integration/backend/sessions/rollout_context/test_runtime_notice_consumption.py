@@ -39,6 +39,9 @@ from app.services.business.runtime_reminder import (
 from app.services.infrastructure.rollout_context.checkpoint.boundary.tool_protocol_boundary import (
     ToolProtocolBoundary,
 )
+from app.services.infrastructure.rollout_context.checkpoint.codec.message_channel import (
+    message_snapshot,
+)
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -325,9 +328,9 @@ def test_acceptance_replay_does_not_select_unsealed_private_output(notice_case, 
 
 
 @pytest.mark.parametrize("additional_items", [0, 64])
-@pytest.mark.parametrize("tool_loop", [False, True], ids=["next-turn", "tool-loop"])
+@pytest.mark.parametrize("scenario", ["next-turn", "tool-loop", "touched-old-pair", "removed-carrier"])
 def test_next_user_extends_a_dispatched_prefix_in_the_same_epoch(
-    notice_case, monkeypatch, request, additional_items: int, tool_loop: bool,
+    notice_case, monkeypatch, request, additional_items: int, scenario: str,
 ):
     case = notice_case
     internal, _intent = case.internal("prior")
@@ -346,7 +349,7 @@ def test_next_user_extends_a_dispatched_prefix_in_the_same_epoch(
     unsent = case.prepare(abandoned, "prior-unsent", register_call=False)
     abandoned_item, = set(_wire_ids(unsent)) - set(_wire_ids(prior_seal))
     case.saver._storage.assemblies.interrupt_unsent_context(unsent)
-    _earlier, reminder_owner = case.user("interrupted")
+    earlier, reminder_owner = case.user("interrupted")
     submit_execution_interruption_reminder(
         checkpointer=case.saver, session_id=case.session, thread_id=case.thread,
         active_tool_name=None, event_identity="warm-prefix", execution_id=reminder_owner.execution_id,
@@ -355,6 +358,7 @@ def test_next_user_extends_a_dispatched_prefix_in_the_same_epoch(
     accepted, user = case.user("user")
     messages = ()
     predecessor = prior_seal
+    tool_loop = scenario != "next-turn"
     if tool_loop:
         emitting = case.prepare(user, "user-before-tool")
         case.saver.update_model_call_outcome(case.session, thread_id=case.thread,
@@ -364,11 +368,27 @@ def test_next_user_extends_a_dispatched_prefix_in_the_same_epoch(
                       tool_calls=[{"name": "read_file", "args": {"path": "AGENTS.md"}, "id": "earlier-read"}]),
             ToolMessage(content="首次工具结果", id="earlier-tool", tool_call_id="earlier-read", name="read_file"),
         )
+        root_message = HumanMessage(
+            content="真正的用户输入", id=accepted["root_input_item_id"].removeprefix("item-"),
+        )
+
+        def put_messages(key, messages, config):
+            checkpoint = empty_checkpoint()
+            checkpoint["id"] = key
+            checkpoint["updated_channels"] = ["messages"]
+            checkpoint["channel_values"] = {"messages": message_snapshot(list(messages))}
+            checkpoint["channel_versions"] = {"messages": key}
+            with case.scope(user):
+                return case.saver.put(config, checkpoint, {"source": "loop"}, checkpoint["channel_versions"])
+
+        config = put_messages("tool-prefix", (root_message, *earlier_pair),
+                              {"configurable": {"thread_id": case.thread, "checkpoint_ns": ""}})
         predecessor = case.prepare(user, "user-with-tool", request_messages=earlier_pair)
         case.saver.update_model_call_outcome(case.session, thread_id=case.thread,
             model_call_id=predecessor.model_call_id, outcome="completed", dispatch_state="completed")
+        emitting_id = emitting.model_call_id if scenario == "touched-old-pair" else predecessor.model_call_id
         messages = (
-            AIMessage(content="", id="warm-assistant", response_metadata={"model_call_id": emitting.model_call_id}, tool_calls=[
+            AIMessage(content="", id="warm-assistant", response_metadata={"model_call_id": emitting_id}, tool_calls=[
                 {"name": "read_file", "args": {"path": "README.md"}, "id": "warm-read"},
             ]),
             ToolMessage(content="本次工具结果", id="warm-tool", tool_call_id="warm-read", name="read_file"),
@@ -376,6 +396,13 @@ def test_next_user_extends_a_dispatched_prefix_in_the_same_epoch(
         with case.scope(user):
             case.saver.ensure_request_items(case.session, case.thread, turn_id=user.turn_id,
                                            execution_id=user.execution_id, messages=messages)
+        retained_pair = earlier_pair[:1] if scenario == "removed-carrier" else earlier_pair
+        put_messages("tool-successor", (root_message, *retained_pair, *messages), config)
+        with case.saver._storage.storage.read_connection(case.session, case.thread, "") as connection:
+            assert connection.execute(
+                "SELECT json_extract(payload_json,'$.context_append_only') FROM control_events "
+                "WHERE checkpoint_id='tool-successor' AND control_kind='checkpoint_created'",
+            ).fetchone() == (int(scenario != "removed-carrier"),)
     case.restart()
     checkpoints = case.saver._storage.checkpoints
     assemblies = case.saver._storage.assemblies
@@ -388,6 +415,10 @@ def test_next_user_extends_a_dispatched_prefix_in_the_same_epoch(
         return read_catalog_body(raw, **fields)
 
     samples = []
+    preflight_samples = []
+    preflight_query_plans = {}
+    bounded_selections = []
+    append_only = scenario in {"next-turn", "tool-loop"}
     with case.scope(user), monkeypatch.context() as measure:
         measure.setattr(catalog_items, "read_catalog_body", observe_body)
         checkpoints.ensure_active_view_contains_turn_root(case.session, case.thread, turn_id=user.turn_id)
@@ -397,14 +428,18 @@ def test_next_user_extends_a_dispatched_prefix_in_the_same_epoch(
             instructions = 0
             notice_instructions = 0
             selection_instructions = 0
+            selection_start = 0
             statements = {}
             select_context = checkpoints.execution_context_selection
 
             def observe_selection(*args, **kwargs):
-                nonlocal selection_instructions
+                nonlocal selection_instructions, selection_start
                 before = instructions
                 result = select_context(*args, **kwargs)
                 selection_instructions = instructions - before
+                if kwargs.get("sealed_prefix") is not None:
+                    selection_start = before
+                    bounded_selections.append(result[0])
                 return result
 
             measure.setattr(checkpoints, "execution_context_selection", observe_selection)
@@ -464,6 +499,50 @@ def test_next_user_extends_a_dispatched_prefix_in_the_same_epoch(
                      for name, sql in statements.items()}
             offsets = dict(connection.execute("SELECT item_id,jsonl_offset FROM item_catalog"))
             ranges = [(item_id, offsets[item_id], offsets[item_id] + length) for item_id, length in body_reads]
+        check_preflight = case.saver._provider_preflight_closed
+
+        def observe_preflight(snapshot, admission, assembly_id):
+            nonlocal instructions, selection_instructions, selection_start
+            sql = []
+            instructions = selection_instructions = selection_start = 0
+            body_reads.clear()
+            connection = snapshot.connection
+            connection.set_trace_callback(sql.append)
+            connection.set_progress_handler(count_instruction, 1)
+            started = time.perf_counter_ns()
+            try:
+                closed = check_preflight(snapshot, admission, assembly_id)
+            finally:
+                connection.set_trace_callback(None)
+                connection.set_progress_handler(None, 0)
+            preflight_samples.append({
+                "closed": closed, "vm_steps": instructions,
+                "prefix_guard_vm_steps": selection_start or instructions,
+                "selection_vm_steps": selection_instructions,
+                "suffix_check_vm_steps": instructions - selection_start - selection_instructions if selection_start else 0,
+                "milliseconds": (time.perf_counter_ns() - started) / 1_000_000,
+                "jsonl_reads": tuple(body_reads),
+                "jsonl_ranges": [(item_id, offsets[item_id], offsets[item_id] + length) for item_id, length in body_reads],
+            })
+            for statement in sql:
+                if "refs.block_ordinal>=" in statement or "WITH changed(sequence)" in statement:
+                    preflight_query_plans[statement] = connection.execute("EXPLAIN QUERY PLAN " + statement).fetchall()
+            return closed
+
+        measure.setattr(case.saver, "_provider_preflight_closed", observe_preflight)
+        for _ in range(20):
+            assert case.saver.prepare_model_call_boundary(
+                case.session, case.thread, turn_id=user.turn_id, execution_id=user.execution_id,
+                messages=messages, validated_predecessors={}, load_predecessor=False,
+            ) == (None, None if append_only else predecessor)
+        assert {sample["closed"] for sample in preflight_samples} == {append_only}
+        if append_only:
+            new_items = ("item-warm-assistant", "item-warm-tool") if tool_loop else (
+                earlier["root_input_item_id"], reminder_id, accepted["root_input_item_id"],
+            )
+            assert bounded_selections == [new_items] * 20
+            assert all({item_id for item_id, _ in sample["jsonl_reads"]} <= set(new_items)
+                       for sample in preflight_samples), preflight_samples[-1]
     elapsed = sorted(sample["milliseconds"] for sample in samples)
     provider_closure_samples = []
     provider_closure_plans = []
@@ -531,9 +610,8 @@ def test_next_user_extends_a_dispatched_prefix_in_the_same_epoch(
     if tool_loop:
         with case.saver._storage.storage.read_connection(case.session, case.thread, "") as connection:
             message_ids = dict(connection.execute("SELECT message_sequence, message_id FROM messages"))
-        assert [message_ids[sequence] for sequence in appended_sequences] == [
-            "earlier-assistant", "earlier-tool", "warm-assistant", "warm-tool",
-        ]
+        earlier_messages = ["earlier-assistant", "earlier-tool"] if scenario == "touched-old-pair" else []
+        assert [message_ids[sequence] for sequence in appended_sequences] == earlier_messages + ["warm-assistant", "warm-tool"]
         assert any(sql.startswith("WITH selected(sequence) AS (VALUES") for sql, _ in provider_closure_plans)
         assert all(0 < sample["vm_steps"] < 750 for sample in provider_closure_samples)
         assert all(sample["old_prefix_jsonl_bytes"] == 0 for sample in provider_closure_samples)
@@ -543,7 +621,7 @@ def test_next_user_extends_a_dispatched_prefix_in_the_same_epoch(
     encode_ms = (time.perf_counter_ns() - started) / 1_000_000
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     context.performance_dir.mkdir(parents=True, exist_ok=True)
-    (context.performance_dir / f"warm-prefix-{'tool-loop-' if tool_loop else ''}{additional_items}.json").write_text(
+    (context.performance_dir / f"warm-prefix-{scenario}-{additional_items}.json").write_text(
         json.dumps({
             "additional_items": additional_items,
             "prefix_items": len(prefix_ids),
@@ -553,6 +631,8 @@ def test_next_user_extends_a_dispatched_prefix_in_the_same_epoch(
             "p50_ms": median(elapsed), "p95_ms": elapsed[18], "max_ms": elapsed[-1],
             "query_plans": plans,
             "last_sample_jsonl_ranges": ranges,
+            "early_provider_preflight_samples": preflight_samples,
+            "early_provider_preflight_query_plans": preflight_query_plans,
             "prepare_and_seal_ms": prepare_ms,
             "provider_closure_samples": provider_closure_samples,
             "provider_closure_query_plans": provider_closure_plans,

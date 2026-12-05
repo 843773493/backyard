@@ -85,6 +85,7 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
         prepared_details: tuple[PreparedDetail, ...] = (),
         detail_store: ContextPlanDetailStore | None = None,
         validated_predecessors: _ValidatedPredecessors | None = None,
+        provider_preflight: bool = False,
     ) -> ContextAssemblySealReceipt:
         """在 dispatch 前持久化不可变 assembly snapshot。
 
@@ -217,6 +218,20 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
                     thread_id=thread_id, checkpoint_ns=checkpoint_ns,
                 )
             validate_assembly_details(connection, snapshot, checkpoint_ns, detail_key)
+            metadata: dict[str, object] = {
+                "session_id": snapshot.session_id,
+                "thread_id": snapshot.thread_id,
+                "assembly_id": snapshot.assembly_id,
+                "plan_hash": snapshot.plan_hash,
+                "request_hash": snapshot.request_hash,
+            }
+            if provider_preflight and snapshot.active_view_id is not None:
+                tail = self._storage.provider_preflight_tail(
+                    connection, checkpoint_ns=checkpoint_ns, view_id=snapshot.active_view_id,
+                    history_view_revision=snapshot.history_view_revision,
+                )
+                if tail is not None:
+                    metadata["provider_preflight_tail"] = tail._asdict() | {"view_id": snapshot.active_view_id}
             commit_id, _offset = self._storage._append_v2_records_transaction(
                 connection,
                 thread_id,
@@ -228,13 +243,7 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
                 subject_id=snapshot.assembly_id,
                 idempotency_key=f"assembly:{snapshot.assembly_id}",
                 begin_transaction=False,
-                metadata={
-                    "session_id": snapshot.session_id,
-                    "thread_id": snapshot.thread_id,
-                    "assembly_id": snapshot.assembly_id,
-                    "plan_hash": snapshot.plan_hash,
-                    "request_hash": snapshot.request_hash,
-                },
+                metadata=metadata,
             )
             timestamp = _now()
             snapshot_json = store_snapshot(connection, json.loads(seal.snapshot_json))

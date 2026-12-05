@@ -479,6 +479,7 @@ class RolloutCheckpointPersistenceMixin:
                 )} - set(inherited)
                 message_count = len(visible_sequences)
                 messages_state = "snapshot"
+            context_append_only = compaction_selection is None
             if current_messages is not None and messages_state != "view" and locator_view is not None and not stale_parent:
                 # messages view 用末尾 anchor 定位完整消息。移除消息时必须
                 # 同时移除其 typed group，不能留下多工具声明的前半组。
@@ -496,6 +497,7 @@ class RolloutCheckpointPersistenceMixin:
                     "AND previous.item_id NOT IN (SELECT value FROM json_each(?))",
                     (locator_view[0], _json(batch.item_ids)),
                 )} - set(batch.item_ids)
+                context_append_only = context_append_only and removed_items.isdisjoint(inherited)
                 inherited = [item_id for item_id in inherited if item_id not in removed_items]
             context_selection = compaction_selection if compaction_selection is not None else (
                 *inherited, *(item_id for item_id in batch.item_ids
@@ -618,6 +620,7 @@ class RolloutCheckpointPersistenceMixin:
                     thread_id=owner.thread_id,
                     view_id=view_id,
                     message_count=message_count,
+                    context_append_only=context_append_only,
                     compaction_intent=compaction_intent,
                 ),
                 transaction_id,
@@ -679,10 +682,11 @@ class RolloutCheckpointPersistenceMixin:
         thread_id: str,
         view_id: str,
         message_count: int,
+        context_append_only: bool,
         compaction_intent: ApplyCompactionCandidateIntent | None = None,
     ) -> dict[str, object]:
         """真实采用事件只保存候选身份及冻结资源引用，不保存数组 offset。"""
-        payload: dict[str, object] = {"message_count": message_count}
+        payload: dict[str, object] = {"message_count": message_count, "context_append_only": context_append_only}
         if compaction_intent is None:
             return payload
         payload["candidate_id"] = compaction_intent.frozen.candidate_id

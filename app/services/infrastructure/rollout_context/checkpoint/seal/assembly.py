@@ -334,6 +334,7 @@ def seal_snapshot(
             prepared_details=prepared_details + ((header,) if header is not None else ()),
             detail_store=owner._detail_store,
             validated_predecessors=validated_predecessors,
+            provider_preflight=prepared_request is not None and snapshot.selection_policy != "derived_request",
         )
         return receipt, projection
     except BaseException as error:

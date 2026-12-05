@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from typing import TYPE_CHECKING
 
@@ -33,8 +34,15 @@ from app.services.infrastructure.rollout_context.assembly.validation import (
 from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
     require_historical_scope,
 )
+from app.services.infrastructure.rollout_context.storage.catalog.view_sequences import (
+    ProviderPreflightPrefix,
+    ProviderPreflightTail,
+)
 from app.services.infrastructure.rollout_context.storage.primitives import (
     RolloutReadSnapshot,
+)
+from app.services.infrastructure.rollout_context.storage.transaction import (
+    load_committed_storage_commit,
 )
 
 if TYPE_CHECKING:
@@ -134,6 +142,45 @@ class ContextAssemblyReaderMixin:
             snapshot.connection, snapshot.session_id, snapshot.thread_id,
             checkpoint_ns=snapshot.checkpoint_ns,
             validated_predecessors=validated_predecessors,
+        )
+
+    @staticmethod
+    def provider_preflight_record(
+        snapshot: RolloutReadSnapshot, *, assembly_id: str,
+    ) -> ProviderPreflightPrefix | None:
+        """只读取已封存的逻辑范围信息。旧记录缺少此信息时由调用方精确检查。"""
+        row = snapshot.connection.execute(
+            "SELECT assembly.plan_hash,assembly.request_hash,commit_record.commit_id,assembly.execution_id,assembly.turn_id "
+            "FROM context_assemblies assembly "
+            "CROSS JOIN storage_commits commit_record ON commit_record.commit_kind='assembly_sealed' "
+            "AND commit_record.subject_id=assembly.assembly_id AND commit_record.idempotency_key=? "
+            "LEFT JOIN turn_records turn ON turn.turn_id=assembly.turn_id "
+            "LEFT JOIN context_assembly_selections root ON root.assembly_id=assembly.assembly_id "
+            "AND root.ref_type='canonical_item' AND root.ref_id=turn.root_input_item_id AND root.ref_thread_id=? "
+            "WHERE assembly.assembly_id=? AND assembly.session_id=? AND assembly.thread_id=? "
+            "AND (assembly.turn_id IS NULL OR root.included=1) AND commit_record.status='committed'",
+            (f"assembly:{assembly_id}", snapshot.thread_id, assembly_id, snapshot.session_id, snapshot.thread_id),
+        ).fetchone()
+        if row is None:
+            return None
+        commit = load_committed_storage_commit(snapshot.connection, commit_id=row[2])
+        metadata = json.loads(commit.metadata_json)
+        tail = metadata.get("provider_preflight_tail")
+        if tail is None:
+            return None
+        if (metadata["session_id"], metadata["thread_id"], metadata["assembly_id"],
+                metadata["plan_hash"], metadata["request_hash"]) != (
+            snapshot.session_id, snapshot.thread_id, assembly_id, row[0], row[1],
+        ):
+            raise RuntimeError(f"Provider 预检坐标与旧 assembly 不一致: {assembly_id}")
+        return ProviderPreflightPrefix(
+            assembly_id=assembly_id, execution_id=required_text(row[3], field="assembly.execution_id"),
+            turn_id=optional_text(row[4], field="assembly.turn_id"),
+            view_id=required_text(tail["view_id"], field="provider_preflight_tail.view_id"),
+            tail=ProviderPreflightTail(*(
+                non_negative_int(tail[field], field=f"provider_preflight_tail.{field}")
+                for field in ProviderPreflightTail._fields
+            )),
         )
 
     def _latest_context_assembly_connection(

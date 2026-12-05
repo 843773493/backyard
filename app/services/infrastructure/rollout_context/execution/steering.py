@@ -57,6 +57,14 @@ def _pending_steer_item_id(connection: sqlite3.Connection, session_id: str, thre
 
 
 class RolloutExecutionSteeringMixin:
+    @staticmethod
+    def has_execution_steer(connection: sqlite3.Connection, execution_id: str, predecessor_execution_id: str) -> bool:
+        """steer 可改变旧成员选择，即使没有新的 checkpoint。"""
+        return connection.execute(
+            "SELECT 1 FROM execution_steers WHERE execution_id IN (?,?) LIMIT 1",
+            (execution_id, predecessor_execution_id),
+        ).fetchone() is not None
+
     def execution_steer_snapshot(self, session_id: str, thread_id: str) -> ExecutionSteerSnapshot:
         """完整 pending 引用和水位来自同一事务；导入历史不属于当前控制面。"""
         try:

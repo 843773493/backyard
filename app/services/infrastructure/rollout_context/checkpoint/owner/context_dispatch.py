@@ -21,6 +21,7 @@ from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.dispatch_ref import SealedContextDispatchRef
 from app.domain.itemized.epoch.seal_binding import ContextSealPreparation
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
+from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.identity.item_projection import ItemProjectionManifest
 from app.domain.itemized.identity.refs import ContextRef
 from app.domain.itemized.identity.tool_call_identity import (
@@ -58,6 +59,13 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
     require_historical_scope,
 )
+from app.services.infrastructure.rollout_context.storage.catalog.view_ancestry import (
+    is_view_ancestor,
+)
+from app.services.infrastructure.rollout_context.storage.primitives import (
+    RolloutReadSnapshot,
+)
+from app.services.mapping.itemized.carrier_dedup import select_item_carriers
 from app.services.mapping.itemized.selection import resolve_selected_item
 
 if TYPE_CHECKING:
@@ -484,6 +492,7 @@ class ContextDispatchOwnerMixin:
         self, session_id: str, thread_id: str, *, turn_id: str | None,
         execution_id: str, messages: Sequence[object], checkpoint_ns: str = "",
         validated_predecessors: _ValidatedPredecessors,
+        load_predecessor: bool = True,
     ) -> tuple[ToolProtocolBoundaryConflict | None, ContextAssemblySnapshot | None]:
         """先提交 canonical group 并检查闭合；预期冲突不撤销已提交事实。"""
         admission = require_current_execution_admission(langgraph_thread_id=thread_id)
@@ -508,9 +517,19 @@ class ContextDispatchOwnerMixin:
                 messages=messages, checkpoint_ns=checkpoint_ns,
             )
             with self._context_reader.open_snapshot(session_id, thread_id, checkpoint_ns) as snapshot:
-                predecessor = self._storage.assemblies.latest_context_assembly(
-                    snapshot, validated_predecessors=validated_predecessors,
+                assemblies = self._storage.assemblies
+                assembly_id = assemblies._latest_context_assembly_id_connection(
+                    snapshot.connection, session_id, thread_id, checkpoint_ns=checkpoint_ns,
                 )
+                closed = assembly_id is not None and self._provider_preflight_closed(snapshot, admission, assembly_id)
+                if closed and not load_predecessor:
+                    return None, None
+                predecessor = None if assembly_id is None else assemblies._read_context_assembly_connection(
+                    snapshot.connection, session_id, thread_id, assembly_id=assembly_id, checkpoint_ns=checkpoint_ns,
+                    validated_predecessors=validated_predecessors,
+                )[0]
+                if closed:
+                    return None, predecessor
                 items = self._storage.checkpoints.committed_context_items(
                     snapshot, predecessor=predecessor,
                 )
@@ -520,6 +539,69 @@ class ContextDispatchOwnerMixin:
                 except ToolProtocolBoundaryConflict as conflict:
                     return conflict, predecessor
         return None, predecessor
+
+    def _provider_preflight_selection(
+        self, snapshot: RolloutReadSnapshot, admission: ExecutionAdmission, assembly_id: str,
+    ) -> tuple[str, ...] | None:
+        """只有能证明旧选集仍按原样继承时，才返回当前新增成员。"""
+        if admission.turn_id is None:
+            return None
+        connection = snapshot.connection
+        storage = self._storage.storage
+        checkpoints = self._storage.checkpoints
+        frozen = self._storage.assemblies.provider_preflight_record(
+            snapshot, assembly_id=assembly_id,
+        )
+        if frozen is None or (frozen.turn_id == admission.turn_id and frozen.execution_id != admission.execution_id):
+            return None
+        branch_id = snapshot.manifest.active_branch_id
+        if not self._storage.executions.has_dispatched_assembly(
+            connection, assembly_id=assembly_id, session_id=snapshot.session_id,
+            thread_id=snapshot.thread_id, execution_id=frozen.execution_id,
+            view_id=frozen.view_id, branch_id=branch_id,
+        ) or checkpoints._pending_context_epoch_row(connection, snapshot.checkpoint_ns) is not None:
+            return None
+        view_id = checkpoints.active_view_id(snapshot)
+        if view_id is None or not is_view_ancestor(connection, frozen.view_id, view_id):
+            return None
+        if self._storage.executions.has_execution_steer(
+            connection, admission.execution_id, frozen.execution_id,
+        ):
+            return None
+        if storage.provider_preflight_prefix_changed(
+            connection, assembly_id=assembly_id, thread_id=snapshot.thread_id, branch_id=branch_id, tail=frozen.tail,
+        ):
+            return None
+        item_ids, excluded = checkpoints.execution_context_selection(
+            connection, session_id=snapshot.session_id, thread_id=snapshot.thread_id,
+            checkpoint_ns=snapshot.checkpoint_ns, view_id=view_id,
+            predecessor=None, sealed_prefix=frozen,
+        )
+        return None if excluded else item_ids
+
+    def _provider_preflight_closed(
+        self, snapshot: RolloutReadSnapshot, admission: ExecutionAdmission, assembly_id: str,
+    ) -> bool:
+        item_ids = self._provider_preflight_selection(snapshot, admission, assembly_id)
+        if item_ids is None:
+            return False
+        if not item_ids:
+            return True
+        storage = self._storage.storage
+        by_id = {item.item_id: item for item in storage.read_items(
+            snapshot.session_id, snapshot.thread_id, checkpoint_ns=snapshot.checkpoint_ns,
+            item_ids=item_ids, snapshot=snapshot,
+        )}
+        items = tuple(by_id[item_id] for item_id in item_ids)
+        if any(relation.relation == "replaces" and relation.target_kind == "canonical_item"
+               for item in items for relation in item.provenance_relations):
+            return False
+        ids = tuple(item.item_id for item in select_item_carriers(items))
+        sequences = storage.appended_tool_message_sequences(
+            snapshot.connection, assembly_id=assembly_id, thread_id=snapshot.thread_id, item_ids=ids,
+            require_new_tool_groups=True,
+        )
+        return sequences is not None and ToolProtocolBoundary(snapshot.connection, sequences).is_safe(len(sequences))
 
     def read_tool_call_attachment(
         self, session_id: str, *, thread_id: str, tool_call_id: str,

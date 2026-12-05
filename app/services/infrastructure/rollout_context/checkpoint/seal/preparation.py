@@ -272,7 +272,7 @@ def prepared_context_plan_id(creation_key: str) -> str:
 
 def _validate_provider_tool_boundary(
     owner, snapshot: RolloutReadSnapshot, items: Sequence[CanonicalItemRecord], *,
-    execution_id: str, previous: ContextAssemblySnapshot | None, preparation: ContextSealPreparation,
+    previous: ContextAssemblySnapshot | None, preparation: ContextSealPreparation,
 ) -> None:
     previous_binding = None if previous is None else previous.seal_binding
     scoped_boundary = None
@@ -281,12 +281,13 @@ def _validate_provider_tool_boundary(
         prefix = previous_binding.prefix.state
         state = preparation.prefix_state
         # 同 epoch 和 parent 的编译只追加帧，seal 仍会校验冻结 parent hash。
-        if ((previous.session_id, previous.thread_id, previous.execution_id)
-                == (snapshot.session_id, snapshot.thread_id, execution_id)
+        if ((previous.session_id, previous.thread_id) == (snapshot.session_id, snapshot.thread_id)
                 and preparation.previous_assembly_id == previous.assembly_id
                 and state.parent == prefix.parent and state.epoch == prefix.epoch
                 and owner._storage.executions.has_dispatched_assembly(
-                    snapshot.connection, previous, branch_id=snapshot.manifest.active_branch_id,
+                    snapshot.connection, assembly_id=previous.assembly_id, session_id=snapshot.session_id,
+                    thread_id=snapshot.thread_id, execution_id=previous.execution_id, view_id=previous.active_view_id,
+                    branch_id=snapshot.manifest.active_branch_id,
                 )):
             ids = tuple(
                 item_id for frame in state.frames[len(prefix.frames):]
@@ -532,7 +533,12 @@ def freeze_registered_context(
                     initial_assembly = previous is not None and (
                         previous.session_id, previous.thread_id
                     ) != (session_id, thread_id)
-                    items = owner._storage.checkpoints.committed_context_items(read_snapshot, predecessor=previous)
+                    selected_tail = None if latest_id is None else owner._provider_preflight_selection(
+                        read_snapshot, admission, latest_id,
+                    )
+                    items = owner._storage.checkpoints.committed_context_items(
+                        read_snapshot, predecessor=previous, selected_tail=selected_tail,
+                    )
                     steer_input = owner._storage.executions.pending_steer_input(read_snapshot, execution_id)
                     if steer_input is not None:
                         if steer_input.projection_identity.projection_message_id not in {message.id for message in request_messages}:
@@ -664,8 +670,7 @@ def freeze_registered_context(
                         deselected_source_ids=context_source_manager.deselected_skill_source_ids(),
                     )
                     _validate_provider_tool_boundary(
-                        owner, read_snapshot, items, execution_id=execution_id,
-                        previous=previous, preparation=preparation,
+                        owner, read_snapshot, items, previous=previous, preparation=preparation,
                     )
                 omitted = ()
             if derived:

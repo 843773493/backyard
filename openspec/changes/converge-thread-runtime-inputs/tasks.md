@@ -10,7 +10,7 @@
 - [x] 2.3 连根移除新运行时的已处理通知选集和专用重建：迁齐领取与直接接收、冻结 metadata、Provider／LangGraph fence、差集、seal、transition owner、恢复／fork／序列化及其测试，不留空字段或 fallback。审查 `test_runtime_notice_consumption.py`：当前写入必须删除前缀、建立消费 epoch 或为 Fork 新写 acceptance 消费证明的断言，由新任务前缀与边界场景取代；保留仍适用的精确冷读、准入完整性和合法重建断言，不为继续生成旧记录保留生产入口。
 
 - [x] 2.4 沿同一 ContextStore 来源 writer 保持打断提醒及自动化仅发布的事务、权限和幂等边界。直接收敛 `rollout_context` 的 `execution_context_selection`，沿实际领取顺序执行队列 fence，移除普通消息后拼提醒及 prefix compiler 按类型移尾。工具预检、seal 和活动恢复投影消费同一选集的有序协议成员；不改变已有冻结 Graph channel。把重试作用域改在登记处，并修正同一 owner 的续写前驱选择：不继承无派发依据的已结束执行控制帧，不改原 seal 或为其开清理 epoch；确定未发出的候选不耗掉跨轮打断提醒。
-- [ ] 2.5 在现有 Turn anchor resolver 内，按稳定 Item（必要时到 content-part）在冻结 view 的位置及方向确定有序前缀范围。迁齐 reader、工具闭合校验、boundary writer 及 CSM source-cut，删除读方逐条按消息水位过滤和写方寻找最后满足水位成员的两套旧逻辑。先读后写沿现有事务复核传入的原范围，不接受只凭 Turn ID 换算切点；复用现有冲突用例核对拒绝时不创建分支或接受新任务。保留只读 history selector、非消息 header 和冲突规则；不改队列持久化、不增加顺序表、不为定界预读正文。
+- [x] 2.5 在现有 Turn anchor resolver 内，按稳定 Item（必要时到 content-part）在冻结 view 的位置及方向确定有序前缀范围。迁齐 reader、工具闭合校验、boundary writer 及 CSM source-cut，删除读方逐条按消息水位过滤和写方寻找最后满足水位成员的两套旧逻辑。先读后写沿现有事务复核传入的原范围，不接受只凭 Turn ID 换算切点；复用现有冲突用例核对拒绝时不创建分支或接受新任务。保留只读 history selector、非消息 header 和冲突规则；不改队列持久化、不增加顺序表、不为定界预读正文。
 - [x] 2.6 核对压缩采用、有界 Fork 与普通派生三个现有 owner 的来源选择及投影。在已观察到的断点修正 cut 之后来源误带入、有效保留尾部静默丢失或登记／审计来源被提升的问题，已有 owner 合同满足场景的路径只补断言；不扩大操作范围、不新增扫描、缓存或持久化轨道，不调整压缩策略或复制父执行状态。
 
 ## 3. 用已有虚线展示任务输入

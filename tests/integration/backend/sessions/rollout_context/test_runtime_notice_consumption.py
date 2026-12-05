@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import time
 from collections import Counter
 from collections.abc import Callable
 from contextlib import contextmanager
@@ -31,6 +32,10 @@ from app.domain.itemized.identity.item_projection import (
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.records import CanonicalItemRecord
 from app.prompting.factory import PromptSection, internal_message_factory
+from app.services.business.runtime_reminder import submit_execution_interruption_reminder
+from app.services.infrastructure.rollout_context.checkpoint.boundary.tool_protocol_boundary import (
+    ToolProtocolBoundary,
+)
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -40,6 +45,9 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_manager import (
     ContextSourceDescriptor,
     ContextSourceManager,
+)
+from app.services.infrastructure.rollout_context.storage.catalog import (
+    items as catalog_items,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.context_notices import (
     context_notice_metadata,
@@ -93,7 +101,7 @@ class NoticeCase:
         return accepted, self.saver.execution_admission(self.session, thread_id=self.thread,
                                                        execution_id=accepted["initial_execution_id"])
 
-    def prepare(self, admission, key, *, manager=None) -> ContextAssemblySnapshot:
+    def prepare(self, admission, key, *, manager=None, register_call=True) -> ContextAssemblySnapshot:
         with self.scope(admission):
             prepared = self.saver.prepare_context_for_provider(
                 self.session, self.thread, turn_id=admission.turn_id, execution_id=admission.execution_id,
@@ -105,6 +113,8 @@ class NoticeCase:
                 **self.activation(self.saver, plan_creation_idempotency_key=key),
             )
             snapshot = prepared["snapshot"]
+            if not register_call:
+                return snapshot
             with self.saver._storage.storage.read_connection(self.session, self.thread, "") as connection:
                 attempt = connection.execute("SELECT COALESCE(MAX(attempt),0)+1 FROM model_calls WHERE execution_id=?",
                                              (admission.execution_id,)).fetchone()[0]
@@ -253,7 +263,7 @@ def _wire_ids(snapshot):
                  if frame.item_refs[0].ref_type == "canonical_item")
 
 
-def test_acceptance_replay_does_not_select_unsealed_private_output(notice_case):
+def test_acceptance_replay_does_not_select_unsealed_private_output(notice_case, monkeypatch):
     case = notice_case
     internal, intent = case.internal("old")
     output_id = case.output(internal, "old")
@@ -262,6 +272,32 @@ def test_acceptance_replay_does_not_select_unsealed_private_output(notice_case):
     assert frozen == {"accepted_ingress_id": "ingress-first", "turn_id": admission.turn_id}
     late_output = case.output(internal, "late")
     _late_admission, late_intent = case.internal("late")
+    storage = case.saver._storage.storage
+    canonical = storage.jsonl_path(case.session, thread_id=case.thread)
+    with storage.read_connection(case.session, case.thread, "") as connection:
+        private_ranges = connection.execute(
+            "SELECT jsonl_offset, jsonl_offset+jsonl_length FROM item_catalog WHERE item_id IN (?,?)",
+            (output_id, late_output),
+        ).fetchall()
+    assert len(private_ranges) == 2
+    reads = []
+    open_path = Path.open
+
+    def observe_open(path, mode="r", *args, **kwargs):
+        stream = open_path(path, mode, *args, **kwargs)
+        if path == canonical and mode == "rb":
+            read = stream.read
+
+            def observe_read(size=-1):
+                start = stream.tell()
+                data = read(size)
+                reads.append((start, start + len(data)))
+                return data
+
+            stream.read = observe_read
+        return stream
+
+    monkeypatch.setattr(Path, "open", observe_open)
     replay, repeated_admission = case.user("first")
     assert replay["idempotent"] and repeated_admission == admission
     assert case.metadata(replay) == frozen
@@ -278,27 +314,144 @@ def test_acceptance_replay_does_not_select_unsealed_private_output(notice_case):
             case.session, case.thread, "", view_id, connection=connection, execution_fenced=True,
         )
     assert all(message.id not in {intent.message_id, late_intent.message_id, "private-old", "private-late"} for message in restored)
+    assert reads
+    assert not [(start, end) for start, end in reads
+                if any(start < private_end and private_start < end for private_start, private_end in private_ranges)]
 
 
-def test_next_user_extends_a_dispatched_prefix_in_the_same_epoch(notice_case):
+@pytest.mark.parametrize("additional_items", [0, 64])
+def test_next_user_extends_a_dispatched_prefix_in_the_same_epoch(
+    notice_case, monkeypatch, request, additional_items: int,
+):
     case = notice_case
     internal, _intent = case.internal("prior")
     before = case.prepare(internal, "prior-first")
     case.saver.update_model_call_outcome(case.session, thread_id=case.thread,
         model_call_id=before.model_call_id, outcome="completed", dispatch_state="completed")
     output_id = case.output(internal, "prior")
+    for index in range(additional_items):
+        case.output(internal, f"prior-{index}")
     prior_seal = case.prepare(internal, "prior-result")
     case.saver.update_model_call_outcome(case.session, thread_id=case.thread,
         model_call_id=prior_seal.model_call_id, outcome="completed", dispatch_state="completed")
     assert output_id in _wire_ids(prior_seal)
     old_sealed_bytes = canonical_json_bytes(prior_seal.to_dict())
+    abandoned, _ = case.internal("abandoned")
+    unsent = case.prepare(abandoned, "prior-unsent", register_call=False)
+    abandoned_item, = set(_wire_ids(unsent)) - set(_wire_ids(prior_seal))
+    case.saver._storage.assemblies.interrupt_unsent_context(unsent)
+    _earlier, reminder_owner = case.user("interrupted")
+    submit_execution_interruption_reminder(
+        checkpointer=case.saver, session_id=case.session, thread_id=case.thread,
+        active_tool_name=None, event_identity="warm-prefix", execution_id=reminder_owner.execution_id,
+    )
+    reminder_id = "item-checkpoint:interrupt:warm-prefix"
     accepted, user = case.user("user")
     case.restart()
+    checkpoints = case.saver._storage.checkpoints
+    assemblies = case.saver._storage.assemblies
+    prefix_ids = frozenset(_wire_ids(prior_seal))
+    body_reads = []
+    read_catalog_body = catalog_items.read_catalog_body
+
+    def observe_body(raw, **fields):
+        body_reads.append((fields["item_id"], len(raw)))
+        return read_catalog_body(raw, **fields)
+
+    samples = []
+    with case.scope(user), monkeypatch.context() as measure:
+        measure.setattr(catalog_items, "read_catalog_body", observe_body)
+        checkpoints.ensure_active_view_contains_turn_root(case.session, case.thread, turn_id=user.turn_id)
+        with case.saver._storage.storage.open_read_snapshot(case.session, case.thread, "") as read:
+            connection = read.connection
+            statement = None
+            instructions = 0
+            notice_instructions = 0
+            statements = {}
+
+            def start_statement(sql):
+                nonlocal statement
+                statement = sql
+                if sql.startswith("WITH possible AS ("):
+                    statements["notice_candidates"] = sql
+                elif sql.startswith("SELECT assembly.assembly_id FROM context_assemblies assembly"):
+                    statements["predecessor_eligibility"] = sql
+                elif sql.startswith("SELECT item_id, context_ordinal FROM context_view_items"):
+                    statements["canonical_selection"] = sql
+                elif sql.startswith("WITH selected(sequence) AS (VALUES"):
+                    statements["tool_closure"] = sql
+
+            def count_instruction():
+                nonlocal instructions, notice_instructions
+                instructions += 1
+                if statement is statements.get("notice_candidates"):
+                    notice_instructions += 1
+                return 0
+
+            for _ in range(20):
+                body_reads.clear()
+                instructions = notice_instructions = 0
+                connection.set_trace_callback(start_statement)
+                connection.set_progress_handler(count_instruction, 1)
+                started = time.perf_counter_ns()
+                try:
+                    selected_predecessor = assemblies._latest_context_assembly_id_connection(
+                        connection, case.session, case.thread, checkpoint_ns="",
+                    )
+                    predecessor_instructions = instructions
+                    selected = checkpoints.committed_context_items(read, predecessor=prior_seal)
+                    materialized_instructions = instructions - predecessor_instructions
+                    sequences = checkpoints.selected_context_message_sequences(read, items=selected)
+                    ToolProtocolBoundary(connection, sequences).validate(len(sequences))
+                finally:
+                    connection.set_trace_callback(None)
+                    connection.set_progress_handler(None, 0)
+                assert selected_predecessor == prior_seal.assembly_id
+                assert [item.item_id for item in selected[-2:]] == [reminder_id, accepted["root_input_item_id"]]
+                samples.append({
+                    "milliseconds": (time.perf_counter_ns() - started) / 1_000_000,
+                    "predecessor_vm_steps": predecessor_instructions,
+                    "selection_and_materialization_vm_steps": materialized_instructions,
+                    "closure_vm_steps": instructions - predecessor_instructions - materialized_instructions,
+                    "notice_vm_steps": notice_instructions,
+                    "old_prefix_jsonl_bytes": sum(length for item_id, length in body_reads if item_id in prefix_ids),
+                })
+            plans = {name: connection.execute("EXPLAIN QUERY PLAN " + sql).fetchall()
+                     for name, sql in statements.items()}
+            offsets = dict(connection.execute("SELECT item_id,jsonl_offset FROM item_catalog"))
+            ranges = [(item_id, offsets[item_id], offsets[item_id] + length) for item_id, length in body_reads]
+    elapsed = sorted(sample["milliseconds"] for sample in samples)
+    started = time.perf_counter_ns()
     sealed = case.prepare(user, "user-first")
+    prepare_ms = (time.perf_counter_ns() - started) / 1_000_000
+    started = time.perf_counter_ns()
+    wire_bytes = canonical_json_bytes(sealed.request_hash_preimage)
+    encode_ms = (time.perf_counter_ns() - started) / 1_000_000
+    context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
+    (context.artifacts_dir / f"warm-prefix-{additional_items}.json").write_text(
+        json.dumps({
+            "additional_items": additional_items,
+            "prefix_items": len(prefix_ids),
+            "applied_predecessor_assembly_id": prior_seal.assembly_id,
+            "unregistered_assembly_id": unsent.assembly_id,
+            "sealed_model_call_id": sealed.model_call_id,
+            "p50_ms": elapsed[9], "p95_ms": elapsed[18], "max_ms": elapsed[-1],
+            "query_plans": plans,
+            "last_sample_jsonl_ranges": ranges,
+            "prepare_and_seal_ms": prepare_ms,
+            "full_request_encode_ms": encode_ms,
+            "encoded_request_bytes": len(wire_bytes),
+            "samples": samples,
+        }, indent=2), encoding="utf-8",
+    )
+    assert all(0 < sample["notice_vm_steps"] < 1000 for sample in samples)
+    assert max(sample["predecessor_vm_steps"] for sample in samples) < 400
     prior = prior_seal.seal_binding.prefix.state
     current = sealed.seal_binding.prefix.state
     assert current.epoch == prior.epoch
     assert current.frames[:len(prior.frames)] == prior.frames
+    assert abandoned_item not in _wire_ids(sealed)
+    assert _wire_ids(sealed).count(reminder_id) == 1
     assert _wire_ids(sealed).count(accepted["root_input_item_id"]) == 1
     assert case.rows() == []
     assert canonical_json_bytes(case.saver.get_context_assembly(

@@ -368,12 +368,14 @@ class RolloutCheckpointQueriesMixin:
                 entry.ref.ref_id for entry in predecessor.selection
                 if entry.included and entry.ref.ref_type == "canonical_item" and entry.ref.ref_id not in excluded
             )
+        inherited_assembly_id = predecessor.assembly_id if same_owner and rebuild is None else None
         inherited_ids = set(inherited)
         root = connection.execute(
             "SELECT root_input_item_id FROM turn_records WHERE turn_id=?", (admission.turn_id,),
         ).fetchone()
         root_id = None if root is None else root[0]
         root_ordinal = item_ids.get(root_id)
+        needs_reminders = root_id not in inherited_ids
         # B 的根在首次领取才进入 view。只有实际前序执行在收敛时已提交的
         # 提醒，可以越过 B 可能更早的 acceptance cursor。
         earlier = connection.execute(
@@ -388,7 +390,17 @@ class RolloutCheckpointQueriesMixin:
         terminal = None if earlier is None else read_terminal_result(
             connection, execution_id=prior_execution_id, turn_id=earlier[1],
         )
+        # 先按执行或提醒种类点取候选，再查块成员。普通对话历史没有候选身份，
+        # 不必为筛出 display_only 来源而遍历其成员块。
         pending = connection.execute(
+            "WITH possible AS ("
+            "SELECT item_id FROM item_catalog WHERE execution_id=? AND turn_id IS NULL "
+            "UNION SELECT item_id FROM item_catalog WHERE ? AND semantic_kind='runtime_notice' "
+            "AND turn_scope='pending_next_turn'), candidates AS MATERIALIZED ("
+            "SELECT possible.item_id FROM possible WHERE NOT EXISTS ("
+            "SELECT 1 FROM context_assembly_selections prior "
+            "WHERE prior.assembly_id=? AND prior.ref_type='canonical_item' AND prior.ref_id=possible.item_id "
+            "AND prior.included=1)) "
             "SELECT * FROM (SELECT item.item_id, member.context_ordinal, item.execution_id, "
             "item.semantic_kind='runtime_notice' AND item.turn_scope='pending_next_turn' AS reminder, "
             "(item.execution_id=? AND (item.turn_scope IS NOT 'pending_next_turn' "
@@ -397,12 +409,14 @@ class RolloutCheckpointQueriesMixin:
             "AND execution.session_id=? AND execution.thread_id=? AND execution.execution_origin='turn' "
             "AND item.semantic_kind='runtime_notice' AND item.turn_scope='pending_next_turn' "
             "AND (item.commit_id<=? OR item.execution_id=? AND item.commit_id<=?)) AS eligible "
-            "FROM context_view_items member "
-            "JOIN item_catalog item ON item.item_id=member.item_id "
-            "JOIN executions execution ON execution.execution_id=item.execution_id "
-            "WHERE member.view_id=? AND member.visible=1 AND member.context_selected=1 "
+            "FROM candidates candidate CROSS JOIN item_catalog item ON item.item_id=candidate.item_id "
+            "CROSS JOIN executions execution ON execution.execution_id=item.execution_id "
+            "CROSS JOIN context_membership_items member ON member.item_id=item.item_id "
+            "CROSS JOIN context_view_item_blocks block ON block.block_id=member.block_id AND block.view_id=? "
+            "WHERE member.visible=1 AND member.context_selected=1 "
             "AND member.source_kind='display_only') WHERE eligible OR ? AND reminder ORDER BY context_ordinal",
-            (admission.execution_id, root_id not in inherited_ids, root_ordinal, session_id, thread_id,
+            (admission.execution_id, restore_reminders or needs_reminders, inherited_assembly_id,
+             admission.execution_id, needs_reminders, root_ordinal, session_id, thread_id,
              cursor.commit_id, prior_execution_id, None if terminal is None else terminal.commit_id,
              view_id, restore_reminders),
         ).fetchall()
@@ -411,7 +425,7 @@ class RolloutCheckpointQueriesMixin:
         ) if restore_reminders else {}
         order = {item_id: (ordinal, 0, ordinal) for item_id, ordinal in item_ids.items()}
         for item_id, ordinal, execution_id, _reminder, eligible in pending:
-            if item_id in excluded or item_id in inherited_ids:
+            if item_id in excluded:
                 continue
             if item_id in restored:
                 prior_root, notice_ordinal = restored[item_id]

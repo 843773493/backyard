@@ -92,8 +92,9 @@ class RolloutViewAnchorMixin:
 
     def resolve_replay_target(
         self, snapshot: RolloutReadSnapshot, target_id: str, *, target_kind: Literal["message", "turn"],
-    ) -> tuple[RolloutReplayTarget, tuple[int, ...]] | None:
-        """定点定位目标，沿冻结消息索引统计并返回需要核对正文的回执成员。"""
+        require_assistant_reply: bool,
+    ) -> tuple[RolloutReplayTarget, tuple[int, ...], tuple[int, ...]] | None:
+        """定点定位目标，沿冻结消息索引返回需核对正文的回执或回复成员。"""
         from app.services.infrastructure.rollout_context.storage.primitives import (
             RolloutReplayTarget,
         )
@@ -142,9 +143,9 @@ class RolloutViewAnchorMixin:
         if target[4] != "visible":
             return None
         anchor = self.resolve_turn_anchor(snapshot, target[2], anchor_mode="before")
-        removed, later_user, later_assistant, unresolved = connection.execute(
+        removed, later_user, later_assistant, unresolved, possible_replies = connection.execute(
             "WITH suffix AS (SELECT message.message_sequence, message.role, message.visibility, "
-            "member.context_ordinal, projection.has_tool_calls, "
+            "member.context_ordinal, projection.has_tool_calls, message.content_hash, "
             f"TRIM(projection.visible_text, {_MESSAGE_WHITESPACE})<>'' AS has_visible_text, "
             "CASE WHEN message.role='user' THEN 1 "
             "WHEN message.role<>'assistant' OR projection.has_tool_calls=1 THEN 0 "
@@ -164,15 +165,18 @@ class RolloutViewAnchorMixin:
             "SELECT COALESCE(SUM(counts_for_receipt),0), "
             "COALESCE(MAX(role='user' AND visibility='visible' AND context_ordinal>?),0), "
             "COALESCE(MAX(role='assistant' AND has_tool_calls=0 AND has_visible_text),0), "
-            "json_group_array(message_sequence) FILTER (WHERE counts_for_receipt IS NULL) FROM suffix",
+            "json_group_array(message_sequence) FILTER (WHERE counts_for_receipt IS NULL), "
+            "json_group_array(message_sequence) FILTER (WHERE ? AND role='assistant' "
+            "AND NOT has_visible_text AND counts_for_receipt=1 AND content_hash<>?) FROM suffix",
             (_EMPTY_LIST_CONTENT_HASH, messages_view_id, target[1],
-             checkpoint[7] == snapshot.manifest.active_branch_id, active_view_id, target[1]),
+             checkpoint[7] == snapshot.manifest.active_branch_id, active_view_id, target[1],
+             require_assistant_reply, _EMPTY_LIST_CONTENT_HASH),
         ).fetchone()
         return RolloutReplayTarget(
             message_sequence=target[0], message_ordinal=target[1], anchor=anchor,
             message_version=strict_text(channel[1], field="checkpoint_channels.channel_version"),
             is_latest_user=not later_user, has_assistant_reply=bool(later_assistant), removed_message_count=removed,
-        ), tuple(json.loads(unresolved))
+        ), tuple(json.loads(unresolved)), tuple(json.loads(possible_replies))
 
 
     def read_items_for_view(

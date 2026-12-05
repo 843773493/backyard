@@ -220,6 +220,7 @@ async def _build_service(
     jobs: list[dict[str, object]],
     trace_events: list[object] | None = None,
     *,
+    second_reply_content: str | list[str | dict[str, object]] = "第二答",
     extra_replies: tuple[AIMessage, ...] = (),
 ):
     session_bundle_factory(tmp_path, "ses_019c205391bb7a4b81b6728df70f63e6")
@@ -272,7 +273,7 @@ async def _build_service(
             tool_calls=[{"id": "call_1", "name": "read_file", "args": {}}],
         ),
         ToolMessage(id="tool-result-1", content="partial", tool_call_id="call_1"),
-        AIMessage(id="assistant_2", content="第二答", response_metadata=_metadata("assistant_2")),
+        AIMessage(id="assistant_2", content=second_reply_content, response_metadata=_metadata("assistant_2")),
         *extra_replies,
     ]
     await _put_checkpoint(
@@ -309,6 +310,35 @@ async def _read_latest(saver: RolloutCheckpointSaver):
     owner = saver.forks.source.resolve_main_thread_owner("ses_019c205391bb7a4b81b6728df70f63e6")
     with session_thread_owner_scope(owner, langgraph_thread_id=owner.thread_id):
         return await saver.aget_tuple(build_checkpoint_config(owner.thread_id))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("content", "visible"), [
+    pytest.param([{"type": "custom_output", "text": "仅显示在历史中的回复"}], True, id="structured"),
+    pytest.param(" " * (64 * 1024) + "截断后可见的回复", True, id="truncated"),
+    pytest.param([{"type": "reasoning", "reasoning": "仅有思考"}], False, id="reasoning"),
+])
+async def test_regenerate_uses_public_visibility_of_the_frozen_reply(
+    tmp_path, session_bundle_factory, frozen_provider_prepare, content, visible,
+) -> None:
+    service, saver, dispatcher = await _build_service(
+        frozen_provider_prepare, tmp_path, session_bundle_factory, [], second_reply_content=content,
+    )
+    owner = saver.forks.source.resolve_main_thread_owner("ses_019c205391bb7a4b81b6728df70f63e6")
+    latest = await _read_latest(saver)
+    assert latest is not None
+    messages = service._message_service.visible_messages_from_checkpoint(owner.session_id, owner.thread_id, latest)
+    assert any(message.message_id == "assistant_2" for message in messages) is visible
+    request = MessageReplayRequest(action="regenerate", acknowledge_context_only=True)
+    if visible:
+        result = await service.replay_turn(owner.session_id, "turn-2", request)
+        assert result.removed_message_count == 2
+        assert result.message_id == dispatcher.dispatched_message_id
+        assert dispatcher.pre_dispatch_message_ids == ["msg_1", "assistant_1"]
+    else:
+        with pytest.raises(ValueError, match="没有可重新生成的 Assistant 回复"):
+            await service.replay_turn(owner.session_id, "turn-2", request)
+        assert dispatcher.dispatched_message_id == ""
 
 
 @pytest.mark.asyncio

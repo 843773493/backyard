@@ -125,7 +125,7 @@ class SessionTurnReplayService:
                 )
                 resolved = await run_sync_shielded(
                     self._checkpointer.read_replay_target, session_id, owner.thread_id,
-                    target_id, target_kind=target_kind,
+                    target_id, target_kind=target_kind, require_assistant_reply=request.action == "regenerate",
                 )
                 if resolved is None or not is_user_visible_message(resolved[1]):
                     if target_kind == "turn":

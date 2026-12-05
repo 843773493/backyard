@@ -7,7 +7,6 @@ import json
 from contextlib import nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -20,6 +19,7 @@ from boxteam_plugin_sdk.request_context import (
 from app.agents.instruction_producers import freeze_initial_derived_sources
 from app.agents.model_retry_policy import ModelCooldowns
 from app.agents.policy import ToolPolicyResolver
+from app.core.identifier import create_uuid_hex
 from app.core.job_context import (
     reset_current_agent_id,
     reset_current_model_plan,
@@ -77,7 +77,6 @@ from app.services.orchestration.resource_activation import ResourceActivationCoo
 from app.services.orchestration.thread_residency import ThreadResidencyTracker
 from app.testing.model_stream import chat_completion_frames
 from configs.network import DirectProxy
-from tests.harness.python.run_context import TestRunContext
 from tests.integration.backend.sessions.rollout_context.test_context_production_prefix import (
     production_context as production_context,  # noqa: PLC0414
 )
@@ -113,9 +112,8 @@ def derived_history(production_context, derived_trace):
 
 
 @pytest.mark.asyncio
-async def test_input_release_preserves_cold_receipt_and_unaccepted_discard_allows_retry(production_context, request, monkeypatch, derived_trace):
+async def test_input_release_preserves_cold_receipt_and_unaccepted_discard_allows_retry(production_context, monkeypatch, derived_trace):
     saver, session, thread, connection, _manager, _prepare = production_context
-    context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     catalog = get_session_catalog_components(saver._storage.storage.sessions_dir)
     deadline = datetime.now(UTC) + timedelta(seconds=30)
     arguments = {"task_id": "failed-runtime-task", "plan_id": "failed-runtime-plan", "instruction": "冻结输入",
@@ -130,7 +128,7 @@ async def test_input_release_preserves_cold_receipt_and_unaccepted_discard_allow
         raise RuntimeError("实际工具装配失败")
 
     handler = DerivedExecutionHandler(saver=saver, config=None, activation=None, registry=lambda: None,
-        workspace_id=catalog.resolver.workspace_id, workspace_root=context.workspace_root, session_catalog=catalog,
+        workspace_id=catalog.resolver.workspace_id, workspace_root=catalog.sessions_root.parent.parent, session_catalog=catalog,
         trace_sink=derived_trace, tool_settings=lambda: None, tool_runtime=fail_runtime)
     with pytest.raises(RuntimeError, match="实际工具装配失败"):
         await handler.step(handle)
@@ -170,13 +168,12 @@ async def test_input_release_preserves_cold_receipt_and_unaccepted_discard_allow
 @pytest.mark.parametrize("sealed", [True, False], ids=["sealed-source", "initial-config"])
 @pytest.mark.parametrize("summary_model", [("basic-text", "chat_completions", "openai", "/chat/completions")], indirect=True)
 async def test_parameterized_handler_publishes_complete_result_and_reconcile_never_resends(
-    production_context, summary_model, request, sealed, derived_trace, derived_history,
+    production_context, summary_model, sealed, derived_trace, derived_history,
 ):
     saver, session, thread, connection, _manager, prepare = production_context
     parent = prepare("parent-derived-api") if sealed else None
     original_parent = None if parent is None else connection.execute(
         "SELECT * FROM executions WHERE execution_id=?", (parent["execution_id"],)).fetchone()
-    context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     deadline = datetime.now(UTC) + timedelta(seconds=30)
     recipe = {"provider_id": "summary", "model_id": "summary", "model": "big-pickle",
               "endpoint": "https://opencode.ai/zen/v1", "api_key": "${DERIVED_TEST_KEY}", "custom_llm_provider": "openai",
@@ -205,7 +202,7 @@ async def test_parameterized_handler_publishes_complete_result_and_reconcile_nev
     handler = DerivedExecutionHandler(saver=saver, config=SimpleNamespace(model_cooldowns=ModelCooldowns(), prepare_frozen_model_plan=prepare_frozen_model_plan,
             expand_llm_model=expand_llm_model, use_llm_credentials=nullcontext),
         activation=activation, registry=lambda: registry,
-        workspace_id=catalog.resolver.workspace_id, workspace_root=context.workspace_root, session_catalog=catalog,
+        workspace_id=catalog.resolver.workspace_id, workspace_root=catalog.sessions_root.parent.parent, session_catalog=catalog,
         trace_sink=derived_trace, tool_settings=lambda: None, tool_runtime=lambda _: ((), ()))
     registry = BackgroundTaskRegistry(store=BackgroundWorkStore(sessions_dir=saver._storage.storage.sessions_dir),
         residency_tracker=ThreadResidencyTracker(), handlers=(handler,))
@@ -278,29 +275,42 @@ async def test_parameterized_handler_publishes_complete_result_and_reconcile_nev
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("sealed", [True, False], ids=["sealed-source", "initial-config"])
-@pytest.mark.parametrize("parallel", [False, True], ids=["sequential", "same-batch"])
+@pytest.mark.parametrize(("source_kind", "parallel"), [
+    pytest.param("sealed", False, id="sequential-sealed-source"),
+    pytest.param("initial", False, id="sequential-initial-config"),
+    pytest.param("sealed", True, id="same-batch-sealed-source"),
+    pytest.param("initial", True, id="same-batch-initial-config"),
+    pytest.param("empty", True, id="same-batch-empty-thread"),
+])
 @pytest.mark.parametrize("summary_model", [("basic-text", "chat_completions", "openai", "/chat/completions")], indirect=True)
 async def test_public_submission_runs_original_file_tools_and_preserves_source(
-    production_context, summary_model, request, monkeypatch, sealed, parallel, derived_trace,
+    production_context, summary_model, monkeypatch, source_kind, parallel, derived_trace,
+    session_bundle_factory,
 ):
     saver, session, thread, connection, _manager, prepare = production_context
-    context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
+    sealed = source_kind == "sealed"
+    empty = source_kind == "empty"
+    if empty:
+        session = f"ses_{create_uuid_hex()}"
+        session_bundle_factory(saver._storage.storage.sessions_dir, session)
+        thread = saver._storage.storage.main_thread_id(session)
+        assert not saver._storage.storage.root(session, thread_id=thread).exists()
     catalog = get_session_catalog_components(saver._storage.storage.sessions_dir)
+    workspace_root = catalog.sessions_root.parent.parent
     gateway_id = "gateway_" + "1" * 32
     request_id = "derived-file-tools-request"
-    paths = WorkspaceFilePaths(workspace=context.workspace_root, workspace_id=catalog.resolver.workspace_id, bindings=None)
-    navigation = ResourceNavigation(workspace_root=context.workspace_root, workspace_id=catalog.resolver.workspace_id, file_paths=paths)
+    paths = WorkspaceFilePaths(workspace=workspace_root, workspace_id=catalog.resolver.workspace_id, bindings=None)
+    navigation = ResourceNavigation(workspace_root=workspace_root, workspace_id=catalog.resolver.workspace_id, file_paths=paths)
     mutations = WorkspaceTextMutationOwner(paths=paths)
-    outputs = ToolOutputStore(workspace_root=context.workspace_root)
+    outputs = ToolOutputStore(workspace_root=workspace_root)
     for name, text in (("one.txt", "第一份文件的实际内容"), ("two.txt", "第二份文件的实际内容")):
-        (context.workspace_root / name).write_text(text, encoding="utf-8")
+        (workspace_root / name).write_text(text, encoding="utf-8")
 
     def no_artifact(*_args, **_kwargs):
         raise AssertionError("普通文件读取不应访问 artifact")
 
     def tool_runtime(frozen):
-        return build_derived_tools(frozen, workspace_root=context.workspace_root, resource_navigation=navigation,
+        return build_derived_tools(frozen, workspace_root=workspace_root, resource_navigation=navigation,
             text_mutations=mutations, artifact_reader=no_artifact, output_store=outputs)
 
     tools, _ = tool_runtime(SimpleNamespace(allowed_tool_ids=("read_file",), gateway_id=gateway_id, session_id=session, thread_id=thread))
@@ -322,15 +332,16 @@ async def test_public_submission_runs_original_file_tools_and_preserves_source(
     )
     settings = AgentToolSettingsService(
         tool_catalog=SimpleNamespace(list_tool_definitions=list_tool_definitions),
-        selection_store=ToolSelectionStore(boxteam_root=context.workspace_root / ".boxteam"),
+        selection_store=ToolSelectionStore(boxteam_root=workspace_root / ".boxteam"),
         config_service=config, test_supported_tools={"read_file"})
     _, tool_set = settings.derived_tools("default", ("read_file",))
     parent = prepare("parent-file-tools", supplier=lambda: tool_set) if sealed else None
     original_parent = None if parent is None else connection.execute(
         "SELECT * FROM executions WHERE execution_id=?", (parent["execution_id"],)).fetchone()
-    with saver._context_reader.open_snapshot(session, thread, "") as source:
-        source_view = saver._storage.checkpoints.active_view_id(source)
-    original_view = connection.execute("SELECT * FROM context_views WHERE view_id=?", (source_view,)).fetchone()
+    if not empty:
+        with saver._context_reader.open_snapshot(session, thread, "") as source:
+            source_view = saver._storage.checkpoints.active_view_id(source)
+        original_view = connection.execute("SELECT * FROM context_views WHERE view_id=?", (source_view,)).fetchone()
     read_calls = []
     navigate = navigation.navigate
 
@@ -368,7 +379,7 @@ async def test_public_submission_runs_original_file_tools_and_preserves_source(
     config.prepare_frozen_model_plan = prepare_frozen_model_plan
     config.expand_llm_model = expand_llm_model
     config.use_llm_credentials = nullcontext
-    roles = ["system", "user", "user"]
+    roles = ["system", "user"] if empty else ["system", "user", "user"]
     interactions = []
     batches = (("one", "two"),) if parallel else (("one",), ("two",))
     for index, names in enumerate((*batches, ())):
@@ -384,7 +395,7 @@ async def test_public_submission_runs_original_file_tools_and_preserves_source(
     activation = ResourceActivationCoordinator(registry=ResourceRegistry(), saver=saver,
         body_store=ResourceActivationBodyStore(saver._storage, saver._detail_store))
     handler = DerivedExecutionHandler(saver=saver, config=config, activation=activation, registry=lambda: registry,
-        workspace_id=catalog.resolver.workspace_id, workspace_root=context.workspace_root, session_catalog=catalog,
+        workspace_id=catalog.resolver.workspace_id, workspace_root=workspace_root, session_catalog=catalog,
         trace_sink=derived_trace, tool_settings=lambda: settings, tool_runtime=tool_runtime)
     store = BackgroundWorkStore(sessions_dir=saver._storage.storage.sessions_dir)
     registry = BackgroundTaskRegistry(store=store, residency_tracker=ThreadResidencyTracker(), handlers=(handler,))
@@ -419,22 +430,29 @@ async def test_public_submission_runs_original_file_tools_and_preserves_source(
         assert set(checked_tool_agents) == {"default"}
         assert len(read_calls) == 2 and all(value == gateway_id for _, value in read_calls)
         assert {uri.rsplit("/", 1)[-1] for uri, _ in read_calls} == {"one.txt", "two.txt"}
-        with saver._context_reader.open_snapshot(session, thread, "") as source:
-            assert saver._storage.checkpoints.active_view_id(source) == source_view
-        assert connection.execute("SELECT * FROM context_views WHERE view_id=?", (source_view,)).fetchone() == original_view
-        if parent is not None:
-            assert connection.execute("SELECT * FROM executions WHERE execution_id=?", (parent["execution_id"],)).fetchone() == original_parent
         result = handler.completed_result(frozen)
         snapshot = saver.get_context_assembly(session, thread, assembly_id=result["dispatch_ref"]["assembly_id"])
         messages = snapshot.request_hash_preimage["messages"]
         assert [message["tool_call_id"] for message in messages if message["role"] == "tool"] == ["read-one", "read-two"]
         assert "第一份文件的实际内容" in str(messages) and "第二份文件的实际内容" in str(messages)
         assert "实际内容" not in receipt.model_dump_json() and "两份文件读取完成" not in receipt.model_dump_json()
-        assert connection.execute("SELECT DISTINCT status FROM retention_refs WHERE retention_id=?",
-            (f"derived-input:{frozen.plan_id}",)).fetchall() == [("released",)]
+        with saver._context_reader.open_snapshot(session, thread, "") as source:
+            assert saver._storage.checkpoints.active_view_id(source) == receipt.source_view_id
+            if empty:
+                assert accepted.source_last_ref is None and receipt.source_last_ref is None
+                assert frozen.refs == () and frozen.source_assembly_id is None
+                assert source.connection.execute("SELECT turn_id FROM turn_records").fetchall() == []
+            else:
+                assert receipt.source_last_ref is not None
+                assert receipt.source_view_id == source_view
+                assert source.connection.execute("SELECT * FROM context_views WHERE view_id=?", (source_view,)).fetchone() == original_view
+                if parent is not None:
+                    assert source.connection.execute("SELECT * FROM executions WHERE execution_id=?", (parent["execution_id"],)).fetchone() == original_parent
+            assert source.connection.execute("SELECT DISTINCT status FROM retention_refs WHERE retention_id=?",
+                (f"derived-input:{frozen.plan_id}",)).fetchall() == [("released",)]
+            assert source.connection.execute("SELECT attempt FROM model_calls WHERE execution_id=? ORDER BY attempt",
+                (result["execution_id"],)).fetchall() == [(index,) for index in range(1, len(interactions) + 1)]
         assert saver._storage.assemblies.find_referenced_context_details(session, thread, detail_refs=(handler.descriptor_input(handle.descriptor)[0],))
-        assert connection.execute("SELECT attempt FROM model_calls WHERE execution_id=? ORDER BY attempt",
-            (result["execution_id"],)).fetchall() == [(index,) for index in range(1, len(interactions) + 1)]
         assert (await handler.reconcile(handle)).result == result
         assert controller.transport.hit_counts == {index: 1 for index in range(len(interactions))}
     finally:

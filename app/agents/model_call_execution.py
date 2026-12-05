@@ -574,7 +574,7 @@ class ModelCallExecution:
             compile_derived_request,
         )
 
-        if not items or not (boundaries := closed_source_boundaries(items)) or boundaries[-1] != len(items):
+        if items and (not (boundaries := closed_source_boundaries(items)) or boundaries[-1] != len(items)):
             raise ValueError("derived-source-unavailable: 派生执行必须读取冻结闭合范围")
         prepared_instruction = internal_message_factory.build(kind="derived_task_instruction", control=instruction)
         body = prepared_instruction.content

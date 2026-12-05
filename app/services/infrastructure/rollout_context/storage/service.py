@@ -54,6 +54,7 @@ from app.services.infrastructure.rollout_context.storage.primitives import (
     MessageCodec,
     RolloutCheckpointIndex,
     RolloutManifest,
+    RolloutNotMaterializedError,
     RolloutReadSnapshot,
     _RolloutFileLock,
     _RolloutOperationLock,
@@ -400,6 +401,16 @@ class RolloutStorage(
 
     def initialize(self, session_id: str, checkpoint_ns: str='', *, thread_id: str | None=None, validate_jsonl_items: bool=True) -> RolloutManifest:
         return self._maintenance_owner.initialize(session_id, checkpoint_ns, thread_id=thread_id, validate_jsonl_items=validate_jsonl_items)
+
+    def initialize_empty_source(self, session_id: str, thread_id: str, checkpoint_ns: str) -> None:
+        """显式选择新 Thread 为来源时物化真实空视图。"""
+        try:
+            self.read_lock(session_id, thread_id, checkpoint_ns)
+        except RolloutNotMaterializedError:
+            with self._lock(thread_id, checkpoint_ns, session_id=session_id):
+                root = self.root(session_id, checkpoint_ns, thread_id=thread_id)
+                if not root.exists() and not root.is_symlink():
+                    self.initialize(session_id, checkpoint_ns, thread_id=thread_id)
 
     def _rollout_id(
         self, session_id: str, *, thread_id: str, checkpoint_ns: str

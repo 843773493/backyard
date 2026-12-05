@@ -82,7 +82,7 @@ class DerivedExecutionDTO(BaseModel):
     thread_id: CanonicalThreadId
     status: BackgroundTaskStatus
     source_view_id: str
-    source_last_ref: DerivedItemReferenceDTO
+    source_last_ref: DerivedItemReferenceDTO | None = None
     created_at: datetime
     started_at: datetime | None = None
     ended_at: datetime | None = None

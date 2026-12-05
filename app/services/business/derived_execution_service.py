@@ -199,12 +199,12 @@ class DerivedExecutionService:
         result = await run_sync_shielded(self._handler.completed_result, frozen) if handle.status == "completed" else None
         if handle.status == "completed" and result is None:
             raise RuntimeError("已完成派生任务缺少 canonical 完整结果")
-        source = frozen.refs[-1]
+        source = frozen.refs[-1] if frozen.refs else None
         note = handle.metadata.get("status_note")
         return DerivedExecutionDTO(task_id=handle.task_id, session_id=handle.session_id, thread_id=handle.thread_id,
             status=handle.status, created_at=handle.created_at, started_at=handle.started_at, ended_at=handle.ended_at,
             error=bounded_failure_text(note) if handle.status == "failed" and isinstance(note, str) else None,
-            source_view_id=frozen.source_view_id, source_last_ref=DerivedItemReferenceDTO(
+            source_view_id=frozen.source_view_id, source_last_ref=None if source is None else DerivedItemReferenceDTO(
                 session_id=source.session_id, thread_id=source.thread_id, item_id=source.ref_id, content_hash=source.content_hash),
             result=None if result is None else self._result_dto(result))
 

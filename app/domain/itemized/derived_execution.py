@@ -44,8 +44,10 @@ class FrozenDerivedInput:
             raise TypeError("派生 namespace 必须是字符串")
         if self.source_assembly_id is not None:
             _non_empty_string(self.source_assembly_id, "source_assembly_id")
-        if not self.refs or any(not isinstance(ref, ContextRef) or ref.ref_type != "canonical_item" for ref in self.refs):
-            raise ValueError("派生来源必须是非空 canonical 引用")
+        if any(not isinstance(ref, ContextRef) or ref.ref_type != "canonical_item" for ref in self.refs):
+            raise ValueError("派生来源必须使用 canonical 引用")
+        if not self.refs and (self.source_assembly_id is not None or self.summary_result_ref is not None):
+            raise ValueError("空派生前缀不能继承已有封存或摘要")
         if len({(ref.session_id, ref.thread_id, ref.ref_id) for ref in self.refs}) != len(self.refs):
             raise ValueError("派生来源不得重复")
         if any(not isinstance(tool, str) or not tool for tool in self.allowed_tool_ids) or len(set(self.allowed_tool_ids)) != len(self.allowed_tool_ids):

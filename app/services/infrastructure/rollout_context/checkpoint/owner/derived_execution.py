@@ -38,6 +38,8 @@ class DerivedExecutionOwnerMixin:
     ) -> DetailRef:
         """同键只冻结一次；后续父 append、默认值及当前时间不改写已受理输入。"""
         retention_id = f"derived-input:{plan_id}"
+        if item_ids is None:
+            self._storage.storage.initialize_empty_source(session_id, thread_id, checkpoint_ns)
         with self._context_reader.open_snapshot(session_id, thread_id, checkpoint_ns) as read:
             existing = read.connection.execute(
                 "SELECT reference_id FROM retention_refs WHERE retention_id=?", (retention_id,),
@@ -56,9 +58,13 @@ class DerivedExecutionOwnerMixin:
                         raise ValueError("derived-source-mismatch: 显式来源不是当前 view 的有序 selection")
                     items = selected
                 boundaries = closed_source_boundaries(items)
-                if not boundaries or item_ids is not None and boundaries[-1] != len(items):
+                source_size = boundaries[-1] if boundaries else 0
+                if (source_size == 0 and (items or item_ids is not None)
+                        or item_ids is not None and source_size != len(item_ids)):
                     raise ValueError("derived-source-unavailable: 来源没有合法闭合前缀")
-                items = items[:boundaries[-1]]
+                items = items[:source_size]
+                if not items:
+                    source_assembly_id = None
                 owners = {row[0]: row[1:] for row in read.connection.execute(
                     "SELECT item.item_id,COALESCE(execution.session_id,turn.session_id,?),"
                     "COALESCE(execution.thread_id,turn.thread_id,?) FROM item_catalog item "
@@ -71,7 +77,7 @@ class DerivedExecutionOwnerMixin:
                                                       thread_id=owners[item.item_id][1]) for item in items)
                 summary = self._storage.compactions.select_ready_for_refs(
                     read.connection, session_id, thread_id, refs, checkpoint_ns=checkpoint_ns,
-                )
+                ) if refs else None
         if existing is not None:
             ref = detail_ref_from_key(existing[0])
             frozen = self.read_derived_input(session_id, thread_id, ref, checkpoint_ns=checkpoint_ns)

@@ -68,7 +68,6 @@ from app.services.orchestration.background_work.registry import BackgroundTaskRe
 from app.services.orchestration.resource_activation import ResourceActivationCoordinator
 from app.services.orchestration.thread_residency import ThreadResidencyTracker
 from configs.network import DirectProxy
-from tests.harness.python.run_context import TestRunContext
 from tests.integration.backend.sessions.rollout_context.test_context_production_prefix import (
     production_context as production_context,  # noqa: PLC0414
 )
@@ -112,14 +111,13 @@ def generation_case(production_context, summary_model):
 
 
 @pytest.fixture
-async def compaction_runtime_case(generation_case, request):
+async def compaction_runtime_case(generation_case):
     saver, session, thread, _connection, _model, _controller, activation, freeze = generation_case
     freeze(count=1, payload_size=400)
     # runtime 自己冻结范围，去掉仅供生成器测试的未受理候选。
     saver._storage.compactions.discard(session, thread, "full-generation", reason="generator-fixture-not-scheduled")
     saver.accept_turn(session, thread_id=thread, accepted_ingress_id="runtime-new-tail", acceptance_idempotency_key="runtime-tail-accept",
                       job_id="runtime-tail-job", admission_idempotency_key="runtime-tail-admit", payload="最新输入保留在外", payload_kind="text")
-    context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     recipe = {"provider_id": "summary", "model_id": "summary", "model": "big-pickle", "endpoint": "https://opencode.ai/zen/v1",
               "api_key": "${COMPACTION_TEST_KEY}", "custom_llm_provider": "openai",
               "api_mode": {"protocol": "chat_completions", "model_info": {}, "supports_reasoning": {}}}
@@ -152,7 +150,8 @@ async def compaction_runtime_case(generation_case, request):
     store = BackgroundWorkStore(sessions_dir=saver._storage.storage.sessions_dir)
     trace_sink = TraceEventStore(sessions_dir=saver._storage.storage.sessions_dir)
     handler = CompactionTaskHandler(saver=saver, config=config, activation=activation, registry=lambda: registry,
-        workspace_id=catalog.resolver.workspace_id, workspace_root=context.workspace_root, session_catalog=catalog, trace_sink=trace_sink)
+        workspace_id=catalog.resolver.workspace_id, workspace_root=catalog.sessions_root.parent.parent,
+        session_catalog=catalog, trace_sink=trace_sink)
     registry = BackgroundTaskRegistry(store=store, residency_tracker=ThreadResidencyTracker(), handlers=(handler,))
     runtime = AgentSummarizationCompactor(config_service=config, saver=saver, registry=registry,
                                          sessions=SimpleNamespace(session_read_admission=store.admission))

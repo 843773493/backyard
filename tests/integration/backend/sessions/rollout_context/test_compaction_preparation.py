@@ -108,7 +108,6 @@ async def test_simulated_candidate_matches_final_frozen_request_without_early_se
 async def model_preparation_case(generation_case, compaction_runtime_case, production_context, request, monkeypatch):
     """真实模型准备、候选任务和 Saver；只隔离配置及 Session 生命周期。"""
     from contextlib import nullcontext
-    from pathlib import Path
 
     from langchain.agents.middleware import ModelRequest
     from langgraph.runtime import ExecutionInfo, Runtime
@@ -129,7 +128,6 @@ async def model_preparation_case(generation_case, compaction_runtime_case, produ
         reset_current_execution_resource_activation,
         set_current_execution_resource_activation,
     )
-    from tests.harness.python.run_context import TestRunContext
 
     saver, session, thread, connection, model, controller, activation, _freeze = generation_case
     compactor, registry, _handler, recipe, _preparations = compaction_runtime_case
@@ -164,9 +162,8 @@ async def model_preparation_case(generation_case, compaction_runtime_case, produ
     policy = CompactionPolicy()
     enabled = [False]
     monkeypatch.setattr(compactor, "policy", lambda: (policy, enabled[0]))
-    context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     producer = RegisteredToolSetProducer(
-        agent_id="default", selection_reader=ToolSelectionStore(boxteam_root=context.workspace_root / ".boxteam"),
+        agent_id="default", selection_reader=ToolSelectionStore(boxteam_root=saver._storage.storage.sessions_dir.parent),
         policy_resolver=ToolPolicyResolver(policy_defaults={}, policy_rules={}, restrictions={}), tools=(), metadata={},
     )
     execution = ModelCallExecution(

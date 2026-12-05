@@ -11,9 +11,10 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from statistics import median
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.base import empty_checkpoint
 
 from app.core.execution_admission_context import execution_admission_scope
@@ -101,11 +102,12 @@ class NoticeCase:
         return accepted, self.saver.execution_admission(self.session, thread_id=self.thread,
                                                        execution_id=accepted["initial_execution_id"])
 
-    def prepare(self, admission, key, *, manager=None, register_call=True) -> ContextAssemblySnapshot:
+    def prepare(self, admission, key, *, manager=None, register_call=True, request_messages=()) -> ContextAssemblySnapshot:
         with self.scope(admission):
             prepared = self.saver.prepare_context_for_provider(
                 self.session, self.thread, turn_id=admission.turn_id, execution_id=admission.execution_id,
                 plan_creation_idempotency_key=key, seal_idempotency_key="seal:" + key,
+                request_messages=request_messages,
                 context_source_manager=manager if manager is not None else ContextSourceManager(
                     owner=ContextSourceOwnerKey(self.session, self.thread), control_state_port=self.saver),
                 tool_set_supplier=lambda: ToolSetSnapshot(selection_revision=sha256_jcs({}), tools=()),
@@ -320,8 +322,9 @@ def test_acceptance_replay_does_not_select_unsealed_private_output(notice_case, 
 
 
 @pytest.mark.parametrize("additional_items", [0, 64])
+@pytest.mark.parametrize("tool_loop", [False, True], ids=["next-turn", "tool-loop"])
 def test_next_user_extends_a_dispatched_prefix_in_the_same_epoch(
-    notice_case, monkeypatch, request, additional_items: int,
+    notice_case, monkeypatch, request, additional_items: int, tool_loop: bool,
 ):
     case = notice_case
     internal, _intent = case.internal("prior")
@@ -347,10 +350,25 @@ def test_next_user_extends_a_dispatched_prefix_in_the_same_epoch(
     )
     reminder_id = "item-checkpoint:interrupt:warm-prefix"
     accepted, user = case.user("user")
+    messages = ()
+    predecessor = prior_seal
+    if tool_loop:
+        predecessor = case.prepare(user, "user-before-tool")
+        case.saver.update_model_call_outcome(case.session, thread_id=case.thread,
+            model_call_id=predecessor.model_call_id, outcome="completed", dispatch_state="completed")
+        messages = (
+            AIMessage(content="", id="warm-assistant", tool_calls=[
+                {"name": "read_file", "args": {"path": "README.md"}, "id": "warm-read"},
+            ]),
+            ToolMessage(content="本次工具结果", id="warm-tool", tool_call_id="warm-read", name="read_file"),
+        )
+        with case.scope(user):
+            case.saver.ensure_request_items(case.session, case.thread, turn_id=user.turn_id,
+                                           execution_id=user.execution_id, messages=messages)
     case.restart()
     checkpoints = case.saver._storage.checkpoints
     assemblies = case.saver._storage.assemblies
-    prefix_ids = frozenset(_wire_ids(prior_seal))
+    prefix_ids = frozenset(_wire_ids(predecessor))
     body_reads = []
     read_catalog_body = catalog_items.read_catalog_body
 
@@ -367,7 +385,18 @@ def test_next_user_extends_a_dispatched_prefix_in_the_same_epoch(
             statement = None
             instructions = 0
             notice_instructions = 0
+            selection_instructions = 0
             statements = {}
+            select_context = checkpoints.execution_context_selection
+
+            def observe_selection(*args, **kwargs):
+                nonlocal selection_instructions
+                before = instructions
+                result = select_context(*args, **kwargs)
+                selection_instructions = instructions - before
+                return result
+
+            measure.setattr(checkpoints, "execution_context_selection", observe_selection)
 
             def start_statement(sql):
                 nonlocal statement
@@ -399,20 +428,24 @@ def test_next_user_extends_a_dispatched_prefix_in_the_same_epoch(
                         connection, case.session, case.thread, checkpoint_ns="",
                     )
                     predecessor_instructions = instructions
-                    selected = checkpoints.committed_context_items(read, predecessor=prior_seal)
-                    materialized_instructions = instructions - predecessor_instructions
+                    selected = checkpoints.committed_context_items(read, predecessor=predecessor)
+                    before_closure = instructions
                     sequences = checkpoints.selected_context_message_sequences(read, items=selected)
                     ToolProtocolBoundary(connection, sequences).validate(len(sequences))
                 finally:
                     connection.set_trace_callback(None)
                     connection.set_progress_handler(None, 0)
-                assert selected_predecessor == prior_seal.assembly_id
-                assert [item.item_id for item in selected[-2:]] == [reminder_id, accepted["root_input_item_id"]]
+                assert selected_predecessor == predecessor.assembly_id
+                if tool_loop:
+                    assert [item.semantic_kind for item in selected[-2:]] == ["tool_call", "tool_result"]
+                else:
+                    assert [item.item_id for item in selected[-2:]] == [reminder_id, accepted["root_input_item_id"]]
                 samples.append({
                     "milliseconds": (time.perf_counter_ns() - started) / 1_000_000,
                     "predecessor_vm_steps": predecessor_instructions,
-                    "selection_and_materialization_vm_steps": materialized_instructions,
-                    "closure_vm_steps": instructions - predecessor_instructions - materialized_instructions,
+                    "selection_vm_steps": selection_instructions,
+                    "materialization_vm_steps": before_closure - predecessor_instructions - selection_instructions,
+                    "closure_vm_steps": instructions - before_closure,
                     "notice_vm_steps": notice_instructions,
                     "old_prefix_jsonl_bytes": sum(length for item_id, length in body_reads if item_id in prefix_ids),
                 })
@@ -422,20 +455,20 @@ def test_next_user_extends_a_dispatched_prefix_in_the_same_epoch(
             ranges = [(item_id, offsets[item_id], offsets[item_id] + length) for item_id, length in body_reads]
     elapsed = sorted(sample["milliseconds"] for sample in samples)
     started = time.perf_counter_ns()
-    sealed = case.prepare(user, "user-first")
+    sealed = case.prepare(user, "user-first", request_messages=messages)
     prepare_ms = (time.perf_counter_ns() - started) / 1_000_000
     started = time.perf_counter_ns()
     wire_bytes = canonical_json_bytes(sealed.request_hash_preimage)
     encode_ms = (time.perf_counter_ns() - started) / 1_000_000
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    (context.artifacts_dir / f"warm-prefix-{additional_items}.json").write_text(
+    (context.artifacts_dir / f"warm-prefix-{'tool-loop-' if tool_loop else ''}{additional_items}.json").write_text(
         json.dumps({
             "additional_items": additional_items,
             "prefix_items": len(prefix_ids),
-            "applied_predecessor_assembly_id": prior_seal.assembly_id,
+            "applied_predecessor_assembly_id": predecessor.assembly_id,
             "unregistered_assembly_id": unsent.assembly_id,
             "sealed_model_call_id": sealed.model_call_id,
-            "p50_ms": elapsed[9], "p95_ms": elapsed[18], "max_ms": elapsed[-1],
+            "p50_ms": median(elapsed), "p95_ms": elapsed[18], "max_ms": elapsed[-1],
             "query_plans": plans,
             "last_sample_jsonl_ranges": ranges,
             "prepare_and_seal_ms": prepare_ms,
@@ -446,7 +479,7 @@ def test_next_user_extends_a_dispatched_prefix_in_the_same_epoch(
     )
     assert all(0 < sample["notice_vm_steps"] < 1000 for sample in samples)
     assert max(sample["predecessor_vm_steps"] for sample in samples) < 400
-    prior = prior_seal.seal_binding.prefix.state
+    prior = predecessor.seal_binding.prefix.state
     current = sealed.seal_binding.prefix.state
     assert current.epoch == prior.epoch
     assert current.frames[:len(prior.frames)] == prior.frames

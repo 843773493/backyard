@@ -4031,9 +4031,10 @@ message TaskDeliveryDTO {
 
 message TaskEvaluationDTO {
   string thread_uri = 1;
-  string source_item_id = 2;
-  string job_id = 3;
-  string execution_id = 4;
+  optional string source_item_id = 2;
+  optional string job_id = 3;
+  optional string execution_id = 4;
+  optional string derived_task_id = 5;
 }
 
 message PersistentTaskRunDTO {

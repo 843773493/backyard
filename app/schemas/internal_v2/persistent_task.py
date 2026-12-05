@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
 from jsonpointer import JsonPointer, JsonPointerException
 from pydantic import (
@@ -250,9 +250,17 @@ class TaskEvaluationDTO(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     thread_uri: _TaskThreadURI
-    source_item_id: str
-    job_id: str
-    execution_id: str
+    source_item_id: str | None = None
+    job_id: str | None = None
+    execution_id: str | None = None
+    derived_task_id: str | None = None
+
+    @model_validator(mode="after")
+    def validate_reference(self) -> Self:
+        previous = (self.source_item_id, self.job_id, self.execution_id)
+        if (self.derived_task_id is None and not all(previous)) or (self.derived_task_id is not None and any(previous)):
+            raise ValueError("模型判断必须引用一次实际受理")
+        return self
 
 
 class PersistentTaskRunDTO(BaseModel):

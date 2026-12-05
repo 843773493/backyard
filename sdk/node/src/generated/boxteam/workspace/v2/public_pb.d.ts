@@ -17435,19 +17435,24 @@ export declare type TaskEvaluationDTO = Message<"boxteam.workspace.v2.TaskEvalua
   threadUri: string;
 
   /**
-   * @generated from field: string source_item_id = 2;
+   * @generated from field: optional string source_item_id = 2;
    */
-  sourceItemId: string;
+  sourceItemId?: string | undefined;
 
   /**
-   * @generated from field: string job_id = 3;
+   * @generated from field: optional string job_id = 3;
    */
-  jobId: string;
+  jobId?: string | undefined;
 
   /**
-   * @generated from field: string execution_id = 4;
+   * @generated from field: optional string execution_id = 4;
    */
-  executionId: string;
+  executionId?: string | undefined;
+
+  /**
+   * @generated from field: optional string derived_task_id = 5;
+   */
+  derivedTaskId?: string | undefined;
 };
 
 /**

@@ -6737,16 +6737,18 @@ class TaskDeliveryDTO(_message.Message):
     def __init__(self, state: _Optional[str] = ..., source_id: _Optional[str] = ..., item_id: _Optional[str] = ..., source_revision: _Optional[str] = ..., job_id: _Optional[str] = ..., execution_id: _Optional[str] = ...) -> None: ...
 
 class TaskEvaluationDTO(_message.Message):
-    __slots__ = ("thread_uri", "source_item_id", "job_id", "execution_id")
+    __slots__ = ("thread_uri", "source_item_id", "job_id", "execution_id", "derived_task_id")
     THREAD_URI_FIELD_NUMBER: _ClassVar[int]
     SOURCE_ITEM_ID_FIELD_NUMBER: _ClassVar[int]
     JOB_ID_FIELD_NUMBER: _ClassVar[int]
     EXECUTION_ID_FIELD_NUMBER: _ClassVar[int]
+    DERIVED_TASK_ID_FIELD_NUMBER: _ClassVar[int]
     thread_uri: str
     source_item_id: str
     job_id: str
     execution_id: str
-    def __init__(self, thread_uri: _Optional[str] = ..., source_item_id: _Optional[str] = ..., job_id: _Optional[str] = ..., execution_id: _Optional[str] = ...) -> None: ...
+    derived_task_id: str
+    def __init__(self, thread_uri: _Optional[str] = ..., source_item_id: _Optional[str] = ..., job_id: _Optional[str] = ..., execution_id: _Optional[str] = ..., derived_task_id: _Optional[str] = ...) -> None: ...
 
 class PersistentTaskRunDTO(_message.Message):
     __slots__ = ("run_id", "task_id", "task_revision", "definition_revision", "trigger_key", "check_only", "phase", "decision", "delivery", "error", "created_at", "updated_at", "request_id", "trigger_type", "scheduled_for", "trigger_payload", "evaluation", "generation")

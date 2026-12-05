@@ -4103,9 +4103,10 @@ export interface TaskDeliveryDTO {
 
 export interface TaskEvaluationDTO {
   thread_uri: string;
-  source_item_id: string;
-  job_id: string;
-  execution_id: string;
+  source_item_id?: string | undefined;
+  job_id?: string | undefined;
+  execution_id?: string | undefined;
+  derived_task_id?: string | undefined;
 }
 
 export interface PersistentTaskRunDTO {
@@ -30506,16 +30507,23 @@ export const TaskDeliveryDTO: MessageFns<TaskDeliveryDTO> = {
 };
 
 function createBaseTaskEvaluationDTO(): TaskEvaluationDTO {
-  return { thread_uri: "", source_item_id: "", job_id: "", execution_id: "" };
+  return {
+    thread_uri: "",
+    source_item_id: undefined,
+    job_id: undefined,
+    execution_id: undefined,
+    derived_task_id: undefined,
+  };
 }
 
 export const TaskEvaluationDTO: MessageFns<TaskEvaluationDTO> = {
   fromJSON(object: any): TaskEvaluationDTO {
     return {
       thread_uri: isSet(object.thread_uri) ? globalThis.String(object.thread_uri) : "",
-      source_item_id: isSet(object.source_item_id) ? globalThis.String(object.source_item_id) : "",
-      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : "",
-      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : "",
+      source_item_id: isSet(object.source_item_id) ? globalThis.String(object.source_item_id) : undefined,
+      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : undefined,
+      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
+      derived_task_id: isSet(object.derived_task_id) ? globalThis.String(object.derived_task_id) : undefined,
     };
   },
 
@@ -30524,14 +30532,17 @@ export const TaskEvaluationDTO: MessageFns<TaskEvaluationDTO> = {
     if (message.thread_uri !== "") {
       obj.thread_uri = message.thread_uri;
     }
-    if (message.source_item_id !== "") {
+    if (message.source_item_id !== undefined) {
       obj.source_item_id = message.source_item_id;
     }
-    if (message.job_id !== "") {
+    if (message.job_id !== undefined) {
       obj.job_id = message.job_id;
     }
-    if (message.execution_id !== "") {
+    if (message.execution_id !== undefined) {
       obj.execution_id = message.execution_id;
+    }
+    if (message.derived_task_id !== undefined) {
+      obj.derived_task_id = message.derived_task_id;
     }
     return obj;
   },
@@ -30542,9 +30553,10 @@ export const TaskEvaluationDTO: MessageFns<TaskEvaluationDTO> = {
   fromPartial<I extends Exact<DeepPartial<TaskEvaluationDTO>, I>>(object: I): TaskEvaluationDTO {
     const message = createBaseTaskEvaluationDTO();
     message.thread_uri = object.thread_uri ?? "";
-    message.source_item_id = object.source_item_id ?? "";
-    message.job_id = object.job_id ?? "";
-    message.execution_id = object.execution_id ?? "";
+    message.source_item_id = object.source_item_id ?? undefined;
+    message.job_id = object.job_id ?? undefined;
+    message.execution_id = object.execution_id ?? undefined;
+    message.derived_task_id = object.derived_task_id ?? undefined;
     return message;
   },
 };

@@ -3743,7 +3743,7 @@
   "tasks.history.content": "实际投递正文（canonical）",
   "tasks.history.decision": "结构化判断结果",
   "tasks.history.empty": "暂无运行记录。",
-  "tasks.history.evaluationExecution": "判断执行：",
+  "tasks.history.evaluationExecution": "判断引用：",
   "tasks.history.evaluationThread": "判断 Thread：",
   "tasks.history.execution": "执行：",
   "tasks.history.expand": "查看运行详情",

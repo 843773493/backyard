@@ -3743,7 +3743,7 @@
   "tasks.history.content": "Delivered content (canonical)",
   "tasks.history.decision": "Structured evaluation result",
   "tasks.history.empty": "No run history yet.",
-  "tasks.history.evaluationExecution": "Evaluation execution:",
+  "tasks.history.evaluationExecution": "Evaluation reference:",
   "tasks.history.evaluationThread": "Evaluation Thread:",
   "tasks.history.execution": "Execution:",
   "tasks.history.expand": "View run details",

@@ -89,6 +89,7 @@ from app.core.trace_middleware import (
 )
 from app.domain.background_work import BackgroundTaskDescriptor
 from app.domain.itemized.execution_admission import ExecutionAdmission
+from app.domain.itemized.hashing import canonical_json_bytes
 from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.records import CanonicalItemRecord
@@ -1085,7 +1086,7 @@ async def test_real_http_queued_child_turn_is_readable_and_fenced_from_active_ex
                 unrelated_turns = [second["turn_id"]]
                 for number in range(tail_turns):
                     submitted = await client.post(endpoint + "/messages", json=with_message_run_operation_id({
-                        "message": {"content": f"切点外的后续输入 {number}"}, "run": {},
+                        "message": {"content": f"切点外的后续输入 {number}。" + "这段正文不得为回放分支读取。" * 32}, "run": {},
                     }))
                     assert submitted.status_code == 200, submitted.text
                     later = submitted.json()["data"]
@@ -1103,6 +1104,7 @@ async def test_real_http_queued_child_turn_is_readable_and_fenced_from_active_ex
                 assert excluded_ranges
                 source_jsonl = storage.jsonl_path(session_id, "", thread_id=thread_id)
                 reads: dict[str, list[tuple[int, int]]] = {}
+                operation_reads: dict[str, list[tuple[int, int]]] = {}
                 sqlite_steps: dict[str, int] = {}
                 sqlite_statements: dict[str, dict[str, int]] = {}
                 observed_steps: dict[str, int] = {}
@@ -1138,6 +1140,9 @@ async def test_real_http_queued_child_turn_is_readable_and_fenced_from_active_ex
                         def trace(sql):
                             nonlocal statement
                             statement = sql
+                            if stage in {"warm-0", "public-replay"}:
+                                label = f"{stage}/{active_operation}" if active_operation else stage
+                                sqlite_statements.setdefault(label, {}).setdefault(statement, 0)
 
                         def count():
                             sqlite_steps[stage] = sqlite_steps.get(stage, 0) + 10
@@ -1154,13 +1159,16 @@ async def test_real_http_queued_child_turn_is_readable_and_fenced_from_active_ex
 
                 def observe_open(path, mode="r", *args, **kwargs):
                     stream = open_path(path, mode, *args, **kwargs)
-                    if mode == "rb" and path == source_jsonl and stage != "generation":
+                    if mode == "rb" and path == source_jsonl:
                         read = stream.read
 
                         def observe_read(size=-1):
                             offset = stream.tell()
                             data = read(size)
-                            reads.setdefault(stage, []).append((offset, offset + len(data)))
+                            span = (offset, offset + len(data))
+                            reads.setdefault(stage, []).append(span)
+                            if active_operation:
+                                operation_reads.setdefault(f"{stage}/{active_operation}", []).append(span)
                             return data
 
                         stream.read = observe_read
@@ -1175,6 +1183,9 @@ async def test_real_http_queued_child_turn_is_readable_and_fenced_from_active_ex
                     ))
                     observe.setattr(checkpoints, "create_context_boundary", observe_operation(
                         "branch-creation", checkpoints.create_context_boundary,
+                    ))
+                    observe.setattr(saver, "read_replay_prefix", observe_operation(
+                        "prefix-materialization", saver.read_replay_prefix,
                     ))
                     observe.setattr(checkpoint_persistence, "write_checkpoint_rewind_index", observe_operation(
                         "checkpoint-index-write", checkpoint_persistence.write_checkpoint_rewind_index,
@@ -1194,9 +1205,12 @@ async def test_real_http_queued_child_turn_is_readable_and_fenced_from_active_ex
                     elapsed = clock() - started
                     replayed = replay.json()["data"] if replay.status_code == 200 else None
                     job = container.job_service._jobs[replayed["job_id"]] if replayed is not None else None
+                    generation_seconds = None
                     if job is not None:
                         stage = "generation"
+                        generation_started = clock()
                         await asyncio.wait_for(asyncio.shield(job.task), 20)
+                        generation_seconds = clock() - generation_started
                 context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
                 times = sorted(sample["seconds"] for sample in warm)
                 context.artifacts_dir.joinpath("replay-source-jsonl.json").write_text(json.dumps({
@@ -1205,7 +1219,14 @@ async def test_real_http_queued_child_turn_is_readable_and_fenced_from_active_ex
                     "warm_reader_samples": warm, "p50_seconds": times[math.ceil(len(times) * .5) - 1],
                     "p95_seconds": times[math.ceil(len(times) * .95) - 1], "max_seconds": times[-1],
                     "read_ranges": reads, "excluded_ranges": excluded_ranges,
+                    "excluded_record_count": len(excluded_ranges), "operation_read_ranges": operation_reads,
                     "public_replay_read_bytes": sum(end - start for start, end in reads["public-replay"]),
+                    "generation_after_receipt_seconds": generation_seconds,
+                    "generation_after_receipt_vm_steps": sqlite_steps.get("generation", 0),
+                    "generation_after_receipt_read_bytes": sum(end - start for start, end in reads.get("generation", ())),
+                    "sealed_provider_request_bytes": len(canonical_json_bytes(
+                        case.model_dispatches[-1].snapshot.request_hash_preimage,
+                    )),
                     "operation_vm_steps": observed_steps,
                 }, indent=2) + "\n", encoding="utf-8")
                 warm_statements = {**sqlite_statements["warm-0"], **sqlite_statements["warm-0/checkpoint-header"]}
@@ -1214,8 +1235,16 @@ async def test_real_http_queued_child_turn_is_readable_and_fenced_from_active_ex
                         {"sql": sql, "vm_steps": steps, "plan": connection.execute("EXPLAIN QUERY PLAN " + sql).fetchall()}
                         for sql, steps in warm_statements.items() if sql.startswith(("SELECT ", "WITH "))
                     ]
+                    branch_plans = [
+                        {"sql": sql, "vm_steps": steps, "plan": connection.execute("EXPLAIN QUERY PLAN " + sql).fetchall()}
+                        for sql, steps in sqlite_statements["public-replay/branch-creation"].items()
+                        if sql.startswith(("SELECT 1 FROM messages message", "UPDATE context_epoch_transitions"))
+                    ]
                 context.artifacts_dir.joinpath("replay-warm-query-plan.json").write_text(
                     json.dumps(plans, indent=2) + "\n", encoding="utf-8",
+                )
+                context.artifacts_dir.joinpath("replay-branch-query-plan.json").write_text(
+                    json.dumps(branch_plans, indent=2) + "\n", encoding="utf-8",
                 )
                 work = {
                     label: [{"sql": sql[:500], "vm_steps": steps} for sql, steps in
@@ -1227,9 +1256,14 @@ async def test_real_http_queued_child_turn_is_readable_and_fenced_from_active_ex
                 )
                 assert replay.status_code == 200, replay.text
                 assert replayed is not None and job is not None
-                assert len(reads) == 21 and all(not (start < excluded_end and end > excluded_start)
-                    for ranges in reads.values() for start, end in ranges
+                assert len(warm) == 20 and all(not (start < excluded_end and end > excluded_start)
+                    for label, ranges in reads.items() if label != "generation" for start, end in ranges
                     for excluded_start, excluded_end in excluded_ranges), reads
+                assert not operation_reads.get("public-replay/branch-creation")
+                assert not any(sql.startswith("SELECT body_json FROM assembly_content_nodes")
+                               for sql in sqlite_statements["public-replay/branch-creation"])
+                assert any("messages_turn_index (turn_id=?)" in step[-1] for plan in branch_plans for step in plan["plan"])
+                assert any("context_epoch_pending_namespace (checkpoint_ns=?)" in step[-1] for plan in branch_plans for step in plan["plan"])
                 assert replayed["replaced_message_id"] == second["message_id"]
                 assert "removed_message_count" not in replayed
                 assert job.status == JobStatus.completed, job.error_message

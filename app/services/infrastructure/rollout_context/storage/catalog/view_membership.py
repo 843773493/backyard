@@ -465,7 +465,7 @@ class RolloutViewMembershipMixin:
             inherited_turn = row[6] is not None
             if inherited_turn and parent_prefix is not None:
                 omitted = connection.execute(
-                    "SELECT 1 FROM messages message CROSS JOIN item_catalog item "
+                    "SELECT 1 FROM messages message INDEXED BY messages_turn_index CROSS JOIN item_catalog item "
                     "ON item.jsonl_offset=message.jsonl_offset AND item.jsonl_length=message.jsonl_length "
                     "CROSS JOIN context_membership_items member ON member.item_id=item.item_id "
                     "CROSS JOIN context_view_item_blocks refs ON refs.block_id=member.block_id AND refs.view_id=? "

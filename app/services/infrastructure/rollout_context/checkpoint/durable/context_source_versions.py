@@ -12,9 +12,6 @@ from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.epoch.prefix_epoch import EpochReason
 from app.domain.itemized.epoch.source_protocol import parse_source_blocks
 from app.domain.itemized.mutation_intents import RebuildContextEpochIntent
-from app.services.infrastructure.rollout_context.assembly.manifest import (
-    _frozen_source_refs,
-)
 from app.services.infrastructure.rollout_context.assembly.validation import json_text
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_control_state import (
     ContextSourceOwnerKey,
@@ -286,22 +283,15 @@ class ContextSourceVersionsStorageMixin:
         if pending is None or pending[3] != checkpoint_id:
             raise RuntimeError("checkpoint-context-state-conflict: restore 缺少同一 boundary transition")
         assembly_id = strict_optional_text(header[3], field="checkpoint.source_assembly_id")
-        source_assembly = None
-        if assembly_id is not None:
-            source_assembly = self._context.assemblies._read_context_assembly_connection(
-                connection, session_id, thread_id,
-                assembly_id=assembly_id, checkpoint_ns=checkpoint_ns,
-            )[0]
-            if source_assembly.seal_binding is None:
-                raise RuntimeError("checkpoint-context-state-conflict: 目标 source assembly 缺少 immutable prefix")
-        retained, _ = self._context_source_refs_at_cut(connection, pending, states, source_assembly)
-        frozen_sources = {} if source_assembly is None else _frozen_source_refs(source_assembly)[0]
-        # 冻结 root backing 后接真实 prefix tail，最后保留的精确 revision 才是
-        # untracked visible 基准；observed 与 checkpoint 版本不参与这次裁剪。
-        visible = {
-            source_id: revision for ref_id, (source_id, revision) in frozen_sources.items()
-            if (ref_id, revision) in retained
-        }
+        visible = {}
+        if assembly_id is not None and any(row[6] == "untracked" and row[7] is not None for row in states):
+            sources, frontiers = self._context.assemblies._read_source_cut_frontiers(
+                connection, assembly_id, require_prefix=True,
+            )
+            retained, _ = self._context_source_refs_at_cut(connection, pending, states, sources, frontiers)
+            # 同一来源最后一个保留的注入 revision 才是 untracked 可见基准。
+            visible = {source_id: revision for ref_id, (source_id, revision) in sources.items()
+                       if (ref_id, revision) in retained}
         restored = [
             (session_id, thread_id, *row[2:7],
              visible.get(row[2]) if row[6] == "untracked" else row[7], *row[8:12],
@@ -358,12 +348,15 @@ class ContextSourceVersionsStorageMixin:
             connection, reason=reason, target_view_id=target_view_id, payload=payload,
         )
         transition_id = f"epoch-rebuild:{target_view_id}:{control_sequence}"
+        # 从已有 pending 部分索引定位 transition，再点查目标 view 的分支。
+        # 新分支没有 pending 时无需枚举该分支的任何历史 view。
         connection.execute(
-            "UPDATE context_epoch_transitions SET status = 'superseded' "
-            "WHERE checkpoint_ns = ? AND status = 'pending' AND reason IN ('rewind','compaction') AND target_view_id IN "
-            "(SELECT view.view_id FROM context_views view JOIN checkpoint_namespace_state namespace "
-            "ON namespace.active_branch_id=view.branch_id WHERE namespace.checkpoint_ns=?)",
-            (checkpoint_ns, checkpoint_ns),
+            "UPDATE context_epoch_transitions INDEXED BY context_epoch_pending_namespace SET status = 'superseded' "
+            "WHERE checkpoint_ns=? AND status='pending' AND reason IN ('rewind','compaction') "
+            "AND EXISTS (SELECT 1 FROM context_views view CROSS JOIN checkpoint_namespace_state namespace "
+            "ON namespace.checkpoint_ns=context_epoch_transitions.checkpoint_ns AND namespace.active_branch_id=view.branch_id "
+            "WHERE view.view_id=context_epoch_transitions.target_view_id)",
+            (checkpoint_ns,),
         )
         connection.execute(
             "INSERT INTO context_epoch_transitions "
@@ -434,6 +427,7 @@ class ContextSourceVersionsStorageMixin:
                     require_historical_scope(connection, *header[:2], current_owner=(session_id, thread_id))
                     assembly_id = strict_optional_text(header[2], field="checkpoint.source_assembly_id")
                     source_assembly = None
+                    retained_refs, rewind_refs = frozenset(), frozenset()
                     if assembly_id is not None:
                         source_assembly = self._context.assemblies._read_context_assembly_connection(
                             connection, session_id, thread_id,
@@ -441,10 +435,11 @@ class ContextSourceVersionsStorageMixin:
                         )[0]
                         if source_assembly.seal_binding is None:
                             raise RuntimeError("checkpoint-context-state-conflict: 目标 source assembly 缺少 immutable prefix")
-                    retained_refs, rewind_refs = self._context_source_refs_at_cut(
-                        connection, pending, states, source_assembly,
-                        include_rewind_candidates=pending[1] == EpochReason.REWIND,
-                    )
+                        sources, frontiers = self._context.assemblies._read_source_cut_frontiers(connection, assembly_id)
+                        retained_refs, rewind_refs = self._context_source_refs_at_cut(
+                            connection, pending, states, sources, frontiers,
+                            include_rewind_candidates=pending[1] == EpochReason.REWIND,
+                        )
                     return tuple(pending), tuple(tuple(row) for row in states), source_assembly, retained_refs, rewind_refs
             except RolloutNotMaterializedError:
                 return None
@@ -454,49 +449,25 @@ class ContextSourceVersionsStorageMixin:
         connection: sqlite3.Connection,
         pending: tuple[object, ...],
         states: list[tuple[object, ...]],
-        source_assembly: ContextAssemblySnapshot | None,
+        sources: dict[str, tuple[str, str]],
+        frontiers: dict[str, tuple[str, str | None]],
         *,
         include_rewind_candidates: bool = False,
     ) -> tuple[frozenset[tuple[str, str]], frozenset[tuple[str, str]]]:
         """裁剪一次来源锚点，返回直接保留的来源、以及须经现行投影对照的回退候选。"""
-        if source_assembly is None:
-            return frozenset(), frozenset()
         untracked = {
             strict_text(row[2], field="context_source_control_states.source_id")
             for row in states if row[6] == "untracked" and row[7] is not None
         }
-        contributions = {
-            source.contribution_id: source for source in source_assembly.contributions
-        }
         selected: dict[str, str] = {}
         retained_ids: set[str] = set()
-        for entry in source_assembly.selection:
-            if (not entry.included or entry.ref.ref_type != "request_only" or entry.availability != "available"
-                    or entry.contribution_id is None):
-                continue
-            source = contributions.get(entry.contribution_id)
-            if source is None or source.source_binding is None:
-                continue
-            source_id = source.source_binding.source_ref
+        for ref_id, (source_id, revision) in sources.items():
             if source_id in untracked or is_tool_definition_source(source_id):
-                retained_ids.add(entry.ref.ref_id)
+                retained_ids.add(ref_id)
             elif not include_rewind_candidates:
                 continue
-            selected[entry.ref.ref_id] = strict_text(entry.source_revision, field="source-cut.source_revision")
-        frontiers = {
-            ref_id: (kind, item_id)
-            for ref_id, revision, kind, item_id in connection.execute(
-                "SELECT ref_id, source_revision, source_cut_position_kind, source_cut_item_id "
-                "FROM context_assembly_selections WHERE assembly_id = ? AND included = 1 "
-                "AND ref_type = 'request_only' AND ref_thread_id = ?",
-                (source_assembly.assembly_id, source_assembly.thread_id),
-            ).fetchall()
-            if ref_id in selected and revision == selected[ref_id]
-        }
-        if set(frontiers) != set(selected) or any(
-            kind not in {"start", "after_canonical"} for kind, _item_id in frontiers.values()
-        ):
-            raise RuntimeError("source-cut-frontier-conflict: rebuild source selection 缺少精确位置")
+            selected[ref_id] = revision
+        frontiers = {ref_id: frontiers[ref_id] for ref_id in selected}
         control = connection.execute(
             "SELECT control_kind, view_id, checkpoint_id, payload_json "
             "FROM control_events WHERE control_sequence = ?", (pending[4],),
@@ -582,12 +553,16 @@ class ContextSourceVersionsStorageMixin:
             return "complete", None
         # 采用 writer 已解析的 Item；历史锚点可以在压缩后的 display membership 内。
         membership = connection.execute(
-            "SELECT EXISTS(SELECT 1 FROM context_view_items member WHERE member.view_id=target.view_id "
-            "AND member.item_id=source.item_id AND member.visible=1 AND member.source_kind='canonical') "
-            "FROM context_views target CROSS JOIN context_view_items source ON source.view_id=target.parent_view_id "
-            "WHERE target.view_id=? AND target.parent_view_id=? AND source.item_id=? "
-            "AND source.visible=1 AND source.source_kind='canonical'",
-            (target_view_id, source_view, anchor_item),
+            "SELECT EXISTS(SELECT 1 FROM context_membership_items member INDEXED BY membership_items_identity "
+            "CROSS JOIN context_view_item_blocks refs INDEXED BY view_item_blocks_source "
+            "ON refs.block_id=member.block_id AND refs.view_id=target.view_id "
+            "WHERE member.item_id=source.item_id AND member.visible=1 AND member.source_kind='canonical') "
+            "FROM context_views target CROSS JOIN context_membership_items source INDEXED BY membership_items_identity "
+            "ON source.item_id=? AND source.visible=1 AND source.source_kind='canonical' "
+            "CROSS JOIN context_view_item_blocks source_refs INDEXED BY view_item_blocks_source "
+            "ON source_refs.block_id=source.block_id AND source_refs.view_id=target.parent_view_id "
+            "WHERE target.view_id=? AND target.parent_view_id=? LIMIT 1",
+            (anchor_item, target_view_id, source_view),
         ).fetchone()
         if membership != (int(mode == "inclusive"),):
             raise RuntimeError("source-cut-frontier-conflict: target canonical membership 与 anchor mode 不一致")

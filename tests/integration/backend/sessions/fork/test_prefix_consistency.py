@@ -170,7 +170,8 @@ async def test_prefix_fork_does_not_read_unrelated_tail_or_clone_source_database
                     checked = await case.client.get(f"/api/v1/sessions/{session}/fork-source-point", params=query)
                     elapsed = clock() - started
                     assert checked.status_code == 200, checked.text
-                    assert checked.json()["data"] == source_point
+                    expected_title = f"旧回复分支 I/O-{len(durable) + 1}"
+                    assert checked.json()["data"] == {**source_point, "title": expected_title}
                     samples.append({"stage": stage, "seconds": elapsed, "vm_steps": sqlite_steps[stage],
                                     "request_id": checked.headers["X-Request-ID"]})
                 stage = f"capture-{scope}-{size}"

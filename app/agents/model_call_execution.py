@@ -522,16 +522,22 @@ class ModelCallExecution:
     def _derived_source_inputs(
         self, source_assembly_id: str | None, checkpoint_ns: str, *,
         initial_sources: Sequence[ContextContribution] = (), initial_tool_set: ToolSetSnapshot | None = None,
+        source_cut: tuple[str, Sequence[ContextRef]] | None = None,
     ):
         source_snapshot = None
         source_content = {}
         inherited = []
         tool_set = None
+        source_positions = None
         if source_assembly_id is not None:
             with self._checkpointer._context_reader.open_snapshot(self._session_id, self._thread_id, checkpoint_ns) as read:
                 source_snapshot = self._checkpointer._storage.assemblies.read_context_assembly(
                     self._session_id, self._thread_id, assembly_id=source_assembly_id, checkpoint_ns=checkpoint_ns, snapshot=read,
                 )[0]
+                if source_cut is not None:
+                    source_positions = self._checkpointer.derived_source_positions(
+                        read, source_snapshot, view_id=source_cut[0], refs=source_cut[1],
+                    )
                 source_content = self._checkpointer._request_content_for_plan(
                     self._session_id, self._thread_id, checkpoint_ns, source_snapshot.as_sealed_plan(), None, snapshot=read,
                 )
@@ -543,6 +549,8 @@ class ModelCallExecution:
             )
             for source in source_snapshot.contributions:
                 if source.contribution_id not in source_content:
+                    continue
+                if source_positions is not None and source.contribution_id not in source_positions:
                     continue
                 restored = replace(source, assembly_id=None, contribution_ordinal=None,
                                    body=source_content[source.contribution_id], source_ordinal=None)
@@ -557,12 +565,13 @@ class ModelCallExecution:
                     self._session_id, self._thread_id, source, checkpoint_ns=checkpoint_ns,
                 )
                 inherited.append(replace(source, source_ordinal=ordinal))
-        return source_snapshot, source_content, inherited, tool_set
+        return source_snapshot, source_content, inherited, tool_set, source_positions
 
     def compile_derived_request(
         self, *, reference: DerivedExecutionReference, checkpoint_ns: str, model: BaseChatModel,
         instruction: str | PreparedInternalMessage, items: Sequence[CanonicalItemRecord], source_refs: Sequence[ContextRef],
         source_assembly_id: str | None = None,
+        source_view_id: str,
         initial_sources: Sequence[ContextContribution] = (),
         initial_tool_set: ToolSetSnapshot | None = None,
         summary: FrozenSummaryResult | None = None,
@@ -604,8 +613,9 @@ class ModelCallExecution:
                 self._session_id, self._thread_id, replacement, checkpoint_ns=checkpoint_ns,
             )
             replacement = replace(replacement, source_ordinal=ordinal)
-        snapshot, content, inherited, tool_set = self._derived_source_inputs(
+        snapshot, content, inherited, tool_set, source_positions = self._derived_source_inputs(
             source_assembly_id, checkpoint_ns, initial_sources=initial_sources, initial_tool_set=initial_tool_set,
+            source_cut=(source_view_id, source_refs),
         )
         target = _target_format(model)
         profile = responses_wire_profile(model) if target == "responses" else chat_wire_profile(model)
@@ -613,6 +623,7 @@ class ModelCallExecution:
             session_id=self._session_id, thread_id=self._thread_id, plan_id=reference.plan_id,
             provider_profile=f"{target}:{profile.identity()}", items=items, source_refs=source_refs, instruction=source,
             source_snapshot=snapshot, source_contributions=inherited, source_content=content,
+            source_positions=source_positions,
             replacement_message=replacement,
             backing_refs=() if summary is None else summary.output_refs,
             tool_set=tool_set if tool_set is not None else ToolSetSnapshot(selection_revision=sha256_jcs({"tools": []}), tools=()),
@@ -633,7 +644,7 @@ class ModelCallExecution:
 
         if initial_sources and initial_tool_set is None:
             raise ValueError("summary-source-mismatch: 当前来源快照必须同时冻结真实 ToolSet")
-        source_snapshot, source_content, inherited, tool_set = self._derived_source_inputs(
+        source_snapshot, source_content, inherited, tool_set, _source_positions = self._derived_source_inputs(
             None if initial_tool_set is not None else source_assembly_id, checkpoint_ns,
             initial_sources=initial_sources, initial_tool_set=initial_tool_set,
         )

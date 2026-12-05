@@ -76,18 +76,19 @@ pytestmark = [
 async def derived_preparation_case(production_context, summary_model, request, monkeypatch):
     saver, session, thread, connection, manager, prepare = production_context
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
+    workspace = context.runtime_root_for_node(request.node.nodeid) / "workspace"
     catalog = get_session_catalog_components(saver._storage.storage.sessions_dir)
-    paths = WorkspaceFilePaths(workspace=context.workspace_root, workspace_id=catalog.resolver.workspace_id, bindings=None)
-    navigation = ResourceNavigation(workspace_root=context.workspace_root, workspace_id=catalog.resolver.workspace_id, file_paths=paths)
+    paths = WorkspaceFilePaths(workspace=workspace, workspace_id=catalog.resolver.workspace_id, bindings=None)
+    navigation = ResourceNavigation(workspace_root=workspace, workspace_id=catalog.resolver.workspace_id, file_paths=paths)
     mutations = WorkspaceTextMutationOwner(paths=paths)
-    outputs = ToolOutputStore(workspace_root=context.workspace_root)
+    outputs = ToolOutputStore(workspace_root=workspace)
     gateway = "gateway_" + "1" * 32
 
     def no_artifact(*_args, **_kwargs):
         raise AssertionError("普通文件读取不应访问 artifact")
 
     def tool_runtime(frozen):
-        return build_derived_tools(frozen, workspace_root=context.workspace_root, resource_navigation=navigation,
+        return build_derived_tools(frozen, workspace_root=workspace, resource_navigation=navigation,
             text_mutations=mutations, artifact_reader=no_artifact, output_store=outputs)
 
     tools, _ = tool_runtime(SimpleNamespace(allowed_tool_ids=("read_file",), gateway_id=gateway, session_id=session, thread_id=thread))
@@ -125,13 +126,13 @@ async def derived_preparation_case(production_context, summary_model, request, m
     config.use_llm_credentials = nullcontext
     settings = AgentToolSettingsService(
         tool_catalog=SimpleNamespace(list_tool_definitions=lambda _: (config.get_snapshot(), definitions)),
-        selection_store=ToolSelectionStore(boxteam_root=context.workspace_root / ".boxteam"),
+        selection_store=ToolSelectionStore(boxteam_root=workspace / ".boxteam"),
         config_service=config, test_supported_tools={"read_file"})
     activation = ResourceActivationCoordinator(registry=ResourceRegistry(), saver=saver,
         body_store=ResourceActivationBodyStore(saver._storage, saver._detail_store))
     trace = TraceEventStore(sessions_dir=saver._storage.storage.sessions_dir)
     handler = DerivedExecutionHandler(saver=saver, config=config, activation=activation, registry=lambda: registry,
-        workspace_id=catalog.resolver.workspace_id, workspace_root=context.workspace_root, session_catalog=catalog,
+        workspace_id=catalog.resolver.workspace_id, workspace_root=workspace, session_catalog=catalog,
         trace_sink=trace, tool_settings=lambda: settings, tool_runtime=tool_runtime)
     store = BackgroundWorkStore(sessions_dir=saver._storage.storage.sessions_dir)
     registry = BackgroundTaskRegistry(store=store, residency_tracker=ThreadResidencyTracker(), handlers=(handler,))
@@ -177,7 +178,7 @@ async def derived_preparation_case(production_context, summary_model, request, m
         monkeypatch.setattr(controller.transport, "handle_async_request", capture)
 
     def append(key, text):
-        saver.accept_turn(session, thread_id=thread, accepted_ingress_id=key, acceptance_idempotency_key=f"accept:{key}",
+        return saver.accept_turn(session, thread_id=thread, accepted_ingress_id=key, acceptance_idempotency_key=f"accept:{key}",
             job_id=f"job:{key}", admission_idempotency_key=f"admit:{key}", payload=text, payload_kind="text")
 
     async def submit(key, *, allowed=(), source=None, calls=1):
@@ -266,6 +267,50 @@ async def test_public_freeze_selects_ready_once_and_preserves_prefix_tail_and_co
 
 
 @pytest.mark.asyncio
+async def test_public_freeze_keeps_only_sources_before_explicit_old_cut(derived_preparation_case) -> None:
+    case = derived_preparation_case
+    saver, session, thread = case.saver, case.session, case.thread
+    _, tool_set = case.settings.derived_tools("default", ("read_file",))
+    parent = case.prepare("old-cut-root", supplier=lambda: tool_set)
+    covered = case.append("covered-input", "范围内原始输入")
+    case.manager.observe("instruction:R01", "范围内有效来源", revision="instructions:2")
+    kept = case.prepare("old-cut-kept", supplier=lambda: tool_set, accepted_turn=covered)
+    cutoff = case.append("cut-input", "显式来源的最后一条输入")
+    # 省略最早一条历史正文，迫使派生重投影而非只复用连续 wire 前缀。
+    old_refs = tuple(item.item_id for item in saver.read_canonical_items(session, thread))[1:]
+    late = case.append("new-input", "显式范围之后的原始输入")
+    case.manager.observe("instruction:R01", "显式范围之后才生效的来源", revision="instructions:3")
+    latest = case.prepare("old-cut-late", supplier=lambda: tool_set, accepted_turn=late)["snapshot"]
+    parent_wire = latest.request_hash_preimage
+    assert "范围内有效来源" in str(kept["snapshot"].request_hash_preimage)
+    assert "显式范围之后才生效的来源" in str(parent_wire)
+    assert old_refs[-1] == cutoff["root_input_item_id"]
+    namespace = case.connection.execute("SELECT * FROM checkpoint_namespace_state").fetchall()
+    source_states = case.connection.execute("SELECT * FROM context_source_control_states").fetchall()
+    case.responses()
+
+    accepted = await case.submit("explicit-old-cut", source=DerivedExecutionSourceDTO(item_ids=list(old_refs)))
+    handle = case.registry.get_handle(session, accepted.task_id)
+    frozen = case.handler.read_input(handle)
+    assert tuple(ref.ref_id for ref in frozen.refs) == old_refs
+    assert frozen.source_assembly_id == latest.assembly_id
+    receipt = await case.service.get(session, thread, accepted.task_id, wait_seconds=20)
+    assert receipt.status == "completed", receipt.error
+    wire, = case.requests
+    before = str(wire["messages"])
+    assert before.index("范围内原始输入") < before.index("范围内有效来源") < before.index("显式来源的最后一条输入")
+    assert "显式范围之后的原始输入" not in before
+    assert "显式范围之后才生效的来源" not in before
+    original = parent["snapshot"].request_hash_preimage
+    assert wire["messages"][0] == original["messages"][0]
+    assert wire["tools"] == original["tools"]
+    assert case.handler.read_input(handle) == frozen
+    assert saver.get_context_assembly(session, thread, assembly_id=latest.assembly_id) == latest
+    assert case.connection.execute("SELECT * FROM checkpoint_namespace_state").fetchall() == namespace
+    assert case.connection.execute("SELECT * FROM context_source_control_states").fetchall() == source_states
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("capacity_case", ["unknown", "known-overflow", "upstream-overflow", "tool-overflow"])
 async def test_public_capacity_checks_first_and_tool_requests_without_compaction_or_hidden_retry(
     derived_preparation_case, capacity_case,
@@ -278,7 +323,7 @@ async def test_public_capacity_checks_first_and_tool_requests_without_compaction
         case.recipe["api_mode"]["model_info"] = {"max_input_tokens": 1}
     elif capacity_case == "tool-overflow":
         case.recipe["api_mode"]["model_info"] = {"max_input_tokens": 3000}
-        (case.context.workspace_root / "large.txt").write_text("实际工具返回的完整载荷 " * 1400, encoding="utf-8")
+        (case.workspace / "large.txt").write_text("实际工具返回的完整载荷 " * 1400, encoding="utf-8")
     case.overflow[0] = capacity_case == "upstream-overflow"
     accepted = await case.submit("capacity", allowed=("read_file",) if capacity_case == "tool-overflow" else (), calls=2)
     handle = case.registry.get_handle(case.session, accepted.task_id)

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 
 from app.core.sqlite_state import utc_now_text
+from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.compaction import FrozenSummaryResult, summary_output_text
 from app.domain.itemized.derived_execution import DerivedUsage, FrozenDerivedInput
 from app.domain.itemized.dispatch_ref import SealedContextDispatchRef
@@ -19,8 +21,14 @@ from app.services.infrastructure.rollout_context.assembly.detail_identity import
     detail_ref_from_key,
     detail_ref_key,
 )
+from app.services.infrastructure.rollout_context.assembly.manifest import (
+    _frozen_source_refs,
+)
 from app.services.infrastructure.rollout_context.runtime.derived_compiler import (
     closed_source_boundaries,
+)
+from app.services.infrastructure.rollout_context.storage.primitives import (
+    RolloutReadSnapshot,
 )
 from app.services.infrastructure.rollout_context.storage.serialization import (
     canonical_json_text,
@@ -28,6 +36,49 @@ from app.services.infrastructure.rollout_context.storage.serialization import (
 
 
 class DerivedExecutionOwnerMixin:
+    def derived_source_positions(
+        self, read: RolloutReadSnapshot, assembly: ContextAssemblySnapshot, *, view_id: str, refs: Sequence[ContextRef],
+    ) -> dict[str, int]:
+        """按冻结 view 的实际 cut 筛选已封存来源，并计算其在派生正文中的插入点。"""
+        _, root_ids = _frozen_source_refs(assembly)
+        # 调用方已在同一快照核验封存 manifest；此处只取已核验的来源位置字段。
+        frontiers = read.connection.execute(
+            "SELECT ref_id,source_cut_position_kind,source_cut_item_id FROM context_assembly_selections "
+            "WHERE assembly_id=? AND ref_type='request_only' AND source_cut_position_kind IS NOT NULL",
+            (assembly.assembly_id,),
+        ).fetchall()
+        item_ids = [ref.ref_id for ref in refs]
+        lookup = dict.fromkeys((*item_ids, *(item_id for _, _, item_id in frontiers if item_id is not None)))
+        positions = {
+            item_id: (logical, context) for item_id, logical, context in read.connection.execute(
+                "SELECT member.item_id,member.logical_item_ordinal,member.context_ordinal "
+                "FROM json_each(?) target CROSS JOIN context_membership_items member ON member.item_id=target.value "
+                "CROSS JOIN context_view_item_blocks blocks ON blocks.block_id=member.block_id "
+                "WHERE blocks.view_id=? AND member.visible=1 AND member.source_kind='canonical'",
+                (canonical_json_text(list(lookup)), view_id),
+            )
+        }
+        context_ordinals = [positions[item_id][1] for item_id in item_ids]
+        if any(ordinal is None for ordinal in context_ordinals) or context_ordinals != sorted(context_ordinals):
+            raise ValueError("derived-source-mismatch: 冻结派生范围不属于源 view 的有效顺序")
+        cutoff_logical, cutoff_context = positions[item_ids[-1]]
+        selected = {}
+        for ref_id, kind, item_id in frontiers:
+            if kind == "start":
+                selected[ref_id] = 0
+                continue
+            if item_id not in positions:
+                continue
+            logical, ordinal = positions[item_id]
+            if ordinal is None:
+                # 压缩已覆盖的来源锚点仍有逻辑历史位置，根指令可以继续追溯。
+                if ref_id in root_ids and refs[-1].semantic_kind != "compaction_summary" and logical < cutoff_logical:
+                    selected[ref_id] = 0
+                continue
+            if ordinal < cutoff_context or ordinal == cutoff_context and ref_id in root_ids:
+                selected[ref_id] = bisect_right(context_ordinals, ordinal)
+        return selected
+
     def freeze_derived_input(
         self, session_id: str, thread_id: str, *, task_id: str, plan_id: str,
         instruction: str, allowed_tool_ids: tuple[str, ...], deadline: datetime,

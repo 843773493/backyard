@@ -23,6 +23,7 @@ from app.domain.itemized.epoch.seal_binding import ContextSealPreparation
 from app.domain.itemized.epoch.source_protocol import (
     CURRENT_SOURCE_PROTOCOL_VERSION,
     SourceModelBlock,
+    parse_source_blocks,
     render_source_blocks,
 )
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
@@ -52,8 +53,9 @@ def request_ref(plan: ContextRequestPlan, source: ContextContribution) -> Contex
 
 def inherited_source_selection(
     snapshot: ContextAssemblySnapshot, source_refs: Sequence[ContextRef], *, replacement_ids: frozenset[str] = frozenset(),
-) -> tuple[tuple[ProviderProfileItemFrame, ...], frozenset[str], frozenset[str]]:
-    """复用连续 canonical 前缀，并保留同一 seal 后续的来源更新。"""
+    source_positions: Mapping[str, int] | None = None,
+) -> tuple[list[ProviderProfileItemFrame], set[str], set[str], list[tuple[int, ProviderProfileItemFrame]]]:
+    """只复用连续 canonical 前缀。范围内未能连续复用的来源按原锚点投影。"""
     binding = snapshot.seal_binding
     if binding is None:
         raise ValueError("派生来源 assembly 缺少冻结 prefix")
@@ -61,10 +63,13 @@ def inherited_source_selection(
                   if binding.root is not None and source.source_binding is not None and any(
                       (source.source_binding.source_ref, source.source_revision) == (original.source_identity, original.revision)
                       for original in binding.root.sources)}
+    if source_positions is not None:
+        source_ids.intersection_update(source_positions)
     source_refs_by_id = {entry.ref.ref_id: entry.ref for entry in snapshot.as_sealed_plan().selection
                          if entry.included and entry.ref.ref_type == "canonical_item"}
     inherited_ids: set[str] = set()
     frames = []
+    deferred = []
     canonical_prefix = True
     for frame in binding.prefix.state.frames:
         if frame.role == "system":
@@ -83,9 +88,26 @@ def inherited_source_selection(
                 continue
             inherited_ids.update(ids)
         else:
+            if source_positions is not None:
+                included = tuple(ref for ref in frame.item_refs if ref.ref_id in source_positions)
+                if not included:
+                    continue
+                if included != frame.item_refs:
+                    identities = {(ref.source_identity, ref.source_revision) for ref in included}
+                    version = frame.source_protocol or CURRENT_SOURCE_PROTOCOL_VERSION
+                    blocks = parse_source_blocks(frame.content, expected_version=frame.source_protocol)
+                    frame = replace(frame, item_refs=included, source_protocol=version, content=render_source_blocks(
+                        tuple(block for block in blocks if (block.source_identity, block.revision) in identities),
+                        version=version,
+                    ))
+                position = max(source_positions[ref.ref_id] for ref in included)
+                if position > len(inherited_ids):
+                    source_ids.update(ref.ref_id for ref in included)
+                    deferred.append((position, frame))
+                    continue
             source_ids.update(member.ref_id for member in frame.item_refs)
         frames.append(frame)
-    return tuple(frames), frozenset(inherited_ids), frozenset(source_ids)
+    return frames, inherited_ids, source_ids, deferred
 
 
 def compile_derived_request(
@@ -95,6 +117,7 @@ def compile_derived_request(
     source_snapshot: ContextAssemblySnapshot | None = None,
     source_contributions: Sequence[ContextContribution] = (),
     source_content: Mapping[str, object] | None = None,
+    source_positions: Mapping[str, int] | None = None,
     input_messages: Sequence[ContextContribution] = (), backing_refs: Sequence[ContextRef] = (),
     replacement_message: ContextContribution | None = None,
     text_range: CanonicalTextRange | None = None,
@@ -126,6 +149,7 @@ def compile_derived_request(
     frames: list[ProviderProfileItemFrame] = []
     inherited_ids: set[str] = set()
     source_ids: set[str] = set()
+    deferred: list[tuple[int, ProviderProfileItemFrame]] = []
     if source_snapshot is not None:
         # 上层 reader 已核验目标本地冻结的历史 scope；fork 继承的 seal 保留原 owner。
         binding = source_snapshot.seal_binding
@@ -135,15 +159,30 @@ def compile_derived_request(
             # 新 execution 使用自己的 epoch；模型可见 root 正文仍逐字复用。
             root = replace(binding.root, epoch=state.epoch, provider_profile=provider_profile,
                            tool_compatibility_key=state.tool_compatibility_key)
-        inherited_frames, inherited_ids, selected_source_ids = inherited_source_selection(
+        inherited_frames, inherited_ids, source_ids, deferred = inherited_source_selection(
             source_snapshot, refs, replacement_ids=frozenset(replacement_ids | ({text_range.ref.ref_id} if text_range is not None else set())),
+            source_positions=source_positions,
         )
-        source_ids.update(selected_source_ids)
+        if root is not None and source_positions is not None:
+            identities = {(source.source_binding.source_ref, source.source_revision) for source in source_contributions
+                          if source.contribution_id in source_ids and source.source_binding is not None
+                          and source.contribution_kind == "prompt" and source.root_placement == "root_eligible"}
+            retained = tuple(source for source in root.sources if (source.source_identity, source.revision) in identities)
+            if not retained:
+                root = None
+            elif retained != root.sources:
+                version = root.source_protocol or CURRENT_SOURCE_PROTOCOL_VERSION
+                blocks = parse_source_blocks(root.content, expected_version=root.source_protocol)
+                root = replace(root, sources=retained, source_protocol=version, content=render_source_blocks(
+                    tuple(block for block in blocks if (block.source_identity, block.revision) in identities), version=version,
+                ))
         for frame in inherited_frames:
             if frame.role == "system":
-                frames.append(replace(frame, ordinal=len(frames) + 1, provider_profile=provider_profile,
-                                      item_refs=(AppendedItemRef("source_item", f"root:{root.epoch.token}",
-                                                                "compiled-root", root.frame_hash(), "tracked"),)))
+                if root is not None:
+                    frames.append(replace(frame, ordinal=len(frames) + 1, provider_profile=provider_profile, content=root.content,
+                                          source_protocol=root.source_protocol,
+                                          item_refs=(AppendedItemRef("source_item", f"root:{root.epoch.token}",
+                                                                    "compiled-root", root.frame_hash(), "tracked"),)))
             else:
                 frames.append(replace(frame, ordinal=len(frames) + 1, provider_profile=provider_profile))
     elif source_contributions:
@@ -217,12 +256,28 @@ def compile_derived_request(
     for source in input_messages:
         append_message(source)
     tail_start = len(inherited_ids)
-    if replacement_message is None:
-        append_canonical(items[tail_start:])
-    else:
-        append_canonical(items[tail_start:replacement_start])
+    pending_sources = iter(sorted(deferred, key=lambda entry: entry[0]))
+    next_source = next(pending_sources, None)
+
+    def append_tail(end: int) -> None:
+        nonlocal tail_start, next_source
+        while next_source is not None and next_source[0] <= end:
+            position, frame = next_source
+            position = max(tail_start, position)
+            if position > tail_start:
+                append_canonical(items[tail_start:position])
+            frames.append(replace(frame, ordinal=len(frames) + 1, provider_profile=provider_profile))
+            tail_start = position
+            next_source = next(pending_sources, None)
+        if end > tail_start:
+            append_canonical(items[tail_start:end])
+        tail_start = end
+
+    if replacement_message is not None:
+        append_tail(replacement_start)
         append_message(replacement_message)
-        append_canonical(items[replacement_start + len(replacement_refs):])
+        tail_start = replacement_start + len(replacement_refs)
+    append_tail(len(items))
     request_refs.extend(refs)
     selected_identities = {selection_ref_identity(ref) for ref in request_refs}
     request_refs.extend(ref for ref in backing_refs if selection_ref_identity(ref) not in selected_identities)

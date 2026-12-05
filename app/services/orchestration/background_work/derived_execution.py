@@ -188,6 +188,7 @@ class DerivedExecutionHandler:
                 owner.compile_derived_request, reference=reference, checkpoint_ns=frozen.checkpoint_ns,
                 model=model, instruction=instruction, items=items, source_refs=frozen.refs,
                 source_assembly_id=frozen.source_assembly_id,
+                source_view_id=frozen.source_view_id,
                 initial_sources=frozen.initial_sources,
                 initial_tool_set=frozen.initial_tool_set,
                 summary=summary,

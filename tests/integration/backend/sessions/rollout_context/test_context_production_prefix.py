@@ -94,14 +94,14 @@ def production_context(frozen_provider_activation, frozen_provider_wire, registr
         ), tracking_status="tracked")
         manager.observe("instruction:R01", "基础规则第一版", revision="instructions:1")
     selected = ToolSetSnapshot(selection_revision=sha256_jcs({}), tools=())
-    admission = saver.execution_admission(
-        session, thread_id=thread, execution_id=accepted["initial_execution_id"],
-    )
-
     def prepare(
         key, *, supplier=None, target_format="chat_completions",
-        request_messages=(), source_message_grouping="aggregate", freeze_only=False,
+        request_messages=(), source_message_grouping="aggregate", freeze_only=False, accepted_turn=None,
     ):
+        turn = accepted if accepted_turn is None else accepted_turn
+        admission = saver.execution_admission(
+            session, thread_id=thread, execution_id=turn["initial_execution_id"],
+        )
         with (
             session_thread_owner_scope(
                 MutationIntentOwner(session, thread), langgraph_thread_id=thread,
@@ -110,8 +110,8 @@ def production_context(frozen_provider_activation, frozen_provider_wire, registr
         ):
             prepare_request = saver.freeze_context_for_provider if freeze_only else saver.prepare_context_for_provider
             return prepare_request(
-                session, thread, turn_id=accepted["turn_id"],
-                execution_id=accepted["initial_execution_id"],
+                session, thread, turn_id=turn["turn_id"],
+                execution_id=turn["initial_execution_id"],
                 plan_creation_idempotency_key="create:" + key,
                 seal_idempotency_key="seal:" + key,
                 request_messages=request_messages,

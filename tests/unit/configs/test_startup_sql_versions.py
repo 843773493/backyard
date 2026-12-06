@@ -90,10 +90,13 @@ def test_current_sql_version_does_not_scan_session_databases(
     assert not list(case.path.parent.glob("*.bak"))
 
 
-@pytest.mark.parametrize("fault,reason", [("future", "版本未知"), ("gap", "缺号"), ("missing", "来源未知")])
+@pytest.mark.parametrize("fault,reason", [
+    ("future", "版本未知"), ("gap", "缺少已声明应用的版本"), ("missing", "来源未知"),
+])
 @pytest.mark.parametrize("preview", [True, False])
 def test_unknown_or_incomplete_sql_ledger_preserves_source(
-    sql_source: SQLSource, monkeypatch: pytest.MonkeyPatch, fault: str, reason: str, preview: bool,
+    sql_source: SQLSource, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    fault: str, reason: str, preview: bool,
 ) -> None:
     case = sql_source
     with SQLiteStateDatabase(path=case.path, schema_version=len(case.migrations), migrations=case.migrations):
@@ -109,8 +112,17 @@ def test_unknown_or_incomplete_sql_ledger_preserves_source(
     before = case.path.read_bytes()
     if not preview:
         monkeypatch.setattr("sys.argv", ["boxteam", "initialize", "--project-root", str(Path.cwd()), "--workspace", str(case.workspace)])
-    with pytest.raises(ValueError, match=reason):
+    if case.domain == "workspace" and not preview:
         main()
+        assert "保留原件并由该 Backend 拒绝就绪" in caplog.text and reason in caplog.text
+        with pytest.raises(RuntimeError, match=reason), WorkspaceStateStore(workspace_root=case.workspace):
+            pytest.fail("Workspace owner 不得将未知的共享控制库当成可用")
+        monkeypatch.setattr("sys.argv", ["boxteam", "migrate", "--project-root", str(Path.cwd()), "--workspace", str(case.workspace)])
+        with pytest.raises(ValueError, match=reason):
+            main()
+    else:
+        with pytest.raises(ValueError, match=reason):
+            main()
     assert case.path.read_bytes() == before
     assert not list(case.path.parent.glob("*.bak"))
 

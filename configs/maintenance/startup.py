@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import sqlite3
 from collections.abc import Mapping
 from contextlib import closing
@@ -36,10 +37,10 @@ from configs.maintenance.session_history import (
     SESSION_ARCHIVE_JOURNAL,
     THREAD_COLLABORATION_JOURNAL,
     TURNLESS_EXECUTION_INDEX_JOURNAL,
+    UnsupportedHistorySchemaError,
     migrate_session_history,
     preview_session_archive,
     preview_thread_collaboration,
-    require_startable_rollout_indexes,
 )
 from configs.maintenance.workspace_identity_commit import (
     commit_workspace_identity_migration,
@@ -48,6 +49,12 @@ from configs.maintenance.workspace_identity_migration import (
     preview_workspace_identity_migration,
     verify_remote_workspace_identities,
 )
+
+logger = logging.getLogger(__name__)
+
+
+class _StartupSQLiteSchemaError(ValueError):
+    """原 SQLite owner 拒绝了未知或不完整的账本。"""
 
 
 def _journal_state(path: Path) -> str | None:
@@ -81,7 +88,7 @@ def _sqlite_upgrade(path: Path, migrations: tuple[Migration, ...]) -> dict[str, 
     try:
         current = SQLiteStateDatabase.preview_upgrade(path, migrations)
     except RuntimeError as error:
-        raise ValueError(f"SQLite 升级预检失败，保留原件: {path}: {error}") from error
+        raise _StartupSQLiteSchemaError(f"SQLite 升级预检失败，保留原件: {path}: {error}") from error
     return {"path": str(path), "current_schema_version": current, "target_schema_version": len(migrations)} if current is not None else None
 
 
@@ -89,9 +96,10 @@ def prepare_startup_migrations(
     *, boxteam_home: Path, project_root: Path,
     gateway_root: Path, workspaces: tuple[Path, ...] = (),
     preview: bool = False,
+    allow_incompatible_workspaces: bool = False,
     planned_files: Mapping[Path, bytes] | None = None,
 ) -> dict[str, object]:
-    """受支持来源自动升级；冲突、未知版本和写锁失败保留原件并阻断启动。"""
+    """自动升级受支持来源；不替 Workspace 的控制库 owner 决定能否就绪。"""
     reports: dict[str, object] = {}
     model_journal = boxteam_home / "config/.model-plans-migration.json"
     if _journal_state(model_journal) not in {None, "completed"}:
@@ -123,6 +131,8 @@ def prepare_startup_migrations(
         roots.extend(Path(item["root_path"]) for item in cast(list[dict[str, str]], targets)
                      if item.get("connection_kind") == "local")
     roots = list(dict.fromkeys(path.expanduser().resolve() for path in roots))
+    gateway_database = (gateway_root / "gateway.sqlite", _GATEWAY_MIGRATIONS)
+    gateway_upgrade = _sqlite_upgrade(*gateway_database)
     session_upgrades: list[Path] = []
     session_recoveries: list[Path] = []
     # 旧索引阶段只恢复已经冻结的 journal，不以中间版本作为本次启动目标。
@@ -134,6 +144,8 @@ def prepare_startup_migrations(
     }
     collaboration_upgrades: list[Path] = []
     index_recoveries: dict[str, list[Path]] = {key: [] for key in history_journals}
+    compatible_roots: list[Path] = []
+    workspace_sql_upgrades: list[dict[str, object]] = []
     for root in roots:
         for name in (".session-task-turns-migration.json", ".session-thread-selection-migration.json",
                      ".session-queue-dispatch-migration.json",
@@ -142,20 +154,36 @@ def prepare_startup_migrations(
             if _journal_state(journal) not in {None, "completed"}:
                 require_settled_migration_journal(journal)
         state = _journal_state(root / ".boxteam" / SESSION_ARCHIVE_JOURNAL)
+        index_states = {key: _journal_state(root / ".boxteam" / journal) for key, journal in history_journals.items()}
+        try:
+            sql_upgrade = _sqlite_upgrade(root / ".boxteam/state/workspace.sqlite", _WORKSPACE_MIGRATIONS)
+            archive_upgrade = state in {None, "completed"} and preview_session_archive(root) is not None
+            collaboration_upgrade = index_states["thread_collaboration"] is None and (
+                archive_upgrade or state not in {None, "completed"} or preview_thread_collaboration(root) is not None
+            )
+        except (_StartupSQLiteSchemaError, UnsupportedHistorySchemaError) as error:
+            # 显式预检仍报告拒绝；已开始的转换也不能跳过冻结计划。
+            if not allow_incompatible_workspaces or preview or state not in {None, "completed"} or any(
+                index_state not in {None, "completed"} for index_state in index_states.values()
+            ):
+                raise
+            logger.error("Workspace 存储版本不兼容，保留原件并由该 Backend 拒绝就绪: root=%s: %s", root, error)
+            continue
+        compatible_roots.append(root)
+        if sql_upgrade is not None:
+            workspace_sql_upgrades.append(sql_upgrade)
         if state not in {None, "completed"}:
             session_recoveries.append(root)
-        elif preview_session_archive(root) is not None:
+        elif archive_upgrade:
             if state == "completed":
                 raise ValueError(f"已完成归档升级的会话目录又变回旧版，须核对原备份: {root}")
             session_upgrades.append(root)
-        for key, journal in history_journals.items():
-            index_state = _journal_state(root / ".boxteam" / journal)
+        for key, index_state in index_states.items():
             if index_state not in {None, "completed"}:
                 index_recoveries[key].append(root)
-            elif key == "thread_collaboration" and index_state is None and (
-                root in session_upgrades or root in session_recoveries or preview_thread_collaboration(root) is not None
-            ):
+            elif key == "thread_collaboration" and collaboration_upgrade:
                 collaboration_upgrades.append(root)
+    roots = compatible_roots
     recovering = (*session_recoveries, *(root for paths in index_recoveries.values() for root in paths))
     if preview and recovering:
         # 部分发布的工作区配置由同一个 journal 保护，先恢复原计划。
@@ -178,14 +206,12 @@ def prepare_startup_migrations(
                 if report["state"] == "restored":
                     raise RuntimeError("Rollout 索引维护已完成原回退，本次不启动新版本")
                 index_reports[key].append(report)
-    for root in roots:
-        require_startable_rollout_indexes(root)
     empty_resource_roots = [root for root in roots if retire_empty_legacy_ledger(root, preview=True)]
     databases = (
-        (gateway_root / "gateway.sqlite", _GATEWAY_MIGRATIONS),
+        gateway_database,
         *((root / ".boxteam/state/workspace.sqlite", _WORKSPACE_MIGRATIONS) for root in roots),
     )
-    sql_upgrades = [upgrade for path, target in databases if (upgrade := _sqlite_upgrade(path, target)) is not None]
+    sql_upgrades = ([gateway_upgrade] if gateway_upgrade is not None else []) + workspace_sql_upgrades
     if sql_upgrades:
         reports["sqlite"] = {
             "state": "migration_required" if preview else "pending_owner_startup",

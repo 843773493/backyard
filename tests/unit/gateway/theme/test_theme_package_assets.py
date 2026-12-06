@@ -10,12 +10,20 @@ import pytest
 from app.gateway.plugins.packages import PluginPackageStore
 
 
+_THEME_SOURCE = Path("plugins/alpine-lake")
+
+
+def _write_theme_assets(archive: ZipFile) -> None:
+    archive.write(_THEME_SOURCE / "clear-base.webp", "clear-base.webp")
+    for asset in _THEME_SOURCE.glob("*.png"):
+        archive.write(asset, asset.name)
+
+
 @pytest.fixture
 def theme_package(tmp_path: Path) -> tuple[PluginPackageStore, dict, bytes, Path]:
-    source = Path.cwd() / "plugins/alpine-lake"
     return (PluginPackageStore(tmp_path / "installed"),
-            json.loads((source / "plugin.jsonc").read_text()),
-            (source / "alpine-lake.webp").read_bytes(), tmp_path / "theme.zip")
+            json.loads((_THEME_SOURCE / "plugin.jsonc").read_text()),
+            (_THEME_SOURCE / "alpine-lake.webp").read_bytes(), tmp_path / "theme.zip")
 
 
 def test_theme_installs_without_runtime_and_preserves_asset(theme_package: tuple) -> None:
@@ -23,8 +31,7 @@ def test_theme_installs_without_runtime_and_preserves_asset(theme_package: tuple
     with ZipFile(archive_path, "w") as archive:
         archive.writestr("plugin.jsonc", json.dumps(manifest))
         archive.writestr("alpine-lake.webp", image)
-        for asset in (Path.cwd() / "plugins/alpine-lake").glob("*.png"):
-            archive.write(asset, asset.name)
+        _write_theme_assets(archive)
     package = store.install_zip(archive_path)
     plugin = package.manifest.plugins[0]
     assert plugin.runtime is None and plugin.entrypoint is None
@@ -34,10 +41,12 @@ def test_theme_installs_without_runtime_and_preserves_asset(theme_package: tuple
     assert surface.saturation == 110
     assert surface.fade == "outer-corners"
     assert (package.root / plugin.contributes.themes[0].background.image).read_bytes() == image
+    clear = next(theme for theme in plugin.contributes.themes if theme.id == "clear")
+    assert (package.root / clear.background.image).read_bytes() == (_THEME_SOURCE / "clear-base.webp").read_bytes()
     ornament = plugin.contributes.themes[0].surfaces["composer"].ornament
     assert set(ornament) == {"center", "cap", "body", "corner", "edging"}
     for asset in ornament.values():
-        assert (package.root / asset).read_bytes() == (Path.cwd() / "plugins/alpine-lake" / asset).read_bytes()
+        assert (package.root / asset).read_bytes() == (_THEME_SOURCE / asset).read_bytes()
     store.uninstall(package.manifest.package_id, package.manifest.version, references=[])
     assert store.inventory() == []
 
@@ -82,8 +91,7 @@ def test_invalid_theme_is_not_published(theme_package: tuple, case: str) -> None
     with ZipFile(archive_path, "w") as archive:
         archive.writestr("plugin.jsonc", json.dumps(manifest))
         archive.writestr("alpine-lake.png" if case == "wrong-extension" else "alpine-lake.webp", image)
-        for asset in (Path.cwd() / "plugins/alpine-lake").glob("*.png"):
-            archive.write(asset, asset.name)
+        _write_theme_assets(archive)
     with pytest.raises((ValueError, OSError)) as failure:
         store.install_zip(archive_path)
     if case == "texture-slice":

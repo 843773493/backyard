@@ -73,6 +73,7 @@ def _prepare_startup_configuration(
     workspace: Path | None,
     project_root: Path | None,
     preview: bool = False,
+    allow_incompatible_workspaces: bool = False,
 ) -> dict[str, object]:
     from configs.maintenance.layout import (
         migrate_legacy_user_configuration,
@@ -97,7 +98,7 @@ def _prepare_startup_configuration(
                 "upgrades": prepare_startup_migrations(
                     boxteam_home=boxteam_home, project_root=project_root or Path.cwd(),
                     gateway_root=gateway_root, workspaces=(workspace,) if workspace is not None else (),
-                    preview=preview,
+                    preview=preview, allow_incompatible_workspaces=allow_incompatible_workspaces,
                 )}
     user_plan = plan_legacy_user_configuration(
         config_root=config_root, gateway_schema_path=gateway_schema,
@@ -168,7 +169,7 @@ def _prepare_startup_configuration(
     upgrades = prepare_startup_migrations(
         boxteam_home=boxteam_home, project_root=project_root or Path.cwd(),
         gateway_root=gateway_root, workspaces=tuple(roots),
-        preview=preview,
+        preview=preview, allow_incompatible_workspaces=allow_incompatible_workspaces,
     )
     return {"migrated_user_layout": migrated_user, "migrated_workspace_layout": migrated_workspace,
             "upgrades": upgrades}
@@ -363,6 +364,7 @@ def main() -> None:
             workspace=args.workspace,
             project_root=project_root,
             preview=args.preview,
+            allow_incompatible_workspaces=args.action != "migrate",
         )
         if args.preview:
             print(json.dumps({"action": args.action, "read_only": True,

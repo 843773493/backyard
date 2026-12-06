@@ -167,7 +167,11 @@ async def _restore_managed_local_runtimes(
                     label=f"Gateway 启动恢复完整 Backend 失败: owner={owner.contract.owner_id}",
                 ))
                 if default_workspace_id in ids:
-                    raise
+                    if preserve_existing_managed_runtimes:
+                        # 候选换代仍不得在默认 Backend 未就绪时接管原运行代。
+                        raise
+                    # 正常冷启动仍发布 Gateway 管理入口，其它独立 Backend 继续恢复。
+                    continue
                 if registry.active_workspace in {(registry.gateway_id, member_id) for member_id in ids} and registry.has_target(default_workspace_id):
                     registry.activate(default_workspace_id)
                     logger.warning("Gateway 完整组恢复失败，已回退到默认工作区: owner=%s", owner.contract.owner_id)

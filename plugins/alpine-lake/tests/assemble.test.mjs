@@ -18,12 +18,14 @@ test('独立装配使用同一源主题派生背景变体，保留素材及指�
     expect(readdirSync(output).sort()).toEqual([...ALPINE_LAKE_FILES].sort());
     const first = JSON.parse(readFileSync(path.join(output, 'plugin.jsonc'), 'utf8'));
     expect(first.version).toBe('1.0.0+test');
-    const [lake, valley] = first.plugins[0].contributes.themes;
+    const [lake, valley, clear] = first.plugins[0].contributes.themes;
     expect(lake).toEqual(original.plugins[0].contributes.themes[0]);
     expect(valley).toEqual({
       ...lake, id: 'snowy-valley', name: '雪峰溪谷 · Snowy Valley',
       background: { ...lake.background, image: 'snowy-valley.webp', position: 'center' },
     });
+    expect(clear).toEqual(original.plugins[0].contributes.themes[1]);
+    expect(readFileSync(path.join(output, clear.background.image))).toEqual(readFileSync(path.join(source, 'clear-base.webp')));
     expect(readFileSync(path.join(output, 'alpine-lake.webp'))).toEqual(readFileSync(path.join(source, 'alpine-lake.webp')));
     expect(readFileSync(path.join(output, 'snowy-valley.webp'))).toEqual(readFileSync(path.join(source, 'snowy-valley.webp')));
     expect(() => buildAlpineLakeDirectory({ packageRoot: source, output })).toThrow();

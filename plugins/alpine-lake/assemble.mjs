@@ -4,7 +4,7 @@ import { parseArgs } from 'node:util';
 
 const valleyBackground = 'snowy-valley.webp';
 export const ALPINE_LAKE_FILES = [
-  'LICENSE', 'plugin.jsonc', 'alpine-lake.webp', valleyBackground,
+  'LICENSE', 'plugin.jsonc', 'alpine-lake.webp', valleyBackground, 'clear-base.webp',
   'foliage-center.png', 'foliage-vine-cap.png', 'foliage-vine-body.png', 'foliage-corner.png', 'foliage-edging.png',
 ];
 
@@ -20,7 +20,7 @@ export function buildAlpineLakeDirectory({ packageRoot = import.meta.dirname, ou
     manifest.version = packageVersion ?? manifest.version;
     const themes = manifest.plugins[0].contributes.themes;
     const lake = themes[0];
-    themes.push({
+    themes.splice(1, 0, {
       ...lake, id: 'snowy-valley', name: '雪峰溪谷 · Snowy Valley',
       background: { ...lake.background, image: valleyBackground, position: 'center' },
     });

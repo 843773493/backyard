@@ -184,6 +184,10 @@ class SessionHistoryJournal(MigrationJournal):
     discarded_trace_events: list[dict[str, object]]
 
 
+class UnsupportedHistorySchemaError(ValueError):
+    """登记的 Workspace 历史控制库没有到当前版的转换。"""
+
+
 def _readonly(path: Path) -> sqlite3.Connection:
     connection = sqlite3.connect(sqlite_file_uri(path) + "?mode=ro", uri=True)
     connection.row_factory = sqlite3.Row
@@ -209,7 +213,7 @@ def preview_session_archive(workspace: Path) -> SessionHistoryPlan | None:
         if version == SessionCatalogStore.SCHEMA_VERSION:
             return None
         if (version, SessionCatalogStore.SCHEMA_VERSION) != (14, 15):
-            raise ValueError(
+            raise UnsupportedHistorySchemaError(
                 f"会话目录 catalog v{version} 缺少到当前 catalog v{SessionCatalogStore.SCHEMA_VERSION}、"
                 f"control v{SessionControlStore.SCHEMA_VERSION} 的完整升级链，保留原件: {catalog}"
             )
@@ -264,7 +268,7 @@ def preview_thread_collaboration(workspace: Path) -> SessionHistoryPlan | None:
             if current == SessionControlStore.SCHEMA_VERSION:
                 continue
             if current != 25:
-                raise ValueError(f"通信协作升级只接受 v25，实际 v{current}，保留原件: {control}")
+                raise UnsupportedHistorySchemaError(f"通信协作升级只接受 v25，实际 v{current}，保留原件: {control}")
             main = before.execute("SELECT thread_id FROM thread_catalog WHERE kind='main'").fetchall()
             if [row[0] for row in main] != [main_thread_id]:
                 raise ValueError(f"控制库与 catalog 主 Thread 不一致，保留原件: {session_id}")
@@ -321,35 +325,7 @@ def _rollout_index_version(source: sqlite3.Connection, path: Path, session_id: s
     return int(owner[2])
 
 
-def require_startable_rollout_indexes(workspace: Path) -> None:
-    """没有登记到当前格式的转换；只核对 owner 和版本，不改写历史。"""
-    for session_id, thread_id, path in _registered_rollout_indexes(workspace, before_archive=True):
-        with closing(_readonly(path)) as source:
-            version = _rollout_index_version(source, path, session_id, thread_id)
-            if version == ROLLOUT_SCHEMA_VERSION:
-                continue
-            if version == 39:
-                pending = source.execute(
-                    "SELECT q.job_id,e.turn_id FROM execution_queue q "
-                    "JOIN executions e ON e.execution_id=q.execution_id "
-                    "WHERE q.checkpoint_ns='' AND q.phase IN ('queued','claimed') AND e.turn_id IS NOT NULL "
-                    "AND e.session_id=? AND e.thread_id=? ORDER BY q.admission_commit_id LIMIT 1",
-                    (session_id, thread_id),
-                ).fetchone()
-                if pending is not None:
-                    raise ValueError(
-                        "旧队列已有未结算的公开 Turn 绑定，请在原版本结算；不取消或改绑，保留原件: "
-                        f"session={session_id} thread={thread_id} job={pending[0]} turn={pending[1]} database={path}"
-                    )
-            raise ValueError(
-                f"rollout SQLite v{version} 无到当前 v{ROLLOUT_SCHEMA_VERSION} 的受支持升级，"
-                f"保留原件: session={session_id} thread={thread_id} database={path}"
-            )
-
-
-def _registered_rollout_indexes(
-    workspace: Path, *, before_archive: bool = False,
-) -> Iterator[tuple[str, str, Path]]:
+def _registered_rollout_indexes(workspace: Path) -> Iterator[tuple[str, str, Path]]:
     """只定位 catalog 登记的已发布 Thread，含已归档会话和 Thread。"""
     box = workspace / ".boxteam"
     catalog = box / "navigation/session-catalog.sqlite"
@@ -357,7 +333,7 @@ def _registered_rollout_indexes(
         return None
     with closing(_readonly(catalog)) as source:
         catalog_version = source.execute("PRAGMA user_version").fetchone()[0]
-        if catalog_version != SessionCatalogStore.SCHEMA_VERSION and not (before_archive and catalog_version == 14):
+        if catalog_version != SessionCatalogStore.SCHEMA_VERSION:
             raise ValueError(f"Rollout 索引维护要求当前会话目录: {catalog}")
         sessions = source.execute(
             "SELECT node_id,created_at,storage_relative_locator,workspace_id,main_thread_id "
@@ -373,7 +349,7 @@ def _registered_rollout_indexes(
             raise ValueError(f"会话控制库与登记来源不符，保留原件: {control}")
         with closing(_readonly(control)) as threads:
             version = threads.execute("PRAGMA user_version").fetchone()[0]
-            if version not in {25, SessionControlStore.SCHEMA_VERSION} and not (before_archive and version == 24):
+            if version not in {25, SessionControlStore.SCHEMA_VERSION}:
                 raise ValueError(f"Rollout 索引预检不支持控制库 v{version}，保留原件: {control}")
             threads.row_factory = sqlite3.Row
             rows = threads.execute("SELECT thread_id,kind FROM thread_catalog ORDER BY thread_id").fetchall()

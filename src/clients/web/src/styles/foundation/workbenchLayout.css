@@ -76,6 +76,7 @@ body.is-layout-resizing {
   align-content: flex-end;
   overflow-x: auto;
   overflow-y: hidden;
+  scrollbar-color: var(--bt-scrollbar-background) transparent;
   scrollbar-width: thin;
 }
 

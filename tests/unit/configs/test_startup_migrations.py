@@ -197,7 +197,7 @@ def test_initialize_rejects_unrecognized_session_control_before_writing(
     assert not startup_home.exists()
 
 
-def test_initialize_refuses_v37_before_writing_but_recovers_frozen_fork_journal(
+def test_initialize_leaves_v37_to_workspace_but_recovers_frozen_fork_journal(
     tmp_path: Path, startup_home: Path, monkeypatch: pytest.MonkeyPatch,
     rollout_v37_schema: Callable[[sqlite3.Connection], None],
 ) -> None:
@@ -222,8 +222,9 @@ def test_initialize_refuses_v37_before_writing_but_recovers_frozen_fork_journal(
     arguments = ["boxteam", "initialize", "--workspace", str(workspace)]
 
     monkeypatch.setattr("sys.argv", [*arguments, "--preview"])
-    with pytest.raises(ValueError, match="v37 无到当前 v40"):
-        main()
+    main()
+    with pytest.raises(RuntimeError, match="current=37, target=40"), storage.read_connection(session_id, thread_id):
+        pytest.fail("旧 rollout 不能被当前 Workspace 打开")
     assert not journal.exists() and not startup_home.exists()
     assert index.read_bytes() == sqlite_before
 
@@ -242,8 +243,7 @@ def test_initialize_refuses_v37_before_writing_but_recovers_frozen_fork_journal(
     frozen = json.loads(journal.read_bytes())
     assert frozen["state"] == "applying" and index.read_bytes() == sqlite_before
 
-    with pytest.raises(ValueError, match="v37 无到当前 v40"):
-        main()
+    main()
     finished = json.loads(journal.read_bytes())
     assert finished["backup_root"] == frozen["backup_root"]
     original, = finished["assets"]
@@ -256,8 +256,7 @@ def test_initialize_refuses_v37_before_writing_but_recovers_frozen_fork_journal(
     assert jsonl.read_bytes() == jsonl_before and jsonl.stat().st_mtime_ns == jsonl_time
 
     upgraded = index.read_bytes()
-    with pytest.raises(ValueError, match="v37 无到当前 v40"):
-        main()
+    main()
     assert index.read_bytes() == upgraded
 
 
@@ -339,8 +338,9 @@ def test_startup_rollout_index_upgrade_resumes_and_restores(
     arguments = ["boxteam", "initialize", "--workspace", str(workspace)]
     monkeypatch.setattr("sys.argv", [*arguments, "--preview"])
     old_version = 37 if interrupted_step == "replay_header_index" else 38
-    with pytest.raises(ValueError, match=f"v{old_version} 无到当前 v40"):
-        main()
+    main()
+    with pytest.raises(RuntimeError, match=f"current={old_version}, target=40"), storage.read_connection(session_id, thread_id):
+        pytest.fail("旧 rollout 不能被当前 Workspace 打开")
     assert not journal.exists() and not startup_home.exists() and index.read_bytes() == before
 
     monkeypatch.setattr("sys.argv", arguments)
@@ -359,8 +359,7 @@ def test_startup_rollout_index_upgrade_resumes_and_restores(
     assert frozen["state"] == "applying" and index.read_bytes() == before
 
     new_version = old_version + 1
-    with pytest.raises(ValueError, match=f"v{new_version} 无到当前 v40"):
-        main()
+    main()
     completed = json.loads(journal.read_bytes())
     assert completed["backup_root"] == frozen["backup_root"]
     original, = completed["assets"]
@@ -373,8 +372,7 @@ def test_startup_rollout_index_upgrade_resumes_and_restores(
             "SELECT partial FROM pragma_index_list('item_catalog') WHERE name='item_catalog_turnless_execution_index'",
         ).fetchone() == ((1,) if new_version == 39 else None)
     upgraded = index.read_bytes()
-    with pytest.raises(ValueError, match=f"v{new_version} 无到当前 v40"):
-        main()
+    main()
     assert index.read_bytes() == upgraded
 
     restored = migrate_session_history(workspace, restore=True, **{interrupted_step: True})

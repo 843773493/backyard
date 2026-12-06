@@ -43,7 +43,7 @@ async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureReq
     (context.artifacts_dir / "theme-package-process.json").write_text(json.dumps({"command": command, "exit_code": packed.returncode}))
     assert packed.returncode == 0, f"{packed.stderr}\n{context.artifacts_dir}"
     with ZipFile(archive_path) as archive:
-        expected_files = ["LICENSE", "alpine-lake.webp", "snowy-valley.webp", "plugin.jsonc", "foliage-center.png", "foliage-vine-cap.png",
+        expected_files = ["LICENSE", "alpine-lake.webp", "snowy-valley.webp", "clear-base.webp", "plugin.jsonc", "foliage-center.png", "foliage-vine-cap.png",
                           "foliage-vine-body.png", "foliage-corner.png", "foliage-edging.png"]
         assert sorted(archive.namelist()) == sorted(expected_files)
         for name in expected_files:

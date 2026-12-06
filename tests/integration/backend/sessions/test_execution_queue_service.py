@@ -69,7 +69,7 @@ from app.services.orchestration.execution_queue import ExecutionQueueService
 from app.services.orchestration.owner_thread_creation_factory import (
     OwnerThreadCreationFactory,
 )
-from configs.maintenance.session_history import require_startable_rollout_indexes
+from configs.maintenance.startup import prepare_startup_migrations
 from tests.harness.python.run_context import TestRunContext
 from tests.integration.backend.sessions.rollout_context._channel_version_fixtures import (
     restore_schema24,
@@ -151,20 +151,26 @@ async def queue_case(request: pytest.FixtureRequest) -> AsyncIterator[QueueCase]
         workspace.close()
 
 
-def test_startup_reports_exact_bound_legacy_queue_identity(queue_case: QueueCase) -> None:
+async def test_legacy_queue_blocks_workspace_recovery_not_shared_bootstrap(queue_case: QueueCase) -> None:
     case = queue_case
     admitted = case.accept("旧合同下已经公布 Turn 的待发输入").cursor.admission
     index = case.saver._storage.storage.index_path(case.session, thread_id=case.thread)
-    # 原队列受理仍用于内部和通信来源，并保留旧 Job／Turn 行形态。降级标签只用于预检，
+    # 原队列受理仍用于内部和通信来源，并保留旧 Job／Turn 行形态。降级标签只用于版本拒绝，
     # 验证它不改写现有绑定、不运行未注册的转换。
     with closing(sqlite3.connect(index)) as source, source:
         source.execute("UPDATE database_meta SET schema_version=39")
     files = (index, index.with_name("rollout.jsonl"))
     original = [file.read_bytes() for file in files]
-    with pytest.raises(ValueError) as error:
-        require_startable_rollout_indexes(case.workspace.workspace_root)
-    assert "未结算的公开 Turn 绑定" in str(error.value)
-    assert all(identity in str(error.value) for identity in (
+    home = case.workspace.workspace_root.with_name("boxteam-home")
+    assert prepare_startup_migrations(
+        boxteam_home=home, project_root=Path.cwd(), gateway_root=home / "state/gateway",
+        workspaces=(case.workspace.workspace_root,), preview=True,
+    ) == {}
+    with pytest.raises(RuntimeError, match=f"session_id={case.session}, thread_id={case.thread}") as error:
+        await case.store.records()
+    reason = str(error.value.__cause__)
+    assert "未结算的公开 Turn 绑定" in reason
+    assert all(identity in reason for identity in (
         case.session, case.thread, admitted.job_id, admitted.turn_id,
     ))
     assert [file.read_bytes() for file in files] == original

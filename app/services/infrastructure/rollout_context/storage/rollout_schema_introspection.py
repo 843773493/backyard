@@ -291,9 +291,24 @@ class RolloutSchemaIntrospectionMixin:
                 f"database={row[0]}, supported={expected_version}"
             )
         if schema_version < expected_version:
+            if schema_version == 39 and expected_version == 40:
+                # 只为拒绝旧待发输入注明原身份；不读旧载荷、不改绑，也不跳过恢复。
+                pending = connection.execute(
+                    "SELECT e.session_id,e.thread_id,q.job_id,e.turn_id FROM execution_queue q "
+                    "JOIN executions e ON e.execution_id=q.execution_id "
+                    "JOIN database_meta m ON m.singleton_id=1 "
+                    "AND e.session_id=m.session_id AND e.thread_id=m.thread_id "
+                    "WHERE q.checkpoint_ns='' AND q.phase IN ('queued','claimed') AND e.turn_id IS NOT NULL "
+                    "ORDER BY q.admission_commit_id LIMIT 1",
+                ).fetchone()
+                if pending is not None:
+                    session_id, thread_id, job_id, turn_id = pending
+                    raise RuntimeError(
+                        "旧队列已有未结算的公开 Turn 绑定，请在原版本结算；不取消或改绑，保留原件: "
+                        f"session={session_id} thread={thread_id} job={job_id} turn={turn_id}"
+                    )
             raise RuntimeError(
-                "schema-incompatible: rollout SQLite 不符合当前 typed item/source binding 合同；"
-                "旧版本须显式迁移；当前协作投递回执使用 facet hash，禁止仅修改版本号，原始数据保留；"
+                "schema-incompatible: rollout SQLite 旧版本须显式迁移，禁止仅修改版本号，原件保留；"
                 f"current={schema_version}, target={expected_version}"
             )
         if message_format_version != storage_version.MESSAGE_FORMAT_VERSION:

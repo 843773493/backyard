@@ -327,6 +327,30 @@
       "command": ["uv", "run", "pytest", "tests/unit"]
     },
     {
+      "id": "unit-startup-migrations",
+      "layer": "unit",
+      "client": null,
+      "enabled": true,
+      "timeoutMs": 180000,
+      "dataLimitKb": 4194304,
+      "command": [
+        "uv", "run", "--no-sync", "pytest", "-vv", "--durations=15", "-o", "faulthandler_timeout=20",
+        "tests/unit/configs/test_startup_migrations.py", "tests/unit/configs/test_startup_sql_versions.py"
+      ]
+    },
+    {
+      "id": "unit-gateway-theme-assets",
+      "layer": "unit",
+      "client": null,
+      "enabled": true,
+      "timeoutMs": 60000,
+      "dataLimitKb": 4194304,
+      "command": [
+        "uv", "run", "--no-sync", "pytest", "-vv", "--durations=10",
+        "tests/unit/gateway/theme/test_theme_package_assets.py", "tests/unit/gateway/theme/test_user_image_assets.py"
+      ]
+    },
+    {
       "id": "unit-web",
       "layer": "unit",
       "client": "web",

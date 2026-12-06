@@ -136,6 +136,75 @@ try {
   assert.equal(result.writes.length, 0, '恢复和切换设置不能保存草稿');
   result.settingsMenuAfterSourceRestore = true;
 
+  result.phase = 'settings-hierarchy';
+  await openProvidersFromMenu();
+  const settings = page.locator('.settings-editor.boxteam-settings:visible');
+  const toc = settings.locator('.settings-toc-container');
+  const selectedCategory = toc.locator('.monaco-list-row.selected .settings-toc-entry');
+  const row = label => toc.locator('.monaco-list-row').filter({ has: page.getByText(label, { exact: true }) });
+  const selectors = settings.locator('.settings-category-context select');
+  const scope = selectors.nth(1); // 原生 SelectBox 的自定义下拉部分不暴露为 combobox。
+  const scopeText = () => scope.evaluate(element => element.selectedOptions[0]?.textContent);
+  const chooseScope = async label => {
+    await scope.click();
+    await page.locator('.select-box-dropdown-list-container:visible').getByText(label, { exact: true }).click();
+  };
+  const contextBefore = await selectors.evaluateAll(items => items.map(item => item.selectedOptions[0]?.textContent));
+  const previousScope = await scopeText();
+  const agentRow = row('Agent 管理');
+  await agentRow.locator('.monaco-tl-twistie').click();
+  await expect(selectedCategory).toHaveText('模型与 Provider');
+  await expect(form('providers')).toBeVisible();
+  await agentRow.locator('.monaco-tl-twistie').click();
+  await expect(selectedCategory).toHaveText('模型与 Provider');
+
+  await toc.getByText('外观与编辑器', { exact: true }).click();
+  await expect(selectedCategory).toHaveText('外观与编辑器');
+  assert.deepEqual(await selectors.evaluateAll(items => items.map(item => item.selectedOptions[0]?.textContent)), contextBefore);
+  await command('boxteam.appearance.open', true);
+  await expect(settings.getByText('Boxteam: Appearance', { exact: true })).toBeVisible();
+  await expect(settings.locator('.search-container .view-lines')).not.toContainText('@id:boxteam.appearance');
+  await toc.getByText('模型与 Provider', { exact: true }).click();
+  await expect(form('providers')).toBeVisible();
+  assert.deepEqual(await selectors.evaluateAll(items => items.map(item => item.selectedOptions[0]?.textContent)), contextBefore);
+
+  const directoryState = () => toc.locator('.monaco-list-row').evaluateAll(items => items.map(item =>
+    [item.textContent, item.getAttribute('aria-expanded'), item.getAttribute('aria-selected')]));
+  const beforeScopeChange = await directoryState();
+  await chooseScope('Gateway 设置');
+  await expect(settings.getByText('当前配置范围不包含此分类。请在顶部选择对应的配置范围。')).toBeVisible();
+  await expect(selectedCategory).toHaveText('模型与 Provider');
+  assert.deepEqual(await directoryState(), beforeScopeChange);
+  await chooseScope(previousScope);
+  await expect(form('providers')).toBeVisible();
+  await expect(selectedCategory).toHaveText('模型与 Provider');
+
+  await command('settings.action.search');
+  await page.keyboard.insertText('@id:boxteam.appearance');
+  const searchInput = settings.locator('.search-container .view-lines');
+  await expect(searchInput).toContainText('@id:boxteam.appearance');
+  await expect(form('providers')).toBeHidden();
+  await toc.getByText('模型与 Provider', { exact: true }).click();
+  await expect(form('providers')).toBeVisible();
+  await expect(searchInput).toContainText('@id:boxteam.appearance');
+  await expect(form('providers').locator('.settings-group-title-label')).toHaveText('模型与 Provider');
+  assert.deepEqual(await selectors.evaluateAll(items => items.map(item => item.selectedOptions[0]?.textContent)), contextBefore);
+  const providerList = form('providers').locator('.configuration-definition-selector nav');
+  await providerList.getByRole('button', { name: 'backup_3', exact: true }).click();
+  await expect(form('providers').locator('article > .configuration-definition-heading h2')).toHaveText('backup_3');
+  await expect(selectedCategory).toHaveText('模型与 Provider');
+  assert.deepEqual(await selectors.evaluateAll(items => items.map(item => item.selectedOptions[0]?.textContent)), contextBefore);
+  await page.screenshot({ path: path.join(artifacts, 'settings-hierarchy.png') });
+  await page.setViewportSize({ width: 560, height: 840 });
+  await expect(settings.locator('.settings-compact-navigation select')).toBeVisible();
+  await expect(scope).toBeVisible();
+  await expect(toc).toBeHidden();
+  await page.screenshot({ path: path.join(artifacts, 'settings-hierarchy-narrow.png') });
+  await page.setViewportSize({ width: 1400, height: 950 });
+  await expect(selectedCategory).toHaveText('模型与 Provider');
+  await command('workbench.action.closeModalEditor');
+  result.settingsHierarchy = true;
+
   result.phase = 'provider-create';
   const started = performance.now();
   await command('boxteam.settings.modelsProviders', location);

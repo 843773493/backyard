@@ -36,12 +36,13 @@ import { settingsSourceScope } from '../sources/sourceOwner.js';
 import type { SourceSettings } from '../sources/editor.js';
 import { SecretsClient, observeSecretMetadata } from '../../../../web/src/api/secrets.js';
 import { chooseProviderCredential, manageSecrets } from '../secrets.js';
-import type { AgentSharedGroup, SettingsCategoryOptions } from '../categories.js';
+import type { SettingsCategoryOptions } from '../categories.js';
 import { resourceFileRootUri } from '../../../../web/src/utils/workspaceFileReferences.js';
 import { workspaceFileUri } from '../../workspace/workspaceFiles.js';
 
 type SettingsDefinitionKind = 'providers' | 'agents' | 'modelPlans';
 export interface DefinitionEditorOptions extends SettingsCategoryOptions {
+  settingsKey?: string;
   definitionKind?: SettingsDefinitionKind;
   definitionId?: string;
   definitionModelId?: string;
@@ -75,7 +76,6 @@ export class ConfigurationEntityView extends Disposable {
   private observingSecrets = false;
   private toolbarMode?: string;
   private credentialNames: Record<string, string> = {};
-  private searchQuery = '';
   private readonly lifetime = this._register(createManagementTargetLifecycle(t('workbench.settings.reopenSource')));
   private kind: SettingsDefinitionKind = 'providers';
   private selectedId?: string;
@@ -88,7 +88,6 @@ export class ConfigurationEntityView extends Disposable {
   private readonly nodeTargets = new Map<string, NodeTarget>();
   private editingNode = false;
   constructor(private readonly element: HTMLElement, private readonly source: SourceSettings, private readonly groupId: number,
-    private readonly openAgentSharedGroup: (group: AgentSharedGroup) => void,
     @IQuickInputService private readonly quick: IQuickInputService,
     @IDialogService private readonly dialogs: IDialogService,
     @INotificationService private readonly notifications: INotificationService,
@@ -145,10 +144,10 @@ export class ConfigurationEntityView extends Disposable {
     });
   }
   get selection(): DefinitionEditorOptions { return { definitionKind: this.kind, definitionId: this.selectedId, definitionModelId: this.selectedModelId }; }
-  show(kind: SettingsDefinitionKind, selectedId?: string, selectedModelId?: string, searchQuery = '', revealAgentTools = false): void {
+  show(kind: SettingsDefinitionKind, selectedId?: string, selectedModelId?: string, revealAgentTools = false): void {
     if (kind !== this.kind || selectedId !== this.selectedId) this.toolReveal = 0;
     if (revealAgentTools) this.toolReveal++;
-    this.searchQuery = searchQuery; this.kind = kind; this.selectedId = selectedId; this.selectedModelId = selectedModelId; this.setVisible(true);
+    this.kind = kind; this.selectedId = selectedId; this.selectedModelId = selectedModelId; this.setVisible(true);
   }
   setVisible(visible: boolean): void {
     this.visible = visible;
@@ -193,13 +192,13 @@ export class ConfigurationEntityView extends Disposable {
     }
     if (this.kind === 'modelPlans') {
       this.surface.render(<ModelPlanSettings document={document} draft={draft} error={error}
-        dirty={this.source.model.isDirty()} selectedId={this.selectedId} search={this.searchQuery}
+        dirty={this.source.model.isDirty()} selectedId={this.selectedId}
         onSelect={id => { this.selectedId = id; this.render(); }}
         onEdit={(id, field, value) => this.run(() => this.source.editPath([...modelPlansPath, id, field], value))}
         onChoose={this.showSettingDropdown}
         onRemove={id => this.run(() => this.removePlan(id))}
         onMore={(id, anchor) => this.run(() => this.showPlanActions(id, anchor))}
-        onProviders={() => this.run(() => this.commands.executeCommand('boxteam.settings.modelsProviders', this.source.location))} />);
+      />);
       return;
     }
     const target = { gateway_id: this.source.location.gateway_id, workspace_id: document.workspace_id,
@@ -208,7 +207,7 @@ export class ConfigurationEntityView extends Disposable {
       this.surface.render(<AgentSettings document={document} draft={draft} error={error}
         target={target} workspaceScope={settingsSourceScope(this.source.location, {
           layer: document.layer, uri: document.source_baseline[document.source_key]?.uri,
-        }) === 'workspace'} selectedId={this.selectedId} toolReveal={this.toolReveal} search={this.searchQuery}
+        }) === 'workspace'} selectedId={this.selectedId} toolReveal={this.toolReveal}
         pendingSubmission={this.source.pendingSubmission} onQuerySubmission={() => this.run(() => this.source.querySubmission())}
         onSelect={id => { if (this.selectedId !== id) this.toolReveal = 0; this.selectedId = id; this.render(); }}
         onEdit={(path, value) => this.run(() => this.source.editPath(path, value))}
@@ -226,12 +225,11 @@ export class ConfigurationEntityView extends Disposable {
           const resource = workspaceFileUri({ gatewayId: target.gateway_id, workspaceId: target.workspace_id }, uri, root);
           await this.editors.openEditor({ resource, options: { pinned: true, sourceGroup: group.id } }, group);
         })}
-        onOpenPlan={id => this.run(() => this.commands.executeCommand('boxteam.settings.modelPlans', this.source.location, id))}
-        onOpenSharedGroup={this.openAgentSharedGroup} />);
+      />);
       return;
     }
     this.observeSecrets();
-    this.surface.render(<ConfigurationEntities selectedId={this.selectedId} selectedModelId={this.selectedModelId} draft={draft} document={document} error={error} searchQuery={this.searchQuery} credentialNames={this.credentialNames} dirty={this.source.model.isDirty()}
+    this.surface.render(<ConfigurationEntities selectedId={this.selectedId} selectedModelId={this.selectedModelId} draft={draft} document={document} error={error} credentialNames={this.credentialNames} dirty={this.source.model.isDirty()}
       draftVersion={this.source.model.textEditorModel!.getVersionId()}
       isNodeReady={selector => this.nodeReady(selector)}
       readPreparedConnection={providerId => {

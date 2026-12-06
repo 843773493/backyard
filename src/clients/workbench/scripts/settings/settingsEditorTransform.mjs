@@ -223,6 +223,11 @@ export class SettingsEditor2 extends EditorPane {`);
   private settingsNavigation!: SettingsCategoryNavigation;
   private settingsSourceHeader!: HTMLElement;
   private windowSettingsTarget: SettingsTarget | undefined;
+  private renderedSettingsCategory: SettingsCategory | undefined;
+  private settingsSection: string | undefined;
+  private settingsKey: string | undefined;
+  private searchingSettings = false;
+  private scopePrompt!: HTMLElement;
   private readonly settingsHeaderLifetime = this._register(new DisposableStore());
   private entityView: ConfigurationEntityView | undefined;
   private entityContainer!: HTMLElement;
@@ -232,31 +237,40 @@ export class SettingsEditor2 extends EditorPane {`);
     this.rootElement.classList.add('boxteam-settings');
     this.tocTree.updateOptions({ expandOnlyOnTwistieClick: true });
     this.settingsNavigation = this._register(this.instantiationService.createInstance(SettingsCategoryNavigation,
-      DOM.append(this.headerContainer.querySelector<HTMLElement>('.settings-header-controls')!, DOM.$('div')), () => this.flushSettingsUpdates(),
-      () => this.showCategory(this.settingsNavigation.selected, undefined, { settingsGroup: this.settingsNavigation.selectedGroup }),
+      DOM.append(this.headerContainer.querySelector<HTMLElement>('.settings-header-controls')!, DOM.$('div')),
+      DOM.append(this.headerContainer, DOM.$('.settings-compact-navigation')), () => this.flushSettingsUpdates(),
+      () => {
+        const category = this.settingsNavigation.selected;
+        const same = this.renderedSettingsCategory === category;
+        if (!same) this.leaveSettingsSearch();
+        this.showCategory(category, undefined, { settingsGroup: this.settingsNavigation.selectedGroup,
+          settingsSection: same ? this.settingsSection : undefined, settingsKey: same ? this.settingsKey : undefined });
+      },
       (location, document, token, category) => this.switchSettingsSource(location, document, token, category)));
-    this.settingsSourceHeader = DOM.append(this.headerContainer.querySelector<HTMLElement>('.settings-header-controls')!, DOM.$('div'));
-    this.updateSettingsSourceHeader();
+    this.settingsTreeContainer.prepend(this.headerContainer.querySelector<HTMLElement>('.settings-target-container')!);
+    this.settingsSourceHeader = DOM.append(this.settingsTreeContainer, DOM.$('div'));
     this.createSettingsTree(this.settingsTreeContainer);
     this.settingsTreeContainer.append(this.noResultsMessage);
-    const scopePrompt = DOM.append(this.settingsTreeContainer, DOM.$('p.settings-workspace-prompt', { role: 'status' }));
-    scopePrompt.textContent = t('settings.category.chooseWorkspace');
+    this.scopePrompt = DOM.append(this.settingsTreeContainer, DOM.$('p.settings-workspace-prompt', { role: 'status' }));
+    DOM.append(this.settingsTreeContainer, DOM.$('p.settings-section-prompt', { role: 'status' })).textContent = t('settings.category.unavailableSection');
     this.entityContainer = DOM.append(this.settingsTreeContainer, DOM.$('div'));
     this.entityContainer.style.cssText = 'display:none;min-height:0';
     this.managementView = this._register(this.instantiationService.createInstance(SettingsManagementView,
-      DOM.append(this.settingsTreeContainer, DOM.$('div')),
+      DOM.append(this.settingsTreeContainer, DOM.$('.settings-management-host')),
       (active: boolean) => {
         const wasActive = this.rootElement.classList.contains('boxteam-settings-management');
-        this.settingsTree.getHTMLElement().style.display = active || this.entityKind ? 'none' : '';
-        this.entityContainer.style.display = !active && this.entityKind ? 'block' : 'none';
+        this.settingsTree.getHTMLElement().style.display = active || this.entityKind && !this.searchingSettings ? 'none' : '';
+        this.entityContainer.style.display = !active && this.entityKind && !this.searchingSettings ? 'block' : 'none';
         this.rootElement.classList.toggle('boxteam-settings-management', active);
         if (!active && wasActive) this.refreshTree();
         if (this.dimension) this.layoutSplitView(this.dimension);
       }, target => this.settingsNavigation.openGatewayConfiguration(target),
       () => { if (this.dimension) this.layoutSplitView(this.dimension); }));`);
     contents = replaceOnce(contents, '\t\t\t\tthis.settingsTree.layout(height, width);', `
-        if (height !== undefined) this.entityContainer.style.height = height + 'px';
-        if (this.isSettingsTreeVisible()) this.settingsTree.layout(height === undefined ? height : Math.max(0, height - this.managementView.headerHeight), width);`);
+        const controls = this.settingsTreeContainer.querySelector<HTMLElement>('.settings-target-container');
+        const available = height === undefined ? undefined : Math.max(0, height - this.settingsSourceHeader.offsetHeight - (controls?.offsetHeight ?? 0));
+        if (available !== undefined) this.entityContainer.style.height = available + 'px';
+        if (this.isSettingsTreeVisible()) this.settingsTree.layout(available === undefined ? available : Math.max(0, available - (this.searchingSettings ? 0 : this.managementView.headerHeight)), width);`);
     contents = replaceOnce(contents, '\t\t\t\tthis.settingsTree.updateElementHeight(element, height);',
       '\t\t\t\tif (this.isSettingsTreeVisible()) this.settingsTree.updateElementHeight(element, height);');
     contents = replaceOnce(contents, '\t\tif (this.isVisible()\n\t\t\t&& this.settingsTree.hasElement(element)',
@@ -264,14 +278,15 @@ export class SettingsEditor2 extends EditorPane {`);
     contents = replaceOnce(contents, '\t\tif (this.isVisible() && this.currentSettingsModel) {',
       '\t\tif (this.isSettingsTreeVisible() && this.currentSettingsModel) {');
     contents = replaceOnce(contents, '\tprivate refreshTree(): void {', `  private isSettingsTreeVisible(): boolean {
-    return this.isVisible() && !this.entityKind && !this.managementView?.active;
+    return this.isVisible() && (this.searchingSettings || !this.entityKind && !this.managementView?.active);
   }
 
 \tprivate refreshTree(): void {`);
-    contents = replaceOnce(contents, '\t\treturn this.viewState;\n\t}\n\n\toverride setOptions', `\t\treturn { ...this.viewState, settingsLocation: this.targetSettingsContext.target && settingsHistoryLocation(this.targetSettingsContext.target.location), settingsCategory: this.settingsNavigation.selected, settingsGroup: this.settingsNavigation.selectedGroup, ...(this.entityKind ? this.entityView?.selection : {}) };
+    contents = replaceOnce(contents, '\t\treturn this.viewState;\n\t}\n\n\toverride setOptions', `\t\treturn { ...this.viewState, settingsLocation: this.targetSettingsContext.target && settingsHistoryLocation(this.targetSettingsContext.target.location), settingsCategory: this.settingsNavigation.selected, settingsGroup: this.settingsNavigation.selectedGroup, settingsSection: this.settingsSection, ...(this.entityKind ? this.entityView?.selection : {}) };
 \t}\n\n\toverride setOptions`);
     contents = replaceOnce(contents, '\tprivate _setOptions(options: ISettingsEditorOptions): void {', `\tprivate _setOptions(options: ISettingsEditorOptions): void {
     const definition = options as ISettingsEditorOptions & DefinitionEditorOptions;
+    if (definition.settingsCategory || definition.definitionKind) options = { ...options, focusSearch: false };
     if (definition.settingsCategory === 'client' && this.targetSettingsContext.target) {
       const input = this.input;
       void this.settingsNavigation.openCategory('client').then(() => {
@@ -285,19 +300,22 @@ export class SettingsEditor2 extends EditorPane {`);
       ? this.editorMemento.loadEditorState(this.group, this.input) : undefined)) as DefinitionEditorOptions | undefined;
     const restoredCategory = settingsCategory('boxteam.settings.category.' + restored?.settingsCategory)?.id;
     const category = definition.settingsCategory ?? definition.definitionKind ?? (options.query === undefined ? restoredCategory : undefined);
-    if (definition.managementPage && options.query === '') this.searchWidget.setValue('');
+    if (definition.managementPage || options.revealSetting?.key && definition.settingsCategory === 'client') this.leaveSettingsSearch();
     if (category) this.showCategory(category, definition.definitionId ?? (!definition.settingsCategory && !definition.definitionKind ? restored?.definitionId : undefined),
-      definition.settingsCategory || definition.definitionKind ? definition : { ...definition, settingsGroup: restored?.settingsGroup });
+      definition.settingsCategory || definition.definitionKind ? { ...definition, settingsKey: definition.settingsCategory === 'client' ? options.revealSetting?.key : undefined } : { ...definition, settingsGroup: restored?.settingsGroup, settingsSection: restored?.settingsSection });
     else if (definition.definitionKind) this.showDefinitions(definition.definitionKind, definition.definitionId, true, definition.definitionModelId);
     else if (options.query !== undefined) this.showDefinitions();
-    else if (restored?.definitionKind) this.showDefinitions(restored.definitionKind, restored.definitionId, true, restored.definitionModelId);`);
+    else if (restored?.definitionKind) this.showDefinitions(restored.definitionKind, restored.definitionId, true, restored.definitionModelId);
+    else this.showCategory(this.settingsNavigation.selected, undefined, { settingsGroup: this.settingsNavigation.selectedGroup, settingsSection: this.settingsSection });`);
     // 业务 Pane 跟随来源独立创建；切换 Tab 前沿原生按组／输入保存视图选择。
     contents = replaceOnce(contents, '\t\tsuper.clearInput();', `    if (this.input && this.targetSettingsContext.target) {
       this.editorMemento.saveEditorState(this.group, this.input, {
         searchQuery: this.searchWidget.getValue().trim(), target: this.settingsTargetsWidget.settingsTarget as SettingsTarget,
-        settingsLocation: this.targetSettingsContext.target && settingsHistoryLocation(this.targetSettingsContext.target.location), settingsCategory: this.settingsNavigation.selected, settingsGroup: this.settingsNavigation.selectedGroup, ...(this.entityKind ? this.entityView?.selection : {}),
+        settingsLocation: this.targetSettingsContext.target && settingsHistoryLocation(this.targetSettingsContext.target.location), settingsCategory: this.settingsNavigation.selected, settingsGroup: this.settingsNavigation.selectedGroup, settingsSection: this.settingsSection, ...(this.entityKind ? this.entityView?.selection : {}),
       });
     }
+    this.searchingSettings = false;
+    this.rootElement.classList.remove('boxteam-settings-show-search');
     this.managementView.hide();
     if (this.entityView) {
       this.entityView.dispose(); this.entityView = undefined; this.entityKind = undefined;
@@ -305,15 +323,14 @@ export class SettingsEditor2 extends EditorPane {`);
     }
 \t\tsuper.clearInput();`);
     contents = replaceOnce(contents, 'interface ISettingsEditor2State {', 'interface ISettingsEditor2State extends DefinitionEditorOptions { settingsLocation?: TargetSettingsLocation;');
-    contents = replaceOnce(contents, '{ searchQuery, target });', '{ searchQuery, target, settingsLocation: this.targetSettingsContext.target && settingsHistoryLocation(this.targetSettingsContext.target.location), settingsCategory: this.settingsNavigation.selected, settingsGroup: this.settingsNavigation.selectedGroup, ...(this.entityKind ? this.entityView?.selection : {}) });');
-    contents = replaceOnce(contents, '\t\tsuper.focus();\n\n\t\tif (this._currentFocusContext', '\t\tsuper.focus();\n    if (this.managementView.active) { this.managementView.focus(); return; }\n    if (this.entityKind) { this.entityView?.focus(); return; }\n\n\t\tif (this._currentFocusContext');
+    contents = replaceOnce(contents, '{ searchQuery, target });', '{ searchQuery, target, settingsLocation: this.targetSettingsContext.target && settingsHistoryLocation(this.targetSettingsContext.target.location), settingsCategory: this.settingsNavigation.selected, settingsGroup: this.settingsNavigation.selectedGroup, settingsSection: this.settingsSection, ...(this.entityKind ? this.entityView?.selection : {}) });');
+    contents = replaceOnce(contents, '\t\tsuper.focus();\n\n\t\tif (this._currentFocusContext', '\t\tsuper.focus();\n    if (!this.searchingSettings && this.managementView.active) { this.managementView.focus(); return; }\n    if (!this.searchingSettings && this.entityKind) { this.entityView?.focus(); return; }\n\n\t\tif (this._currentFocusContext');
     contents = replaceOnce(contents, '\tprivate layoutSplitView(dimension: DOM.Dimension): void {', `  private updateSettingsSourceHeader(): void {
     const expanded = this.settingsSourceHeader.querySelector('details')?.open ?? false;
     this.settingsHeaderLifetime.clear();
     DOM.clearNode(this.settingsSourceHeader);
     this.settingsContextHeader = this.settingsHeaderLifetime.add(this.instantiationService.createInstance(SettingsContextHeader,
-      this.settingsSourceHeader, () => { if (this.dimension) this.layoutSplitView(this.dimension); },
-      (sourceKey: string) => this.settingsNavigation.openSource(sourceKey)));
+      this.settingsSourceHeader, () => { if (this.dimension) this.layoutSplitView(this.dimension); }));
     const details = this.settingsSourceHeader.querySelector('details');
     if (details) details.open = expanded;
   }
@@ -325,17 +342,18 @@ export class SettingsEditor2 extends EditorPane {`);
     this.cancelSettingsSearch();
     await input.selectSource(this.instantiationService, location, document, token);
     if (token.isCancellationRequested || this.input !== input) throw new CancellationError();
-    const settingsGroup = this.settingsNavigation.selected === category ? this.settingsNavigation.selectedGroup : undefined;
-    this.settingsNavigation.setCategory(category, settingsGroup);
+    const sameCategory = this.settingsNavigation.selected === category;
+    const selection = sameCategory ? this.entityView?.selection : undefined;
+    const settingsGroup = sameCategory ? this.settingsNavigation.selectedGroup : undefined;
     this.searchResultModel = null;
     this.settingsTreeModel.clear();
-    this.tocFocusedElement = null;
     this.viewState.categoryFilter = undefined;
     this.viewState.settingsTarget = this.targetSettingsContext.target ? ConfigurationTarget.USER_REMOTE : this.windowSettingsTarget ?? ConfigurationTarget.USER_LOCAL;
     this.settingsTargetsWidget.settingsTarget = this.viewState.settingsTarget;
-    this.updateSettingsSourceHeader();
     const target = this.viewState.settingsTarget;
-    const options: ISettingsEditorOptions & DefinitionEditorOptions = { ...(URI.isUri(target) ? { folderUri: target } : { target }), settingsCategory: this.settingsNavigation.selected, settingsGroup };
+    const options: ISettingsEditorOptions & DefinitionEditorOptions = { ...selection,
+      ...(URI.isUri(target) ? { folderUri: target } : { target }), settingsCategory: category, settingsGroup,
+      settingsSection: sameCategory ? this.settingsSection : undefined };
     await this.setInput(input, options, {}, token);
   }
 
@@ -346,27 +364,67 @@ export class SettingsEditor2 extends EditorPane {`);
     const modelId = options.definitionModelId ?? (id === selection?.definitionId ? selection?.definitionModelId : undefined);
     const settingsGroup = category === 'agents' ? options.settingsGroup : undefined;
     this.settingsNavigation.setCategory(category, settingsGroup);
+    this.renderedSettingsCategory = category;
+    this.settingsSection = options.settingsSection;
+    this.settingsKey = options.settingsKey;
     const business = category !== 'client';
-    const pickScope = business && !this.targetSettingsContext.target;
+    const unsupported = !this.settingsNavigation.supportsSource;
+    const pickScope = business && (unsupported || !this.targetSettingsContext.target);
     this.rootElement.classList.toggle('boxteam-business-settings', business);
     this.rootElement.classList.toggle('boxteam-settings-pick-scope', pickScope);
+    this.scopePrompt.textContent = t(unsupported ? 'settings.category.unsupportedScope' : 'settings.category.chooseWorkspace');
     this.refreshTOCTree();
-    const group = settingsGroup ? this.settingsNavigation.currentGroup(settingsGroup) : undefined;
-    const section = options.settingsSection ? this.settingsNavigation.currentGroup(options.settingsSection) : undefined;
-    this.viewState.categoryFilter = group || section || this.settingsNavigation.filter;
-    const root = this.settingsNavigation.selectedNode;
-    const node = this.settingsNavigation.selectedGroupNode ?? section ?? root;
-    if (this.currentSettingsModel && this.tocTree.hasElement(node)) {
-      if (node !== root) this.tocTree.expand(root);
-      this.tocFocusedElement = node;
-      this.tocTree.setSelection([node]);
-      this.tocTree.setFocus([node]);
-    }
-    this.showDefinitions(!settingsGroup && (category === 'providers' || category === 'agents' || category === 'modelPlans') ? category : undefined, id, false, modelId, options.revealAgentTools);
+    this.updateSettingsCategoryFilter();
+    if (this.searchingSettings) return;
+    this.showDefinitions(!pickScope && !settingsGroup && !this.settingsSection && (category === 'providers' || category === 'agents' || category === 'modelPlans') ? category : undefined, id, false, modelId, options.revealAgentTools);
     if (pickScope) this.managementView.hide();
-    else this.managementView.show(category, this.targetSettingsContext.target, options, !!this.searchWidget.getValue().trim());
+    else this.managementView.show(category, this.targetSettingsContext.target, options, Boolean(this.settingsKey || category === 'client' && this.settingsSection));
     if (this.currentSettingsModel) this.renderTree(undefined, true);
-    if (settingsGroup || section) this.settingsTree.scrollTop = 0;
+    if (settingsGroup || this.settingsSection || this.settingsKey) this.settingsTree.scrollTop = 0;
+  }
+
+  private updateSettingsCategoryFilter(): void {
+    const section = this.settingsSection ?? this.settingsNavigation.selectedGroup;
+    const group = section ? this.settingsNavigation.currentGroup(section) : undefined;
+    this.rootElement.classList.toggle('boxteam-settings-section-unavailable',
+      Boolean(section && this.settingsTreeModel.value && !group && !this.searchingSettings));
+    this.viewState.categoryFilter = this.searchingSettings || this.settingsKey ? undefined
+      : group ?? this.settingsNavigation.filter;
+    this.viewState.settingsKey = this.searchingSettings ? undefined : this.settingsKey;
+  }
+
+  private leaveSettingsSearch(): void {
+    this.cancelSettingsSearch();
+    this.searchingSettings = false;
+    this.rootElement.classList.remove('boxteam-settings-show-search');
+    this.searchResultModel = null;
+    this.tocTreeModel.currentSearchModel = null;
+    this.viewState.query = '';
+    this.viewState.tagFilters = undefined;
+    this.viewState.languageFilter = undefined;
+    this.viewState.extensionFilters = undefined;
+    this.viewState.featureFilters = undefined;
+    this.viewState.idFilters = undefined;
+    this.settingsTargetsWidget.updateLanguageFilterIndicators(undefined);
+    this.renderResultCountMessages(false);
+  }
+
+  private activateSettingsSection(element: SettingsTreeGroupElement): void {
+    const category = this.settingsNavigation.categoryForNode(element);
+    if (!category) return;
+    this.leaveSettingsSearch();
+    this.settingsSection = undefined;
+    this.settingsKey = undefined;
+    void this.settingsNavigation.openCategory(category.id).then(() => {
+      if (this.settingsNavigation.selected !== category.id) return;
+      const section = this.settingsNavigation.groupId(element.id);
+      if (!section) return;
+      if (category.id === 'agents' && (agentSharedGroups as readonly string[]).includes(section)) {
+        this.showCategory('agents', undefined, { settingsGroup: section as AgentSharedGroup });
+      } else {
+        this.showCategory(category.id, undefined, { settingsSection: section });
+      }
+    }).catch(error => { if (!isCancellationError(error)) this.notificationService.error(error); });
   }
 
   private showDefinitions(kind?: DefinitionEditorOptions['definitionKind'], id?: string, hideManagement = true, modelId?: string, revealAgentTools = false): void {
@@ -376,54 +434,55 @@ export class SettingsEditor2 extends EditorPane {`);
     this.settingsTree.getHTMLElement().style.display = this.entityKind ? 'none' : '';
     this.entityContainer.style.display = this.entityKind ? 'block' : 'none';
     if (source && this.entityKind) {
-      this.entityView ??= this.modelDisposables.add(this.instantiationService.createInstance(ConfigurationEntityView, this.entityContainer, source, this.group.id, group => this.showCategory('agents', undefined, { settingsGroup: group })));
-      this.entityView.show(this.entityKind, id, modelId, this.searchWidget.getValue().trim(), revealAgentTools);
+      this.entityView ??= this.modelDisposables.add(this.instantiationService.createInstance(ConfigurationEntityView, this.entityContainer, source, this.group.id));
+      this.entityView.show(this.entityKind, id, modelId, revealAgentTools);
     } else this.entityView?.setVisible(false);
     if (this.dimension) this.layoutSplitView(this.dimension);
   }
 
 \tprivate layoutSplitView(dimension: DOM.Dimension): void {`);
-    contents = replaceOnce(contents, '\t\t\tthis.splitView.setViewVisible(0, firstViewVisible);', '\t\t\tthis.splitView.setViewVisible(0, firstViewVisible);\n      this.settingsNavigation.setNarrow(!firstViewVisible);');
-    contents = replaceOnce(contents, '\t\t\tthis.tocFocusedElement = element;', `
-      const category = this.settingsNavigation.categoryForNode(element);
-      if (category) {
-        this.tocFocusedElement = element;
-        this.tocTree.setSelection(element ? [element] : []);
-        if (category.id === this.settingsNavigation.selected && element === this.settingsNavigation.selectedNode) {
-          if (this.settingsNavigation.selectedGroup) this.showCategory(category.id);
-          return;
-        }
-        void this.settingsNavigation.openCategory(category.id).then(() => {
-          if (this.settingsNavigation.selected !== category.id) return;
-          if (element && !settingsCategory(element.id)) {
-            const group = this.settingsNavigation.currentGroup(element.id);
-            if (group) {
-              if (category.id === 'agents' && (agentSharedGroups as readonly string[]).includes(group.id)) {
-                this.showCategory('agents', undefined, { settingsGroup: group.id as AgentSharedGroup });
-                return;
-              }
-              this.showCategory(category.id, undefined, { settingsSection: group.id });
-            }
-          }
-        }).catch(error => { if (!isCancellationError(error)) this.notificationService.error(error); });
-        return;
-      }
-      this.showDefinitions();
-\t\t\tthis.tocFocusedElement = element;`);
+    contents = section(contents, '\t\tthis._register(this.tocTree.onDidChangeFocus(e => {', '\t\tthis._register(this.tocTree.onDidFocus(() => {\n\t\t\tthis.tocRowFocused', `    this._register(this.tocTree.onMouseClick(({ element, browserEvent }) => {
+      const target = browserEvent.target as HTMLElement;
+      if (element && browserEvent.button === 0 && !target.closest('.monaco-tl-twistie')) this.activateSettingsSection(element);
+    }));
+    this._register(this.tocTree.onKeyDown(event => {
+      if (event.key !== 'Enter') return;
+      const [element] = this.tocTree.getFocus();
+      if (element) this.activateSettingsSection(element);
+    }));
+`, replaceOnce);
     contents = replaceOnce(contents, 'this.tocTree.setChildren(null, createTOCIterator(this.tocTreeModel, this.tocTree));',
-      `this.tocTree.setChildren(null, this.settingsNavigation.decorate(this.tocTreeModel.settingsTreeRoot, group => createTOCIterator(group, this.tocTree)));
-      const selectedGroup = this.settingsNavigation.selectedGroup;
-      if (selectedGroup) this.viewState.categoryFilter = this.settingsNavigation.currentGroup(selectedGroup) ?? this.settingsNavigation.filter;`);
+      `const root = this.settingsTreeModel.value?.root;
+      if (!root) return;
+      const scrollTop = this.tocTree.scrollTop;
+      this.tocTree.setChildren(null, this.settingsNavigation.decorate(root, group => createTOCIterator(group, this.tocTree)));
+      const section = this.settingsSection ?? this.settingsNavigation.selectedGroup;
+      const selected = (section ? this.settingsNavigation.navigationNode(section) : undefined) ?? this.settingsNavigation.selectedNode;
+      this.tocTree.setSelection([selected]);
+      this.tocTree.scrollTop = scrollTop;
+      this.updateSettingsCategoryFilter();`);
+    contents = replaceOnce(contents, '\tprivate tocFocusedElement: SettingsTreeGroupElement | null = null;\n', '');
     contents = replaceOnce(contents, '\tprivate refreshTOCTree(): void {\n\t\tif (this.isVisible()) {', '\tprivate refreshTOCTree(): void {\n\t\tif (this.isVisible() && this.currentSettingsModel) {');
-    contents = replaceOnce(contents, 'const firstCategory = rootChildren[0];', 'const firstCategory = this.settingsNavigation.selectedNode;');
+    contents = section(contents, '\t\t\t\t// Set initial category', '\t\t\t\tthis.refreshTree();', '', replaceOnce);
     contents = replaceOnce(contents, "this.splitView.el.style.visibility = count === 0 ? 'hidden' : 'visible';", "this.splitView.el.style.visibility = 'visible';");
-    contents = replaceOnce(contents, '\t\t\t\tthis.refreshTree();\n\t\t\t\tthis.tocTree.collapseAll();', '\t\t\t\tthis.refreshTree();');
+    contents = contents.replaceAll('this.tocTree.collapseAll();', '');
+    contents = replaceOnce(contents, 'cachedState?.searchQuery || this.searchWidget.getValue()', 'this.searchingSettings');
+    contents = replaceOnce(contents, 'const cachedState = !this.viewState.query ? this.restoreCachedState() : undefined;',
+      'if (!this.viewState.query) this.restoreCachedState();');
+    contents = section(contents, '\t\tif (!recursed && (!targetElement || revealFailed)) {', '\n\t}\n\n\tswitchToSettingsFile', `    if (!recursed && (!targetElement || revealFailed)) {
+      this.leaveSettingsSearch();
+      this.settingsKey = evt.targetKey;
+      this.updateSettingsCategoryFilter();
+      void this.onConfigUpdate(undefined, true).then(() => this.onDidClickSetting(evt, true))
+        .catch(error => this.notificationService.error(error));
+    }`, replaceOnce);
+    contents = section(contents, '\t\t\t// If we search for something and focus on a category,', '\t\t\ttry {\n\t\t\t\tthis.settingsTree.reveal', '', replaceOnce);
     // 三种搜索共用原查询取消源；输入去抖、scope 变化及 Pane 释放不能留下独立 AI 任务。
     contents = replaceOnce(contents, 'CancelablePromise, createCancelablePromise, Delayer, raceTimeout', 'Delayer, raceTimeout');
     contents = replaceOnce(contents, '\tprivate aiSearchPromise: CancelablePromise<void> | null = null;\n', '');
     contents = replaceOnce(contents, '\t\tthis.inSettingsEditorContextKey.set(true);', '\t\tthis.cancelSettingsSearch();\n\t\tthis.inSettingsEditorContextKey.set(true);');
     contents = replaceOnce(contents, '\t\tthis.inSettingsEditorContextKey.set(false);', '\t\tthis.cancelSettingsSearch();\n\t\tthis.inSettingsEditorContextKey.set(false);');
-    contents = replaceOnce(contents, '\t\tsuper.setEditorVisible(visible);', '\t\tsuper.setEditorVisible(visible);\n\t\tthis.targetSettingsContext.target?.setVisible(visible);\n\t\tthis.managementView?.setVisible(visible);\n\t\tthis.entityView?.setVisible(visible && Boolean(this.entityKind));');
+    contents = replaceOnce(contents, '\t\tsuper.setEditorVisible(visible);', '\t\tsuper.setEditorVisible(visible);\n\t\tthis.targetSettingsContext.target?.setVisible(visible);\n\t\tthis.managementView?.setVisible(visible);\n\t\tthis.entityView?.setVisible(visible && Boolean(this.entityKind) && !this.searchingSettings);');
     contents = replaceOnce(contents, '\tprivate async onSearchInputChanged(expandResults: boolean): Promise<void> {', `  private cancelSettingsSearch(): void {
     this.searchInProgress?.dispose(true);
     this.searchInProgress = null;
@@ -437,17 +496,36 @@ export class SettingsEditor2 extends EditorPane {`);
     super.dispose();
   }
 
-\tprivate async onSearchInputChanged(expandResults: boolean): Promise<void> {`);
-    contents = replaceOnce(contents, '\t\t\tconst searchVal = this.searchWidget.getValue();', '\t\t\tconst searchVal = this.searchWidget.getValue();\n\t\t\tif (this.managementView.active && searchVal.trim()) this.showDefinitions();\n\t\t\tthis.cancelSettingsSearch();');
-    contents = replaceOnce(contents, 'this.searchInputDelayer.trigger(() => this.onSearchInputChanged(true));', `this.searchInputDelayer.trigger(() => this.onSearchInputChanged(true)).catch(error => {
+\tprivate async onSearchInputChanged(_expandResults: boolean): Promise<void> {`);
+    contents = replaceOnce(contents, '\t\t\tthis._currentFocusContext = SettingsFocusContext.Search;', `\t\t\tthis._currentFocusContext = SettingsFocusContext.Search;
+      if (!this.searchingSettings && this.searchWidget.getValue().trim()) void this.onSearchInputChanged(false);`);
+    contents = replaceOnce(contents, '\t\t\tconst searchVal = this.searchWidget.getValue();', '\t\t\tconst searchVal = this.searchWidget.getValue();\n\t\t\tthis.cancelSettingsSearch();');
+    contents = replaceOnce(contents, 'this.searchInputDelayer.trigger(() => this.onSearchInputChanged(true));', `this.searchInputDelayer.trigger(() => this.onSearchInputChanged(false)).catch(error => {
         if (!isCancellationError(error)) this.logService.error(error);
       });`);
-    contents = replaceOnce(contents, "await this.triggerSearch(query.replace(/\\u203A/g, ' '), expandResults);", `if (this.targetSettingsContext.target?.location.workspace_id && (this.settingsNavigation.selected === 'providers' || (this.settingsNavigation.selected === 'agents' && !this.settingsNavigation.selectedGroup))) {
-      this.showDefinitions(this.settingsNavigation.selected, this.entityView?.selection.definitionId, true, this.entityView?.selection.definitionModelId);
+    contents = replaceOnce(contents, "await this.triggerSearch(query.replace(/\\u203A/g, ' '), expandResults);", `if (!query) {
+      if (!this.searchingSettings) return;
+      const section = this.settingsSection;
+      this.leaveSettingsSearch();
+      this.showCategory(this.settingsNavigation.selected, undefined, { settingsGroup: this.settingsNavigation.selectedGroup, settingsSection: section, settingsKey: this.settingsKey });
       return;
     }
-    await this.triggerSearch(query.replace(/\\u203A/g, ' '), expandResults);
-    if (!this.searchWidget.getValue().trim() && this.settingsNavigation.selected !== 'client') this.showCategory(this.settingsNavigation.selected, undefined, { settingsGroup: this.settingsNavigation.selectedGroup });`);
+    if (this.rootElement.classList.contains('boxteam-settings-pick-scope')) return;
+    this.searchingSettings = true;
+    this.rootElement.classList.add('boxteam-settings-show-search');
+    if (this.entityKind) {
+      this.entityContainer.style.display = 'none';
+    }
+    this.settingsTree.getHTMLElement().style.display = '';
+    this.updateSettingsCategoryFilter();
+    if (this.dimension) this.layoutSplitView(this.dimension);
+    await this.triggerSearch(query.replace(/\\u203A/g, ' '), false);`);
+    contents = contents.replaceAll('this.toggleTocBySearchBehaviorType();', '');
+    contents = section(contents, '\t/**\n\t * Toggles the visibility of the Settings editor table of contents', '\tprivate async triggerSearch', '', replaceOnce);
+    contents = replaceOnce(contents, "const SEARCH_TOC_BEHAVIOR_KEY = 'workbench.settings.settingsSearchTocBehavior';\n", '');
+    contents = replaceOnce(contents, `\t\tconst tocBehavior = this.configurationService.getValue<'filter' | 'hide'>(SEARCH_TOC_BEHAVIOR_KEY);
+\t\tconst hideTocForSearch = tocBehavior === 'hide' && this.searchResultModel;
+\t\tif (!hideTocForSearch) {`, '\t\t{');
     contents = replaceOnce(contents, '\tprivate async triggerSearch(query: string, expandResults: boolean): Promise<void> {', `\tprivate async triggerSearch(query: string, expandResults: boolean): Promise<void> {
     this.cancelSettingsSearch();
     const search = this.searchInProgress = new CancellationTokenSource();
@@ -495,7 +573,10 @@ export class SettingsEditor2 extends EditorPane {`);
     @IEditorService private readonly editorService: IEditorService,`);
     contents = replaceOnce(contents, 'const model = await this.input.resolve();', `
     const restored = !this.defaultSettingsEditorModel ? (options?.viewState ?? this.editorMemento.loadEditorState(this.group, input)) as ISettingsEditor2State | undefined : undefined;
-    if (restored?.settingsLocation) await input.selectSource(this.instantiationService, restored.settingsLocation, undefined, token);
+    if (restored?.settingsLocation) {
+      await input.selectSource(this.instantiationService, restored.settingsLocation, undefined, token);
+      this.settingsNavigation.rememberSource();
+    }
     this.updateSettingsSourceHeader();
     const model = await input.resolve(this.instantiationService);`);
     contents = replaceOnce(contents, 'if (token.isCancellationRequested || !(model instanceof Settings2EditorModel)) {', 'if (token.isCancellationRequested || this.input !== input || !(model instanceof Settings2EditorModel)) {');
@@ -527,6 +608,7 @@ export class SettingsEditor2 extends EditorPane {`);
 \t\tconst installedExtensions = await this.extensionManagementService.getInstalled();`);
     contents = replaceOnce(contents, "const targetWidgetContainer = DOM.append(headerControlsContainer, $('.settings-target-container'));", "const targetWidgetContainer = DOM.append(headerControlsContainer, $('.settings-target-container'));\n    targetWidgetContainer.style.minWidth = '0';");
     contents = replaceOnce(contents, 'dimension.height - (72 + 11 + 14 /* header height + editor padding */)', 'Math.max(0, dimension.height - (this.headerContainer.offsetHeight + 11 + 14))');
+    contents = replaceOnce(contents, '\t\tconst listHeight =', '\t\tthis.settingsNavigation.setNarrow(this.bodyContainer.clientWidth < SettingsEditor2.NARROW_TOTAL_WIDTH);\n\t\tconst listHeight =');
     contents = replaceOnce(contents, '{ enableRemoteSettings: true }', '{ enableRemoteSettings: true, beforeTargetChange: () => this.flushSettingsUpdates() }');
     contents = replaceOnce(contents, '\tprivate async openSettingsFile(options?: ISettingsEditorOptions): Promise<IEditorPane | undefined> {', `\tprivate async openSettingsFile(options?: ISettingsEditorOptions): Promise<IEditorPane | undefined> {
     const source = this.targetSettingsContext.target, groupId = this.group.id;
@@ -544,7 +626,7 @@ export class SettingsEditor2 extends EditorPane {`);
     contents = replaceOnce(contents, '\t\tconst additionalGroups: ISettingsGroup[] = [];', '\t\tif (!source) {\n\t\tconst additionalGroups: ISettingsGroup[] = [];');
     contents = replaceOnce(contents, '\t\tif (!this.workspaceTrustManagementService.isWorkspaceTrusted() && (this.viewState.settingsTarget instanceof URI || this.viewState.settingsTarget === ConfigurationTarget.WORKSPACE)) {', '\t\t}\n\t\tif (!source && !this.workspaceTrustManagementService.isWorkspaceTrusted() && (this.viewState.settingsTarget instanceof URI || this.viewState.settingsTarget === ConfigurationTarget.WORKSPACE)) {');
     contents = section(contents, '\tprivate onDidChangeSetting(key:', '\tprivate updateTreeScrollSync()', `  private onDidChangeSetting(key: string, value: unknown, type: SettingValueType | SettingValueType[], manualReset: boolean, scope: ConfigurationScope | undefined): void {
-    const languageFilter = parseQuery(this.searchWidget.getValue()).languageFilter;
+    const languageFilter = this.viewState.languageFilter;
     const source = this.targetSettingsContext.target;
     if (source) {
       try { source.edit(key, value, languageFilter); this.renderTree(key, manualReset); }

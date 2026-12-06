@@ -1,6 +1,3 @@
-import { SelectBox } from '../../upstream/src/vs/base/browser/ui/selectBox/selectBox.js';
-import { IContextViewService } from '../../upstream/src/vs/platform/contextview/browser/contextView.js';
-import { defaultSelectBoxStyles } from '../../upstream/src/vs/platform/theme/browser/defaultStyles.js';
 import { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
 import { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
 import { t } from '../../../shared/core/i18n/index.js';
@@ -21,14 +18,11 @@ import { errorSummary } from '../../../web/src/utils/errorMessage.js';
 export class SettingsContextHeader extends Disposable {
   private readonly statusDetail = document.createElement('div');
   private readonly warning = document.createElement('div');
-  private readonly sourceSelector?: SelectBox;
   private readonly inheritance?: ReactSurface;
   constructor(private readonly element: HTMLElement, private readonly layout: () => void,
-    private readonly selectSource: (sourceKey: string) => Promise<void>,
     @ITargetSettingsContext private readonly context: ITargetSettingsContext,
     @INotificationService private readonly notifications: INotificationService,
     @IQuickInputService private readonly quick: IQuickInputService,
-    @IContextViewService contextView: IContextViewService,
     @ICommandService private readonly commands: ICommandService,
     @IInstantiationService private readonly instantiation: IInstantiationService,
     @ILogService private readonly log: ILogService) {
@@ -37,23 +31,9 @@ export class SettingsContextHeader extends Disposable {
     this.element.style.cssText = 'font-size:13px;line-height:20px;overflow-wrap:anywhere';
     const source = this.context.target;
     if (source) {
-      const controls = document.createElement('div');
-      controls.style.cssText = 'display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:4px 0';
-      this.sourceSelector = this._register(new SelectBox([], 0, contextView, defaultSelectBoxStyles,
-        { ariaLabel: t('settings.editor.managementSource'), useCustomDrawn: true }));
-      const sourceContainer = document.createElement('div');
-      sourceContainer.style.cssText = 'flex:0 1 260px;min-width:0;max-width:100%';
-      controls.append(sourceContainer);
-      this.sourceSelector.render(sourceContainer);
-      this._register(this.sourceSelector.onDidSelect(({ index }) => {
-        const layer = source.document.layers[index];
-        if (layer) this.run(() => {
-          return this.selectSource(layer.source_key);
-        });
-      }));
       const content = document.createElement('div');
       this.element.append(content);
-      const status = document.createElement('details'); content.append(status, this.warning);
+      const status = document.createElement('details'); content.append(status);
       status.title = `${source.location.gateway_id} · ${source.location.workspace_id ?? 'Gateway'} · ${source.location.source_key}`;
       const summary = document.createElement('summary');
       summary.title = t('workbench.settings.configurationStatus');
@@ -67,7 +47,7 @@ export class SettingsContextHeader extends Disposable {
         this.layout();
       });
       this.statusDetail.style.whiteSpace = 'pre-line';
-      status.append(summary, controls, this.statusDetail);
+      status.append(summary, this.statusDetail, this.warning);
       const inheritance = document.createElement('div');
       status.append(inheritance);
       this.inheritance = this._register(new ReactSurface(inheritance, [
@@ -94,19 +74,11 @@ export class SettingsContextHeader extends Disposable {
     this.update();
   }
   private run(action: () => Promise<unknown>): void {
-    this.sourceSelector?.setEnabled(false);
-    action().catch(error => { if (!this._store.isDisposed) this.notifications.error(error); })
-      .finally(() => { if (!this._store.isDisposed) this.sourceSelector?.setEnabled(true); });
+    action().catch(error => { if (!this._store.isDisposed) this.notifications.error(error); });
   }
   update(): void {
     const source = this.context.target;
     if (!source) return;
-    const labels: Record<string, string> = { inline: t('workbench.settings.builtInSource'), source: t('workbench.settings.layer.source'),
-      user: t(source.location.workspace_id ? 'workbench.settings.backendSettings' : 'workbench.settings.gatewaySettings'),
-      user_local: t('workbench.settings.localSource'), workspace: t('workbench.settings.workspaceSettings'),
-      runtime_override: t('workbench.settings.runtimeSource') };
-    this.sourceSelector?.setOptions(source.document.layers.map(layer => ({ text: labels[layer.layer] ?? layer.source_key,
-      description: layer.source_key })), source.document.layers.findIndex(layer => layer.source_key === source.location.source_key));
     this.statusDetail.textContent = t('settings.editor.header', source.location.gateway_id, source.location.workspace_id ?? 'Gateway',
       sourceStatus(source.document), source.document.writable ? '' : t('settings.editor.readOnlySuffix'));
     const unbound = source.unboundPluginParameters()?.map(plugin => {

@@ -195,7 +195,7 @@ const { SettingsEditor2InputSerializer } = evaluate(await source('workbench/cont
 
 class EditorPaneBoundary {
   managementView = { active: false, hide() {}, show() {}, setVisible() {} };
-  rootElement = { classList: { toggle() {} } };
+  rootElement = { classList: { toggle() {}, add() {}, remove() {} } };
   clearInput() { this.baseClearCount = (this.baseClearCount ?? 0) + 1; }
   dispose() { this.baseDisposeCount = (this.baseDisposeCount ?? 0) + 1; }
 }
@@ -203,7 +203,7 @@ const settingsEditorMembers = ['notifySettingsDirty', 'discardSettingsUpdates', 
   'disableAiSearchToggle', 'clearInput', 'dispose', 'onSearchInputChanged', 'triggerSearch', 'createFilterModel',
   'triggerFilterPreferences', 'onDidFinishSearch', 'doLocalSearch', 'doRemoteSearch', 'doAiSearch', 'getLLMRankedResults',
   'searchWithProvider', '_searchPreferencesModel', 'parseSettingFromJSON', 'onDidSettingsTargetChange',
-  'getViewState', '_setOptions', 'showDefinitions', 'showCategory', 'openSettingsFile'];
+  'getViewState', '_setOptions', 'showDefinitions', 'showCategory', 'openSettingsFile', 'updateSettingsCategoryFilter', 'leaveSettingsSearch'];
 
 class SearchResultModelBoundary {
   rawResults = [];
@@ -230,7 +230,7 @@ const { SettingsEditor2 } = evaluate(await source('workbench/contrib/preferences
   isCancellationError, parseQuery: parseSearchQuery,
   EMBEDDINGS_SEARCH_PROVIDER_NAME, LLM_RANKED_SEARCH_PROVIDER_NAME, STRING_MATCH_SEARCH_PROVIDER_NAME,
   TF_IDF_SEARCH_PROVIDER_NAME, FILTER_MODEL_SEARCH_PROVIDER_NAME,
-  ConfigurationEntityView: class {}, settingsHistoryLocation, settingsCategory,
+  ConfigurationEntityView: class {}, settingsHistoryLocation, settingsCategory, t,
 }, settingsEditorMembers);
 
 function scenario(name, callback) {
@@ -467,8 +467,12 @@ async function searchFixture() {
   pane.onConfigUpdate = (...args) => { refreshes.push(args); return Promise.resolve(); };
   pane.editorProgressService = { show: () => ({ done() {} }) };
   pane.tocTreeModel = {};
+  pane.rootElement = { classList: { contains: () => false, add() {}, remove() {}, toggle() {} } };
+  pane.settingsNavigation = {};
+  pane.settingsTreeModel = {};
+  pane.managementView = { hide() {} };
   pane.tocTree = { setFocus() {}, setSelection() {}, expandAll() {} };
-  pane.settingsTree = { scrollTop: 0 };
+  pane.settingsTree = { scrollTop: 0, getHTMLElement: () => ({ style: {} }) };
   pane.workspaceTrustManagementService = { isWorkspaceTrusted: () => true };
   pane.instantiationService = { createInstance: () => new SearchResultModelBoundary() };
   pane.searchInputActionBar = { hasAction: () => true };
@@ -592,15 +596,15 @@ function makeSource(locationValue) {
 async function settingsHeader(target) {
   const element = new HeaderElement();
   const quickCalls = [], commandCount = settingsHeaderCommands.length;
-  const header = new SettingsContextHeader(element, () => {}, async () => {}, { target }, { error() {} },
-    { async pick(items, options) { quickCalls.push({ items, options }); } }, {},
+  const header = new SettingsContextHeader(element, () => {}, { target }, { error() {} },
+    { async pick(items, options) { quickCalls.push({ items, options }); } },
     { executeCommand: async (...args) => { settingsHeaderCommands.push(args); } },
     { createInstance: (Type, ...args) => new Type(...args) }, { error() {} });
   await Promise.resolve(); await Promise.resolve();
   return { element, header, quickCalls, surface: settingsHeaderSurfaces.at(-1), commandCount, text: element.textContent };
 }
 
-scenario('功能导航先选分类，独立范围保存到原 owner；Gateway 与工作区不互相激活', async () => {
+scenario('分类和目标独立选择，不支持的分类不自动改来源；Gateway 与工作区不互相激活', async () => {
   const captures = [], opens = [], selections = [], errors = [];
   let finishReady, initialized = false;
   const ready = new Promise(resolve => { finishReady = () => { initialized = true; resolve(); }; });
@@ -638,7 +642,7 @@ scenario('功能导航先选分类，独立范围保存到原 owner；Gateway �
   let changed = 0;
   const createPane = target => {
     const context = { target };
-    return new SettingsCategoryNavigation(new HeaderElement(), async () => {}, () => { changed++; },
+    return new SettingsCategoryNavigation(new HeaderElement(), new HeaderElement(), async () => {}, () => { changed++; },
       async (location, document, token) => { token.throwIfCancellationRequested?.(); opens.push({ location }); context.target = location ? { location,
         document: { layer: location.source_scope === 'workspace' ? 'workspace' : 'user', layers: [{ layer: 'user', writable: true }, { layer: 'workspace', writable: true }] }, groups: [] } : undefined; },
       context, {}, {}, { error: error => errors.push(error) }, { show: () => ({ done() {} }) });
@@ -648,18 +652,21 @@ scenario('功能导航先选分类，独立范围保存到原 owner；Gateway �
     const pending = pane.openCategory('providers');
     await Promise.resolve(); expect(captures).toHaveLength(0);
     finishReady(); await pending;
-    expect(captures[0]).toEqual({ target: local, scope: { workspace_id: 'local-workspace', source_key: undefined, source_scope: 'default' } });
+    expect(captures[0]).toEqual({ target: local, scope: { workspace_id: 'local-workspace', source_key: undefined, source_scope: 'backend' } });
     expect(pane.selected).toBe('providers');
     expect(opens).toHaveLength(1);
     // 模拟来源切换前后的真实分组：TOC 只保留导航结构，字段模型不跨来源存活。
     const Group = pane.selectedNode.constructor;
     const group = (id, children = []) => Object.assign(new Group(id, 1, id), { children });
     const clientRoot = group('client-root', [group('editor', [group('font')])]);
+    const active = pane.context.target;
+    pane.context.target = undefined;
     pane.setCategory('client');
     const clientNavigation = pane.decorate(clientRoot, () => []);
     expect(clientNavigation.every(node => node.collapsed === undefined)).toBe(true);
     const clientBranch = clientNavigation[0].children[0];
     expect(clientBranch.element).not.toBe(clientRoot.children[0]);
+    pane.context.target = active;
     pane.setCategory('providers');
     const providerRoot = group('provider-root', [group('llm')]);
     const providerNavigation = pane.decorate(providerRoot, () => []);
@@ -668,25 +675,39 @@ scenario('功能导航先选分类，独立范围保存到原 owner；Gateway �
     expect(pane.categoryForNode(clientBranch.element).id).toBe('client');
     expect(pane.currentGroup(clientBranch.element.id)).toBeUndefined();
     const ownedIds = [...new Set(settingsCategories.flatMap(category => [...category.groups]))];
-    const remainingIds = ['runtime', 'context', 'ui', 'custom-package/custom-plugin'];
+    const remainingIds = ['custom-package/custom-plugin'];
     const sourceRoot = group('source-root', [...ownedIds, ...remainingIds].map(id => group(id)));
     for (const definition of settingsCategories.filter(category => category.id !== 'client')) {
       pane.setCategory(definition.id);
       pane.decorate(sourceRoot, () => []);
-      const expectedIds = definition.id === 'runtime' ? remainingIds : [...definition.groups];
+      const expectedIds = definition.id === 'runtime' ? [...definition.groups, ...remainingIds] : [...definition.groups];
       expect(pane.filter.children.map(child => child.id)).toEqual(expectedIds);
       for (const child of pane.filter.children) expect(sourceRoot.children).toContain(child);
     }
+    const scopeOptions = pane.scopeSelector.options;
+    pane.context.target = undefined;
     pane.setCategory('client');
     pane.decorate(clientRoot, () => []);
     expect(pane.currentGroup(clientBranch.element.id)).toBe(clientRoot.children[0]);
+    pane.context.target = active;
     pane.setCategory('providers');
     await pane.openCategory('agents');
     expect(opens).toHaveLength(1);
     expect(pane.selected).toBe('agents');
-    await pane.open('providers', remote, 'workspace', 'remote-workspace');
+    expect(pane.scopeSelector.options).toBe(scopeOptions);
+    await pane.open(pane.selected, remote, 'workspace', 'remote-workspace');
+    expect(pane.selected).toBe('agents');
     expect(captures.at(-1)).toEqual({ target: remote, scope: { workspace_id: 'remote-workspace', source_key: undefined, source_scope: 'workspace' } });
     expect(selections.at(-1)).toEqual(['settings', remote, 'remote-workspace']);
+    const beforeUnsupported = captures.length;
+    await pane.openCategory('connections');
+    expect(pane.selected).toBe('connections');
+    expect(pane.supportsSource).toBe(false);
+    expect(captures).toHaveLength(beforeUnsupported);
+    expect(pane.scopeSelector.options[pane.scopeSelector.selected].text).toBe('远端工作区');
+    await pane.open(pane.selected, remote, 'gateway');
+    expect(pane.selected).toBe('connections');
+    expect(pane.supportsSource).toBe(true);
     await pane.openGatewayConfiguration(remote);
     expect(pane.selected).toBe('observability');
     expect(captures.at(-1)).toEqual({ target: remote, scope: { workspace_id: undefined, source_key: undefined, source_scope: 'gateway' } });
@@ -703,7 +724,7 @@ scenario('功能导航先选分类，独立范围保存到原 owner；Gateway �
       expect(restored.currentTarget()).toEqual(alternate);
       expect(restored.targetSelector.current).toEqual(alternate);
       restored.setCategory('providers');
-      expect(restored.scopeSelector.options.map(item => item.text)).toEqual(['远端工作区']);
+      expect(restored.scopeSelector.options[restored.scopeSelector.selected].text).toBe('远端工作区');
     } finally { restored.dispose(); }
     expect(errors).toEqual([]);
   } finally { pane.dispose(); }
@@ -1538,8 +1559,9 @@ scenario('业务设置沿原生按组视图缓存恢复实体选择，明确查�
     entityKind: 'providers', entityView: { selection: { definitionKind: 'providers', definitionId: 'provider-B' }, dispose() { disposed = true; } },
     entityContainer: { style: {} }, bodyContainer: { style: {} }, searchWidget: { getValue: () => '', setValue() {} },
     settingsTree: { getHTMLElement: () => pane.bodyContainer }, refreshTOCTree() {},
-    settingsNavigation: { selected: 'providers', setCategory(category) { this.selected = category; } },
-    settingsTargetsWidget: { settingsTarget: 4 }, viewState: { settingsTarget: 4 },
+    rootElement: { classList: { toggle() {}, add() {}, remove() {} } }, scopePrompt: {}, managementView: { hide() {}, show() {} },
+    settingsNavigation: { selected: 'providers', supportsSource: true, setCategory(category) { this.selected = category; } },
+    settingsTreeModel: {}, settingsTargetsWidget: { settingsTarget: 4 }, viewState: { settingsTarget: 4 },
     editorMemento: { saveEditorState(group, input, state) { cached.set(`${group.id}:${input.resource}`, state); },
       loadEditorState(group, input) { return cached.get(`${group.id}:${input.resource}`); } },
     modelDisposables: { add: value => value },
@@ -1556,6 +1578,7 @@ scenario('业务设置沿原生按组视图缓存恢复实体选择，明确查�
   expect(pane.entityView.visible).toBe(false);
   expect(pane.bodyContainer.style.display).toBe('');
   pane.group = { id: 2 };
+  pane.settingsNavigation.selected = 'runtime'; // 新组拥有自己的 Pane 和分类选择。
   pane._setOptions({});
   expect(pane.entityKind).toBeUndefined();
 });
@@ -1567,6 +1590,7 @@ scenario('窗口设置 Pane 清空或关闭时取消旧搜索并清理延迟任�
       searchInProgress: search, searchDelayer: { cancel: () => events.push('search') }, searchInputDelayer: { cancel: () => events.push('input') },
       showAiResultsAction: { checked: true, enabled: true, label: '' }, aiResultsAvailable: { value: true, set(value) { this.value = value; } },
       inSettingsEditorContextKey: { set(value) { events.push(value); } },
+      rootElement: { classList: { remove() {} } }, managementView: { hide() {} },
     });
     return { pane, search, events };
   };
@@ -1714,9 +1738,10 @@ scenario('普通设置分组沿统一 showCategory 精确过滤，并把 context
   const shown = [], source = { location: { gateway_id: 'gateway-A', workspace_id: 'workspace-A' } };
   const pane = new SettingsEditor2();
   Object.assign(pane, {
-    targetSettingsContext: { target: source }, viewState: {}, currentSettingsModel: undefined,
+    targetSettingsContext: { target: source }, viewState: {}, settingsTreeModel: {}, currentSettingsModel: undefined,
+    rootElement: { classList: { toggle() {}, add() {}, remove() {} } }, scopePrompt: {},
     settingsNavigation: {
-      filter: { id: 'runtime' }, selectedNode: { id: 'runtime' }, selectedGroupNode: undefined,
+      supportsSource: true, filter: { id: 'runtime' }, selectedNode: { id: 'runtime' }, selectedGroupNode: undefined,
       setCategory() {}, currentGroup: id => groups[id],
     },
     refreshTOCTree() {}, searchWidget: { getValue: () => '' },
@@ -1815,8 +1840,9 @@ test('设置目录晚到与同分类范围刷新不能覆盖用户已选管理�
   const pages = [];
   Object.assign(view, { category: 'client', request: {}, updateActions() {}, render() { pages.push(this.page); } });
   const pane = new SettingsEditor2();
-  Object.assign(pane, { managementView: view, targetSettingsContext: { target: bound }, viewState: {},
-    settingsNavigation: { setCategory() {}, selectedNode: undefined }, refreshTOCTree() {},
+  Object.assign(pane, { managementView: view, targetSettingsContext: { target: bound }, viewState: {}, settingsTreeModel: {},
+    settingsNavigation: { supportsSource: true, setCategory() {}, selectedNode: undefined }, refreshTOCTree() {},
+    rootElement: { classList: { toggle() {}, add() {}, remove() {} } }, scopePrompt: {},
     settingsTree: { getHTMLElement: () => ({ style: {} }) }, entityContainer: { style: {} }, searchWidget: { getValue: () => '' } });
   pane.showCategory('connections', undefined, { managementPage: 'connections' });
   view.page = 'credentials'; // 用户已通过工具栏切页，随后目录初始化回调重绘同分类。

@@ -2,8 +2,10 @@
   display: block;
 }
 
-.settings-editor.boxteam-settings.no-results > .settings-body .settings-tree-container {
+.settings-editor.boxteam-settings > .settings-body .settings-tree-container {
   display: flex;
+  flex-direction: column;
+  min-width: 0;
 }
 
 .settings-editor.boxteam-settings .settings-tree-container > .no-results-message {
@@ -37,19 +39,31 @@
   min-width: 0;
 }
 
-.settings-category-context .monaco-select-box {
+.settings-category-context .monaco-select-box,
+.settings-compact-navigation .monaco-select-box {
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
   text-overflow: ellipsis;
 }
 
-.settings-editor.boxteam-business-settings .settings-target-container,
-.settings-editor:not(.boxteam-business-settings) .settings-config-selection {
+/* 客户端用户／工作区设置只在外观页内容内出现，不占用业务范围栏。 */
+.settings-editor.boxteam-business-settings .settings-target-container {
   display: none;
 }
 
-.settings-editor .settings-workspace-prompt {
+.settings-editor .settings-tree-container > .settings-target-container,
+.settings-editor .settings-tree-container > .settings-context-label {
+  flex: 0 0 auto;
+  padding: 0 16px;
+}
+
+.settings-editor .settings-tree-container > .settings-context-label {
+  max-height: 35%;
+  overflow: auto;
+}
+
+.settings-editor :is(.settings-workspace-prompt, .settings-section-prompt) {
   display: none;
   margin: 12px 24px;
   color: var(--bt-reading-muted);
@@ -59,37 +73,38 @@
   display: block;
 }
 
+.settings-editor.boxteam-settings-section-unavailable:not(.boxteam-settings-pick-scope) .settings-section-prompt {
+  display: block;
+}
+
+.settings-editor.boxteam-settings-section-unavailable:not(.boxteam-settings-pick-scope) .settings-tree-container > :not(.settings-section-prompt),
 .settings-editor.boxteam-settings-pick-scope .settings-tree-container > :not(.settings-workspace-prompt) {
   display: none;
 }
 
-.settings-editor.boxteam-settings:not(.boxteam-business-settings):not(.narrow-width) .settings-category-context {
-  display: none;
+.settings-editor .settings-tree-container .settings-tabs-widget .action-label {
+  padding: 4px 8px;
+  color: var(--bt-text-muted);
+  border-bottom: 1px solid transparent;
 }
 
-.settings-editor.boxteam-settings .settings-context-label {
-  flex: 0 1 auto;
-  min-width: 0;
+.settings-editor .settings-tree-container .settings-tabs-widget .action-label:is(.checked, :hover) {
+  color: var(--bt-text-body);
 }
 
-.settings-editor.boxteam-settings .settings-context-label details[open] {
+.settings-editor .settings-tree-container .settings-tabs-widget .action-label.checked {
+  border-bottom-color: currentColor;
+}
+
+.settings-editor.boxteam-settings .settings-context-label summary {
+  width: fit-content;
   max-width: 100%;
 }
 
-
-.settings-editor.boxteam-settings .settings-context-label summary {
-  white-space: nowrap;
+.settings-compact-navigation > div:not([hidden]) {
+  padding-block: 4px;
 }
 
-.settings-editor.boxteam-settings.narrow-width .settings-context-label summary > span:not(.codicon) {
+.settings-editor.boxteam-settings-show-search .settings-management-host {
   display: none;
-}
-
-/* 用户展开来源详情时另起一行，不能把同一栏的范围选择器挤到不可操作。 */
-.settings-editor.boxteam-settings > .settings-header > .settings-header-controls:has(details[open]) {
-  flex-wrap: wrap;
-}
-
-.settings-editor.boxteam-settings .settings-context-label:has(details[open]) {
-  flex: 1 0 100%;
 }

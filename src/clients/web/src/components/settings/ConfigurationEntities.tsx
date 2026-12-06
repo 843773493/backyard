@@ -51,8 +51,8 @@ function AddModel({ disabled, catalog, onAdd }: { disabled: boolean; catalog: (v
 /** 只投影当前来源草稿与后端继承回执，不在客户端重建生效配置。 */
 export function ConfigurationEntities({ draft, document, selectedId, selectedModelId, error, onSelect, onSelectModel, onAddModel, onShowActions, onEdit,
   onSetSecret, onEditOptions, onEditNodeParent, readPreparedConnection, pendingSubmission, onQuerySubmission,
-  onOpenSource, onConnectionCommit, renderModelProbe, draftVersion, onInspectModel, isNodeReady, onPrepareOptions, catalogTarget, catalogSignal, onProviderTemplate, searchQuery = '', credentialNames = {}, dirty = false }: {
-  searchQuery?: string; credentialNames?: Record<string, string>; dirty?: boolean;
+  onOpenSource, onConnectionCommit, renderModelProbe, draftVersion, onInspectModel, isNodeReady, onPrepareOptions, catalogTarget, catalogSignal, onProviderTemplate, credentialNames = {}, dirty = false }: {
+  credentialNames?: Record<string, string>; dirty?: boolean;
   draft?: DefinitionObject; document: ConfigSourceDocumentDTO; selectedId?: string; selectedModelId?: string; error?: string;
   onSelect: (id: string) => void;
   onSelectModel?: (id: string) => void;
@@ -78,7 +78,6 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
   const providerHeading = useRef<HTMLHeadingElement>(null);
   const providerFocus = useRef<'list' | 'detail'>();
   const formId = useId();
-  const [searchMatches, setSearchMatches] = useState(0);
   const [expandedProvider, setExpandedProvider] = useState<string>();
   const [modelSearch, setModelSearch] = useState('');
   const [providerSearch, setProviderSearch] = useState('');
@@ -109,7 +108,7 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
   }));
   const selected = selectedId === undefined ? entries[0] : entries.find(entry => entry.id === selectedId);
   const preparedConnection = selected ? readPreparedConnection?.(selected.id) : undefined;
-  const providerDetail = Boolean(selected && providerListFrom !== selected.id && (searchQuery || selectedId));
+  const providerDetail = Boolean(selected && providerListFrom !== selected.id && selectedId);
   useEffect(() => {
     if (providerFocus.current === 'detail') providerHeading.current?.focus();
     if (providerFocus.current === 'list') {
@@ -159,28 +158,6 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
   }, [selected?.id, modelId, draftVersion, document, providerReady, modelReady, openModelOverrides, missingDefaults]);
   const modelPath = modelId === undefined ? [] : ['models', modelId];
   const modelTitle = text(selectedValue([...modelPath, 'model']) ?? inherited([...modelPath, 'model'])) || modelId || '';
-  useEffect(() => {
-    if (!searchQuery.trim() || !root.current) { setSearchMatches(0); return; }
-    const tokens = searchQuery.toLowerCase().trim().split(/\s+/);
-    const opened = new Set<HTMLDetailsElement>();
-    const matches = [...root.current.querySelectorAll<HTMLElement>('.configuration-entity-field, [data-parameter], .configuration-credential')].filter(element => {
-      if (element.closest('[data-parameter]') && !element.hasAttribute('data-parameter')) return false;
-      const inputs = [...element.querySelectorAll<HTMLInputElement>('input,textarea,select')].map(input => input.value).join(' ');
-      const text = `${element.textContent} ${element.dataset.searchKey ?? ''} ${element.dataset.parameter ?? ''} ${inputs}`.toLowerCase();
-      return tokens.every(token => text.includes(token));
-    });
-    for (const match of matches) {
-      match.classList.add('configuration-search-match');
-      for (let parent = match.parentElement; parent && parent !== root.current; parent = parent.parentElement) {
-        if (parent.tagName === 'DETAILS' && !(parent as HTMLDetailsElement).open) {
-          (parent as HTMLDetailsElement).open = true; opened.add(parent as HTMLDetailsElement);
-        }
-      }
-    }
-    setSearchMatches(matches.length);
-    matches[0]?.scrollIntoView({ block: 'nearest' });
-    return () => { for (const match of matches) match.classList.remove('configuration-search-match'); for (const details of opened) details.open = false; };
-  }, [searchQuery, selected?.id, modelId, draftVersion]);
   const field = (label: string, path: (string | number)[]) => {
     const value = selectedValue(path);
     const placeholder = selected?.local && value === undefined ? text(inherited(path)) : '';
@@ -371,7 +348,6 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
     {!selected.local ? <button type="button" onClick={() => onOpenSource(selected.sourceKey)}>{t('configuration.entities.editOwningSource')}</button> : null}
   </details> : null;
   return <section ref={root} className="configuration-entity-content" data-definition-kind="providers" data-provider-detail={providerDetail}>
-    {searchQuery ? <p role="status" className="configuration-search-status">{t('configuration.search.matches', searchMatches)}</p> : null}
     {pendingSubmission || (selectedId !== undefined && !selected) ? <div className="configuration-entity-feedback">
       {pendingSubmission ? <p role="status">{t('settings.editor.originalSaveUnknown', pendingSubmission)} <button type="button" onClick={onQuerySubmission}>{t('configuration.entities.querySave')}</button></p> : null}
       {selectedId !== undefined && !selected ? <p role="alert">{t('configuration.entities.definitionChanged', selectedId)}</p> : null}

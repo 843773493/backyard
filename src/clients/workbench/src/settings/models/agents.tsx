@@ -9,7 +9,6 @@ import { ModelPlanDirectory } from '../../../../web/src/state/modelPicker.js';
 import { errorMessage } from '../../../../web/src/utils/errorMessage.js';
 import { sourcePlanChoices } from './modelPlans.js';
 import AgentToolSettings from '../../../../web/src/components/settings/AgentToolSettings.js';
-import { agentSharedGroups, settingsGroupLabel, type AgentSharedGroup } from '../categories.js';
 import { SettingDropdown, type OpenSettingDropdown, type SettingChoice } from './settingDropdown.js';
 
 const string = (value: unknown): string => typeof value === 'string' ? value : '';
@@ -42,7 +41,6 @@ type Props = {
   pendingSubmission?: string;
   selectedId?: string;
   toolReveal: number;
-  search: string;
   onQuerySubmission(): void;
   onSelect(id: string): void;
   onEdit(path: string[], value: unknown): void;
@@ -50,8 +48,6 @@ type Props = {
   onMore(id: string, anchor: HTMLElement): void;
   onFieldActions(anchor: HTMLElement, actions: FieldAction[]): void;
   onOpenInstructionFile(uri: string): void;
-  onOpenPlan(id: string): void;
-  onOpenSharedGroup(group: AgentSharedGroup): void;
 };
 
 export function AgentSettings(props: Props) {
@@ -70,6 +66,8 @@ export function AgentSettings(props: Props) {
     [target.gateway_id, target.workspace_id, target.gateway_connection_id]);
   const models = useSyncExternalStore(planDirectory.subscribe, planDirectory.getSnapshot);
   const nameOfPlan = (id?: string | null) => models.value?.plans.find(plan => plan.model_plan_id === id)?.name ?? id;
+  const [query, setQuery] = useState('');
+  const matches = entries.filter(entry => [entry.name, entry.description, entry.id].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
   const [detail, setDetail] = useState(Boolean(props.selectedId));
   const [returnFocus, setReturnFocus] = useState(false);
   const [pending, setPending] = useState(false);
@@ -95,8 +93,6 @@ export function AgentSettings(props: Props) {
   const configuredDefault = string(ownDefault)
     || string(document.source_inherited?.default_agent);
   const writable = document.writable && Boolean(draft);
-  const match = props.search.trim().toLocaleLowerCase();
-  const matches = entries.filter(entry => [entry.name, entry.description, entry.id].join(' ').toLocaleLowerCase().includes(match));
   const choose = (label: string, items: SettingChoice[], current: string, apply: (id: string) => void, disabled = false, value?: string) => {
     const caption = value ?? items.find(item => item.id === current)?.label ?? (current || '—');
     return <SettingDropdown label={label} caption={caption} choices={items} selected={current}
@@ -164,6 +160,9 @@ export function AgentSettings(props: Props) {
     {Boolean(failure || directoryError || models.error) && <p role="alert">{failure ?? errorMessage(directoryError ?? models.error)}</p>}
     <div className="configuration-entity-columns">
       <aside className="configuration-agent-sidebar">
+        {entries.length > 1 || query ? <input className="configuration-list-search" type="search"
+          aria-label={t('configuration.entities.filterAgents')} placeholder={t('configuration.entities.filterAgents')}
+          value={query} onChange={event => setQuery(event.target.value)} /> : null}
         <nav ref={list} aria-label={t('configuration.entities.agentList')}>
           {matches.map(entry => <button type="button" key={entry.id} aria-pressed={entry.id === selected?.id}
             title={entry.description || entry.id} onClick={() => { props.onSelect(entry.id); setDetail(true); }}>
@@ -172,16 +171,9 @@ export function AgentSettings(props: Props) {
           </button>)}
           {!matches.length && <p role="status">{t(entries.length ? 'configuration.catalog.noMatches' : 'configuration.entities.empty')}</p>}
         </nav>
-        <details className="configuration-definition-details configuration-agent-shared">
-          <summary>{t('configuration.agent.sharedTools')}</summary>
-          <div className="configuration-agent-shared-links">
-            {agentSharedGroups.map(group => <button type="button" key={group} onClick={() => props.onOpenSharedGroup(group)}>
-              {settingsGroupLabel(group)}
-            </button>)}
-          </div>
-        </details>
       </aside>
       <article>
+        {!selected && props.selectedId !== undefined && <p role="status">{t('configuration.entities.definitionChanged', props.selectedId)}</p>}
         {selected && <button type="button" className="configuration-plans-back" onClick={() => { setDetail(false); setReturnFocus(true); }}>
           <span className="codicon codicon-chevron-left" aria-hidden="true" /> {t('configuration.agent.back')}
         </button>}
@@ -201,8 +193,7 @@ export function AgentSettings(props: Props) {
             ], active?.workspace_default_model_plan_id ?? '',
             id => mutate(() => setWorkspaceDefaultModelPlan(0, selected.id, id || null, target)), pending || !active, effectivePlan ?? undefined)
               : <strong title={effectivePlan ?? undefined}>{effectivePlan ?? '—'}</strong>,
-            active ? { id: 'plan', label: t('composer.plan.manage'), run: () => props.onOpenPlan(active.default_model_plan_id) } : undefined,
-            t('configuration.plan.workspaceHint'))}
+            undefined, t('configuration.plan.workspaceHint'))}
           </div>
           {field(t('configuration.entities.description'), ['description'], 2)}
           {workspaceScope && active

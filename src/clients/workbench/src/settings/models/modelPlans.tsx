@@ -43,14 +43,16 @@ const identity = (value: unknown) => {
   return typeof provider_id === 'string' && typeof model_id === 'string' ? modelKey(provider_id, model_id) : undefined;
 };
 
-export function ModelPlanSettings({ document, draft, selectedId, search, error, dirty, onSelect, onEdit, onChoose, onRemove, onMore, onProviders }: {
-  document: ConfigSourceDocumentDTO; draft?: DefinitionObject; selectedId?: string; search: string; error?: string; dirty: boolean;
+export function ModelPlanSettings({ document, draft, selectedId, error, dirty, onSelect, onEdit, onChoose, onRemove, onMore }: {
+  document: ConfigSourceDocumentDTO; draft?: DefinitionObject; selectedId?: string; error?: string; dirty: boolean;
   onSelect(id: string): void; onEdit(id: string, field: string, value: unknown): void;
   onChoose: OpenSettingDropdown;
-  onRemove(id: string): void; onMore(id: string, anchor: HTMLElement): void; onProviders(): void;
+  onRemove(id: string): void; onMore(id: string, anchor: HTMLElement): void;
 }) {
   const entries = sourcePlanChoices(draft, document);
-  const selected = entries.find(entry => entry.id === selectedId) ?? entries[0];
+  const [query, setQuery] = useState('');
+  const matches = entries.filter(entry => `${entry.name} ${entry.id}`.toLowerCase().includes(query.trim().toLowerCase()));
+  const selected = selectedId === undefined ? entries[0] : entries.find(entry => entry.id === selectedId);
   const [detail, setDetail] = useState(Boolean(selectedId));
   useEffect(() => { if (selectedId) setDetail(true); }, [selectedId]);
   const [listFocus, setListFocus] = useState(false);
@@ -107,13 +109,19 @@ export function ModelPlanSettings({ document, draft, selectedId, search, error, 
     {error ? <p role="alert">{error}</p> : null}
     {dirty || document.status?.restart_required ? <small role="status">{t(dirty ? 'configuration.plan.unsaved' : 'configuration.plan.pending')}</small> : null}
     <div className="configuration-entity-columns">
-      <nav ref={list} aria-label={t('workbench.settings.modelPlans')}>
-        {entries.filter(entry => `${entry.name} ${entry.id} ${labelOf(entry.local.primary ?? entry.inherited.primary) ?? ''}`
-          .toLowerCase().includes(search.trim().toLowerCase())).map(entry => <button type="button" key={entry.id}
+      <div className="configuration-agent-sidebar">
+        {entries.length > 1 || query ? <input className="configuration-list-search" type="search"
+          aria-label={t('configuration.entities.filterPlans')} placeholder={t('configuration.entities.filterPlans')}
+          value={query} onChange={event => setQuery(event.target.value)} /> : null}
+        <nav ref={list} aria-label={t('workbench.settings.modelPlans')}>
+        {matches.map(entry => <button type="button" key={entry.id}
           aria-pressed={entry.id === selected?.id} onClick={() => { onSelect(entry.id); setDetail(true); }}>
           <strong>{entry.name}</strong><small>{labelOf(entry.local.primary ?? entry.inherited.primary)}</small>
         </button>)}
-      </nav>
+          {!matches.length && <p role="status">{t(entries.length ? 'configuration.catalog.noMatches' : 'configuration.entities.empty')}</p>}
+        </nav>
+      </div>
+      {!selected && selectedId !== undefined && <p role="status">{t('configuration.entities.definitionChanged', selectedId)}</p>}
       {selected ? <article>
         <button type="button" className="configuration-plans-back" onClick={() => { setDetail(false); setListFocus(true); }}>
           <span className="codicon codicon-chevron-left" aria-hidden="true" /> {t('configuration.plan.back')}
@@ -138,7 +146,7 @@ export function ModelPlanSettings({ document, draft, selectedId, search, error, 
             {restore('primary')}
           </div>
         </div>
-        {!models.length ? <button type="button" onClick={onProviders}>{t('configuration.entities.addModel')}</button> : null}
+        {!models.length ? <p>{t('configuration.entities.addModelsInProviders')}</p> : null}
         <h3>{t('configuration.entities.fallbackModels')}</h3>
         <ol ref={fallbackRows}>{fallbacks.map((reference, index) => <li key={identity(reference) ?? index}>
           {modelDropdown(labelOf(reference) ?? t('configuration.entities.fallbackModels'), labelOf(reference) ?? '—', reference,

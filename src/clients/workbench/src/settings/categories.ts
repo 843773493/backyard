@@ -14,7 +14,7 @@ export const settingsCategories = [
   { id: 'connections', label: 'settings.category.connections', scopes: ['gateway'], groups: ['workspaces'] },
   { id: 'network', label: 'settings.category.network', scopes: ['backend', 'workspace', 'gateway'], groups: ['network'] },
   { id: 'observability', label: 'settings.category.observability', scopes: ['gateway', 'backend', 'workspace'], groups: ['logging', 'telemetry', 'statistics', 'development'] },
-  { id: 'runtime', label: 'settings.category.runtime', scopes: ['backend', 'workspace', 'gateway'], groups: [] },
+  { id: 'runtime', label: 'settings.category.runtime', scopes: ['backend', 'workspace', 'gateway'], groups: ['runtime', 'context', 'ui', 'features', 'permissions'] },
 ] as const;
 export type SettingsCategory = typeof settingsCategories[number]['id'];
 export type AppearancePage = 'theme' | 'background';

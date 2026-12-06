@@ -242,8 +242,6 @@
 .configuration-model-inspection th, .configuration-model-inspection td { text-align: start; vertical-align: top; padding: 4px; overflow-wrap: anywhere; }
 
 .configuration-draft-status { color: var(--bt-text-muted); font-size: var(--bt-font-size-small); }
-.configuration-search-status { position: sticky; top: 0; z-index: 2; background: var(--bt-surface-background); padding-block: 6px; }
-.configuration-search-match { scroll-margin-top: 40px; outline: 1px solid var(--bt-match-preview-border, var(--bt-focus-border)); background: var(--bt-match-preview-background); }
 .configuration-models-section .configuration-model-probe { margin-top: 0; border-top: 0; }
 .configuration-model-probe > .configuration-section-heading { justify-content: space-between; }
 .configuration-model-probe > .configuration-section-heading > h3 { margin-block: 4px; }
@@ -298,7 +296,7 @@
 }
 .configuration-agent-plans .configuration-agent-field-actions { grid-area: 1 / 2; }
 .configuration-agent-option > span, .configuration-agent-option > strong,
-.configuration-setting-dropdown > span:first-child, .configuration-agent-shared > summary {
+.configuration-setting-dropdown > span:first-child {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .configuration-agent-option > span { font-weight: 600; }
@@ -331,9 +329,11 @@
 .configuration-agents .configuration-definition-heading h2 { margin-block: 0; }
 .configuration-agents textarea, .configuration-agent-tools { overflow-wrap: anywhere; }
 .configuration-agents article > .configuration-definition-details { margin: 0; border-top: 1px solid var(--bt-settings-divider); }
-.configuration-agent-shared { margin-block-start: 8px; border-top: 1px solid var(--bt-settings-divider); }
-.configuration-agent-shared-links { display: grid; justify-items: start; padding-inline-start: 10px; }
-.configuration-agent-shared-links button { background: transparent; text-align: start; max-width: 100%; }
+.configuration-entity-content .configuration-list-search {
+  box-sizing: border-box;
+  width: 100%;
+  margin-block-end: 4px;
+}
 .configuration-plans ol { padding-inline-start: 2em; }
 .configuration-plans li { margin-block: 4px; }
 .configuration-plans li > button:first-child { max-width: calc(100% - 90px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }

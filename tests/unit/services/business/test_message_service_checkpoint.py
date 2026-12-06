@@ -7,6 +7,7 @@ import json
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
+from app.agents.skill_catalog import build_workspace_skill_catalog
 from app.core.execution_admission_context import execution_admission_scope
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_thread_context import (
@@ -17,8 +18,18 @@ from app.domain.itemized.execution_admission import InternalExecutionIntent
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.records import user_input_payload
 from app.prompting import PromptSection, internal_message_factory
-from app.schemas.internal_v2.message import AttachmentRef
+from app.schemas.internal_v2.message import (
+    AttachmentRef,
+    MessageCreateRequest,
+    MessageSkillSelection,
+)
 from app.services.business.message_service import MessageService
+from app.services.infrastructure.resource_platform.registry.semantic_registry import (
+    ResourceRegistry,
+)
+from app.services.infrastructure.resource_platform.sources.workspace_file_resources import (
+    WorkspaceFileResourceRegistry,
+)
 from app.services.infrastructure.rollout_context.checkpoint.codec.metadata import (
     message_annotations,
 )
@@ -28,11 +39,68 @@ from app.services.infrastructure.rollout_context.checkpoint.message_codec import
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
+from app.services.infrastructure.workspace_file_watch_service import (
+    WorkspaceFileWatchService,
+)
 from app.services.mapping.agent_state_messages import message_to_agent_state_record
-from app.services.mapping.message_content import is_user_visible_message
-from tests.support.message_service import build_message_service
+from app.services.mapping.itemized.history_turns.content import user_message
+from app.services.mapping.itemized.provider_request import project_user_message_content
+from app.services.mapping.message_content import (
+    checkpoint_message_to_dto,
+    is_user_visible_message,
+)
+from tests.support.message_service import accept_queued_message, build_message_service
 
 MESSAGE_TIME = "2026-07-14T00:00:00+00:00"
+
+
+async def test_message_skill_is_frozen_after_attachments_without_changing_visible_text(tmp_path, session_bundle_factory):
+    session = "ses_019c1bb705d872778f7f2b8e56394a96"
+    saver = _build_message_checkpoint_saver(tmp_path, session_bundle_factory, session)
+    workspace = tmp_path / "workspace"
+    skill = workspace / ".boxteam/skills/review/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: review\ndescription: Review changes\n---\noriginal skill body", encoding="utf-8")
+    (workspace / "report.txt").write_text("attachment", encoding="utf-8")
+    files = WorkspaceFileResourceRegistry(workspace_root=workspace,
+        watch_service=WorkspaceFileWatchService(workspace_root=workspace))
+
+    async def catalog():
+        return build_workspace_skill_catalog(workspace, registry=ResourceRegistry(), file_registry=files,
+                                             bundled_skill_groups=(), include_agents_md=False)
+
+    messages = build_message_service(tmp_path, checkpointer=saver, workspace_root=workspace, skill_catalog=catalog)
+    [choice] = await messages.list_composer_skills("rev")
+    assert choice.name == "review" and choice.description == "Review changes"
+    request = MessageCreateRequest(content="Review this", attachments=[AttachmentRef(file_id="report.txt")],
+        skill_selection=MessageSkillSelection(skill_refs=[choice.id]))
+    prepared = await messages.create(session, request)
+    accept_queued_message(messages, prepared)
+    thread = prepared.thread_id
+    [item] = saver.read_canonical_items(session, thread)
+    blocks = item.payload["content"]
+    assert [block.get("metadata", {}).get("kind") for block in blocks] == [None, "attachment_manifest", "message_skill"]
+    for format in ("chat_completions", "responses"):
+        projected = project_user_message_content(item.payload, target_format=format, image_input=False)
+        assert "original skill body" in projected["content"][-1]["text"]
+
+    human = HumanMessage(content=blocks, response_metadata=_visible_metadata(prepared.message_id))
+    dto = checkpoint_message_to_dto(session, thread, 0, human)
+    history = user_message(session, item.turn_scope, human, 0)
+    assert dto.content == history.content == "Review this"
+    assert dto.metadata["message_skills"] == history.metadata["message_skills"]
+    assert dto.metadata["message_skills"][0]["id"] == choice.id
+    assert "original skill body" not in dto.model_dump_json() + history.model_dump_json()
+
+    skill.write_text("---\nname: review\ndescription: Review changes\n---\nchanged skill body", encoding="utf-8")
+    files.reconcile()
+    replay = await messages.create(session, request, retained_skill_content=blocks)
+    removed = await messages.create(session, request.model_copy(update={"skill_selection": MessageSkillSelection()}),
+                                    retained_skill_content=blocks)
+    fresh = await messages.create(session, request)
+    assert replay._skill_blocks == (blocks[-1],)
+    assert not removed._skill_blocks
+    assert "changed skill body" in fresh._skill_blocks[0]["text"]
 
 
 class _RecordingCheckpointReader:

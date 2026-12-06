@@ -4,8 +4,10 @@ import { composerDraftScopeKey, composerDraftExceedsLimit, readComposerDraft, wr
 import { readBrowserView, updateBrowserView } from "../../state/browserViewStore";
 import type { SelectedAttachment } from "../../utils/media/mediaAttachments";
 import { errorMessage } from "../../utils/errorMessage";
+import type { ComposerSkill } from "../../api/composerReferences";
 
 const EMPTY_ATTACHMENTS: SelectedAttachment[] = [];
+const EMPTY_SKILLS: ComposerSkill[] = [];
 
 export interface ComposerDraftController {
   append(text: string): Promise<void>;
@@ -83,4 +85,17 @@ export async function writeComposerAttachments(key: string | null, attachments: 
 export function useComposerAttachments(key: string | null, onError: (message: string) => void): [SelectedAttachment[], Dispatch<SetStateAction<SelectedAttachment[]>>] {
   const [value, update] = useStoredDraft(key, EMPTY_ATTACHMENTS, readAttachments, writeComposerAttachments, onError);
   return [value, update];
+}
+
+async function readComposerSkills(key: string | null): Promise<ComposerSkill[]> {
+  return key ? await readBrowserView<ComposerSkill[]>(`draft-skills:${key}`) ?? EMPTY_SKILLS : EMPTY_SKILLS;
+}
+
+export async function writeComposerSkills(key: string | null, skills: ComposerSkill[]): Promise<void> {
+  if (key) await updateBrowserView(`draft-skills:${key}`, () => skills.length ? skills : undefined);
+}
+
+export function useComposerSkills(key: string | null, onError: (message: string) => void) {
+  const [value, update] = useStoredDraft(key, EMPTY_SKILLS, readComposerSkills, writeComposerSkills, onError);
+  return [value, update] as const;
 }

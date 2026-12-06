@@ -6,6 +6,7 @@ import type { Message } from "../../../types/backend";
 import { MEDIA_ONLY_PROMPT, type SelectedAttachment } from "../../../utils/media/mediaAttachments";
 import { buildMessageMediaItems } from "../../../utils/media/messageMedia";
 import ComposerInput, { ComposerSendButton } from "../../composer/ComposerInput";
+import { ComposerSkillChips, messageSkills, useComposerReferences } from "../../composer/ComposerReferences";
 import { useComposerSelection } from "../../composer/ComposerSelectionControls";
 import TooltipButton from "../../overlays/TooltipButton";
 import type { ChatTurnActions } from "./useChatTurnActions";
@@ -21,6 +22,11 @@ export default function ChatTurnEditForm({
   const originalMedia = React.useMemo(() => buildMessageMediaItems(message.attachments ?? []), [message.attachments]);
   const retainedIds = React.useMemo(() => new Set(originalMedia.map(item => item.attachment.file_id)), [originalMedia]);
   const [content, setContent] = React.useState(message.content);
+  const originalSkills = React.useMemo(() => messageSkills(message.metadata), [message.metadata]);
+  const [skills, setSkills] = React.useState(originalSkills);
+  const inputRef = React.useRef<HTMLTextAreaElement>(null);
+  const references = useComposerReferences({ port: apiPort, workspace: workspaceId, scope: message.message_id,
+    text: content, setText: setContent, skills, setSkills, anchorRef: inputRef, disabled: actions.actionRunning });
   const [attachments, setAttachments] = React.useState<SelectedAttachment[]>(() => originalMedia.map(item => ({
     ...item.attachment, mediaKind: item.kind === "audio" ? "file" : item.kind, previewUrl: "",
   })));
@@ -58,18 +64,26 @@ export default function ChatTurnEditForm({
       content: content.trim() || MEDIA_ONLY_PROMPT,
       attachments: attachments.map(({ file_id, directory_uri, name, content_type }) =>
         ({ file_id, directory_uri, name, content_type })),
+      skillRefs: skills.length !== originalSkills.length || skills.some((skill, index) => skill.id !== originalSkills[index]?.id)
+        ? skills.map(skill => skill.id) : undefined,
     });
   }}>
     <ComposerInput
+      inputRef={inputRef}
       input={{ value: content, "aria-label": t("chat.turn.edit"), autoFocus: true, disabled: actions.actionRunning,
-        onChange: event => setContent(event.target.value),
+        onChange: event => { setContent(event.target.value); references.capture(true); },
+        onSelect: () => references.capture(),
         onKeyDown: event => {
+          if (event.nativeEvent.isComposing || event.keyCode === 229 || references.keyDown(event)) return;
           if (event.key === "Escape" && !actions.actionRunning) {
             event.stopPropagation();
             cancel();
           }
         },
       }}
+      beforeInput={references.menu}
+      afterInput={<ComposerSkillChips skills={skills} disabled={actions.actionRunning}
+        onRemove={id => setSkills(current => current.filter(skill => skill.id !== id))} />}
       attachments={{ attachments: items, error, progress: upload.progress, onRemove: upload.remove, onRetry: upload.retry }}
       onAttachFiles={files => void upload.addFiles(files)} selection={selection}
       actions={<>

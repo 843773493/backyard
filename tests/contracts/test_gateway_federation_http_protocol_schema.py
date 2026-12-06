@@ -18,9 +18,7 @@ from google.protobuf.json_format import ParseDict
 from pydantic import ValidationError
 from pydantic.json_schema import JsonSchemaValue
 
-from app.core.path_utils import get_user_gateway_config_path
 from app.gateway.auth import get_gateway_local_token, verify_federation_token
-from app.gateway.config import GatewayConfigReloadService
 from app.gateway.control.gateway_state import GatewayStateStore
 from app.gateway.federation import FEDERATION_PROTOCOL_VERSION, RemoteGatewayConnection
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
@@ -31,10 +29,9 @@ from app.protocol.schema import descriptor_pool_from_set
 from app.schemas.gateway.federation import FederationProtocolManifestDTO
 from app.schemas.gateway.lifecycle import GatewayRuntimeGroupRequest
 from app.schemas.gateway.workspaces import GatewayWorkspaceDTO
-from configs.runtime import read_jsonc_object
 from tests.contracts.api.openapi_snapshots import OPENAPI_SNAPSHOTS
 from tests.contracts.test_gateway_config_http_protocol_schema import (
-    configuration_owner as configuration_owner,  # noqa: PLC0414 - 复用真实配置owner装具
+    reloaded_gateway_app as reloaded_gateway_app,  # noqa: PLC0414 - 复用真实配置重载装具
 )
 
 ROOTS = ("FederationProtocolManifestDTO", "GatewayWorkspaceListDTO",
@@ -116,9 +113,9 @@ def test_federation_export_rejects_drift_before_publishing(
 
 @pytest.fixture
 def federated_gateway(
-    configuration_owner: tuple[FastAPI, GatewayConfigReloadService], tmp_path: Path,
-) -> Iterator[tuple[FastAPI, GatewayConfigReloadService, GatewayWorkspaceRegistry]]:
-    application, config_owner = configuration_owner
+    reloaded_gateway_app: FastAPI, tmp_path: Path,
+) -> Iterator[tuple[FastAPI, GatewayWorkspaceRegistry]]:
+    application = reloaded_gateway_app
     store = application.state.gateway_state
     assert isinstance(store, GatewayStateStore)
     registry = GatewayWorkspaceRegistry(storage_path=tmp_path / "workspaces.json", state_store=store)
@@ -127,17 +124,17 @@ def federated_gateway(
     application.dependency_overrides[verify_federation_token] = lambda: "manifest-contract"
     application.dependency_overrides[get_registry] = lambda: registry
     try:
-        yield application, config_owner, registry
+        yield application, registry
     finally:
         registry.close()
 
 
 @pytest.mark.parametrize("pending", [False, True])
 async def test_real_federation_http_serialization_survives_generated_consumers(
-    federated_gateway: tuple[FastAPI, GatewayConfigReloadService, GatewayWorkspaceRegistry],
+    federated_gateway: tuple[FastAPI, GatewayWorkspaceRegistry],
     tmp_path: Path, pending: bool,
 ) -> None:
-    application, config_owner, registry = federated_gateway
+    application, registry = federated_gateway
     # 本测试只核查询序列化；远端发现结果按明确装具登记，不声称SSH或重启验收。
     connection = RemoteGatewayConnection(
         connection_id="rgw_contract", name="Remote", host="remote.example", port=22,
@@ -155,15 +152,6 @@ async def test_real_federation_http_serialization_survives_generated_consumers(
         owner="remote_projection",
         connection_id="rgw_contract", remote_gateway_connection_ids=("rgw_contract",),
     ),))
-    path = get_user_gateway_config_path()
-    payload = read_jsonc_object(path)
-    logging = payload.setdefault("logging", {})
-    assert isinstance(logging, dict)
-    runtime = logging.setdefault("runtime", {})
-    assert isinstance(runtime, dict)
-    runtime["level"] = "debug"
-    path.write_text(json.dumps(payload))
-    await config_owner.reload()
     samples = {}
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=application), base_url="http://test",

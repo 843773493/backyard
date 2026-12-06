@@ -46,13 +46,13 @@ describe("PendingQueueBar", () => {
     const user = (id: string, position: number) => ({ ...queuedConversation(id, position + 1, id),
       pendingPosition: position, queueReorderable: true, queueThreadRevision: 8 });
     const conversations = [user("a", 0), { ...user("system", 1), queueReorderable: false }, user("b", 2)];
-    const props = { onClear: async () => {}, onRemove: async () => {}, onChangePolicy: async () => {},
+    const props = { onRemove: async () => {}, onChangePolicy: async () => {},
       onReorder: async (ids: string[], revision: number) => { calls.push([ids, revision]); await new Promise<void>(resolve => { finish = resolve; }); } };
     act(() => { renderer = create(<PendingQueueBar {...props} conversations={conversations} />); });
     const order = () => renderer.root.findAllByProps({ role: "listitem" }).map(node => node.props["data-message-id"]);
     expect(order()).toEqual(["a", "system", "b"]);
     act(() => {
-      renderer.root.findAllByProps({ className: "chat-pending-drag-handle" })[1]!.props.onKeyDown({
+      renderer.root.findAllByType("button").filter(node => node.props.className === "chat-pending-drag-handle")[1]!.props.onKeyDown({
         altKey: true, key: "ArrowUp", preventDefault() {}, stopPropagation() {},
       });
     });
@@ -67,7 +67,6 @@ describe("PendingQueueBar", () => {
     act(() => renderer.unmount());
   });
   test("只显示仍在队列中的消息，并位于 Composer 前的队列区域", async () => {
-    let cleared = 0;
     let renderer!: ReactTestRenderer;
     act(() => {
       renderer = create(
@@ -80,9 +79,6 @@ describe("PendingQueueBar", () => {
             queuedConversation("queued_a", 2, "等待第一条完成"),
             queuedConversation("queued_b", 3, "等待中断边界", "等待已提交的 interrupt 边界"),
           ]}
-          onClear={async () => {
-            cleared += 1;
-          }}
           onRemove={async () => undefined}
           onChangePolicy={async () => undefined}
         />,
@@ -105,12 +101,10 @@ describe("PendingQueueBar", () => {
     expect(activeRenderer.root.findAllByType("textarea")).toHaveLength(0);
     expect(hasText("已排队")).toHaveLength(0);
     const clearAction = () => activeRenderer.root.findAllByProps({ role: "menuitem" })
-      .find(button => button.children.includes("全部撤回"));
+      .find(button => button.children.includes("撤回全部排队消息"));
     expect(clearAction()).toBeUndefined();
 
-    expect(activeRenderer.root.findAllByProps({
-      className: "chat-pending-direction-button",
-    })).toHaveLength(2);
+    expect(activeRenderer.root.findAllByType("button").filter(node => node.props.className === "chat-pending-direction-button")).toHaveLength(2);
     const directionButtons = activeRenderer.root.findAllByProps({
       className: "chat-pending-direction-button",
     });
@@ -119,11 +113,7 @@ describe("PendingQueueBar", () => {
     });
     expect(activeRenderer.root.findAllByProps({ role: "menu" })).toHaveLength(1);
 
-    await act(async () => {
-      clearAction()!.props.onClick();
-    });
-    expect(cleared).toBe(1);
-    expect(activeRenderer.root.findAllByProps({ role: "menu" })).toHaveLength(0);
+    expect(clearAction()).toBeUndefined();
     activeRenderer.unmount();
   });
 });

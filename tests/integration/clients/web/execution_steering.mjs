@@ -180,7 +180,16 @@ try {
       await testControl({ action: 'release', operation_id: followup, phase: 'model.response_frame/1' });
       await expect(section(page)).toContainText('显式控制不会中断这一轮', { timeout: 30_000 });
       await expect.poll(async () => (await api(control)).state).toBe('idle');
-      result.goalExplicitControl = { active, queued, steer, paused, cleared, observed: goalEvents.filter(event => event.client === 1) };
+      const marker = turnFor(page, active).getByRole('button', { name: /Goal 推进指令/ });
+      await marker.click();
+      const goals = marker.locator('..').locator('.chat-context-heading').filter({ hasText: /Goal/ });
+      await expect(goals).toHaveText([
+        /^\d+\. Goal 推进指令$/,
+        /^\d+\. Goal 控制规则$/,
+        /^\d+\. Goal 状态快照$/,
+      ]);
+      result.goalExplicitControl = { active, queued, steer, paused, cleared, contextLabels: await goals.allTextContents(),
+        observed: goalEvents.filter(event => event.client === 1) };
       result.phase = 'warm-receipts';
       await measureWarmReceipts(receiptPath, steer.operation_id);
     })();

@@ -36,6 +36,7 @@ class UserContentProjection:
     blocks: tuple[dict[str, Any], ...]
     visible_text: str
     attachments: tuple[dict[str, Any], ...]
+    skills: tuple[dict[str, str], ...]
     rich_blocks: tuple[dict[str, Any], ...]
     unknown_block_types: tuple[str, ...]
 
@@ -59,6 +60,20 @@ _NON_DISPLAY_BLOCK_TYPES = {
     "reasoning_content",
     "reasoning_items",
 }
+
+
+def message_skill_metadata(block: Mapping[str, object]) -> dict[str, str] | None:
+    metadata = block.get("metadata")
+    if not isinstance(metadata, Mapping) or metadata.get("origin") != "generated" or metadata.get("kind") != "message_skill":
+        return None
+    return {key: str(metadata[key]) for key in ("id", "name", "revision")}
+
+
+def message_skill_blocks(content: object) -> tuple[dict[str, object], ...]:
+    """从原 canonical 用户消息恢复已经冻结的技能，而不是读取当前目录。"""
+    if not isinstance(content, list):
+        return ()
+    return tuple(block for block in content if isinstance(block, dict) and message_skill_metadata(block) is not None)
 
 
 def _attachment_metadata(block: Mapping[str, Any]) -> Mapping[str, Any] | None:
@@ -97,8 +112,13 @@ def user_content_projection(
     rich_blocks: list[dict[str, Any]] = []
     unknown_types: list[str] = []
     block_attachments: list[dict[str, Any]] = []
+    skills: list[dict[str, str]] = []
 
     for block in blocks:
+        skill = message_skill_metadata(block)
+        if skill is not None:
+            skills.append(skill)
+            continue
         block_type = block.get("type")
         attachment_metadata = _attachment_metadata(block)
         if attachment_metadata is not None:
@@ -148,6 +168,7 @@ def user_content_projection(
         blocks=tuple(blocks),
         visible_text="".join(text_parts),
         attachments=tuple(attachments),
+        skills=tuple(skills),
         rich_blocks=tuple(rich_blocks),
         unknown_block_types=tuple(unknown_types),
     )

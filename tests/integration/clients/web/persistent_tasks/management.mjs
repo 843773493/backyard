@@ -61,18 +61,22 @@ try {
   const editorTabs = page.locator(".editor-group-container .tab[role=tab]");
   const initialTabCount = await editorTabs.count();
   const status = thread.getByTestId("thread-status");
-  const manage = status.getByRole("button", { name: "管理任务", exact: true });
-  await expect(manage).toBeHidden();
-  await status.getByRole("button", { name: "任务", exact: true }).click();
+  const tasksTrigger = status.locator("button[data-status-section=tasks]");
+  await expect(tasksTrigger).toHaveAttribute("aria-expanded", "false");
+  await tasksTrigger.hover();
+  await expect(page.getByRole("tooltip").filter({ hasText: "打开会话任务" })).toBeVisible();
+  await tasksTrigger.click();
   await status.locator(".composer-task-row").filter({ hasText: "同一owner的编辑目标" })
-    .getByRole("button", { name: "查看任务详情", exact: true }).click();
+    .getByRole("button", { name: "同一owner的编辑目标", exact: true }).click();
   let linked = thread.getByRole("region", { name: "当前会话关联任务", exact: true });
   await expect(thread.getByRole("tab", { name: "任务", exact: true })).toHaveAttribute("aria-selected", "true");
   const goalHistory = linked.locator(".persistent-task-detail").getByRole("heading", { name: "运行记录", exact: true });
   await expect(goalHistory).toBeVisible();
   await expect(editorTabs).toHaveCount(initialTabCount);
   await page.screenshot({ path: path.join(artifacts, "composer-task-details.png") });
-  await manage.click();
+  await tasksTrigger.click({ button: "right" });
+  await expect(tasksTrigger).toHaveAttribute("aria-expanded", "true");
+  await page.getByRole("menuitem", { name: "打开会话任务", exact: true }).click({ delay: 120 });
   await expect(goalHistory).toHaveCount(0);
   await linked.getByRole("region", { name: "当前 Goal", exact: true }).getByText("同一owner的编辑目标", { exact: true }).waitFor();
   for (const [title, field] of [["脚本条件", "程序"], ["模型判断", "判断说明"], ["自定义", "触发方式"]]) {

@@ -19,6 +19,10 @@ from app.abstractions.session_context import WorkspaceSessionContextClientProtoc
 from app.abstractions.session_subagent import SessionSubagentProtocol
 from app.abstractions.team import TeamCoordinationProtocol
 from app.agents.manual_compaction_checkpoint import ManualCompactionCheckpointAdapter
+from app.agents.skill_catalog import (
+    PublishedSkillCatalog,
+    build_workspace_skill_catalog,
+)
 from app.core.env import get_project_root
 from app.core.job_event_bus import JobEventBus
 from app.core.mounted_workspaces import MountedWorkspace, MountedWorkspaceRegistry
@@ -34,6 +38,8 @@ from app.core.phase_observer import observe_phase
 from app.core.resource_uri import parse_resource_uri
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.core.session_lifecycle_gate import SessionLifecycleGate
+from app.core.shielded_cleanup import run_sync_shielded
+from app.core.trace_middleware import get_current_gateway_id
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.gateway.auth import get_gateway_local_token
 from app.runtime.agent_runtime import (
@@ -767,12 +773,28 @@ def _build_app_container(
     mcp_connection_service = McpConnectionService(
         owner=mcp_catalog_owner, store=workspace_activity_service.store, workspace_id=workspace_id,
     )
+    async def composer_skill_catalog() -> PublishedSkillCatalog:
+        gateway_id = get_current_gateway_id()
+        gateway_sources = resource_platform.gateway_skill_sources
+        if gateway_id is not None and gateway_sources is not None:
+            await gateway_sources.ensure_bound(gateway_id)
+        return await run_sync_shielded(
+            build_workspace_skill_catalog,
+            resolved_workspace_root, project_root=resolved_project_root,
+            registry=ResourceRegistry(), file_registry=resource_platform.file_registry,
+            gateway_id=gateway_id,
+            gateway_sources=gateway_sources if gateway_id is not None else None,
+            configured_sources=resource_platform.configured_skill_sources,
+            include_agents_md=False,
+        )
+
     message_service = MessageService(
         main_thread_resolver=session_path_resolver.main_thread_id,
         checkpointer=checkpointer,
         attachment_store=attachment_blob_store,
         canonical_item_reader=checkpointer.read_canonical_items,
         workspace_root=resolved_workspace_root,
+        skill_catalog=composer_skill_catalog,
     )
     session_service = SessionService(
         config_service=config_service,

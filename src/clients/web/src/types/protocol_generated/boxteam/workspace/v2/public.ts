@@ -1176,11 +1176,22 @@ export interface McpAuthorizationResponseDTO {
   protocol_version: number;
 }
 
+export interface MessageSkillSelection {
+  skill_refs: string[];
+}
+
+export interface ComposerSkillDTO {
+  id: string;
+  name: string;
+  description: string;
+}
+
 export interface MessageCreateRequest {
   role?: string | undefined;
   content: string;
   attachments: AttachmentRef[];
   metadata?: { [key: string]: any } | undefined;
+  skill_selection: MessageSkillSelection | undefined;
 }
 
 export interface MessageDTO {
@@ -1222,7 +1233,11 @@ export interface MessageReplayRequest {
     | number
     | undefined;
   /** 省略时沿用原附件；显式空对象表示移除全部附件。 */
-  attachment_selection: MessageReplayAttachmentSelection | undefined;
+  attachment_selection:
+    | MessageReplayAttachmentSelection
+    | undefined;
+  /** 省略时沿用已冻结的技能；显式空对象表示移除全部。 */
+  skill_selection: MessageSkillSelection | undefined;
 }
 
 export interface MessageRunAccepted {
@@ -12288,8 +12303,78 @@ export const McpAuthorizationResponseDTO: MessageFns<McpAuthorizationResponseDTO
   },
 };
 
+function createBaseMessageSkillSelection(): MessageSkillSelection {
+  return { skill_refs: [] };
+}
+
+export const MessageSkillSelection: MessageFns<MessageSkillSelection> = {
+  fromJSON(object: any): MessageSkillSelection {
+    return {
+      skill_refs: globalThis.Array.isArray(object?.skill_refs)
+        ? object.skill_refs.map((e: any) => globalThis.String(e))
+        : [],
+    };
+  },
+
+  toJSON(message: MessageSkillSelection): unknown {
+    const obj: any = {};
+    if (message.skill_refs?.length) {
+      obj.skill_refs = message.skill_refs;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<MessageSkillSelection>, I>>(base?: I): MessageSkillSelection {
+    return MessageSkillSelection.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<MessageSkillSelection>, I>>(object: I): MessageSkillSelection {
+    const message = createBaseMessageSkillSelection();
+    message.skill_refs = object.skill_refs?.map((e) => e) || [];
+    return message;
+  },
+};
+
+function createBaseComposerSkillDTO(): ComposerSkillDTO {
+  return { id: "", name: "", description: "" };
+}
+
+export const ComposerSkillDTO: MessageFns<ComposerSkillDTO> = {
+  fromJSON(object: any): ComposerSkillDTO {
+    return {
+      id: isSet(object.id) ? globalThis.String(object.id) : "",
+      name: isSet(object.name) ? globalThis.String(object.name) : "",
+      description: isSet(object.description) ? globalThis.String(object.description) : "",
+    };
+  },
+
+  toJSON(message: ComposerSkillDTO): unknown {
+    const obj: any = {};
+    if (message.id !== "") {
+      obj.id = message.id;
+    }
+    if (message.name !== "") {
+      obj.name = message.name;
+    }
+    if (message.description !== "") {
+      obj.description = message.description;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ComposerSkillDTO>, I>>(base?: I): ComposerSkillDTO {
+    return ComposerSkillDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ComposerSkillDTO>, I>>(object: I): ComposerSkillDTO {
+    const message = createBaseComposerSkillDTO();
+    message.id = object.id ?? "";
+    message.name = object.name ?? "";
+    message.description = object.description ?? "";
+    return message;
+  },
+};
+
 function createBaseMessageCreateRequest(): MessageCreateRequest {
-  return { role: undefined, content: "", attachments: [], metadata: undefined };
+  return { role: undefined, content: "", attachments: [], metadata: undefined, skill_selection: undefined };
 }
 
 export const MessageCreateRequest: MessageFns<MessageCreateRequest> = {
@@ -12301,6 +12386,9 @@ export const MessageCreateRequest: MessageFns<MessageCreateRequest> = {
         ? object.attachments.map((e: any) => AttachmentRef.fromJSON(e))
         : [],
       metadata: isObject(object.metadata) ? object.metadata : undefined,
+      skill_selection: isSet(object.skill_selection)
+        ? MessageSkillSelection.fromJSON(object.skill_selection)
+        : undefined,
     };
   },
 
@@ -12318,6 +12406,9 @@ export const MessageCreateRequest: MessageFns<MessageCreateRequest> = {
     if (message.metadata !== undefined) {
       obj.metadata = message.metadata;
     }
+    if (message.skill_selection !== undefined) {
+      obj.skill_selection = MessageSkillSelection.toJSON(message.skill_selection);
+    }
     return obj;
   },
 
@@ -12330,6 +12421,9 @@ export const MessageCreateRequest: MessageFns<MessageCreateRequest> = {
     message.content = object.content ?? "";
     message.attachments = object.attachments?.map((e) => AttachmentRef.fromPartial(e)) || [];
     message.metadata = object.metadata ?? undefined;
+    message.skill_selection = (object.skill_selection !== undefined && object.skill_selection !== null)
+      ? MessageSkillSelection.fromPartial(object.skill_selection)
+      : undefined;
     return message;
   },
 };
@@ -12552,6 +12646,7 @@ function createBaseMessageReplayRequest(): MessageReplayRequest {
     acknowledge_context_only: undefined,
     selection_revision: undefined,
     attachment_selection: undefined,
+    skill_selection: undefined,
   };
 }
 
@@ -12566,6 +12661,9 @@ export const MessageReplayRequest: MessageFns<MessageReplayRequest> = {
       selection_revision: isSet(object.selection_revision) ? globalThis.Number(object.selection_revision) : undefined,
       attachment_selection: isSet(object.attachment_selection)
         ? MessageReplayAttachmentSelection.fromJSON(object.attachment_selection)
+        : undefined,
+      skill_selection: isSet(object.skill_selection)
+        ? MessageSkillSelection.fromJSON(object.skill_selection)
         : undefined,
     };
   },
@@ -12587,6 +12685,9 @@ export const MessageReplayRequest: MessageFns<MessageReplayRequest> = {
     if (message.attachment_selection !== undefined) {
       obj.attachment_selection = MessageReplayAttachmentSelection.toJSON(message.attachment_selection);
     }
+    if (message.skill_selection !== undefined) {
+      obj.skill_selection = MessageSkillSelection.toJSON(message.skill_selection);
+    }
     return obj;
   },
 
@@ -12601,6 +12702,9 @@ export const MessageReplayRequest: MessageFns<MessageReplayRequest> = {
     message.selection_revision = object.selection_revision ?? undefined;
     message.attachment_selection = (object.attachment_selection !== undefined && object.attachment_selection !== null)
       ? MessageReplayAttachmentSelection.fromPartial(object.attachment_selection)
+      : undefined;
+    message.skill_selection = (object.skill_selection !== undefined && object.skill_selection !== null)
+      ? MessageSkillSelection.fromPartial(object.skill_selection)
       : undefined;
     return message;
   },

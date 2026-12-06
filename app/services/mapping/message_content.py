@@ -14,6 +14,7 @@ from app.services.business.message_display import project_message_for_display
 from app.services.mapping.agent_content_mapper import split_agent_content
 from app.services.mapping.user_message_content_projection import (
     UserContentProjection,
+    message_skill_metadata,
     user_content_projection,
 )
 
@@ -93,6 +94,10 @@ def checkpoint_message_to_dto(
             }
         }
     )
+    if role == MessageRole.user:
+        metadata.pop("message_skills", None)
+        if user_projection and user_projection.skills:
+            metadata["message_skills"] = user_projection.skills
     if structured_metadata is not None:
         if display_projection is None:
             raise RuntimeError("内部结构消息缺少展示投影")
@@ -277,6 +282,8 @@ def extract_message_content(message: BaseMessage) -> dict[str, object]:
             text = str(part)
             text_parts.append(text)
             content_blocks.append({"type": "text", "text": text})
+            continue
+        if isinstance(message, HumanMessage) and message_skill_metadata(part) is not None:
             continue
         part_type = part.get("type")
         ref = part_ref(content_position, part_type)

@@ -24,5 +24,6 @@ export interface ChatTurnHandlers {
     displayContent: string,
     content?: string,
     attachments?: AttachmentRef[],
+    skillRefs?: string[],
   ) => Promise<void>;
 }

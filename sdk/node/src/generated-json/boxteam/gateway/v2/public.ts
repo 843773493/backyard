@@ -890,6 +890,11 @@ export interface GatewayWorkspaceListDTO {
   active_workspace: GatewaySearchWorkspaceOwnerDTO | undefined;
 }
 
+export interface PortForwardProcessDTO {
+  name: string;
+  pid: number;
+}
+
 export interface PortForwardDTO {
   forward_id: string;
   protocol: string;
@@ -900,11 +905,15 @@ export interface PortForwardDTO {
   listener: PortForwardEndpoint | undefined;
   destination: PortForwardEndpoint | undefined;
   enabled: boolean;
+  retrying: boolean;
+  service_process: PortForwardProcessDTO | undefined;
+  service_error: string;
 }
 
 export interface PortForwardListDTO {
   items: PortForwardDTO[];
   gateway_id: string;
+  revision: number;
 }
 
 export interface PortForwardHostDTO {
@@ -6953,6 +6962,40 @@ export const GatewayWorkspaceListDTO: MessageFns<GatewayWorkspaceListDTO> = {
   },
 };
 
+function createBasePortForwardProcessDTO(): PortForwardProcessDTO {
+  return { name: "", pid: 0 };
+}
+
+export const PortForwardProcessDTO: MessageFns<PortForwardProcessDTO> = {
+  fromJSON(object: any): PortForwardProcessDTO {
+    return {
+      name: isSet(object.name) ? globalThis.String(object.name) : "",
+      pid: isSet(object.pid) ? globalThis.Number(object.pid) : 0,
+    };
+  },
+
+  toJSON(message: PortForwardProcessDTO): unknown {
+    const obj: any = {};
+    if (message.name !== "") {
+      obj.name = message.name;
+    }
+    if (message.pid !== 0) {
+      obj.pid = Math.round(message.pid);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PortForwardProcessDTO>, I>>(base?: I): PortForwardProcessDTO {
+    return PortForwardProcessDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PortForwardProcessDTO>, I>>(object: I): PortForwardProcessDTO {
+    const message = createBasePortForwardProcessDTO();
+    message.name = object.name ?? "";
+    message.pid = object.pid ?? 0;
+    return message;
+  },
+};
+
 function createBasePortForwardDTO(): PortForwardDTO {
   return {
     forward_id: "",
@@ -6964,6 +7007,9 @@ function createBasePortForwardDTO(): PortForwardDTO {
     listener: undefined,
     destination: undefined,
     enabled: false,
+    retrying: false,
+    service_process: undefined,
+    service_error: "",
   };
 }
 
@@ -6979,6 +7025,11 @@ export const PortForwardDTO: MessageFns<PortForwardDTO> = {
       listener: isSet(object.listener) ? PortForwardEndpoint.fromJSON(object.listener) : undefined,
       destination: isSet(object.destination) ? PortForwardEndpoint.fromJSON(object.destination) : undefined,
       enabled: isSet(object.enabled) ? globalThis.Boolean(object.enabled) : false,
+      retrying: isSet(object.retrying) ? globalThis.Boolean(object.retrying) : false,
+      service_process: isSet(object.service_process)
+        ? PortForwardProcessDTO.fromJSON(object.service_process)
+        : undefined,
+      service_error: isSet(object.service_error) ? globalThis.String(object.service_error) : "",
     };
   },
 
@@ -7011,6 +7062,15 @@ export const PortForwardDTO: MessageFns<PortForwardDTO> = {
     if (message.enabled !== false) {
       obj.enabled = message.enabled;
     }
+    if (message.retrying !== false) {
+      obj.retrying = message.retrying;
+    }
+    if (message.service_process !== undefined) {
+      obj.service_process = PortForwardProcessDTO.toJSON(message.service_process);
+    }
+    if (message.service_error !== "") {
+      obj.service_error = message.service_error;
+    }
     return obj;
   },
 
@@ -7032,12 +7092,17 @@ export const PortForwardDTO: MessageFns<PortForwardDTO> = {
       ? PortForwardEndpoint.fromPartial(object.destination)
       : undefined;
     message.enabled = object.enabled ?? false;
+    message.retrying = object.retrying ?? false;
+    message.service_process = (object.service_process !== undefined && object.service_process !== null)
+      ? PortForwardProcessDTO.fromPartial(object.service_process)
+      : undefined;
+    message.service_error = object.service_error ?? "";
     return message;
   },
 };
 
 function createBasePortForwardListDTO(): PortForwardListDTO {
-  return { items: [], gateway_id: "" };
+  return { items: [], gateway_id: "", revision: 0 };
 }
 
 export const PortForwardListDTO: MessageFns<PortForwardListDTO> = {
@@ -7045,6 +7110,7 @@ export const PortForwardListDTO: MessageFns<PortForwardListDTO> = {
     return {
       items: globalThis.Array.isArray(object?.items) ? object.items.map((e: any) => PortForwardDTO.fromJSON(e)) : [],
       gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : "",
+      revision: isSet(object.revision) ? globalThis.Number(object.revision) : 0,
     };
   },
 
@@ -7056,6 +7122,9 @@ export const PortForwardListDTO: MessageFns<PortForwardListDTO> = {
     if (message.gateway_id !== "") {
       obj.gateway_id = message.gateway_id;
     }
+    if (message.revision !== 0) {
+      obj.revision = Math.round(message.revision);
+    }
     return obj;
   },
 
@@ -7066,6 +7135,7 @@ export const PortForwardListDTO: MessageFns<PortForwardListDTO> = {
     const message = createBasePortForwardListDTO();
     message.items = object.items?.map((e) => PortForwardDTO.fromPartial(e)) || [];
     message.gateway_id = object.gateway_id ?? "";
+    message.revision = object.revision ?? 0;
     return message;
   },
 };

@@ -5,6 +5,7 @@ Gateway 独立端口转发规则：Host 目录、TCP／SSH 隧道和规则生命
 # 可修改内容
 
 - `hosts.py` 解析当前 Gateway 已配置的连接；`tunnels.py` 管理单规则传输；`manager.py` 持久化与启停。
+- `processes.py` 读取目标监听进程；采样仅在有订阅时由 Gateway 按目标主机共享，SSH 查询按需触发。
 
 # 不可修改内容
 

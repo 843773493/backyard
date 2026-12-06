@@ -162,11 +162,13 @@ class SessionTurnReplayService:
                         role=MessageRole.user,
                         content=content,
                         attachments=list(attachments),
+                        skill_selection=request.skill_selection,
                         metadata={
                             "replay_action": request.action,
                             "replaced_message_id": target_message_id,
                         },
                     ),
+                    retained_skill_content=message.content,
                 )
                 async def rewind() -> None:
                     with session_thread_owner_scope(owner, langgraph_thread_id=owner.thread_id):
@@ -218,8 +220,8 @@ class SessionTurnReplayService:
 
         if not is_latest_user:
             raise ValueError("重试或重新生成只能作用于当前最后一个用户轮次")
-        if request.content is not None or request.attachment_selection is not None:
-            raise ValueError("重试或重新生成不接受替换正文或附件")
+        if request.content is not None or request.attachment_selection is not None or request.skill_selection is not None:
+            raise ValueError("重试或重新生成不接受替换正文、附件或技能")
 
         if request.action == "regenerate":
             if not has_assistant_reply:

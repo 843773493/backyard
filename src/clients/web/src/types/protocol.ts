@@ -474,10 +474,11 @@ export type JobControlResponse = Omit<WorkspaceProtocol.JobControlResponseDTO, "
   status: JobStatus;
 };
 export type LLMRequestLogRecordDTO = WorkspaceProtocol.LLMRequestLogRecordDTO;
-export type MessageCreateRequest = Omit<WorkspaceProtocol.MessageCreateRequest, "role" | "metadata" | "attachments"> & {
+export type MessageCreateRequest = Omit<WorkspaceProtocol.MessageCreateRequest, "role" | "metadata" | "attachments" | "skill_selection"> & {
   role?: MessageRole;
   attachments?: AttachmentRef[];
   metadata?: JsonObject;
+  skill_selection?: WorkspaceProtocol.MessageSkillSelection;
 };
 export type RunOptions = Omit<WorkspaceProtocol.RunOptions, "mode" | "context" | "queue_dispatch_policy"> & {
   mode?: RunMode;
@@ -496,10 +497,11 @@ export type MessageRunAccepted = Omit<WorkspaceProtocol.MessageRunAccepted, "sta
   dispatch: JobDispatchSnapshot;
   turn_id: string | null;
 };
-export type MessageReplayRequest = Omit<WorkspaceProtocol.MessageReplayRequest, "action" | "content" | "attachment_selection"> & {
+export type MessageReplayRequest = Omit<WorkspaceProtocol.MessageReplayRequest, "action" | "content" | "attachment_selection" | "skill_selection"> & {
   action: "retry_failed" | "regenerate" | "edit_and_continue";
   content?: string | null;
   attachment_selection?: { attachments: AttachmentRef[] };
+  skill_selection?: WorkspaceProtocol.MessageSkillSelection;
 };
 export type MessageReplayAccepted = Omit<WorkspaceProtocol.MessageReplayAccepted, "status" | "dispatch" | "action" | "turn_id"> & {
   status: JobDispatchStatus;

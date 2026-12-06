@@ -10,6 +10,7 @@ export function useUserQuestions(owner: UserQuestionOwner | undefined, expanded:
   const [loading, setLoading] = useState(false);
   const [reload, setReload] = useState(0);
   const [removing, setRemoving] = useState(false);
+  const [removeFailed, setRemoveFailed] = useState(false);
   const lifetime = useRef<AbortController>();
   const pageRequest = useRef<AbortController>();
   const currentPage = useRef(page);
@@ -19,7 +20,7 @@ export function useUserQuestions(owner: UserQuestionOwner | undefined, expanded:
     setSummary(previous => !previous || value.revision >= previous.revision ? value : previous);
   }, []);
   useEffect(() => {
-    setSummary(undefined); setPage(undefined); setRemoving(false);
+    setSummary(undefined); setPage(undefined); setRemoving(false); setRemoveFailed(false);
     if (port === undefined || !workspaceKey || !sessionId || !threadId) return;
     const target = { port, workspaceKey, sessionId, threadId };
     const controller = new AbortController(); lifetime.current = controller;
@@ -58,13 +59,18 @@ export function useUserQuestions(owner: UserQuestionOwner | undefined, expanded:
     const signal = lifetime.current?.signal;
     if (!owner || !signal || signal.aborted || removing) return;
     setRemoving(true);
+    setRemoveFailed(false);
     try {
       const result = await deleteUserQuestions(owner, signal, questionId);
       if (!signal.aborted) acceptSummary(result);
     } catch (error) {
-      if (!signal.aborted) { report(errorMessage(error)); setReload(value => value + 1); }
+      if (!signal.aborted) {
+        report(errorMessage(error)); setReload(value => value + 1);
+        if (questionId) setRemoveFailed(true);
+        else throw error;
+      }
     } finally { if (!signal.aborted) setRemoving(false); }
   };
   return { count: summary?.session_id === sessionId && summary?.thread_id === threadId ? summary?.count ?? 0 : 0, items: page?.items ?? [], hasMore: Boolean(page?.next_before),
-    loading, removing, loadMore, remove, retry: () => setReload(value => value + 1) };
+    loading, removing, removeFailed, loadMore, remove, retry: () => setReload(value => value + 1) };
 }

@@ -13,7 +13,7 @@ import { defaultSelectBoxStyles } from '../../upstream/src/vs/platform/theme/bro
 import { t } from '../../../shared/core/i18n/index.js';
 import { ADD, NEW, type Field, type PortModel, type Row } from './model.js';
 
-export type Column = Field | 'state' | 'error';
+export type Column = Field | 'state' | 'details';
 export const columns: readonly { field: Column; label: string; min: number; weight: number }[] = [
   { field: 'state', label: '', min: 32, weight: 32 },
   { field: 'label', label: 'hostPorts.name', min: 100, weight: 125 },
@@ -24,7 +24,7 @@ export const columns: readonly { field: Column; label: string; min: number; weig
   { field: 'destinationAddress', label: 'hostPorts.serviceAddress', min: 110, weight: 125 },
   { field: 'destinationPort', label: 'hostPorts.servicePort', min: 80, weight: 80 },
   { field: 'protocol', label: 'hostPorts.protocol', min: 70, weight: 75 },
-  { field: 'error', label: 'hostPorts.errorColumn', min: 180, weight: 320 },
+  { field: 'details', label: 'hostPorts.details', min: 180, weight: 320 },
 ];
 export interface Edit { id: string; field: Field; value: string }
 export interface GridDelegate {
@@ -61,10 +61,11 @@ export class PortRenderer implements ITableRenderer<Row, Template> {
     template.cell.clear(); template.actions.clear(); template.label.replaceChildren();
     template.label.classList.remove('select-container');
     const { model } = this.owner;
+    const details = field === 'details' ? model.details(row.id) : undefined;
     template.root.dataset.portId = row.id;
     template.root.dataset.field = field;
     template.root.classList.toggle('port-grid-state', field === 'state');
-    template.root.classList.toggle('port-grid-error', field === 'error' && !!model.error(row.id));
+    template.root.classList.toggle('port-grid-error', !!details?.failed);
     template.root.classList.toggle('port-grid-add', row.id === ADD);
     const edit = this.owner.editing();
     const editing = row.id !== ADD && edit?.id === row.id && edit.field === field;
@@ -75,7 +76,7 @@ export class PortRenderer implements ITableRenderer<Row, Template> {
     }
     let text = '';
     if (row.id === ADD) text = field === 'label' ? t('hostPorts.add') : '';
-    else if (field === 'error') text = model.error(row.id);
+    else if (field === 'details') text = details!.text;
     else if (field !== 'state') {
       const value = model.values(row.id)[field];
       text = field === 'listenerHost' || field === 'destinationHost' ? model.hostLabel(value)
@@ -84,10 +85,10 @@ export class PortRenderer implements ITableRenderer<Row, Template> {
     template.label.textContent = text;
     if (text) {
       const host = field === 'listenerHost' || field === 'destinationHost' ? model.hosts.find(host => host.host_id === model.values(row.id)[field]) : undefined;
-      const detail = host ? `${text} · ${host.kind === 'local' ? t('hostPorts.gatewayMachine') : host.description}` : text;
+      const detail = details?.hover ?? (host ? `${text} · ${host.kind === 'local' ? t('hostPorts.gatewayMachine') : host.description}` : text);
       template.cell.add(this.hover.setupManagedHover(getDefaultHoverDelegate('mouse'), template.label, detail));
     }
-    if (row.id !== ADD && field !== 'state' && field !== 'error') {
+    if (row.id !== ADD && field !== 'state' && field !== 'details') {
       template.cell.add(dom.addDisposableListener(template.root, 'dblclick', event => {
         event.preventDefault(); event.stopPropagation(); this.owner.beginEdit(row.id, field);
       }));
@@ -95,7 +96,8 @@ export class PortRenderer implements ITableRenderer<Row, Template> {
     const actions = this.owner.actions(row.id, field);
     template.actions.push(actions, { icon: true, label: false });
     if (field === 'state' && row.id !== ADD) {
-      const state = model.busy.has(row.id) ? t('hostPorts.starting') : row.id === NEW ? t('hostPorts.unsaved') : t(`hostPorts.${model.item(row.id)!.status}`);
+      const item = model.item(row.id);
+      const state = model.busy.has(row.id) ? t('hostPorts.starting') : item?.retrying ? t('hostPorts.retrying') : t(`hostPorts.${item?.status ?? 'unsaved'}`);
       template.cell.add(this.hover.setupManagedHover(getDefaultHoverDelegate('mouse'), template.root, `${state} · ${t('hostPorts.stateHint')}`));
     }
   }

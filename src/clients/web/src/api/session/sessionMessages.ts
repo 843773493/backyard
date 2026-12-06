@@ -501,6 +501,7 @@ export async function sendUserMessage(
   threadId?: string,
   operationId = `op_${crypto.randomUUID().replaceAll("-", "")}`,
   selectionRevision?: number,
+  skillRefs: string[] = [],
 ): Promise<MessageRunAccepted> {
   if (!workspaceId || !threadId) throw new Error("可靠消息提交缺少固定工作区或 Thread 身份");
   // 消息提交只冻结稳定引用；本机粘贴内容和可变文件先走同一原始字节上传入口。
@@ -508,7 +509,8 @@ export async function sendUserMessage(
   const payload: MessageRunRequest = {
     operation_id: operationId,
     selection_revision: selectionRevision,
-    message: { role: "user", content, attachments: frozenAttachments, metadata: {} },
+    message: { role: "user", content, attachments: frozenAttachments, metadata: {},
+      ...(skillRefs.length ? { skill_selection: { skill_refs: skillRefs } } : {}) },
     run: { mode: "single_agent", agent_id: agentId, response_mode: "stream", async: true,
       queue_dispatch_policy: queueDispatchPolicy },
   };
@@ -540,11 +542,12 @@ async function prepareSessionAttachments(port: number, sessionId: string, thread
 }
 
 export async function sendExecutionSteer(port: number, owner: MessageSubmissionOwner, executionId: string,
-  content: string, attachments: AttachmentRef[], teamId?: string): Promise<ExecutionSteerReceiptDTO> {
+  content: string, attachments: AttachmentRef[], teamId?: string, skillRefs: string[] = []): Promise<ExecutionSteerReceiptDTO> {
   const stable = await prepareSessionAttachments(port, owner.sessionId, owner.threadId, owner.workspaceKey, attachments);
   const frozen = await freezeMessageSubmission(owner, {
     operation_id: `op_${crypto.randomUUID().replaceAll("-", "")}`,
-    message: { role: "user", content, attachments: stable, metadata: {} },
+    message: { role: "user", content, attachments: stable, metadata: {},
+      ...(skillRefs.length ? { skill_selection: { skill_refs: skillRefs } } : {}) },
   }, executionId, teamId);
   return submitFrozenMessage(port, frozen);
 }

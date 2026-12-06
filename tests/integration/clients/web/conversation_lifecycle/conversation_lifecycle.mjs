@@ -1731,7 +1731,7 @@ function threadSurface(owner) {
 
 async function openSystemNotices(owner) {
   const surface = threadSurface(owner);
-  const button = surface.getByRole("button", { name: "提示", exact: true });
+  const button = surface.locator("button[data-status-section=system]");
   if (await button.getAttribute("aria-expanded") === "false") await button.click();
   return surface.locator('[data-status-panel="system"]');
 }
@@ -10533,7 +10533,7 @@ async function runTeamActivation(surface, boundary, foreign) {
   const resources = editor.getByRole("button", { name: "切换会话资源", exact: true });
   if (await resources.getAttribute("aria-expanded") === "true") await resources.click();
   const status = editor.getByTestId("thread-status");
-  await status.getByRole("button", { name: "团队", exact: true }).click();
+  await status.locator("button[data-status-section=teams]").click();
   await status.getByRole("button", { name: initial.board.name, exact: true }).click();
   const threads = editor.getByRole("tabpanel", { name: "Thread", exact: true }).locator(".child-thread-panel");
   const filter = threads.getByRole("combobox", { name: "按团队筛选 Thread", exact: true });

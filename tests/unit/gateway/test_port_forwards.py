@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,6 +18,7 @@ from app.gateway.auth import verify_gateway_token
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.routes._shared import get_registry
 from app.gateway.runtime.port_forwarding import PortForwardManager
+from app.gateway.runtime.port_forwarding import manager as forwards_runtime
 from app.gateway.runtime.port_forwarding.hosts import SshHost
 from app.gateway.runtime.process_ports import allocate_local_port
 from app.gateway.server.port_forwarding import get_port_forward_manager, router
@@ -98,6 +101,41 @@ async def test_tcp_rules_start_stop_restart_restore_and_share_destination(manage
         assert [item.forward_id for item in await restored.list()] == [second.forward_id]
     finally:
         await restored.close()
+
+
+@pytest.mark.asyncio
+async def test_port_details_share_sampling_and_keep_transport_running(manager, echo_service, monkeypatch):
+    queries = []
+    original = forwards_runtime.inspect_processes
+
+    async def inspect(host, endpoints):
+        queries.append(endpoints)
+        return await original(host, endpoints)
+
+    monkeypatch.setattr(forwards_runtime, "inspect_processes", inspect)
+    first = await manager.create(rule(echo_service))
+    await manager.create(rule(echo_service))
+    async with asyncio.timeout(5), aclosing(manager.observe()) as left, aclosing(manager.observe()) as right:
+        await anext(left)
+        await anext(right)
+        snapshots = await asyncio.gather(anext(left), anext(right))
+        for snapshot in snapshots:
+            assert [row.service_process.pid for row in snapshot.items] == [os.getpid(), os.getpid()]
+        assert queries == [{("local", "127.0.0.1", echo_service)}]
+        await left.aclose()
+        refused_port = allocate_local_port()
+        await manager.update(first.forward_id, rule(refused_port).model_copy(update={"listener": first.listener}))
+        reader, writer = await asyncio.open_connection(first.listener.address, first.listener.port)
+        assert await reader.read() == b""
+        writer.close()
+        await writer.wait_closed()
+        async for snapshot in right:
+            row = snapshot.items[0]
+            if row.service_error is not None:
+                assert row.status == "active"
+                assert row.service_error == "connection_refused"
+                break
+    await exchange((await manager.list())[1].listener.port)
 
 
 @pytest.mark.asyncio
@@ -208,6 +246,7 @@ async def test_unreachable_ssh_start_exhausts_retries_and_keeps_rule(tmp_path, r
     def start_unreachable(**kwargs):
         process, path, offset = starter(**kwargs)
         process.code = 255
+        path.write_text("login@remote: Permission denied (publickey).")
         return process, path, offset
 
     manager = PortForwardManager(registry=registry, storage_path=tmp_path / "ssh.json",
@@ -215,12 +254,15 @@ async def test_unreachable_ssh_start_exhausts_retries_and_keeps_rule(tmp_path, r
     try:
         failed = await manager.create(rule(3000, destination_host="host-b"))
         assert failed.status == "error" and failed.enabled
+        assert failed.error.startswith("SSH 认证失败") and "login@remote" not in failed.error
         async with asyncio.timeout(2):
             while "端口转发已用完自动恢复次数" not in caplog.text:
                 await asyncio.sleep(.01)
         assert len(calls) == 3
         assert all(process.closed for process in processes)
-        assert (await manager.list()) == [failed]
+        exhausted, = await manager.list()
+        assert failed.retrying and not exhausted.retrying
+        assert exhausted == failed.model_copy(update={"retrying": False})
         manager.assert_healthy()
     finally:
         await manager.close()

@@ -5019,6 +5019,48 @@ export declare type McpAuthorizationResponseDTO = Message<"boxteam.workspace.v2.
 export declare const McpAuthorizationResponseDTOSchema: GenMessage<McpAuthorizationResponseDTO>;
 
 /**
+ * @generated from message boxteam.workspace.v2.MessageSkillSelection
+ */
+export declare type MessageSkillSelection = Message<"boxteam.workspace.v2.MessageSkillSelection"> & {
+  /**
+   * @generated from field: repeated string skill_refs = 1;
+   */
+  skillRefs: string[];
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.MessageSkillSelection.
+ * Use `create(MessageSkillSelectionSchema)` to create a new message.
+ */
+export declare const MessageSkillSelectionSchema: GenMessage<MessageSkillSelection>;
+
+/**
+ * @generated from message boxteam.workspace.v2.ComposerSkillDTO
+ */
+export declare type ComposerSkillDTO = Message<"boxteam.workspace.v2.ComposerSkillDTO"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * @generated from field: string name = 2;
+   */
+  name: string;
+
+  /**
+   * @generated from field: string description = 3;
+   */
+  description: string;
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.ComposerSkillDTO.
+ * Use `create(ComposerSkillDTOSchema)` to create a new message.
+ */
+export declare const ComposerSkillDTOSchema: GenMessage<ComposerSkillDTO>;
+
+/**
  * @generated from message boxteam.workspace.v2.MessageCreateRequest
  */
 export declare type MessageCreateRequest = Message<"boxteam.workspace.v2.MessageCreateRequest"> & {
@@ -5041,6 +5083,11 @@ export declare type MessageCreateRequest = Message<"boxteam.workspace.v2.Message
    * @generated from field: optional google.protobuf.Struct metadata = 4;
    */
   metadata?: JsonObject | undefined;
+
+  /**
+   * @generated from field: boxteam.workspace.v2.MessageSkillSelection skill_selection = 5;
+   */
+  skillSelection?: MessageSkillSelection | undefined;
 };
 
 /**
@@ -5219,6 +5266,13 @@ export declare type MessageReplayRequest = Message<"boxteam.workspace.v2.Message
    * @generated from field: boxteam.workspace.v2.MessageReplayAttachmentSelection attachment_selection = 5;
    */
   attachmentSelection?: MessageReplayAttachmentSelection | undefined;
+
+  /**
+   * 省略时沿用已冻结的技能；显式空对象表示移除全部。
+   *
+   * @generated from field: boxteam.workspace.v2.MessageSkillSelection skill_selection = 6;
+   */
+  skillSelection?: MessageSkillSelection | undefined;
 };
 
 /**

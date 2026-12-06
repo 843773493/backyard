@@ -903,6 +903,11 @@ message GatewayWorkspaceListDTO {
   GatewaySearchWorkspaceOwnerDTO active_workspace = 3;
 }
 
+message PortForwardProcessDTO {
+  string name = 1;
+  uint32 pid = 2;
+}
+
 message PortForwardDTO {
   reserved 2, 3, 4, 5, 6, 7, 12;
   reserved "workspace_id", "connection_id", "remote_host", "remote_port", "local_host", "local_port", "local_url";
@@ -915,11 +920,15 @@ message PortForwardDTO {
   PortForwardEndpoint listener = 15;
   PortForwardEndpoint destination = 16;
   bool enabled = 17;
+  bool retrying = 18;
+  PortForwardProcessDTO service_process = 19;
+  string service_error = 20;
 }
 
 message PortForwardListDTO {
   repeated PortForwardDTO items = 1;
   string gateway_id = 2;
+  uint32 revision = 3;
 }
 
 message PortForwardHostDTO {

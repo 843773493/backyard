@@ -19,7 +19,9 @@ export interface ChatItemTarget {
   contextSources?: Array<{ reference: ContextContentReferenceDTO; name: string }>;
   messageId?: string;
 }
-export const ChatItemOwnerContext = React.createContext<{ sessionId: string; threadId: string } | null>(null);
+type ChatItemOwner = { sessionId: string; threadId: string };
+export const ChatItemOwnerContext = React.createContext<ChatItemOwner | null>(null);
+export const OpenChatItemContentContext = React.createContext<((target: ChatItemTarget & ChatItemOwner, names: readonly string[]) => void) | null>(null);
 export const ContextNoticeContinuationContext = React.createContext<((cursor: string) => Promise<void>) | null>(null);
 
 /** 聚合卡片的最后一个真实 Item 是定位边界；来源未提交时不倒退到较早来源。 */
@@ -36,7 +38,7 @@ export function responseItemTarget(item: TimelineItem): ChatItemTarget | undefin
 
 export interface ChatItemMenuRequest {
   source: HTMLElement;
-  target?: ChatItemTarget & { sessionId: string; threadId: string };
+  target?: ChatItemTarget & ChatItemOwner;
   anchor: HTMLElement | { x: number; y: number };
   actions: readonly ChatItemMenuAction[];
   onVisibilityChange?: (visible: boolean) => void;

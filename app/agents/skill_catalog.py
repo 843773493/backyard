@@ -177,6 +177,7 @@ def build_workspace_skill_catalog(
     gateway_id: str | None = None,
     gateway_sources: GatewaySkillSources | None = None,
     configured_sources: ConfiguredSkillSources | None = None,
+    include_agents_md: bool = True,
 ) -> PublishedSkillCatalog:
     """登记 AGENTS.md 指令链，构建四层 SkillCatalog 并发布 immutable revision。
 
@@ -186,8 +187,10 @@ def build_workspace_skill_catalog(
     resolved_workspace_root = workspace_root or get_workspace_root()
     resolved_groups = resolve_bundled_skill_groups(bundled_skill_groups)
     workspace_id = load_or_create_workspace_id(resolved_workspace_root)
-    agents_md_file_uris = register_workspace_agents_md_file(file_registry, workspace_id=workspace_id)
-    publish_agents_md_chain(registry=registry, file_registry=file_registry, file_uris=agents_md_file_uris)
+    agents_md_file_uris = ()
+    if include_agents_md:
+        agents_md_file_uris = register_workspace_agents_md_file(file_registry, workspace_id=workspace_id)
+        publish_agents_md_chain(registry=registry, file_registry=file_registry, file_uris=agents_md_file_uris)
     roots: dict[str, tuple[Path, str | None, tuple[str, ...] | None]] = {
         "workspace": (resolved_workspace_root / ".boxteam" / "skills", workspace_id, None),
     }

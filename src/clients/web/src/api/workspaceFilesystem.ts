@@ -452,9 +452,9 @@ export async function applyFileTreeShortcutToWorkspace(
   ));
 }
 
-export async function getWorkspaceFileRoots(port: number, workspaceId: string | null): Promise<WorkspaceFileRootsDTO> {
+export async function getWorkspaceFileRoots(port: number, workspaceId: string | null, signal?: AbortSignal): Promise<WorkspaceFileRootsDTO> {
   return unwrapApiData(await requestJson<APIResponse<WorkspaceFileRootsDTO>>(
-    port, "/api/v1/workspace/files/roots", { headers: workspaceHeader(workspaceId) },
+    port, "/api/v1/workspace/files/roots", { headers: workspaceHeader(workspaceId), signal },
   ));
 }
 

@@ -113,7 +113,7 @@ HTTP_JSON_DESCRIPTORS: Mapping[str, str] = {
     for name in (
         "AgentDTO", "ModelPlansDTO", "WorkspaceDefaultAgentUpdateRequest", "WorkspaceDefaultModelPlanUpdateRequest",
         "PendingRequestReorderRequest", "UserQuestionDTO", "UserQuestionSummaryDTO", "UserQuestionPageDTO",
-        "ResourceNavigationRequest", "ResourceNavigationResultDTO",
+        "ResourceNavigationRequest", "ResourceNavigationResultDTO", "ComposerSkillDTO",
         "ThreadItemInspectionRequest", "ThreadItemInspectionDTO",
         "WorkspaceDTO", "WorkspaceContextDTO", "WorkspaceIndexStatusDTO", "WorkspaceIndexRebuildDTO",
         "WorkspaceFileRootsDTO", "WorkspaceFileReferencesRequest", "WorkspaceFileReferencesDTO",
@@ -130,7 +130,7 @@ HTTP_JSON_DESCRIPTORS: Mapping[str, str] = {
         "WorkspaceResourceDTO", "WorkspaceResourceListDTO", "TerminalResourceCreateRequest",
         "BrowserResourceCreateRequest", "BrowserResourceOperationRequest",
         "WorkspaceResourceCommandRequest", "ResourceTransportGrantDTO",
-        "SessionResourceListDTO", "SessionResourceControlRequest", "SessionResourceControlResultDTO",
+        "SessionResourceDTO", "SessionResourceListDTO", "SessionResourceControlRequest", "SessionResourceControlResultDTO",
         "JobDTO", "StepDTO", "JobControlRequest", "JobControlResponseDTO", "JobDispatchSnapshotDTO",
         "SessionGoalDTO", "SessionGoalSetRequest", "SessionGoalClearRequest",
         "SessionGoalSnapshotDTO", "SessionGoalOperationResultDTO",

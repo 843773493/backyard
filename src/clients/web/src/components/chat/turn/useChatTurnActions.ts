@@ -33,7 +33,7 @@ export interface ChatTurnActions {
   setConfirmAction: (action: ReplayConfirmation) => void;
   executeReplay: (
     action: MessageReplayRequest["action"],
-    edit?: { content: string; attachments: AttachmentRef[] },
+    edit?: { content: string; attachments: AttachmentRef[]; skillRefs?: string[] },
   ) => Promise<void>;
 }
 
@@ -77,7 +77,7 @@ export function useChatTurnActions({
 
   const executeReplay = React.useCallback(async (
     action: MessageReplayRequest["action"],
-    edit?: { content: string; attachments: AttachmentRef[] },
+    edit?: { content: string; attachments: AttachmentRef[]; skillRefs?: string[] },
   ) => {
     if (
       !onReplayTurn
@@ -95,6 +95,7 @@ export function useChatTurnActions({
         userMessage.content,
         edit?.content,
         edit?.attachments ?? userMessage.attachments,
+        edit?.skillRefs,
       );
       setEditing(false);
       setConfirmAction(null);

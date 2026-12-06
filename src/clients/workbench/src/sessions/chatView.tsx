@@ -38,7 +38,8 @@ import { createDebugOutputRenderer } from '../debug/output.js';
 import { WorkspaceCodePreviewContext, type WorkspaceCodePreviewRenderer } from '../../../web/src/components/workspace/preview/WorkspaceCodePreview.js';
 import { createCodePreviewRenderer } from './codePreview.js';
 import { ChatItemActions } from './itemActions.js';
-import { ChatHoverContext, ChatItemMenuContext, ContextNoticeContinuationContext, TranscriptEditorContext } from '../../../web/src/components/chat/itemContextMenu.js';
+import { ChatHoverContext, ChatItemMenuContext, ContextNoticeContinuationContext, OpenChatItemContentContext, TranscriptEditorContext,
+  type ChatItemMenuRequest } from '../../../web/src/components/chat/itemContextMenu.js';
 import { ChatItemMenu } from './chatItemMenu.js';
 import type { IInstantiationService } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { productStyles } from '../react/productStyles.js';
@@ -575,7 +576,7 @@ export class ChatSurface {
   private readonly onError = (message: string) => this.notifications.error(t('thread.host.ownerError', this.input.owner.title, this.input.owner.sessionId, this.input.owner.threadId, message));
   private readonly reportComposerDiagnostic = (message: string) => this.log.error(
     `[workspace=${this.input.owner.workspaceId} session=${this.input.owner.sessionId} thread=${this.input.owner.threadId}] ${message}`);
-  private readonly showItemMenu = (request: import('../../../web/src/components/chat/itemContextMenu.js').ChatItemMenuRequest): void => {
+  private readonly showItemMenu = (request: ChatItemMenuRequest): void => {
     if (!request.target) { this.itemMenu.show(request); return; }
     this.itemMenu.show({ ...request, actions: [...request.actions, ...this.itemActions.actions(request, this.input.owner, this.groupId, (result, owner) => {
       if (owner.sessionId !== this.input.owner.sessionId || owner.threadId !== this.input.owner.threadId) {
@@ -586,6 +587,10 @@ export class ChatSurface {
       else if (result.trace) this.revealLocation({ kind: 'trace', match: result.trace, recordOnly: true });
     })] });
   };
+  private readonly openItemContent = (target: NonNullable<ChatItemMenuRequest['target']>, names: readonly string[]): void => {
+    const owner = { ...this.input.owner, sessionId: target.sessionId, threadId: target.threadId };
+    void this.itemActions.openContent(owner, this.groupId, target, names).catch(cause => this.onError(String(cause)));
+  };
   private readonly openForkSource = (uri: string, label?: string) => this.itemActions.openForkSource(uri, this.groupId, label);
-  private render(): void { this.surface.render(<OpenForkSourceContext.Provider value={this.openForkSource}><TranscriptVisibilityContext.Provider value={this.active}><ChatHoverContext.Provider value={this.itemMenu.bindHover}><ChatItemMenuContext.Provider value={this.showItemMenu}><ComposerDiagnosticsContext.Provider value={this.reportComposerDiagnostic}><WorkspaceCodePreviewContext.Provider value={this.renderCodePreview}><DebugOutputContext.Provider value={this.renderDebugOutput}><ChatView input={this.input} initialSession={this.initialSession} initialWorkspaces={this.initialWorkspaces} presentation={this.presentation} editors={this.editors} groupId={this.groupId} commands={this.commands} onPickModel={this.onPickModel} active={this.active} onUpdate={this.onUpdate} onFileOpenMenu={this.onFileOpenMenu} onError={this.onError} onChooseThread={this.onChooseThread} navigation={this.location?.kind === 'viewport' ? undefined : this.location} onViewportReady={this.onViewportReady} onDraftReady={this.onDraftReady} onPositionChange={this.onPositionChange} onCloseNavigation={this.onCloseNavigation} onLocateSystemNotice={this.onLocateSystemNotice} /></DebugOutputContext.Provider></WorkspaceCodePreviewContext.Provider></ComposerDiagnosticsContext.Provider></ChatItemMenuContext.Provider></ChatHoverContext.Provider></TranscriptVisibilityContext.Provider></OpenForkSourceContext.Provider>); }
+  private render(): void { this.surface.render(<OpenForkSourceContext.Provider value={this.openForkSource}><TranscriptVisibilityContext.Provider value={this.active}><ChatHoverContext.Provider value={this.itemMenu.bindHover}><ChatItemMenuContext.Provider value={this.showItemMenu}><OpenChatItemContentContext.Provider value={this.openItemContent}><ComposerDiagnosticsContext.Provider value={this.reportComposerDiagnostic}><WorkspaceCodePreviewContext.Provider value={this.renderCodePreview}><DebugOutputContext.Provider value={this.renderDebugOutput}><ChatView input={this.input} initialSession={this.initialSession} initialWorkspaces={this.initialWorkspaces} presentation={this.presentation} editors={this.editors} groupId={this.groupId} commands={this.commands} onPickModel={this.onPickModel} active={this.active} onUpdate={this.onUpdate} onFileOpenMenu={this.onFileOpenMenu} onError={this.onError} onChooseThread={this.onChooseThread} navigation={this.location?.kind === 'viewport' ? undefined : this.location} onViewportReady={this.onViewportReady} onDraftReady={this.onDraftReady} onPositionChange={this.onPositionChange} onCloseNavigation={this.onCloseNavigation} onLocateSystemNotice={this.onLocateSystemNotice} /></DebugOutputContext.Provider></WorkspaceCodePreviewContext.Provider></ComposerDiagnosticsContext.Provider></OpenChatItemContentContext.Provider></ChatItemMenuContext.Provider></ChatHoverContext.Provider></TranscriptVisibilityContext.Provider></OpenForkSourceContext.Provider>); }
 }

@@ -17,13 +17,11 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
   conversation,
   onRemove,
   onChangePolicy,
-  onClear,
   reorder,
 }: {
-  reorder?: { disabled: boolean; start: () => void; end: () => void; drop: () => void; move: (direction: number) => void };
+  reorder?: { disabled: boolean; failed: boolean; start: () => void; end: () => void; drop: () => void; move: (direction: number) => void };
   conversation: ConversationView;
   onRemove: (messageId: string) => Promise<void>;
-  onClear?: () => Promise<void>;
   onChangePolicy: (
     messageId: string,
     policy: QueueDispatchPolicy,
@@ -82,15 +80,18 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
       onDrop={event => { event.preventDefault(); event.stopPropagation(); reorder?.drop(); }}
     >
       <div className="chat-pending-composer-item-row">
-        {reorder ? <TooltipButton type="button" className="chat-pending-drag-handle"
-          draggable={!reorder.disabled} disabled={reorder.disabled} tooltip={t("chat.pending.reorder")} aria-label={t("chat.pending.reorder")}
+        {reorder ? <TooltipButton type="button" className={`chat-pending-drag-handle${reorder.failed ? " needs-attention" : ""}`}
+          draggable={!reorder.disabled} disabled={reorder.disabled}
+          tooltip={t(reorder.failed ? "thread.status.reorderFailed" : "chat.pending.reorder")}
+          aria-label={t(reorder.failed ? "thread.status.reorderFailed" : "chat.pending.reorder")}
           onDragStart={event => { event.stopPropagation(); event.dataTransfer.effectAllowed = "move";
             event.dataTransfer.setData("application/x-boxteam-pending-message", userMessage.message_id); reorder.start(); }}
           onDragEnd={reorder.end} onKeyDown={event => {
             if (event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
               event.preventDefault(); event.stopPropagation(); reorder.move(event.key === "ArrowUp" ? -1 : 1);
             }
-          }}><span className="codicon codicon-gripper" aria-hidden="true" /></TooltipButton> : null}
+          }}><span className={`codicon ${reorder.failed ? "codicon-warning" : "codicon-gripper"}`} aria-hidden="true" />
+          {reorder.failed ? <span className="visually-hidden" role="alert">{t("thread.status.reorderFailed")}</span> : null}</TooltipButton> : null}
         <TooltipText className="chat-pending-composer-item-content" tooltip={userMessage.content || undefined}>
           {userMessage.content || t("chat.pending.attachment")}
         </TooltipText>
@@ -151,9 +152,6 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
           <button type="button" role="menuitem" onClick={() => void runAction(() => onRemove(userMessage.message_id))}>
             <span className="codicon codicon-trash" aria-hidden="true" />{t("chat.pending.withdraw")}
           </button>
-          {onClear ? <button type="button" role="menuitem" onClick={() => void runAction(onClear)}>
-            <span className="codicon" aria-hidden="true" />{t("chat.pending.withdrawAll")}
-          </button> : null}
         </div>
       </AnchoredOverlay>
     </div>
@@ -162,14 +160,12 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
 
 export default function PendingQueueBar({
   conversations,
-  onClear,
   onRemove,
   onChangePolicy,
   onReorder,
 }: {
   onReorder?: (messageIds: string[], expectedThreadRevision: number) => Promise<void>;
   conversations: ConversationView[];
-  onClear: () => Promise<void>;
   onRemove: (messageId: string) => Promise<void>;
   onChangePolicy: (
     messageId: string,
@@ -182,6 +178,7 @@ export default function PendingQueueBar({
     [conversations],
   );
   const [optimistic, setOptimistic] = React.useState<{ ids: string[]; revision: number }>();
+  const [failedReorder, setFailedReorder] = React.useState<string>();
   const dragging = React.useRef<string>();
   const revision = queued[0]?.queueThreadRevision;
   const movable = queued.filter(item => item.queueReorderable);
@@ -201,7 +198,8 @@ export default function PendingQueueBar({
     next.splice(old, 1); next.splice(to, 0, from);
     const intent = { ids: next, revision };
     setOptimistic(intent);
-    void onReorder(next, revision).catch(cause => report(errorMessage(cause)))
+    setFailedReorder(undefined);
+    void onReorder(next, revision).catch(cause => { setFailedReorder(from); report(errorMessage(cause)); })
       .finally(() => setOptimistic(current => current === intent ? undefined : current));
     // 乐观顺序只属于展示；对账失败也恢复最近的权威快照，由原实时订阅继续同步。
   };
@@ -224,6 +222,7 @@ export default function PendingQueueBar({
             conversation={conversation}
             reorder={onReorder && conversation.queueReorderable && ids.length > 1 ? {
               disabled: Boolean(applicable) || revision === undefined,
+              failed: failedReorder === conversation.userMessage!.message_id,
               start: () => { dragging.current = conversation.userMessage!.message_id; },
               end: () => { dragging.current = undefined; },
               drop: () => { if (dragging.current) reorder(dragging.current, ids.indexOf(conversation.userMessage!.message_id)); dragging.current = undefined; },
@@ -231,7 +230,6 @@ export default function PendingQueueBar({
             } : undefined}
             onRemove={onRemove}
             onChangePolicy={onChangePolicy}
-            onClear={queued.length > 1 ? onClear : undefined}
           />
         ))}
       </div>

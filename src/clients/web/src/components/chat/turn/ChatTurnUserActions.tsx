@@ -9,6 +9,7 @@ import { copyItemAction, forkItemActions, useChatItemMenu } from "../itemContext
 import ChatTurnEditForm from "./ChatTurnEditForm";
 import MessageAttachments from "./MessageAttachments";
 import ProgressiveUserMessage from "./ProgressiveUserMessage";
+import MessageSkillSnapshots from "./MessageSkillSnapshots";
 import type { ChatTurnActions } from "./useChatTurnActions";
 import type { ChatTurnHandlers } from "./types";
 import { errorMessage } from "../../../utils/errorMessage";
@@ -36,6 +37,10 @@ export function ChatTurnUserSection({
 }): React.ReactNode {
   const userMessage = conversation.userMessage;
   const userMessageId = userMessage?.message_id ?? null;
+  const messageItemId = typeof userMessage?.metadata?.last_item_message_id === "string"
+    ? userMessage.metadata.last_item_message_id : userMessageId;
+  const itemTarget = conversation.displayMode === "history" && !conversation.pending && messageItemId
+    ? { messageId: messageItemId } : undefined;
   const [rawMessageContent, setRawMessageContent] = React.useState<string | null>(null);
   const [rawMessageLoading, setRawMessageLoading] = React.useState(false);
   const [rawMessageError, setRawMessageError] = React.useState<string | null>(null);
@@ -114,9 +119,7 @@ export function ChatTurnUserSection({
       tooltip: t("chat.itemMenu.rawHint"), enabled: !rawMessageLoading, run: toggleRawMessageDetails,
     });
     return menu;
-  }, !actions.editing, () => conversation.displayMode === "history" && !conversation.pending
-    ? { messageId: typeof userMessage?.metadata?.last_item_message_id === "string"
-      ? userMessage.metadata.last_item_message_id : userMessageId ?? undefined } : undefined);
+  }, !actions.editing, () => itemTarget);
 
   if (!userMessage) return null;
   const userAttachments = userMessage.attachments ?? [];
@@ -129,7 +132,7 @@ export function ChatTurnUserSection({
         {...nodeAttributes(turnUserNode(conversation))}
         role="group"
         aria-label={canInspectRawMessage ? rawMessageAriaLabel : t("chat.itemMenu.user")}
-        data-chat-item-id={typeof userMessage.metadata?.last_item_message_id === "string" ? userMessage.metadata.last_item_message_id : userMessageId}
+        data-chat-item-id={messageItemId}
         {...itemMenu}
       >
         {actions.editing ? (
@@ -154,6 +157,7 @@ export function ChatTurnUserSection({
                   : undefined}
               />
             ) : null}
+            <MessageSkillSnapshots metadata={userMessage.metadata} target={itemTarget} />
           </>
         )}
         {canInspectRawMessage && rawMessageLoading ? (

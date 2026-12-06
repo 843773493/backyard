@@ -25,6 +25,7 @@ import ProgressiveUserMessage from "./ProgressiveUserMessage";
 import MessageAttachments from "./MessageAttachments";
 import type { AttachmentRef } from "../../../types/backend";
 import { ThreadSystemNoticeContext } from "../../composer/ThreadSystemNotices";
+import MessageSkillSnapshots from "./MessageSkillSnapshots";
 import { threadExecutionNotice, type ThreadSystemNotice } from "../../../state/threadStatus";
 
 type SupplementalMedia = {
@@ -39,9 +40,10 @@ function SupplementalUserMessage({ input, parent, sessionId, media, waitingForTo
 }) {
   const { item_id, status } = input.steer;
   const text = "content" in input ? input.content : input.preview ?? "";
+  const target = { itemIds: [{ id: item_id, kind: "user_input" }], messageId: input.message_id };
   const menu = useChatItemMenu(() => [copyItemAction(text), ...forkItemActions(status === "applied" && onForkItem
     ? quickDestination => onForkItem(item_id, quickDestination) : undefined)],
-  true, () => ({ itemIds: [{ id: item_id, kind: "user_input" }], messageId: input.message_id }));
+  true, () => target);
   return <div className="chat-user-row"><div className="chat-user-bubble"
     data-chat-item-id={item_id} {...nodeAttributes(nodeKey({ kind: "item", id: item_id }), parent)} {...menu}>
     <div className="composer-hint" role="status">{t(`composer.steer.${status === "pending" && waitingForTools ? "waiting_tools" : status}`)}</div>
@@ -52,6 +54,8 @@ function SupplementalUserMessage({ input, parent, sessionId, media, waitingForTo
       sessionId={sessionId} attachments={input.attachments ?? []}
       onOpenAttachment={media.onOpenAttachment
         ? attachment => media.onOpenAttachment?.(sessionId, attachment) : undefined} />}
+    {"metadata" in input && <MessageSkillSnapshots metadata={input.metadata}
+      target={status === "applied" ? target : undefined} />}
   </div></div>;
 }
 

@@ -59,7 +59,7 @@ export class ChatItemActions extends Disposable {
   }
 
   /** 菜单与详情中的全文按钮共用同一打开链路和发起编辑器组。 */
-  openContent(owner: ThreadOwner, groupId: number, target: ChatItemTarget): Promise<void> {
+  openContent(owner: ThreadOwner, groupId: number, target: ChatItemTarget, contentNames?: readonly string[]): Promise<void> {
     return this.run(groupId, async (signal, check) => {
       if (target.contextSources) {
         const source = await this.selectContextSource(target.contextSources);
@@ -79,12 +79,21 @@ export class ChatItemActions extends Disposable {
       const result = await inspectItem(owner, { operation: 'content_metadata', item_id: itemId,
         message_id: itemId ? undefined : target.messageId }, signal);
       check();
-      const variants = result.contents.flatMap((content, index) => content.uri ? [{ label: content.name, index, preview: false }]
-        : content.language === 'markdown' ? [
+      const variants = result.contents.flatMap((content, index) => {
+        if (contentNames) return contentNames.includes(content.name) && content.encoding === 'utf-8' && !content.uri
+          ? [{ label: content.name, index, preview: false }] : [];
+        if (content.uri) return [{ label: content.name, index, preview: false }];
+        return content.language === 'markdown' ? [
           { label: t('chat.itemMenu.previewMarkdown'), description: content.name, index, preview: true },
           { label: t('chat.itemMenu.sourceMarkdown'), description: content.name, index, preview: false },
-        ] : [{ label: content.name, description: content.language, index, preview: false }]);
-      const pick = variants.length === 1 ? variants[0] : await this.quick.pick(variants, { placeHolder: t('chat.itemMenu.chooseContent') });
+        ] : [{ label: content.name, description: content.language, index, preview: false }];
+      });
+      if (contentNames && variants.length !== contentNames.length) {
+        throw new Error(t('chat.itemMenu.skillSnapshotUnavailable', contentNames.join(' · ')));
+      }
+      const pick = variants.length === 1 ? variants[0] : await this.quick.pick(variants, {
+        placeHolder: t(contentNames ? 'chat.itemMenu.chooseSkillSnapshot' : 'chat.itemMenu.chooseContent'),
+      });
       check();
       if (!pick) return;
       const content = result.contents[pick.index];
@@ -93,7 +102,8 @@ export class ChatItemActions extends Disposable {
         await this.opener.open(content.uri, options); return;
       }
       const resource = itemContentUri(owner, result.location!.item_id, pick.index, content);
-      await this.editors.openEditor({ resource, options: { pinned: true, sourceGroup: groupId,
+      const label = decodeURIComponent(resource.path.slice(resource.path.lastIndexOf('/') + 1));
+      await this.editors.openEditor({ resource, label, options: { pinned: true, sourceGroup: groupId,
         override: content.language === 'markdown' ? pick.preview ? 'vscode.markdown.preview.editor' : 'default' : undefined } });
     });
   }

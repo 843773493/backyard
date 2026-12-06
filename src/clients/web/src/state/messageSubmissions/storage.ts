@@ -108,12 +108,14 @@ export async function releaseMessageSubmission(record: FrozenMessageSubmission):
 }
 
 /** 失败输入直接交给用户明确的新操作；新冻结和旧记录释放在同一事务完成。 */
-export async function resubmitRejectedMessage(record: FrozenMessageSubmission, content: string): Promise<FrozenMessageSubmission> {
+export async function resubmitRejectedMessage(record: FrozenMessageSubmission, content: string,
+  omitSkills = false): Promise<FrozenMessageSubmission> {
   if (record.state !== "rejected") throw new Error("结果未知的消息不能改写原输入");
   const next = { ...record, state: "unconfirmed", error: undefined,
     createdAt: new Date().toISOString(), request: { ...record.request,
       operation_id: `op_${crypto.randomUUID().replaceAll("-", "")}`,
       message: { ...record.request.message, content } } } as FrozenMessageSubmission;
+  if (omitSkills) delete next.request.message.skill_selection;
   await updateBrowserView<FrozenMessageSubmission[]>(messageSubmissionKey(record.owner), current => {
     if (!current?.some(item => item.request.operation_id === record.request.operation_id && item.state === "rejected")) {
       throw new Error("原失败输入已由另一窗口处理，请刷新");

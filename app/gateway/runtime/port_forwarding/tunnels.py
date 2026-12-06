@@ -13,12 +13,31 @@ from app.gateway.runtime.ssh_process import (
     SshPortForwardSpec,
     start_ssh_port_forward_process,
 )
-from app.schemas.gateway.port_forwarding import CreatePortForwardRequest
+from app.schemas.gateway.port_forwarding import (
+    CreatePortForwardRequest,
+    PortForwardServiceError,
+)
 
 from .hosts import SshHost
 
 logger = logging.getLogger(__name__)
 ProcessStarter = Callable[..., tuple[ManagedProcess, Path, int]]
+_SSH_START_REASONS = (
+    ("host key verification failed", "SSH 主机密钥校验失败"),
+    ("permission denied (", "SSH 认证失败"),
+    ("could not resolve hostname", "无法解析 SSH 主机名"),
+    ("connection timed out", "SSH 连接超时"),
+    ("connection refused", "SSH 连接被拒绝"),
+    ("address already in use", "监听端口已被占用"),
+    ("remote port forwarding failed", "远端拒绝建立端口转发"),
+)
+
+
+class SshForwardStartError(RuntimeError):
+    def __init__(self, code: int, diagnostic: str) -> None:
+        lowered = diagnostic.lower()
+        self.summary = next((reason for marker, reason in _SSH_START_REASONS if marker in lowered), "SSH 转发启动失败")
+        super().__init__(f"{self.summary}，returncode={code}，日志: {diagnostic[-4000:]}")
 
 
 def log_tail(path: Path, *, start: int = 0) -> str:
@@ -68,6 +87,7 @@ async def start_tunnel(
     tunnel: Tunnel, rule: CreatePortForwardRequest, *,
     listener_host: SshHost | None, destination_host: SshHost | None,
     log_dir: Path, forward_id: str,
+    destination_result: Callable[[PortForwardServiceError | None], None],
     process_starter: ProcessStarter = start_ssh_port_forward_process,
 ) -> None:
     async def ssh(host: SshHost, spec: SshPortForwardSpec, suffix: str) -> None:
@@ -90,7 +110,7 @@ async def start_tunnel(
             while True:
                 code = process.process.poll()
                 if code is not None:
-                    raise RuntimeError(f"SSH 启动失败，returncode={code}，日志: {log_tail(path)[-4000:]}")
+                    raise SshForwardStartError(code, log_tail(path, start=log_start))
                 if marker in log_tail(path, start=log_start):
                     return
                 await asyncio.sleep(0.05)
@@ -103,8 +123,15 @@ async def start_tunnel(
             tunnel.clients.add(task)
             remote_writer: asyncio.StreamWriter | None = None
             try:
-                async with asyncio.timeout(10):
-                    remote_reader, remote_writer = await asyncio.open_connection(destination.address, destination.port)
+                try:
+                    async with asyncio.timeout(10):
+                        remote_reader, remote_writer = await asyncio.open_connection(destination.address, destination.port)
+                except OSError as error:
+                    destination_result("connection_refused" if isinstance(error, ConnectionRefusedError)
+                                       else "connection_timeout" if isinstance(error, TimeoutError)
+                                       else "connection_failed")
+                    raise
+                destination_result(None)
 
                 async def pump(source: asyncio.StreamReader, target: asyncio.StreamWriter) -> None:
                     while data := await source.read(65536):

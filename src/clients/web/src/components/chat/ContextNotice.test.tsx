@@ -47,9 +47,11 @@ test("展开来源、键盘菜单及取消只消费元数据，不读取正文",
 
 test("来源列表只显示可读名称，不暴露版本指纹、内部 ID 或裸长度", async () => {
   const kinds = ["csm_protocol", "agent_instructions", "runtime_identity", "todo-list",
-    "filesystem-rules", "compact-tool-usage", "skill_catalog_metadata", "mcp_tool_catalog"];
-  const names = ["上下文来源规则", "Agent 指令", "运行身份", "任务列表规则",
-    "文件操作规则", "上下文压缩规则", "Skill 目录", "扩展工具目录"];
+    "filesystem-rules", "compact-tool-usage", "skill_catalog_metadata", "mcp_tool_catalog",
+    "workspace_agents", "goal_control_policy", "goal_state", "goal_advance"];
+  const names = ["上下文来源规则", "CSM 跟踪：Agent 指令", "CSM 跟踪：运行身份", "CSM 跟踪：任务列表规则",
+    "CSM 跟踪：文件操作规则", "CSM 跟踪：上下文压缩规则", "CSM 跟踪：Skill 目录", "扩展工具目录",
+    "CSM 跟踪：工作区指令", "Goal 控制规则", "Goal 状态快照", "Goal 推进指令"];
   const notices: TurnResponseItem[] = kinds.map((kind, index) => ({ ...notice,
     id: `context:${index}`, context_kind: kind, context_source_id: `instruction:${kind}`,
     context_source_revision: `sha256:jcs:v1:${"a".repeat(64)}`, context_content_length: 2693,

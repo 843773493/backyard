@@ -1994,17 +1994,35 @@ class McpAuthorizationResponseDTO(_message.Message):
     protocol_version: int
     def __init__(self, code: _Optional[int] = ..., message: _Optional[str] = ..., data: _Optional[_Union[McpAuthorizationDTO, _Mapping]] = ..., request_id: _Optional[str] = ..., target: _Optional[_Union[McpWorkspaceTargetDTO, _Mapping]] = ..., protocol_version: _Optional[int] = ...) -> None: ...
 
+class MessageSkillSelection(_message.Message):
+    __slots__ = ("skill_refs",)
+    SKILL_REFS_FIELD_NUMBER: _ClassVar[int]
+    skill_refs: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, skill_refs: _Optional[_Iterable[str]] = ...) -> None: ...
+
+class ComposerSkillDTO(_message.Message):
+    __slots__ = ("id", "name", "description")
+    ID_FIELD_NUMBER: _ClassVar[int]
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    DESCRIPTION_FIELD_NUMBER: _ClassVar[int]
+    id: str
+    name: str
+    description: str
+    def __init__(self, id: _Optional[str] = ..., name: _Optional[str] = ..., description: _Optional[str] = ...) -> None: ...
+
 class MessageCreateRequest(_message.Message):
-    __slots__ = ("role", "content", "attachments", "metadata")
+    __slots__ = ("role", "content", "attachments", "metadata", "skill_selection")
     ROLE_FIELD_NUMBER: _ClassVar[int]
     CONTENT_FIELD_NUMBER: _ClassVar[int]
     ATTACHMENTS_FIELD_NUMBER: _ClassVar[int]
     METADATA_FIELD_NUMBER: _ClassVar[int]
+    SKILL_SELECTION_FIELD_NUMBER: _ClassVar[int]
     role: str
     content: str
     attachments: _containers.RepeatedCompositeFieldContainer[_message_pb2.AttachmentRef]
     metadata: _struct_pb2.Struct
-    def __init__(self, role: _Optional[str] = ..., content: _Optional[str] = ..., attachments: _Optional[_Iterable[_Union[_message_pb2.AttachmentRef, _Mapping]]] = ..., metadata: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ...) -> None: ...
+    skill_selection: MessageSkillSelection
+    def __init__(self, role: _Optional[str] = ..., content: _Optional[str] = ..., attachments: _Optional[_Iterable[_Union[_message_pb2.AttachmentRef, _Mapping]]] = ..., metadata: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., skill_selection: _Optional[_Union[MessageSkillSelection, _Mapping]] = ...) -> None: ...
 
 class MessageDTO(_message.Message):
     __slots__ = ("created_at", "updated_at", "message_id", "session_id", "role", "content", "attachments", "metadata", "thread_id")
@@ -2061,18 +2079,20 @@ class MessageReplayAttachmentSelection(_message.Message):
     def __init__(self, attachments: _Optional[_Iterable[_Union[_message_pb2.AttachmentRef, _Mapping]]] = ...) -> None: ...
 
 class MessageReplayRequest(_message.Message):
-    __slots__ = ("action", "content", "acknowledge_context_only", "selection_revision", "attachment_selection")
+    __slots__ = ("action", "content", "acknowledge_context_only", "selection_revision", "attachment_selection", "skill_selection")
     ACTION_FIELD_NUMBER: _ClassVar[int]
     CONTENT_FIELD_NUMBER: _ClassVar[int]
     ACKNOWLEDGE_CONTEXT_ONLY_FIELD_NUMBER: _ClassVar[int]
     SELECTION_REVISION_FIELD_NUMBER: _ClassVar[int]
     ATTACHMENT_SELECTION_FIELD_NUMBER: _ClassVar[int]
+    SKILL_SELECTION_FIELD_NUMBER: _ClassVar[int]
     action: str
     content: str
     acknowledge_context_only: bool
     selection_revision: int
     attachment_selection: MessageReplayAttachmentSelection
-    def __init__(self, action: _Optional[str] = ..., content: _Optional[str] = ..., acknowledge_context_only: _Optional[bool] = ..., selection_revision: _Optional[int] = ..., attachment_selection: _Optional[_Union[MessageReplayAttachmentSelection, _Mapping]] = ...) -> None: ...
+    skill_selection: MessageSkillSelection
+    def __init__(self, action: _Optional[str] = ..., content: _Optional[str] = ..., acknowledge_context_only: _Optional[bool] = ..., selection_revision: _Optional[int] = ..., attachment_selection: _Optional[_Union[MessageReplayAttachmentSelection, _Mapping]] = ..., skill_selection: _Optional[_Union[MessageSkillSelection, _Mapping]] = ...) -> None: ...
 
 class MessageRunAccepted(_message.Message):
     __slots__ = ("message_id", "job_id", "status", "dispatch", "thread_id", "turn_id", "operation_id")

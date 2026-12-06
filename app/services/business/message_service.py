@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from langchain_core.messages import (
     BaseMessage,
@@ -44,6 +45,7 @@ from app.domain.itemized.records import (
 from app.schemas.internal_v2.common import CursorPage, MessageRole
 from app.schemas.internal_v2.message import (
     AgentStateMessagesDTO,
+    ComposerSkillDTO,
     MessageCreateRequest,
     MessageDTO,
 )
@@ -80,6 +82,13 @@ from app.services.mapping.message_content import (
     checkpoint_message_to_dto,
     is_user_visible_message,
 )
+from app.services.mapping.user_message_content_projection import (
+    message_skill_blocks,
+    message_skill_metadata,
+)
+
+if TYPE_CHECKING:
+    from app.agents.skill_catalog import PublishedSkillCatalog
 
 
 class MessageService:
@@ -92,6 +101,7 @@ class MessageService:
         canonical_item_reader: Callable[[str, str], Sequence[CanonicalItemRecord]]
         | None = None,
         workspace_root: Path | None = None,
+        skill_catalog: Callable[[], Awaitable[PublishedSkillCatalog]] | None = None,
     ) -> None:
         # 普通 Session 的消息、历史与新建 DTO 只归属权威 main thread；
         # 身份一律由 catalog 冻结指针解析，禁止用 session_id 冒充。
@@ -100,6 +110,43 @@ class MessageService:
         self._attachment_store = attachment_store
         self._canonical_item_reader = canonical_item_reader
         self._workspace_root = workspace_root
+        self._skill_catalog = skill_catalog
+
+    async def _read_skill_catalog(self) -> PublishedSkillCatalog:
+        if self._skill_catalog is None:
+            raise RuntimeError("消息技能目录尚未绑定")
+        return await self._skill_catalog()
+
+    async def list_composer_skills(self, query: str) -> list[ComposerSkillDTO]:
+        entries = (await self._read_skill_catalog()).entries
+        folded = query.casefold()
+        matches = (entry for entry in entries if folded in entry.name.casefold())
+        return [ComposerSkillDTO(id=entry.entry_identity, name=entry.name, description=entry.description)
+                for entry in sorted(matches, key=lambda entry: (not entry.name.casefold().startswith(folded), entry.name))[:32]]
+
+    async def _freeze_message_skills(
+        self, message: MessageCreateRequest, retained: tuple[dict[str, object], ...],
+    ) -> tuple[dict[str, object], ...]:
+        if message.skill_selection is None:
+            return retained
+        requested = message.skill_selection.skill_refs
+        frozen = {metadata["id"]: block for block in retained
+                  if (metadata := message_skill_metadata(block)) is not None}
+        missing = set(requested) - frozen.keys()
+        if missing:
+            catalog = await self._read_skill_catalog()
+            for entry in catalog.entries:
+                if entry.entry_identity in missing:
+                    frozen[entry.entry_identity] = {
+                        "type": "text",
+                        "text": f"用户为本条请求选择的技能：{entry.name}\n\n{catalog.activation_bodies[entry.name]}",
+                        "metadata": {"origin": "generated", "kind": "message_skill",
+                                     "id": entry.entry_identity, "name": entry.name,
+                                     "revision": entry.activation_revision},
+                    }
+            if missing - frozen.keys():
+                raise ValueError("所选技能已不是当前有效来源，请重新选择")
+        return tuple(frozen[identity] for identity in requested)
 
     def _resolve_main_thread_id(self, session_id: str) -> str:
         """解析会话的权威 main thread id；缺指针时保持 KeyError 语义。"""
@@ -152,7 +199,8 @@ class MessageService:
                 return message
         raise ValueError(f"Message {message_id} not found in session {session_id}")
 
-    async def create(self, session_id: str, message_create: MessageCreateRequest, *, thread_id: str | None = None) -> MessageDTO:
+    async def create(self, session_id: str, message_create: MessageCreateRequest, *, thread_id: str | None = None,
+                     retained_skill_content: object = None) -> MessageDTO:
         """创建一条用户消息 DTO。
 
         正文由 accept_user_message 在派发前持久化；此处只生成稳定身份并保存附件。
@@ -163,6 +211,9 @@ class MessageService:
                 "委派、跨会话和团队消息的来源请写入 metadata"
             )
         thread_id = thread_id or self._resolve_main_thread_id(session_id)
+        skill_blocks = await self._freeze_message_skills(
+            message_create, message_skill_blocks(retained_skill_content),
+        ) if message_create.skill_selection is not None or retained_skill_content is not None else ()
         message_id = create_prefixed_id("msg")
         attachments = message_create.attachments
         if self._attachment_store is not None:
@@ -175,17 +226,23 @@ class MessageService:
             )
             attachments = [content_service.resolve_reference(attachment) for attachment in attachments]
         now = datetime.now(UTC)
-        return MessageDTO(
+        metadata = dict(message_create.metadata)
+        metadata.pop("message_skills", None)
+        if skill_blocks:
+            metadata["message_skills"] = [message_skill_metadata(block) for block in skill_blocks]
+        result = MessageDTO(
             message_id=message_id,
             session_id=session_id,
             thread_id=thread_id,
             role=message_create.role,
             content=message_create.content,
             attachments=attachments,
-            metadata=message_create.metadata,
+            metadata=metadata,
             created_at=now,
             updated_at=now,
         )
+        result._skill_blocks = skill_blocks
+        return result
 
     def accept_user_message(
         self, message: MessageDTO, *, execution_identity: TurnExecutionIdentity,
@@ -226,6 +283,7 @@ class MessageService:
         metadata = dict(message.metadata)
         metadata.pop("display_content", None)
         metadata.pop("boxteam_model_plan_id", None)
+        metadata.pop("message_skills", None)
         built = UserContentBuilder(attachment_service=AttachmentContentService(
             workspace_root=self._workspace_root, attachment_store=self._attachment_store,
         )).build(
@@ -239,7 +297,11 @@ class MessageService:
             message_metadata=metadata,
             attachment_diagnostics=built.diagnostics,
         )
-        payload = user_input_payload(built.content, response.get("attachments"))
+        content = built.content
+        if message._skill_blocks:
+            blocks = content if isinstance(content, list) else [{"type": "text", "text": content}] if content else []
+            content = [*blocks, *message._skill_blocks]
+        payload = user_input_payload(content, response.get("attachments"))
         return payload, message_annotations(response)
 
     def accept_execution_steer(

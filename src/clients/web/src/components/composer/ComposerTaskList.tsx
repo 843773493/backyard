@@ -16,8 +16,12 @@ export interface ComposerTasks {
   onManage: () => void;
 }
 
-/** 复用会话已有订阅与任务命令；这里只管理展开、菜单和操作反馈。 */
-export default function ComposerTaskList({ items, loaded, error, onAction, onManage }: ComposerTasks) {
+export function composerTaskStatus(task: PersistentTaskDTO) {
+  return taskLabel(task.recovering ? "recovering" : task.lifecycle === "active" ? task.phase : task.lifecycle);
+}
+
+/** 复用会话已有订阅与任务命令；这里只管理菜单和操作反馈。 */
+export default function ComposerTaskList({ items, loaded, error, onAction }: Omit<ComposerTasks, "onManage">) {
   const report = useContext(ComposerDiagnosticsContext);
   const [busy, setBusy] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
@@ -31,7 +35,7 @@ export default function ComposerTaskList({ items, loaded, error, onAction, onMan
     finally { setBusy(null); }
   };
   return <div className="composer-task-list">
-    {!loaded ? <p role="status">{t(error ? "composer.tasks.unloaded" : "tasks.list.loadingSession")}</p>
+    {error || !loaded ? <p role="status">{t(error ? "composer.tasks.unloaded" : "tasks.list.loadingSession")}</p>
       : !items.length ? <p>{t("tasks.list.empty")}</p> : null}
     <div role="list">
       {items.map(task => {
@@ -40,19 +44,18 @@ export default function ComposerTaskList({ items, loaded, error, onAction, onMan
         const detail = `${taskType(task)} · ${taskLabel(task.lifecycle)} · ${taskLabel(task.phase)}\n${taskSchedule(task)}${task.reason ? `\n${task.reason}` : ""}`;
         return <div key={task.task_id} className="composer-task-row" role="listitem" data-task-id={task.task_id}>
           <span className={`codicon ${task.application_type === "goal" ? "codicon-target" : "codicon-checklist"}`} aria-hidden="true" />
-          <TooltipText className="composer-task-name" tooltip={taskName(task)}>{taskName(task)}</TooltipText>
+          <TooltipButton type="button" className="composer-task-name thread-status-link" disabled={Boolean(busy)}
+            tooltip={t("thread.status.taskDetailsHint", taskName(task))}
+            onClick={() => void run(task, "details")}>{taskName(task)}</TooltipButton>
           <TooltipText className={`composer-task-status${failed === task.task_id ? " needs-attention" : ""}`}
             role={failed === task.task_id ? "alert" : undefined} tooltip={failed === task.task_id ? t("composer.operationFailed") : detail}>
             {failed === task.task_id ? t("composer.operationFailed")
-              : taskLabel(task.recovering ? "recovering" : task.lifecycle === "active" ? task.phase : task.lifecycle)}
+              : composerTaskStatus(task)}
           </TooltipText>
           <div className="composer-task-actions">
             {toggle ? <TooltipButton type="button" className="composer-status-icon" disabled={Boolean(busy)}
               tooltip={taskActionLabels[toggle]} aria-label={taskActionLabels[toggle]} aria-busy={busy === task.task_id}
               onClick={() => void run(task, toggle)}><span className={`codicon ${toggle === "pause" ? "codicon-debug-pause" : "codicon-play"}`} aria-hidden="true" /></TooltipButton> : null}
-            <TooltipButton type="button" className="composer-status-icon" disabled={Boolean(busy)}
-              tooltip={taskActionLabels.details} aria-label={taskActionLabels.details} onClick={() => void run(task, "details")}>
-              <span className="codicon codicon-open-preview" aria-hidden="true" /></TooltipButton>
             <TooltipButton type="button" className="composer-status-icon" disabled={Boolean(busy)} aria-haspopup="menu"
               aria-expanded={menu?.task_id === task.task_id} tooltip={t("composer.status.more")} aria-label={t("composer.status.more")}
               onClick={event => { anchor.current = event.currentTarget; setMenu(current => current?.task_id === task.task_id ? null : task); }}>
@@ -61,7 +64,6 @@ export default function ComposerTaskList({ items, loaded, error, onAction, onMan
         </div>;
       })}
     </div>
-    <button type="button" className="composer-task-manage" onClick={onManage}>{t("composer.tasks.manage")}</button>
     <AnchoredOverlay open={Boolean(menu)} anchorRef={anchor} placement="top-end" manageFocus onClose={() => setMenu(null)}>
       {menu ? <div className="composer-view-menu" role="menu" aria-label={t("composer.status.more")} onKeyDown={event => {
         if (event.key === "Escape") {

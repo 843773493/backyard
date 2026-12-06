@@ -1,6 +1,8 @@
 import { t, formatNumber } from "../../../../../shared/core/i18n/index.js";
 import React from "react";
 import { truncateDisplayText } from "../../../utils/displayText";
+import { resourceFileRootUri } from "../../../utils/workspaceFileReferences";
+import WorkspaceFileReferenceLink from "../WorkspaceFileReferenceLink";
 
 export const LARGE_USER_MESSAGE_RENDER_LIMIT = 20_000;
 
@@ -23,7 +25,10 @@ function ProgressiveUserMessage({
       {internalLabel ? (
         <span className="chat-internal-message-label">{internalLabel}</span>
       ) : null}
-      {visibleContent}
+      {visibleContent.includes("boxteam://") ? visibleContent.split(/(boxteam:\/\/[^\s<>"`]+)(?=$|[\s<>"`])/u)
+        .map((part, index) => part.startsWith("boxteam://") && resourceFileRootUri(part) ? (
+          <WorkspaceFileReferenceLink key={index} target={part} explicitLink exact>{part}</WorkspaceFileReferenceLink>
+        ) : part) : visibleContent}
       {truncated ? (
         <button
           type="button"

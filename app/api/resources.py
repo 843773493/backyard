@@ -20,6 +20,7 @@ from app.api.deps import (
     get_browser_resource_owner,
     get_configured_skill_sources,
     get_gateway_skill_sources,
+    get_message_service,
     get_resource_navigation,
     get_terminal_resource_owner,
     get_text_mutations,
@@ -43,6 +44,7 @@ from app.gateway.federation.errors import FederationError
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
 from app.schemas.gateway.skill_sources import GatewaySkillSourcesMetadataDTO
 from app.schemas.internal_v2.common import APIResponse
+from app.schemas.internal_v2.message import ComposerSkillDTO
 from app.schemas.internal_v2.resource_navigation import (
     ResourceNavigationBudget,
     ResourceNavigationRequest,
@@ -71,6 +73,7 @@ from app.schemas.internal_v2.workspace_resource import (
     WorkspaceResourceListDTO,
 )
 from app.services.business.browser_resources.owner import BrowserResourceOwner
+from app.services.business.message_service import MessageService
 from app.services.business.terminal_resources.owner import TerminalResourceOwner
 from app.services.business.workspace_resources.facts import public_error
 from app.services.business.workspace_resources.owner import (
@@ -144,6 +147,15 @@ def _navigation_errors() -> Iterator[None]:
         raise HTTPException(404 if error.code == "file_not_found" else 400, detail=error.detail()) from error
     except (OSError, UnicodeError) as error:
         raise HTTPException(400, detail={"owner": "resource_navigation", "type": type(error).__name__, "errno": getattr(error, "errno", None)}) from error
+
+
+@router.get("/composer-skills", response_model=APIResponse[list[ComposerSkillDTO]], summary="选择仅随本条消息发送的 Skill")
+async def list_composer_skills(
+    service: Annotated[MessageService, Depends(get_message_service)],
+    query: Annotated[str, Query(max_length=256)] = "",
+    _: str = Depends(verify_local_token), request_id: str = Depends(get_request_id),
+) -> APIResponse[list[ComposerSkillDTO]]:
+    return APIResponse(data=await service.list_composer_skills(query), request_id=request_id)
 
 
 @router.get("/local-skills", response_model=APIResponse[LocalSkillsMetadataDTO], summary="发现工作区本地 Skill 文件")

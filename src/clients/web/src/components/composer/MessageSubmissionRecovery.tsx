@@ -27,6 +27,7 @@ export default function MessageSubmissionRecovery({ owner, port, onAccepted, ren
   const lifetime = useRef(0);
   const [loaded, setLoaded] = useState<{ key: string; records: FrozenMessageSubmission[] } | null>(null);
   const [edited, setEdited] = useState<Record<string, string>>({});
+  const [omitSkills, setOmitSkills] = useState<Record<string, boolean>>({});
   const [failure, setFailure] = useState<{ key: string; operationId?: string; detail?: string } | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [menuId, setMenuId] = useState<string | null>(null);
@@ -132,6 +133,11 @@ export default function MessageSubmissionRecovery({ owner, port, onAccepted, ren
         value={edited[record.request.operation_id] ?? record.request.message.content}
         onChange={event => setEdited(current => ({ ...current, [record.request.operation_id]: event.target.value }))} />
         : <TooltipText tooltip={record.request.message.content}>{record.request.message.content}</TooltipText>}
+      {rejected && Boolean(record.request.message.skill_selection?.skill_refs.length) && <label>
+        <input type="checkbox" disabled={busy} checked={Boolean(omitSkills[record.request.operation_id])}
+          onChange={event => setOmitSkills(current => ({ ...current, [record.request.operation_id]: event.target.checked }))} />
+        {t("composer.reference.omitSkills")}
+      </label>}
       </div>
       <TooltipText className={`composer-submission-status${failed ? " needs-attention" : ""}`}
         role={failed ? "alert" : undefined}
@@ -145,7 +151,7 @@ export default function MessageSubmissionRecovery({ owner, port, onAccepted, ren
         onClick={() => run(record.request.operation_id, async () => {
         const input = forwardable && record.executionId !== undefined ? await forwardUnappliedSteer(record)
           : rejected ? await resubmitRejectedMessage(record,
-            edited[record.request.operation_id] ?? record.request.message.content) : record;
+            edited[record.request.operation_id] ?? record.request.message.content, omitSkills[record.request.operation_id]) : record;
         await submitFrozenMessage(port, input); return true;
       })}><span className={`codicon ${rejected || forwardable ? "codicon-arrow-up" : "codicon-refresh"}`} aria-hidden="true" /></TooltipButton>}
       {rejected || forwardable ? <TooltipButton type="button" className="composer-submission-action" disabled={busy}

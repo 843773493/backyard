@@ -3,50 +3,58 @@ import { formatNumber, t } from "../../../../shared/core/i18n/index.js";
 import { failureSummary } from "../../../../shared/core/failurePresentation";
 import { queuedThreadMessages, threadStatusSyncError, type ThreadStatusInput } from "../../state/threadStatus";
 import QueueDetails from "../chat/pending/PendingQueueBar";
-import { copyItemAction, useChatItemMenu } from "../chat/itemContextMenu";
+import { ChatItemMenuContext, type ChatItemMenuAction } from "../chat/itemContextMenu";
 import { ComposerDiagnosticsContext } from "./ComposerDiagnosticsContext";
 import ComposerQuestions from "./ComposerQuestions";
 import { useUserQuestions } from "../../hooks/runtime/useUserQuestions";
 import type { UserQuestionOwner } from "../../api/userQuestions";
 import type { ChildThreadList } from "../../types/backend";
-import ComposerTaskList, { type ComposerTasks } from "./ComposerTaskList";
-import { ThreadSystemNotices } from "./ThreadSystemNotices";
+import ComposerTaskList, { composerTaskStatus, type ComposerTasks } from "./ComposerTaskList";
+import { ThreadSystemNotices, noticeTitle } from "./ThreadSystemNotices";
 import type { ThreadSystemNotice } from "../../state/threadStatus";
 import { observeThreadCompaction } from "../../api/session/sessions";
 import type { ThreadCompactionStatusDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
 import { errorMessage } from "../../utils/errorMessage";
-import TooltipButton, { TooltipText } from "../overlays/TooltipButton";
+import TooltipButton from "../overlays/TooltipButton";
+import WarmActionDialog from "../overlays/WarmActionDialog";
 
 export interface ThreadStatusBarProps extends ThreadStatusInput {
-  queueActions?: Pick<React.ComponentProps<typeof QueueDetails>, "onClear" | "onRemove" | "onChangePolicy" | "onReorder">;
+  queueActions?: Pick<React.ComponentProps<typeof QueueDetails>, "onRemove" | "onChangePolicy" | "onReorder"> & { onClear: () => Promise<void> };
   submission?: { count: number; attention: boolean; content: React.ReactNode };
   tasks?: ComposerTasks;
   teams?: { items: Pick<ChildThreadList["teams"][number], "team_id" | "name" | "running_count" | "queued_count" | "paused_count">[]; onOpen: (teamId: string) => void; error: string | null };
   threadOwner?: UserQuestionOwner;
   historySync?: { error: string | null; onRetry: () => void; cached?: boolean };
-  systemNotices?: Omit<React.ComponentProps<typeof ThreadSystemNotices>, "notices" | "onDismiss" | "onClear"> & {
+  onFocusComposer?: () => void;
+  onRetrySync?: () => void;
+  systemNotices?: Omit<React.ComponentProps<typeof ThreadSystemNotices>, "notices" | "onDismiss"> & {
     notices?: readonly ThreadSystemNotice[]; selected?: ThreadSystemNotice;
   };
 }
 
-type Section = "tasks" | "queue" | "questions" | "teams" | "system" | "history-sync" | "compaction";
+type Section = "tasks" | "queue" | "questions" | "teams" | "system";
 
-const compactionLabels = {
-  waiting: "thread.status.compactionWaiting",
-  compressing: "thread.status.compressing",
-  scheduled: "thread.status.compactionScheduled",
-  generating: "thread.status.compactionGenerating",
-  ready: "thread.status.compactionReady",
-} as const;
+interface StatusItem {
+  id: Section;
+  label: string;
+  icon: string;
+  hint?: string;
+  attention?: boolean;
+  content: React.ReactNode;
+  action?: ChatItemMenuAction;
+}
 
 /** 只组合既有 owner 的展示事实与操作，不注册轮询或保存业务状态。 */
-export default function ThreadStatusBar({ queueActions, submission, tasks, teams, threadOwner, historySync, systemNotices, ...input }: ThreadStatusBarProps) {
+export default function ThreadStatusBar({ queueActions, submission, tasks, teams, threadOwner, historySync, systemNotices, onFocusComposer, onRetrySync, ...input }: ThreadStatusBarProps) {
   const queued = queuedThreadMessages(input.conversations);
   const report = useContext(ComposerDiagnosticsContext);
+  const showMenu = useContext(ChatItemMenuContext);
+  const [confirmQuestions, setConfirmQuestions] = useState(false);
+  const [queueOperation, setQueueOperation] = useState<"clearing" | "failed">();
   const [presentation, setPresentation] = useState<{
-    ids: Section[]; open: Section[]; selected?: ThreadSystemNotice; dismissed: ReadonlySet<string>;
-  }>({ ids: [], open: [], dismissed: new Set() });
-  const questions = useUserQuestions(threadOwner, presentation.open.includes("questions"), report);
+    ids: Section[]; open?: Section; selected?: ThreadSystemNotice; dismissed: ReadonlySet<string>;
+  }>({ ids: [], dismissed: new Set() });
+  const questions = useUserQuestions(threadOwner, presentation.open === "questions", report);
   const { port, workspaceKey, sessionId, threadId } = threadOwner ?? {};
   const [compactionSnapshot, setCompactionSnapshot] = useState<{
     workspaceKey: string; status: ThreadCompactionStatusDTO;
@@ -56,7 +64,7 @@ export default function ThreadStatusBar({ queueActions, submission, tasks, teams
     if (!input.active || port === undefined || !workspaceKey || !sessionId || !threadId) return;
     const controller = new AbortController();
     void observeThreadCompaction(port, workspaceKey, sessionId, threadId, controller.signal, status => {
-      if (!controller.signal.aborted) setCompactionSnapshot({ workspaceKey, status });
+      if (!controller.signal.aborted) setCompactionSnapshot(status.status === "failed" ? { workspaceKey, status } : undefined);
     }).catch(error => {
       if (!controller.signal.aborted) {
         setCompactionSnapshot(undefined);
@@ -69,19 +77,32 @@ export default function ThreadStatusBar({ queueActions, submission, tasks, teams
     && compactionSnapshot.status.session_id === sessionId && compactionSnapshot.status.thread_id === threadId
     ? compactionSnapshot.status : undefined;
   const syncError = historySync?.error ?? threadStatusSyncError(input);
-  const historyError = historySync?.error;
-  const historyErrorMenu = useChatItemMenu(() => [copyItemAction(historyError ?? "")], Boolean(historyError));
   useEffect(() => { if (syncError) report(`${t("thread.status.syncFailed")}: ${syncError}`); }, [report, syncError]);
   useEffect(() => { if (tasks?.error) report(`${t("composer.tasks.title")}: ${tasks.error}`); }, [report, tasks?.error]);
   useEffect(() => { if (teams?.error) report(`${t("child.teams")}: ${teams.error}`); }, [report, teams?.error]);
   const panelPrefix = useId();
   const stack = useRef<HTMLDivElement>(null);
   const triggers = useRef<Partial<Record<Section, HTMLButtonElement | null>>>({});
-  const items: { id: Section; label: string; icon: string; status?: string; hint?: string; attention?: boolean; content: React.ReactNode }[] = [];
+  const items: StatusItem[] = [];
+  const focused = useRef<{ element: HTMLElement; section: Section; root: Node }>();
+  const focusAfterRemoval = (section: Section) => {
+    const button = triggers.current[section] ?? Object.values(triggers.current).find(Boolean);
+    if (button) button.focus({ preventScroll: true });
+    else onFocusComposer?.();
+  };
   const sources = [...(systemNotices?.notices ?? [])];
   if (compaction?.status === "failed") sources.push({
     id: `compaction:${compaction.task_id}`, kind: "compaction", message: compaction.error ?? "",
   });
+  // 只提示已确认的同步失败；普通重连和摘要准备不是用户待办。
+  const visibleSyncError = historySync?.error ?? input.syncError;
+  if (visibleSyncError) {
+    const kind = historySync ? "history-sync" : "execution-sync";
+    sources.push({ id: `${kind}:${visibleSyncError}`, kind, message: visibleSyncError,
+      onRetry: historySync?.onRetry ?? onRetrySync, hint: historySync?.cached ? t("thread.status.cached") : undefined });
+  } else if (historySync?.cached) {
+    sources.push({ id: "history-cache", kind: "feedback", message: t("thread.status.cached") });
+  }
   const selected = systemNotices?.selected;
   const reveal = selected && selected !== presentation.selected;
   const dismissed = [...presentation.dismissed].filter(id => sources.some(notice => notice.id === id));
@@ -93,120 +114,175 @@ export default function ThreadStatusBar({ queueActions, submission, tasks, teams
         && (ids.includes(notice.id) || current.dismissed.has(notice.id))).map(notice => notice.id)),
     }));
   };
-  const attention = notices.some(notice => notice.kind !== "feedback");
-  const onlyNotice = notices.length === 1 ? notices[0] : undefined;
-  if (notices.length) items.push({ id: "system", label: t("thread.status.system"),
-    status: notices.some(notice => notice.kind === "submission") ? t("thread.status.sendBlocked")
-      : onlyNotice?.kind === "feedback" ? onlyNotice.message
-        : onlyNotice?.kind === "execution-control" ? t("thread.status.executionControlFailed")
-          : onlyNotice?.kind === "navigation" ? t("thread.status.navigationFailed")
-            : onlyNotice?.kind === "compaction" ? t("thread.status.compactionFailed") : t("thread.status.systemCount", notices.length),
-    icon: "codicon-info", attention,
+  const noticeFailure = notices.find(notice => notice.kind !== "feedback");
+  const noticeSummary = noticeFailure
+    ? [noticeTitle(noticeFailure), notices.length === 1 ? failureSummary(noticeFailure.message) : "", noticeFailure.hint].filter(Boolean).join("\n")
+    : notices.length === 1 ? notices[0].message : "";
+  if (notices.length) items.push({
+    id: "system", icon: noticeFailure ? "codicon-warning" : "codicon-info", attention: Boolean(noticeFailure),
+    label: t("thread.status.systemCount", formatNumber(notices.length)),
+    hint: [noticeSummary, t("thread.status.systemHint")].filter(Boolean).join("\n"),
+    action: notices.length > 1 ? {
+      id: "clearNotices", label: t("thread.status.clearNotices"), tooltip: t("thread.status.clearNoticesHint"),
+      run: () => dismiss(notices.map(notice => notice.id)),
+    } : undefined,
     content: <ThreadSystemNotices notices={notices} onLocate={systemNotices?.onLocate}
       onPickModel={systemNotices?.onPickModel} onInspectContext={systemNotices?.onInspectContext}
-      onRefreshExecution={systemNotices?.onRefreshExecution}
-      onDismiss={id => dismiss([id])} onClear={() => dismiss(notices.map(notice => notice.id))} /> });
-  if (compaction && compaction.status in compactionLabels) {
-    const phase = compaction.status as keyof typeof compactionLabels;
-    const status = t(compactionLabels[phase]);
-    const hint = phase === "ready" ? t("thread.status.compactionAdoption") : undefined;
-    items.push({ id: "compaction", label: t("thread.status.compaction"), icon: "codicon-fold", status, hint,
-      content: <><p>{status}</p>{hint ? <p className="thread-status-summary">{hint}</p> : null}</> });
+      onRefreshExecution={systemNotices?.onRefreshExecution} onDismiss={id => dismiss([id])} />,
+  });
+  if (tasks && (tasks.items.length || tasks.error)) items.push({
+    id: "tasks", icon: "codicon-checklist", attention: Boolean(tasks.error),
+    label: tasks.items.length ? t("composer.tasks.count", formatNumber(tasks.items.length)) : t("thread.status.tasks"),
+    hint: [tasks.error ? t("thread.status.tasksFailed") : tasks.items.length === 1 ? composerTaskStatus(tasks.items[0]) : "", t("thread.status.tasksHint")].filter(Boolean).join("\n"),
+    action: { id: "manageTasks", label: t("composer.tasks.manage"), tooltip: t("thread.status.manageTasksHint"), run: tasks.onManage },
+    content: <ComposerTaskList {...tasks} />,
+  });
+  if (queued.length || submission?.count) {
+    const submissionNeedsAttention = Boolean(submission?.count && submission.attention);
+    items.push({
+      id: "queue", icon: "codicon-list-ordered", attention: submissionNeedsAttention || queueOperation === "failed",
+      label: t("thread.status.queueTotal", formatNumber(queued.length + (submission?.count ?? 0))),
+      hint: [
+        queueOperation === "failed" ? t("thread.status.withdrawFailed") : "",
+        queued.length ? t("thread.status.queueHint", formatNumber(queued.length)) : "",
+        submission?.count ? t("thread.status.submissionsHint", formatNumber(submission.count)) : "",
+      ].filter(Boolean).join("\n"),
+      action: queued.length > 1 && queueActions ? {
+        id: "withdrawQueue", label: t("chat.pending.withdrawAll"), tooltip: t("thread.status.withdrawQueueHint"),
+        enabled: queueOperation !== "clearing",
+        run: async () => {
+          setQueueOperation("clearing");
+          try { await queueActions.onClear(); setQueueOperation(undefined); }
+          catch (error) { report(errorMessage(error)); setQueueOperation("failed"); }
+        },
+      } : undefined,
+      content: <>
+        {queued.length > 0 && queueActions ? <QueueDetails conversations={queued} onRemove={queueActions.onRemove}
+          onChangePolicy={queueActions.onChangePolicy} onReorder={queueActions.onReorder} /> : null}
+        {submission?.content}
+      </>,
+    });
   }
-  const historyStatus = t(historyError ? "thread.status.syncFailed" : "thread.status.syncing");
-  if (historySync) items.push({ id: "history-sync", label: t("thread.status.synchronization"),
-    status: historyStatus, icon: "codicon-sync",
-    attention: Boolean(historySync.error),
+  if (questions.count > 0) items.push({
+    id: "questions", label: t("composer.questions.count", formatNumber(questions.count)),
+    hint: t("composer.questions.hint"), icon: "codicon-comment-discussion",
+    action: questions.count > 1 ? {
+      id: "clearQuestions", label: t("composer.questions.clear"), tooltip: t("thread.status.clearQuestionsHint"),
+      enabled: !questions.removing, run: () => setConfirmQuestions(true),
+    } : undefined,
+    content: presentation.open === "questions" && <ComposerQuestions {...questions} />,
+  });
+  if (teams && (teams.items.length || teams.error)) items.push({
+    id: "teams", icon: "codicon-organization", attention: Boolean(teams.error),
+    label: teams.items.length ? t("thread.status.teamCount", formatNumber(teams.items.length)) : t("child.teams"),
+    hint: [teams.error ? t("thread.status.teamsFailed") : "", t("thread.status.teamsHint")].filter(Boolean).join("\n"),
     content: <>
-      <p>{historyStatus}</p>
-      {historySync.cached ? <p>{t("thread.status.cached")}</p> : null}
-      {historyError ? <div className="thread-system-notice-heading">
-        <p {...historyErrorMenu}><TooltipText tooltip={historyError}>{failureSummary(historyError)}</TooltipText></p>
-        <TooltipButton type="button" className="composer-status-icon" aria-label={t("thread.status.refresh")}
-          tooltip={t("thread.status.refresh")} onClick={() => historySync.onRetry()}>
-          <span className="codicon codicon-refresh" aria-hidden="true" />
-        </TooltipButton>
-      </div> : null}
+      {teams.error ? <p>{t("composer.operationFailed")}</p> : null}
+      {teams.items.map(team => {
+        const activity = [
+          team.running_count && t("thread.status.teamRunning", formatNumber(team.running_count)),
+          team.queued_count && t("thread.status.queueCount", formatNumber(team.queued_count)),
+          team.paused_count && t("thread.status.teamPaused", formatNumber(team.paused_count)),
+        ].filter(Boolean).join(" · ");
+        return <TooltipButton key={team.team_id} type="button" className="thread-status-team"
+          tooltip={[team.name, activity, t("thread.status.teamOpenHint")].filter(Boolean).join("\n")}
+          onClick={() => teams.onOpen(team.team_id)}>
+          <span>{team.name}</span>{activity ? <small>{activity}</small> : null}
+          <span className="codicon codicon-chevron-right" aria-hidden="true" />
+        </TooltipButton>;
+      })}
     </>,
   });
-  if (tasks && tasks.items.length > 0) {
-    const status = t("composer.tasks.count", tasks.items.length);
-    items.push({ id: "tasks", label: t("thread.status.tasks"), icon: "codicon-checklist", status,
-      attention: Boolean(tasks.error), content: <><p className="thread-status-summary">{status}</p><ComposerTaskList {...tasks} /></> });
-  }
-  const queueStatus = [
-    queued.length > 0 ? t("thread.status.queueCount", queued.length) : "",
-    submission?.count ? t("thread.status.pendingSubmissionCount", submission.count) : "",
-  ].filter(Boolean).join(" · ");
-  if (queueStatus) items.push({ id: "queue", label: t("thread.status.queue"),
-    status: queueStatus, icon: "codicon-list-ordered", attention: submission?.attention,
-    content: <><p className="thread-status-summary">{queueStatus}</p>
-      {queued.length > 0 && queueActions ? <QueueDetails conversations={queued} {...queueActions} /> : null}
-      {submission?.content}</> });
-
-  if (questions.count > 0) {
-    const status = t("composer.questions.count", questions.count);
-    items.push({ id: "questions", label: t("thread.status.questions"), status,
-      hint: t("composer.questions.hint"), icon: "codicon-comment-discussion",
-      content: presentation.open.includes("questions")
-        ? <><p className="thread-status-summary">{status}</p><ComposerQuestions {...questions} /></> : null });
-  }
-  if (teams?.items.length) items.push({ id: "teams", label: t("child.teams"),
-    icon: "codicon-organization", attention: Boolean(teams.error),
-    content: teams.items.map(team => <button key={team.team_id} type="button" className="thread-status-team"
-      onClick={() => teams.onOpen(team.team_id)}>{team.name}
-      {team.running_count + team.queued_count + team.paused_count > 0 ? <small>
-        {t("child.teamActivity", formatNumber(team.running_count), formatNumber(team.queued_count), formatNumber(team.paused_count))}
-      </small> : null}</button>) });
   const ids = items.map(item => item.id);
-  // 只在条目增删时协调展示态；普通状态更新保留手动折叠和首次出现顺序。
+  // 按钮按第一次出现的顺序保留；被动更新不切走正在看的详情。
   if (ids.length !== presentation.ids.length || ids.some(id => !presentation.ids.includes(id))
     || selected !== presentation.selected || dismissed.length !== presentation.dismissed.size) {
     const added = ids.filter(id => !presentation.ids.includes(id));
-    const open = [...presentation.open.filter(id => ids.includes(id)), ...added.filter(id => id === "queue")];
-    if (reveal && ids.includes("system") && !open.includes("system")) open.push("system");
+    const open = reveal && ids.includes("system") ? "system"
+      : presentation.open && ids.includes(presentation.open) ? presentation.open
+        : !presentation.open && added.includes("queue") ? "queue" : undefined;
     setPresentation({ ids: [...presentation.ids.filter(id => ids.includes(id)), ...added], open, selected,
       dismissed: new Set(reveal ? dismissed.filter(id => id !== selected.id) : dismissed) });
   }
-  const previousOpen = useRef(presentation.open);
+  const openItem = items.find(item => item.id === presentation.open);
   useLayoutEffect(() => {
-    if (presentation.open.some(id => !previousOpen.current.includes(id)) && stack.current) stack.current.scrollTop = 0;
-    previousOpen.current = presentation.open;
+    if (stack.current) stack.current.scrollTop = 0;
   }, [presentation.open]);
   useLayoutEffect(() => {
     if (presentation.selected) triggers.current.system?.focus({ preventScroll: true });
   }, [presentation.selected]);
-  const toggle = (id: Section) => {
-    setPresentation(current => ({ ...current,
-      open: current.open.includes(id) ? current.open.filter(value => value !== id) : [...current.open, id] }));
-  };
+  useLayoutEffect(() => {
+    const last = focused.current;
+    if (!last || last.element.isConnected && !last.element.closest("[hidden]")) return;
+    focused.current = undefined;
+    const doc = last.element.ownerDocument;
+    const root = last.root;
+    // 只接住被删除/收起的焦点，不从外层工作台或原生菜单抢焦点。
+    if (doc.activeElement === doc.body || (root instanceof ShadowRoot && doc.activeElement === root.host && !root.activeElement)) {
+      focusAfterRemoval(last.section);
+    }
+  });
   if (!items.length) return null;
   const orderedItems = (ids.includes("system") ? ["system", ...presentation.ids.filter(id => id !== "system")] : presentation.ids)
     .flatMap(id => items.filter(item => item.id === id));
-  const panelOrder = [...presentation.open].reverse().concat(presentation.ids.filter(id => !presentation.open.includes(id)));
-  return <div className="thread-status-region" data-testid="thread-status" aria-label={t("thread.status.label")}>
+  const menu = (event: React.MouseEvent<HTMLButtonElement> | React.KeyboardEvent<HTMLButtonElement>, item: StatusItem, pointer = false) => {
+    if (!showMenu || !item.action || event.defaultPrevented) return;
+    event.preventDefault();
+    event.stopPropagation();
+    showMenu({ source: event.currentTarget, actions: [item.action], anchor: pointer && "clientX" in event
+      ? { x: event.clientX, y: event.clientY } : event.currentTarget });
+  };
+  return <div className="thread-status-region" data-testid="thread-status" aria-label={t("thread.status.label")}
+    onFocusCapture={event => {
+      const section = (event.target as HTMLElement).closest<HTMLElement>("[data-status-section], [data-status-panel], [data-status-menu]")?.dataset;
+      const id = section?.statusSection ?? section?.statusPanel ?? section?.statusMenu;
+      if (id) focused.current = { element: event.target as HTMLElement, section: id as Section, root: event.currentTarget.getRootNode() };
+    }}>
     <div className="thread-status">
       <div className="thread-status-stack" ref={stack}>
-      {panelOrder.map(id => {
-        const item = items.find(item => item.id === id);
-        return item ? <section key={id} id={`${panelPrefix}-${id}`} className="thread-status-detail-body"
-          role="region" aria-label={item.label} data-status-panel={id} hidden={!presentation.open.includes(id)}
+        {orderedItems.map(item => <section key={item.id} id={`${panelPrefix}-${item.id}`}
+          className="thread-status-detail-body" role="region" aria-label={item.label}
+          data-status-panel={item.id} hidden={presentation.open !== item.id}
           onKeyDown={event => {
-            if (event.key !== "Escape" || event.defaultPrevented) return;
-            event.preventDefault(); event.stopPropagation(); toggle(id); triggers.current[id]?.focus({ preventScroll: true });
-          }}>{item.content}</section> : null;
-      })}
-    </div>
-    <div className={`thread-status-row${presentation.open.length ? " has-details" : ""}`} role="group" aria-label={t("thread.status.label")}>
-      {orderedItems.map(item => <TooltipButton key={item.id} ref={node => { triggers.current[item.id] = node; }} type="button"
-        data-status-section={item.id} className={`thread-status-trigger${item.attention ? " needs-attention" : ""}`}
-        aria-label={item.label} tooltip={[item.status ?? item.label, item.hint].filter(Boolean).join("\n")}
-        aria-expanded={presentation.open.includes(item.id)} aria-controls={`${panelPrefix}-${item.id}`}
-        onClick={() => toggle(item.id)}>
-        <span className={`codicon ${item.icon}`} aria-hidden="true" /><span className="thread-status-label">{item.label}</span>
-      </TooltipButton>)}
+            if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
+            event.preventDefault(); event.stopPropagation();
+            setPresentation(current => ({ ...current, open: undefined }));
+            triggers.current[item.id]?.focus({ preventScroll: true });
+          }}>{item.content}</section>)}
       </div>
-      <span className="thread-status-announcement" role="status">{orderedItems.map(item => item.status ?? item.label).join(" · ")}</span>
+      <div className={`thread-status-row${openItem ? " has-details" : ""}`} role="group" aria-label={t("thread.status.label")}>
+        {orderedItems.map(item => {
+          const tip = [item.label, item.hint, showMenu && item.action ? t("thread.status.menuHint", item.action.label) : ""].filter(Boolean).join("\n");
+          return <TooltipButton key={item.id} ref={node => { triggers.current[item.id] = node; }} type="button"
+            data-status-section={item.id} className={`thread-status-trigger${item.attention ? " needs-attention" : ""}`}
+            aria-label={item.label} tooltip={tip} aria-haspopup={showMenu && item.action ? "menu" : undefined}
+            aria-expanded={presentation.open === item.id} aria-controls={`${panelPrefix}-${item.id}`}
+            onContextMenu={event => menu(event, item, true)}
+            onKeyDown={event => {
+              if (event.key === "ContextMenu" || event.key === "F10" && event.shiftKey) menu(event, item);
+            }}
+            onClick={() => setPresentation(current => ({ ...current, open: current.open === item.id ? undefined : item.id }))}>
+            <span className={`codicon ${item.icon}`} aria-hidden="true" /><span className="thread-status-label">{item.label}</span>
+          </TooltipButton>;
+        })}
+        {showMenu && openItem?.action ? <TooltipButton type="button" className="composer-status-icon thread-status-more"
+          data-status-menu={openItem.id}
+          aria-haspopup="menu" aria-label={t("thread.status.more", openItem.label)} tooltip={t("thread.status.more", openItem.label)}
+          onClick={event => menu(event, openItem)}>
+          <span className="codicon codicon-ellipsis" aria-hidden="true" />
+        </TooltipButton> : null}
+      </div>
+      <span className="thread-status-announcement" role="status">{noticeSummary || orderedItems.map(item => item.label).join(" · ")}</span>
     </div>
+    {confirmQuestions ? <WarmActionDialog open title={t("composer.questions.clear")} description={t("thread.status.clearQuestionsConfirm")}
+      confirmText={t("composer.questions.clear")} danger onClose={() => setConfirmQuestions(false)}
+      onConfirm={async () => {
+        const source = triggers.current.questions;
+        await questions.remove();
+        // 让确认框先完成自己的归焦，再接住被删除的留言入口。
+        source?.ownerDocument.defaultView?.requestAnimationFrame(() => {
+          if (!source.isConnected) focusAfterRemoval("questions");
+        });
+      }} /> : null}
   </div>;
 }

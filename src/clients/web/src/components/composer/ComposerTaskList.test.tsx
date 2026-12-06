@@ -16,22 +16,22 @@ const task: PersistentTaskDTO = {
   }, lifecycle: "active", phase: "waiting_trigger", recovering: false, created_at: undefined, updated_at: undefined,
 };
 const goal: PersistentTaskDTO = { ...task, task_id: "goal", application_type: "goal", configuration: undefined };
-const base: ComposerTasks = { items: [goal, task], loaded: true, error: null, onAction: async () => {}, onManage() {} };
+const base: Omit<ComposerTasks, "onManage"> = { items: [goal, task], loaded: true, error: null, onAction: async () => {} };
 const row = (renderer: ReactTestRenderer, id: string) => renderer.root.findByProps({ "data-task-id": id });
 const button = (renderer: ReactTestRenderer, id: string, name: string) => row(renderer, id).findByProps({ "aria-label": name });
 
-test("统一展示 Goal 与条件任务；行内按钮仅图标，暂停和详情固定原任务对象", async () => {
+test("统一展示 Goal 与条件任务；任务名直达详情，暂停等图标操作固定原任务对象", async () => {
   const calls: unknown[] = [];
   let renderer!: ReactTestRenderer;
   act(() => { renderer = create(<ComposerTaskList {...base} onAction={async (...args) => { calls.push(args); }} />); });
   expect(renderer.root.findAllByProps({ role: "listitem" })).toHaveLength(2);
   expect(row(renderer, "goal").findAllByProps({ "aria-label": "暂停任务" })).toHaveLength(0);
-  for (const control of [row(renderer, "goal"), row(renderer, "scheduled")].flatMap(item => item.findAllByType("button"))) {
-    expect(control.props.title).toBe(control.props["aria-label"]);
+  for (const control of [row(renderer, "goal"), row(renderer, "scheduled")].flatMap(item => item.findAllByType("button").filter(button => button.props.className === "composer-status-icon"))) {
+    expect(control.props["aria-label"]).toBeTruthy();
     expect(control.children.filter(child => typeof child === "string")).toHaveLength(0);
   }
   await act(async () => { await button(renderer, "scheduled", "暂停任务").props.onClick(); });
-  await act(async () => { await button(renderer, "goal", "查看任务详情").props.onClick(); });
+  await act(async () => { await row(renderer, "goal").findByProps({ className: "composer-task-name thread-status-link" }).props.onClick(); });
   expect(calls).toEqual([[task, "pause"], [goal, "details"]]);
   act(() => renderer.unmount());
 });
@@ -56,7 +56,7 @@ test("任务操作错误只标记原行并进入输出，不增加列表项；�
   act(() => { renderer = create(view([task])); });
   await act(async () => { await button(renderer, "scheduled", "暂停任务").props.onClick(); });
   expect(renderer.root.findAllByProps({ role: "listitem" })).toHaveLength(1);
-  expect(row(renderer, "scheduled").findByProps({ role: "alert" }).props.title).toBe("操作失败，详情见输出");
+  expect(row(renderer, "scheduled").findByProps({ role: "alert" }).props.children).toBe("操作失败，详情见输出");
   expect(JSON.stringify(renderer.toJSON())).not.toContain("HTTP 409");
   expect(messages).toEqual(["task_id=scheduled: HTTP 409 revision=7"]);
   act(() => renderer.update(view([{ ...task, revision: 8, lifecycle: "paused" }])));

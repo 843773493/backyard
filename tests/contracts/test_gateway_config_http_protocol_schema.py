@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import subprocess
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable
 from copy import deepcopy
 from pathlib import Path
 
@@ -36,6 +36,7 @@ from app.schemas.gateway.config import (
     GatewayConfigReloadStatusDTO,
     GatewayConfigSourceDTO,
 )
+from configs import GATEWAY_CONFIG_VERSION
 from configs.runtime import read_jsonc_object
 from tests.contracts.api.openapi_snapshots import OPENAPI_SNAPSHOTS
 
@@ -70,9 +71,9 @@ def test_configuration_event_stream_keeps_native_cursor_and_event_contract(gatew
     assert parameters["Last-Event-ID"]["required"] is False
     assert {"type": "string"} in parameters["Last-Event-ID"]["schema"]["anyOf"]
     response = operation["responses"]["200"]
-    assert response["content"] == {"text/event-stream": {"schema": {"type": "string"}}}
-    assert response["x-sse-events"]["config"]["$ref"] == "#/components/schemas/GatewayConfigEventDTO"
-    assert response["x-sse-events"]["error"]["$ref"] == "#/components/schemas/SseErrorDTO"
+    assert response["content"] == {"application/x-ndjson": {"schema": {"type": "string"}}}
+    assert response["x-realtime-events"]["config"]["$ref"] == "#/components/schemas/GatewayConfigEventDTO"
+    assert response["x-realtime-events"]["error"]["$ref"] == "#/components/schemas/SseErrorDTO"
 
 
 @pytest.mark.parametrize(("path", "method", "response", "request_model"), [
@@ -165,41 +166,36 @@ def test_configuration_export_rejects_drift_before_publishing(
 
 
 @pytest.fixture
-def configuration_owner(tmp_path: Path) -> Iterator[tuple[FastAPI, GatewayConfigReloadService]]:
+async def reloaded_gateway_app(tmp_path: Path) -> AsyncIterator[FastAPI]:
     # autouse装具提供隔离HOME和完整配置；不启动Gateway生命周期或复用开发服务。
     with GatewayStateStore(path=tmp_path / "gateway.sqlite") as store:
+        path = get_user_gateway_config_path()
         config = load_gateway_config(state_store=store)
         owner = GatewayConfigReloadService(
-            state_store=store, config=config, config_path=get_user_gateway_config_path(),
+            state_store=store, config=config, config_path=path,
             local_config_path=get_user_gateway_local_config_path(),
             schema_path=get_user_gateway_schema_path(),
             gateway_id="gateway_" + "c" * 32,
         )
         owner.initialize_active_snapshot()
+        payload = read_jsonc_object(path)
+        payload["settings"]["gateway"]["logging"]["runtime"]["level"] = "debug"
+        path.write_text(json.dumps(payload))
+        await owner.reload()
         application = FastAPI()
         application.add_middleware(TraceMiddleware)
         application.include_router(router)
         application.state.gateway_state = store
         application.state.gateway_config_reload = owner
         application.dependency_overrides[verify_gateway_access] = lambda: GatewayAuthContext(kind="local")
-        yield application, owner
+        yield application
 
 
 async def test_real_configuration_http_serialization_survives_all_generated_consumers(
-    configuration_owner: tuple[FastAPI, GatewayConfigReloadService], tmp_path: Path,
+    reloaded_gateway_app: FastAPI, tmp_path: Path,
 ) -> None:
-    application, owner = configuration_owner
-    path = get_user_gateway_config_path()
-    payload = read_jsonc_object(path)
-    logging = payload.setdefault("logging", {})
-    assert isinstance(logging, dict)
-    runtime = logging.setdefault("runtime", {})
-    assert isinstance(runtime, dict)
-    runtime["level"] = "debug"
-    path.write_text(json.dumps(payload))
-    await owner.reload()
     samples = {}
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://test") as client:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=reloaded_gateway_app), base_url="http://test") as client:
         for endpoint, name in (("sources", "GatewayConfigSourcesDTO"),
                                ("reload-status", "GatewayConfigReloadStatusDTO"),
                                ("events", "GatewayConfigEventsDTO")):
@@ -214,7 +210,11 @@ async def test_real_configuration_http_serialization_survives_all_generated_cons
         document = (await client.get(endpoint)).raise_for_status().json()["data"]
         request = {
             "gateway_id": document["gateway_id"], "source_key": document["source_key"],
-            "jsonc": "{ // 原生 Gateway local 来源\n}\n",
+            "jsonc": (
+                "{ // 原生 Gateway local 来源\n"
+                f'  "config_version": {GATEWAY_CONFIG_VERSION},\n'
+                '  "extends": "user:gateway",\n  "settings": {}\n}\n'
+            ),
             "base_file_digest": document["file_digest"], "base_layer_revision": document["layer_revision"],
             "base_layer_digest": document["layer_digest"], "expected_active_revision": document["active_revision"],
             "expected_active_digest": document["active_digest"], "idempotency_key": "contract-source",
@@ -231,7 +231,11 @@ async def test_real_configuration_http_serialization_survives_all_generated_cons
             message = ParseDict(samples[name], getattr(public_pb2, name)())
             assert type(message).FromString(message.SerializeToString()) == message
         request_proto = ParseDict(request, public_pb2.GatewayConfigSourceEditRequest())
-        assert request_proto.base_file_digest.WhichOneof("kind") == "null_value"
+        assert request_proto.base_file_digest.WhichOneof("kind") == "string_value"
+        assert request_proto.base_file_digest.string_value == document["file_digest"]
+        # 当前初始化会创建 local 来源；单独核对缺失文件摘要仍保留显式 null。
+        missing_digest = ParseDict({**request, "base_file_digest": None}, public_pb2.GatewayConfigSourceEditRequest())
+        assert missing_digest.base_file_digest.WhichOneof("kind") == "null_value"
         assert samples["GatewayConfigSourceDocumentDTO"]["edit"]["state"] == "active"
     assert samples["GatewayConfigSourcesDTO"]["policy_manifest"]
     assert samples["GatewayConfigSourcesDTO"]["sources"]

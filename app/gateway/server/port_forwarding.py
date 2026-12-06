@@ -2,11 +2,20 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import aclosing
 from typing import Annotated
 
 from boxteam_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
 
+from app.api.event_stream import (
+    EVENT_HEARTBEAT_INTERVAL_SECONDS,
+    EVENT_MEDIA_TYPE,
+    EVENT_NO_CACHE_HEADERS,
+    encode_event,
+    stream_events_with_heartbeat,
+)
 from app.gateway.auth import verify_gateway_token
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.routes._shared import get_registry
@@ -18,6 +27,7 @@ from app.schemas.gateway.port_forwarding import (
     PortForwardListDTO,
 )
 from app.schemas.internal_v2.common import APIResponse
+from app.schemas.internal_v2.sse import event_responses
 
 router = APIRouter(tags=["gateway-port-forwards"], dependencies=[Depends(verify_gateway_token)])
 logger = logging.getLogger(__name__)
@@ -59,77 +69,89 @@ async def port_forward_hosts(
 @router.get("/api/gateway/port-forwards", response_model=APIResponse[PortForwardListDTO])
 async def list_port_forwards(
     manager: Annotated[PortForwardManager, Depends(get_port_forward_manager)],
-    registry: Annotated[GatewayWorkspaceRegistry, Depends(get_registry)],
     request_id: str = Depends(get_request_id),
+    inspect_services: bool = False,
 ):
-    return APIResponse(data=PortForwardListDTO(gateway_id=registry.gateway_id, items=await manager.list()), request_id=request_id)
+    if inspect_services:
+        manager.request_process_refresh()
+    return APIResponse(data=await manager.snapshot(), request_id=request_id)
+
+
+@router.get("/api/gateway/port-forwards/events", response_class=StreamingResponse, responses=event_responses(
+    "端口转发状态与目标进程的完整快照",
+    {"snapshot": PortForwardListDTO}, models={"PortForwardListDTO": PortForwardListDTO},
+))
+async def watch_port_forwards(manager: Annotated[PortForwardManager, Depends(get_port_forward_manager)]):
+    async def snapshots():
+        async with aclosing(manager.observe()) as source:
+            async for snapshot in source:
+                yield encode_event("snapshot", snapshot)
+
+    return StreamingResponse(stream_events_with_heartbeat(
+        snapshots(), heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS, close_source_on_exit=True,
+    ), media_type=EVENT_MEDIA_TYPE, headers=EVENT_NO_CACHE_HEADERS)
 
 
 @router.post("/api/gateway/port-forwards", response_model=APIResponse[PortForwardListDTO])
 async def create_port_forward(
     payload: CreatePortForwardRequest,
     manager: Annotated[PortForwardManager, Depends(get_port_forward_manager)],
-    registry: Annotated[GatewayWorkspaceRegistry, Depends(get_registry)],
     request_id: str = Depends(get_request_id),
 ):
     try:
         await manager.create(payload)
     except Exception as error:
         raise port_forward_http_error(error) from error
-    return APIResponse(data=PortForwardListDTO(gateway_id=registry.gateway_id, items=await manager.list()), request_id=request_id)
+    return APIResponse(data=await manager.snapshot(), request_id=request_id)
 
 
 @router.put("/api/gateway/port-forwards/{forward_id}", response_model=APIResponse[PortForwardListDTO])
 async def update_port_forward(
     forward_id: str, payload: CreatePortForwardRequest,
     manager: Annotated[PortForwardManager, Depends(get_port_forward_manager)],
-    registry: Annotated[GatewayWorkspaceRegistry, Depends(get_registry)],
     request_id: str = Depends(get_request_id),
 ):
     try:
         await manager.update(forward_id, payload)
     except Exception as error:
         raise port_forward_http_error(error) from error
-    return APIResponse(data=PortForwardListDTO(gateway_id=registry.gateway_id, items=await manager.list()), request_id=request_id)
+    return APIResponse(data=await manager.snapshot(), request_id=request_id)
 
 
 @router.post("/api/gateway/port-forwards/{forward_id}/start", response_model=APIResponse[PortForwardListDTO])
 async def start_port_forward(
     forward_id: str,
     manager: Annotated[PortForwardManager, Depends(get_port_forward_manager)],
-    registry: Annotated[GatewayWorkspaceRegistry, Depends(get_registry)],
     request_id: str = Depends(get_request_id),
 ):
     try:
         await manager.set_running(forward_id, True)
     except Exception as error:
         raise port_forward_http_error(error) from error
-    return APIResponse(data=PortForwardListDTO(gateway_id=registry.gateway_id, items=await manager.list()), request_id=request_id)
+    return APIResponse(data=await manager.snapshot(), request_id=request_id)
 
 
 @router.post("/api/gateway/port-forwards/{forward_id}/stop", response_model=APIResponse[PortForwardListDTO])
 async def stop_port_forward(
     forward_id: str,
     manager: Annotated[PortForwardManager, Depends(get_port_forward_manager)],
-    registry: Annotated[GatewayWorkspaceRegistry, Depends(get_registry)],
     request_id: str = Depends(get_request_id),
 ):
     try:
         await manager.set_running(forward_id, False)
     except Exception as error:
         raise port_forward_http_error(error) from error
-    return APIResponse(data=PortForwardListDTO(gateway_id=registry.gateway_id, items=await manager.list()), request_id=request_id)
+    return APIResponse(data=await manager.snapshot(), request_id=request_id)
 
 
 @router.delete("/api/gateway/port-forwards/{forward_id}", response_model=APIResponse[PortForwardListDTO])
 async def delete_port_forward(
     forward_id: str,
     manager: Annotated[PortForwardManager, Depends(get_port_forward_manager)],
-    registry: Annotated[GatewayWorkspaceRegistry, Depends(get_registry)],
     request_id: str = Depends(get_request_id),
 ):
     try:
         await manager.delete(forward_id)
     except Exception as error:
         raise port_forward_http_error(error) from error
-    return APIResponse(data=PortForwardListDTO(gateway_id=registry.gateway_id, items=await manager.list()), request_id=request_id)
+    return APIResponse(data=await manager.snapshot(), request_id=request_id)

@@ -1141,11 +1141,22 @@ message McpAuthorizationResponseDTO {
   uint32 protocol_version = 6;
 }
 
+message MessageSkillSelection {
+  repeated string skill_refs = 1;
+}
+
+message ComposerSkillDTO {
+  string id = 1;
+  string name = 2;
+  string description = 3;
+}
+
 message MessageCreateRequest {
   optional string role = 1;
   string content = 2;
   repeated AttachmentRef attachments = 3;
   optional google.protobuf.Struct metadata = 4;
+  MessageSkillSelection skill_selection = 5;
 }
 
 message MessageDTO {
@@ -1188,6 +1199,8 @@ message MessageReplayRequest {
   optional int64 selection_revision = 4;
   // 省略时沿用原附件；显式空对象表示移除全部附件。
   MessageReplayAttachmentSelection attachment_selection = 5;
+  // 省略时沿用已冻结的技能；显式空对象表示移除全部。
+  MessageSkillSelection skill_selection = 6;
 }
 
 message MessageRunAccepted {

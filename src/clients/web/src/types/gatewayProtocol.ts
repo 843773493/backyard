@@ -145,15 +145,17 @@ export type GatewayConfigReloadStatusDTO = Omit<
   reason?: "invalid_config" | "restart_required" | "apply_failed" | "conflict" | "rejected" | "recovery_required" | null;
   layer_digests: Record<string, string | null>;
 };
-export type PortForwardDTO = Omit<OptionalFields<GatewayProtocol.PortForwardDTO>, "listener" | "destination" | "protocol" | "label" | "status" | "error"> & {
+export type PortForwardDTO = Omit<OptionalFields<GatewayProtocol.PortForwardDTO>, "listener" | "destination" | "protocol" | "label" | "status" | "error" | "service_process" | "service_error"> & {
   listener: PortForwardEndpoint;
   destination: PortForwardEndpoint;
   protocol: "http" | "https" | "tcp";
   label: string | null;
   status: "starting" | "active" | "error" | "stopped";
   error: string | null;
+  service_process?: GatewayProtocol.PortForwardProcessDTO | null;
+  service_error?: "connection_refused" | "connection_timeout" | "connection_failed" | null;
 };
-export type PortForwardListDTO = Omit<OptionalFields<GatewayProtocol.PortForwardListDTO>, "items"> & { items: PortForwardDTO[] };
+export type PortForwardListDTO = Omit<GatewayProtocol.PortForwardListDTO, "items"> & { items: PortForwardDTO[] };
 export type PortForwardHostsDTO = OptionalFields<GatewayProtocol.PortForwardHostsDTO>;
 export type ReorderGatewayWorkspacesRequest = OptionalFields<GatewayProtocol.ReorderGatewayWorkspacesRequest>;
 export type SshConnectionOptionDTO = OptionalFields<GatewayProtocol.SshConnectionOptionDTO>;

@@ -239,29 +239,49 @@ export async function listGatewayResources(
   );
 }
 
-export async function listPortForwards(port: number): Promise<GatewayPortForwardList> {
-  return unwrapApiData(await requestJson<APIResponse<GatewayPortForwardList>>(port, "/api/gateway/port-forwards"));
+const portForwardsPath = "/api/gateway/port-forwards";
+
+export async function listPortForwards(port: number, inspectServices = false): Promise<GatewayPortForwardList> {
+  return unwrapApiData(await requestJson<APIResponse<GatewayPortForwardList>>(port,
+    inspectServices ? `${portForwardsPath}?inspect_services=true` : portForwardsPath));
+}
+
+export async function watchPortForwards(port: number, onSnapshot: (value: GatewayPortForwardList, baseline: boolean) => void, signal: AbortSignal): Promise<void> {
+  let baseline = true;
+  await consumeRealtimeSubscription(port, () => ({ path: `${portForwardsPath}/events` }), {
+    signal, onConnected: () => { baseline = true; },
+    events: { snapshot: defineRealtimeEvent(data => {
+      const value = data as GatewayPortForwardList | null;
+      if (!value || typeof value.gateway_id !== 'string' || !Number.isSafeInteger(value.revision) || !Array.isArray(value.items)) {
+        throw new Error(t('hostPorts.invalidSnapshot'));
+      }
+      return value;
+    }, value => {
+      onSnapshot(value, baseline);
+      baseline = false;
+    }) },
+  });
 }
 
 export async function listPortForwardHosts(port: number) {
-  return unwrapApiData(await requestJson<APIResponse<import("./types/gatewayProtocol").PortForwardHostsDTO>>(port, "/api/gateway/port-forwards/hosts"));
+  return unwrapApiData(await requestJson<APIResponse<import("./types/gatewayProtocol").PortForwardHostsDTO>>(port, `${portForwardsPath}/hosts`));
 }
 
 export async function savePortForward(port: number, payload: CreateGatewayPortForwardRequest, forwardId?: string): Promise<GatewayPortForwardList> {
   return unwrapApiData(await requestJson<APIResponse<GatewayPortForwardList>>(port,
-    `/api/gateway/port-forwards${forwardId ? `/${encodeURIComponent(forwardId)}` : ''}`,
+    `${portForwardsPath}${forwardId ? `/${encodeURIComponent(forwardId)}` : ''}`,
     { method: forwardId ? "PUT" : "POST", body: JSON.stringify(payload) }));
 }
 
 export async function setPortForwardRunning(port: number, forwardId: string, enabled: boolean): Promise<GatewayPortForwardList> {
   return unwrapApiData(await requestJson<APIResponse<GatewayPortForwardList>>(port,
-    `/api/gateway/port-forwards/${encodeURIComponent(forwardId)}/${enabled ? 'start' : 'stop'}`,
+    `${portForwardsPath}/${encodeURIComponent(forwardId)}/${enabled ? 'start' : 'stop'}`,
     { method: "POST" }));
 }
 
 export async function deletePortForward(port: number, forwardId: string): Promise<GatewayPortForwardList> {
   return unwrapApiData(await requestJson<APIResponse<GatewayPortForwardList>>(port,
-    `/api/gateway/port-forwards/${encodeURIComponent(forwardId)}`, { method: "DELETE" }));
+    `${portForwardsPath}/${encodeURIComponent(forwardId)}`, { method: "DELETE" }));
 }
 
 export async function getWorkspaceNavigation(

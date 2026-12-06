@@ -5,7 +5,7 @@ import { MessageSubmissionRejectedError, MessageSubmissionUnknownError } from ".
 import { useAttachmentUpload } from "../../hooks/composer/useAttachmentUpload";
 import { useComposerState } from "../../hooks/app/appContext";
 import { useComposerSlashCommands } from "../../hooks/composer/useComposerSlashCommands";
-import { useComposerAttachments, useComposerDraft, writeComposerAttachments, type ComposerDraftController } from "../../hooks/composer/useComposerDraft";
+import { useComposerAttachments, useComposerDraft, useComposerSkills, writeComposerAttachments, writeComposerSkills, type ComposerDraftController } from "../../hooks/composer/useComposerDraft";
 import { useSkillUntrackCommand } from "../../hooks/composer/useSkillUntrackCommand";
 import { useExecutionControls } from "../../hooks/composer/useExecutionControls";
 import {
@@ -29,7 +29,8 @@ import ComposerActionButtons from "./ComposerActionButtons";
 import { useComposerSelection } from "./ComposerSelectionControls";
 import ComposerInput from "./ComposerInput";
 import MessageSubmissionRecovery from "./MessageSubmissionRecovery";
-import ComposerSlashCommandMenu from "./ComposerSlashCommandMenu";
+import ComposerSuggestionMenu from "./ComposerSuggestionMenu";
+import { ComposerSkillChips, useComposerReferences } from "./ComposerReferences";
 import ComposerViewControl from "./ComposerViewControl";
 import SessionNameDialog from "../overlays/SessionNameDialog";
 import { TooltipText } from "../overlays/TooltipButton";
@@ -93,7 +94,7 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
   const [renameDialogSubmitting, setRenameDialogSubmitting] = useState(false);
   const [renameDialogError, setRenameDialogError] = useState<string | null>(null);
   const confirm = useWarmConfirm();
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const viewMenuRef = useRef<HTMLDivElement | null>(null);
   // 同一份输入内容的重入闸门。产品明确支持「生成中继续排队下一条消息」
   // （运行状态显示在输入区上方），因此不能
@@ -102,7 +103,7 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
   // 重复触发仍可能读到尚未刷新的旧 input，导致同一 payload 被提交两次。
   // 该身份在每次提交同步建立、按 payload 去重，成功的同内容再提交不会被误挡，
   // 失败回填后也会被清空以允许重试。
-  const inFlightSubmissionRef = useRef<{ content: string; policy: QueueDispatchPolicy; executionId?: string } | null>(null);
+  const inFlightSubmissionRef = useRef<{ content: string; skillKey: string; policy: QueueDispatchPolicy; executionId?: string } | null>(null);
   const currentSessionId = state.currentSession?.session_id ?? null;
   const currentWorkspaceId =
     state.currentSessionWorkspaceId ?? state.activeGatewayWorkspaceId;
@@ -124,6 +125,7 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
     return () => onDraftReady?.(undefined);
   }, [onDraftReady, draftController, Boolean(readOnly)]);
   const [attachments, setAttachments] = useComposerAttachments(draftScopeKey, setAttachmentError);
+  const [skills, setSkills] = useComposerSkills(draftScopeKey, setAttachmentError);
   // 最近一次渲染的会话作用域键。提交失败回填必须按「发起提交时的作用域」归属，
   // 否则用户在发送在途期间切走会话后，失败回填会把上一个会话的输入写进新会话。
   const currentScopeKeyRef = useRef(currentSessionCacheKey);
@@ -421,7 +423,10 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
     compactLoading: state.compactLoading,
     getLatestAssistantContent,
     setInput,
-    clearAttachments: attachmentUpload.clear,
+    clearAttachments: () => {
+      attachmentUpload.clear();
+      if (skills.length) setSkills([]);
+    },
     setAttachmentError,
     setComposerNotice,
     setAgentMenuOpen: selection.setAgentMenuOpen,
@@ -438,6 +443,9 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
   });
 
   const slashMenuQuery = readOnly || dismissedSlashDraft === input ? null : slashQuery;
+  const references = useComposerReferences({ port: state.apiPort ?? DEFAULT_BACKEND_PORT, workspace: currentWorkspaceId,
+    scope: draftScopeKey, text: input, setText: setInput, skills, setSkills, anchorRef: textareaRef,
+    disabled: Boolean(readOnly || slashInput) });
   const highlightedSlashCommand = slashMenuQuery === null ? undefined : matchingSlashCommands[slashCommandIndex];
   const slashMenuSelection = highlightedSlashCommand?.disabled ? undefined : highlightedSlashCommand;
   const hintedSlashCommand = slashMenuSelection ?? slashInput?.command;
@@ -485,11 +493,14 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
     // 同步重入守卫：同一 payload 的提交尚在进行时，重复触发直接返回，不重复
     // 清空/发送/反馈。仅按 payload 身份去重，排队下一条不同内容不受影响。
     const inFlight = inFlightSubmissionRef.current;
-    if (inFlight && inFlight.content === content && inFlight.policy === queueDispatchPolicy && inFlight.executionId === executionId) {
+    const skillRefs = skills.map(skill => skill.id);
+    const skillKey = JSON.stringify(skillRefs);
+    if (inFlight && inFlight.content === content && inFlight.skillKey === skillKey && inFlight.policy === queueDispatchPolicy && inFlight.executionId === executionId) {
       return;
     }
     const submission = {
       content,
+      skillKey,
       policy: queueDispatchPolicy,
       executionId,
       scopeKey: currentSessionCacheKey,
@@ -504,7 +515,9 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
     const sentAttachments = attachments;
     const sentBrowserElementSelections = selectedBrowserElements;
     setInput("");
+    references.reset();
     setAttachments([]);
+    if (skills.length) setSkills([]);
     setSelectedBrowserElements([]);
     setAttachmentError("");
     setComposerNotice("");
@@ -520,6 +533,7 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
       })),
       queueDispatchPolicy,
       executionId,
+      ...(skillRefs.length ? [skillRefs] as const : [] as const),
     ).catch((error: unknown) => {
       const latestSubmission = inFlightSubmissionRef.current === submission;
       if (latestSubmission) {
@@ -533,6 +547,7 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
         // 覆盖它。空输入时才把未发出的内容恢复回来，避免用户的草稿凭空消失。
         setInput((current) => (current ? current : typedContent));
         setAttachments((current) => (current.length > 0 ? current : sentAttachments));
+        if (skills.length && !textareaRef.current?.value) setSkills(current => current.length ? current : skills);
         setSelectedBrowserElements((currentSelections) => (
           currentSelections.length > 0 ? currentSelections : sentBrowserElementSelections
         ));
@@ -547,6 +562,7 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
         void Promise.all([
           writeComposerDraft(submission.draftScopeKey, typedContent),
           writeComposerAttachments(submission.draftScopeKey, sentAttachments),
+          ...(skills.length ? [writeComposerSkills(submission.draftScopeKey, skills)] : []),
         ]).catch(cause => setStatus(t("composer.draftRestoreFailed", errorMessage(cause))));
       }
     }).then(() => {
@@ -558,6 +574,8 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
 
   const handleClear = () => {
     setInput("");
+    references.reset();
+    if (skills.length) setSkills([]);
     attachmentUpload.clear();
     setSelectedBrowserElements([]);
     setAttachmentError("");
@@ -579,6 +597,7 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (references.keyDown(e)) return;
     if (slashMenuQuery !== null && !e.ctrlKey && !e.metaKey && !e.altKey) {
       if (e.key === "Escape" || (e.key === "Tab" && e.shiftKey)) {
         e.preventDefault();
@@ -656,6 +675,8 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
               active={status?.active ?? true} activeJobId={state.currentActiveJobId}
               syncError={state.sessionExecutionSyncError} submission={submission}
               historySync={status?.historySync}
+              onFocusComposer={() => textareaRef.current?.focus({ preventScroll: true })}
+              onRetrySync={refreshTurnHistory}
               systemNotices={{ ...status?.systemNotices, notices,
                 onRefreshExecution: readOnly ? undefined : refreshExecutionControls,
                 onInspectContext: currentSessionId ? status?.systemNotices?.onInspectContext : undefined,
@@ -672,23 +693,29 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
             id: "input", "data-testid": "composer-input", placeholder: t("composer.placeholder"), value: input,
             onChange: event => {
               setInput(event.target.value);
+              references.capture(true);
               setDismissedSlashDraft(null);
               setComposerNotice("");
               setAttachmentError("");
             },
             onKeyDown: handleKeyDown,
+            onSelect: () => references.capture(),
           }}
           onAttachFiles={attachFiles}
           attachments={{ attachments, error: attachmentError, progress: attachmentUpload.progress,
             onRemove: fileId => { attachmentUpload.remove(fileId); setComposerNotice(""); }, onRetry: attachmentUpload.retry }}
-          beforeInput={<ComposerSlashCommandMenu
-            query={slashMenuQuery}
-            commands={matchingSlashCommands}
+          beforeInput={slashMenuQuery !== null ? <ComposerSuggestionMenu
+            label={t("composer.slash.label")}
+            options={matchingSlashCommands}
             activeIndex={slashCommandIndex}
             anchorRef={textareaRef}
             onSelect={selectSlashCommand}
-          />}
-          afterInput={selectedBrowserElements.length > 0 && (
+            hint={matchingSlashCommands.length > 8 ? t("composer.slash.more") : undefined}
+            empty={{ command: `/${slashMenuQuery}`, title: t("composer.slash.missing"), description: t("composer.slash.hint") }}
+          /> : references.menu}
+          afterInput={<>
+            <ComposerSkillChips skills={skills} onRemove={id => setSkills(current => current.filter(skill => skill.id !== id))} />
+            {selectedBrowserElements.length > 0 && (
             <div className="composer-browser-elements" aria-label={t("composer.selectedElements")}>
               {selectedBrowserElements.map(element => (
                 <div className="composer-browser-element" key={`${element.browserId}:${element.ref}`}>
@@ -706,7 +733,8 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
                 </div>
               ))}
             </div>
-          )}
+            )}
+          </>}
           toolbarLeft={<>
             <ComposerViewControl
               controlRef={viewMenuRef}

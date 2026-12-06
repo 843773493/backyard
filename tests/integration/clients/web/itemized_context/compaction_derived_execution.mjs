@@ -69,7 +69,6 @@ try {
   const base = `/api/v1/sessions/${session.session_id}`, threadBase = `${base}/threads/${session.thread_id}`;
   const surface = (target = session) => page.locator(`section.boxteam-thread[data-session-id="${target.session_id}"][data-thread-id="${target.thread_id}"]`);
   const compactionStatus = target => surface(target).locator('[data-status-section="compaction"]');
-  const compactionDetails = target => surface(target).locator('[data-status-panel="compaction"]');
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.locator(`button[data-session-id="${session.session_id}"]`)).toBeVisible({ timeout: 30000 });
   await page.locator(`button[data-session-id="${session.session_id}"]`).click();
@@ -296,6 +295,7 @@ print(json.dumps({"text": wire["messages"][-1]["content"], "tokens": estimate_wi
   await expect(capacityNotice).toBeVisible();
   await expect(capacityNotice.getByText('上下文准备受阻', { exact: true })).toBeVisible();
   await expect(capacityNotice.getByText('本次模型请求在发出前被拦截。', { exact: true })).toBeVisible();
+  await capacityNotice.getByText('查看预算明细', { exact: true }).click();
   const estimate = /input_estimate=(\d+), input_budget=(\d+)/.exec(failedJob.error_message);
   assert(estimate, failedJob.error_message);
   for (const tokens of estimate.slice(1)) {
@@ -323,10 +323,7 @@ print(json.dumps({"text": wire["messages"][-1]["content"], "tokens": estimate_wi
   await expect(surface(ordinary)).toBeVisible({ timeout: 30000 });
   const blocked = await send('新的强制保留输入：' + 'F'.repeat(Math.ceil(capacity * 0.22 * 4)), ordinary);
   await testControl({ action: 'acknowledged', operation_id: foregroundCalls[1], phase: 'model.response_ready' });
-  await expect(compactionStatus(ordinary)).toHaveText('压缩');
-  await expect(compactionDetails(ordinary)).toBeHidden();
-  await compactionStatus(ordinary).click();
-  await expect(compactionDetails(ordinary).getByText('正在压缩上下文')).toBeVisible();
+  await expect(compactionStatus(ordinary)).toHaveCount(0);
   assert.equal((await api(`/api/v1/jobs/${blocked.job_id}`, { headers })).status, 'running');
   assert(!(await readdir(process.env.BOXTEAM_BROWSER_MODEL_ARTIFACTS)).includes(`${foregroundCalls[0]}.json`));
   await testControl({ action: 'release', operation_id: foregroundCalls[1], phase: 'model.response_ready' }); gates.delete(foregroundCalls[1]);
@@ -396,9 +393,7 @@ print(json.dumps({"text": wire["messages"][-1]["content"], "tokens": estimate_wi
   assert.equal(requestedManual.status, 'scheduled');
   assert.equal(requestedManual.thread_id, manual.thread_id);
   await testControl({ action: 'acknowledged', operation_id: manualCalls[2], phase: 'model.response_ready' });
-  await expect(compactionStatus(manual)).toHaveText('压缩');
-  await compactionStatus(manual).click();
-  await expect(compactionDetails(manual).getByText('正在生成摘要')).toBeVisible();
+  await expect(compactionStatus(manual)).toHaveCount(0);
   assert(!(await readdir(process.env.BOXTEAM_BROWSER_MODEL_ARTIFACTS)).includes(`${manualCalls[3]}.json`));
   await testControl({ action: 'release', operation_id: manualCalls[2], phase: 'model.response_ready' }); gates.delete(manualCalls[2]);
   await expect.poll(async () => {
@@ -408,14 +403,7 @@ print(json.dumps({"text": wire["messages"][-1]["content"], "tokens": estimate_wi
   }, { timeout: 30000 }).toBe('ready');
   const manualReady = await information(manual);
   assert.equal(manualReady.candidate.task_id, requestedManual.task_id);
-  await expect(compactionStatus(manual)).toHaveText('压缩');
-  await expect(compactionDetails(manual).getByText('摘要已就绪')).toBeVisible();
-  await expect(compactionDetails(manual).getByText('将在下一次合适的模型请求中采用')).toBeVisible();
-  await compactionStatus(manual).click();
-  await expect(compactionDetails(manual)).toBeHidden();
-  await manualComposer.hover();
-  await compactionStatus(manual).hover();
-  await expect(page.getByRole('tooltip')).toContainText('将在下一次合适的模型请求中采用');
+  await expect(compactionStatus(manual)).toHaveCount(0);
   await done(await send('手动摘要准备好后的下一正常输入。', manual), '下一正常请求已采用手动摘要。', manual);
   await expect(compactionStatus(manual)).toHaveCount(0);
   const manualApplied = await information(manual);

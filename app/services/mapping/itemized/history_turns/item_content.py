@@ -16,6 +16,7 @@ from app.services.mapping.itemized.content_blocks import (
     reasoning_content_rows,
 )
 from app.services.mapping.itemized.provider_history import visible_text
+from app.services.mapping.user_message_content_projection import message_skill_metadata
 
 
 def _text_content(name: str, text: str) -> ThreadItemContentDTO:
@@ -75,7 +76,18 @@ def item_contents(item: CanonicalItemRecord, *, tool_output: str | None = None, 
             blocks = [payload] if "type" in payload else []
     else:
         blocks = list(iter_direct_content_blocks(payload))
-    texts = [block["text"] for block in blocks if isinstance(block.get("text"), str)]
+    texts: list[str] = []
+    skills: list[ThreadItemContentDTO] = []
+    for block in blocks:
+        text = block.get("text")
+        if not isinstance(text, str):
+            continue
+        skill = message_skill_metadata(block) if item.semantic_kind == "user_input" and not preserve_text else None
+        if skill is None:
+            texts.append(text)
+        else:
+            skills.append(ThreadItemContentDTO(name=f"${skill['name']}", language="plaintext",
+                content=text, encoding="utf-8"))
     if preserve_text and item.semantic_kind == "assistant_output":
         texts = [visible_text(blocks)]
     if item.semantic_kind == "reasoning":
@@ -116,6 +128,7 @@ def item_contents(item: CanonicalItemRecord, *, tool_output: str | None = None, 
             continue
         if isinstance(data, str) and isinstance(mime, str) and mime.startswith(("image/", "audio/", "video/")):
             contents.append(ThreadItemContentDTO(name=name, language="", mime_type=mime, content=data, encoding="base64"))
+    contents.extend(skills)
     if not contents:
         contents.append(ThreadItemContentDTO(name="content", language="json", encoding="utf-8",
             content=json.dumps(payload, ensure_ascii=False, indent=2)))

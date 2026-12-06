@@ -6,21 +6,9 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
-from boxteam.gateway.v2 import plugin_commands_pb2
-from boxteam.gateway.v2 import public_pb2 as gateway_public_pb2
-from boxteam.gateway.v2 import (
-    skill_sources_pb2 as gateway_skill_sources_pb2,
-)
-from boxteam.search.v1 import public_pb2 as search_public_pb2
-from boxteam.workspace.message.v1 import message_stream_pb2
-from boxteam.workspace.v2 import (
-    public_pb2 as workspace_public_pb2,
-)
-from boxteam.workspace.v2 import (
-    skill_sources_pb2,
-)
 from google.protobuf.descriptor import FileDescriptor
 from google.protobuf.descriptor_pb2 import FileDescriptorSet
+from google.protobuf.descriptor_pool import Default
 from pydantic.json_schema import JsonSchemaValue
 
 from tests.contracts.api.openapi_snapshots import OPENAPI_SNAPSHOTS
@@ -42,7 +30,12 @@ def gateway_openapi() -> JsonSchemaValue:
 
 @pytest.fixture
 def http_descriptor_bundle() -> FileDescriptorSet:
-    """HTTP 导出同时核对 Workspace 与 Gateway，依赖只登记一次。"""
+    """按 HTTP 导出的公开根构建可独立加载和变异的候选 descriptor。"""
+    from app.protocol.openapi import (
+        GATEWAY_HTTP_JSON_DESCRIPTORS,
+        HTTP_JSON_DESCRIPTORS,
+    )
+
     bundle = FileDescriptorSet()
     seen: set[str] = set()
 
@@ -54,8 +47,9 @@ def http_descriptor_bundle() -> FileDescriptorSet:
             collect(dependency)
         file.CopyToProto(bundle.file.add())
 
-    for descriptor in (workspace_public_pb2.DESCRIPTOR, gateway_public_pb2.DESCRIPTOR, plugin_commands_pb2.DESCRIPTOR, gateway_skill_sources_pb2.DESCRIPTOR, skill_sources_pb2.DESCRIPTOR, message_stream_pb2.DESCRIPTOR, search_public_pb2.DESCRIPTOR):
-        collect(descriptor)
+    pool = Default()
+    for name in (*HTTP_JSON_DESCRIPTORS.values(), *GATEWAY_HTTP_JSON_DESCRIPTORS.values()):
+        collect(pool.FindMessageTypeByName(name).file)
     return bundle
 
 

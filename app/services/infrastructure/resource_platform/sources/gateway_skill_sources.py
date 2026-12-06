@@ -280,7 +280,7 @@ class GatewaySkillSources:
         return result
 
     async def ensure_bound(self, gateway_id: str) -> None:
-        """真实 runtime 编译前建立来源；不参与 prepare 或 skill_load。"""
+        """为发现或首次执行建立共享来源；不参与模型请求准备或 skill_load。"""
         require_current_request_id("Gateway Skill source binding")
         state = self._state(gateway_id)
         async with state.lock:

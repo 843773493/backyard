@@ -708,6 +708,21 @@ body > #root {
   gap: 6px;
   padding: 6px 4px 0;
 }
+.composer-skill-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-block: 4px;
+}
+.composer-skill-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-inline-size: 100%;
+  padding: 1px 6px;
+  border: 1px solid var(--bt-border);
+  border-radius: var(--bt-radius-large);
+}
 .composer-browser-element {
   display: flex;
   align-items: center;

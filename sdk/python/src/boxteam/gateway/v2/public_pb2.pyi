@@ -1506,8 +1506,16 @@ class GatewayWorkspaceListDTO(_message.Message):
     active_workspace: GatewaySearchWorkspaceOwnerDTO
     def __init__(self, items: _Optional[_Iterable[_Union[GatewayWorkspaceDTO, _Mapping]]] = ..., active_workspace: _Optional[_Union[GatewaySearchWorkspaceOwnerDTO, _Mapping]] = ...) -> None: ...
 
+class PortForwardProcessDTO(_message.Message):
+    __slots__ = ("name", "pid")
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    PID_FIELD_NUMBER: _ClassVar[int]
+    name: str
+    pid: int
+    def __init__(self, name: _Optional[str] = ..., pid: _Optional[int] = ...) -> None: ...
+
 class PortForwardDTO(_message.Message):
-    __slots__ = ("forward_id", "protocol", "label", "status", "error", "gateway_id", "listener", "destination", "enabled")
+    __slots__ = ("forward_id", "protocol", "label", "status", "error", "gateway_id", "listener", "destination", "enabled", "retrying", "service_process", "service_error")
     FORWARD_ID_FIELD_NUMBER: _ClassVar[int]
     PROTOCOL_FIELD_NUMBER: _ClassVar[int]
     LABEL_FIELD_NUMBER: _ClassVar[int]
@@ -1517,6 +1525,9 @@ class PortForwardDTO(_message.Message):
     LISTENER_FIELD_NUMBER: _ClassVar[int]
     DESTINATION_FIELD_NUMBER: _ClassVar[int]
     ENABLED_FIELD_NUMBER: _ClassVar[int]
+    RETRYING_FIELD_NUMBER: _ClassVar[int]
+    SERVICE_PROCESS_FIELD_NUMBER: _ClassVar[int]
+    SERVICE_ERROR_FIELD_NUMBER: _ClassVar[int]
     forward_id: str
     protocol: str
     label: str
@@ -1526,15 +1537,20 @@ class PortForwardDTO(_message.Message):
     listener: PortForwardEndpoint
     destination: PortForwardEndpoint
     enabled: bool
-    def __init__(self, forward_id: _Optional[str] = ..., protocol: _Optional[str] = ..., label: _Optional[str] = ..., status: _Optional[str] = ..., error: _Optional[str] = ..., gateway_id: _Optional[str] = ..., listener: _Optional[_Union[PortForwardEndpoint, _Mapping]] = ..., destination: _Optional[_Union[PortForwardEndpoint, _Mapping]] = ..., enabled: _Optional[bool] = ...) -> None: ...
+    retrying: bool
+    service_process: PortForwardProcessDTO
+    service_error: str
+    def __init__(self, forward_id: _Optional[str] = ..., protocol: _Optional[str] = ..., label: _Optional[str] = ..., status: _Optional[str] = ..., error: _Optional[str] = ..., gateway_id: _Optional[str] = ..., listener: _Optional[_Union[PortForwardEndpoint, _Mapping]] = ..., destination: _Optional[_Union[PortForwardEndpoint, _Mapping]] = ..., enabled: _Optional[bool] = ..., retrying: _Optional[bool] = ..., service_process: _Optional[_Union[PortForwardProcessDTO, _Mapping]] = ..., service_error: _Optional[str] = ...) -> None: ...
 
 class PortForwardListDTO(_message.Message):
-    __slots__ = ("items", "gateway_id")
+    __slots__ = ("items", "gateway_id", "revision")
     ITEMS_FIELD_NUMBER: _ClassVar[int]
     GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
+    REVISION_FIELD_NUMBER: _ClassVar[int]
     items: _containers.RepeatedCompositeFieldContainer[PortForwardDTO]
     gateway_id: str
-    def __init__(self, items: _Optional[_Iterable[_Union[PortForwardDTO, _Mapping]]] = ..., gateway_id: _Optional[str] = ...) -> None: ...
+    revision: int
+    def __init__(self, items: _Optional[_Iterable[_Union[PortForwardDTO, _Mapping]]] = ..., gateway_id: _Optional[str] = ..., revision: _Optional[int] = ...) -> None: ...
 
 class PortForwardHostDTO(_message.Message):
     __slots__ = ("host_id", "label", "description", "kind")

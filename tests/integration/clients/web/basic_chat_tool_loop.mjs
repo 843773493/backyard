@@ -395,10 +395,10 @@ async function verifyInterruptFailure(page, owner, main, child, receipt) {
     expect(snapshot.data.job_id).toBe(receipt.job_id);
     expect(snapshot.data.execution_id).toBe(interceptions[0].executionId);
     expect(snapshot.data.state).toBe("running");
-    const notices = main.getByRole("button", { name: "提示", exact: true }).and(main.locator("[data-status-section=system]"));
+    const notices = main.locator("button[data-status-section=system]");
     await expect(notices).toBeVisible();
     if (await notices.getAttribute("aria-expanded") !== "true") await notices.click();
-    const notice = main.getByRole("region", { name: "提示", exact: true }).getByRole("listitem")
+    const notice = main.locator("section[data-status-panel=system]").getByRole("listitem")
       .filter({ hasText: detail });
     await expect(notice).toBeVisible();
     await expect(notice.locator("strong")).toHaveText("执行控制失败");

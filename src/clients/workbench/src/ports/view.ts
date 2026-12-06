@@ -50,8 +50,13 @@ export class PortsView extends ViewPane implements GridDelegate {
     @INotificationService private readonly notifications: INotificationService,
   ) {
     super(options, keybindings, menus, configuration, contexts, views, instantiation, opener, themes, hover);
-    this._register(this.model.onDidChange(() => this.update()));
-    this._register(this.onDidChangeBodyVisibility(visible => { if (visible) void this.model.refresh(); }));
+    this._register(this.model.onDidChange(() => {
+      // 后台快照到达时保留正在编辑的控件及光标；同一行已被删除时结束编辑。
+      if (this.edit && (this.edit.id === NEW ? this.model.draft : this.model.item(this.edit.id))) return;
+      this.edit = undefined;
+      this.update();
+    }));
+    this._register(this.onDidChangeBodyVisibility(visible => this.model.setVisible(visible)));
     this._register({ dispose: () => { this.progress?.done(); releasePanelToolbar(this); } });
   }
 
@@ -70,7 +75,7 @@ export class PortsView extends ViewPane implements GridDelegate {
       { headerRowHeight: 26, getHeight: () => 26 }, gridColumns(), renderers, {
         identityProvider: { getId: row => row.id }, multipleSelectionSupport: true,
         accessibilityProvider: { getWidgetAriaLabel: () => t('hostPorts.title'), getAriaLabel: row => row.id === ADD ? t('hostPorts.add')
-          : `${this.model.values(row.id).label || t('hostPorts.unnamed')}, ${this.model.error(row.id)}` },
+          : `${this.model.values(row.id).label || t('hostPorts.unnamed')}, ${this.model.details(row.id).text}` },
         keyboardNavigationLabelProvider: { getKeyboardNavigationLabel: row => row.id === ADD ? t('hostPorts.add') : this.model.values(row.id).label },
       }));
     this._register(this.table.onContextMenu(event => {
@@ -80,7 +85,7 @@ export class PortsView extends ViewPane implements GridDelegate {
     this._register(this.table.onMouseClick(event => { if (event.element?.id === ADD) this.add(); }));
     this._register(dom.addDisposableListener(this.tableNode, 'keydown', event => this.keydown(event)));
     this.update();
-    if (this.isBodyVisible()) void this.model.refresh();
+    this.model.setVisible(this.isBodyVisible());
   }
   override focus(): void { super.focus(); this.table?.domFocus(); }
   protected override layoutBody(height: number, width: number): void {
@@ -107,14 +112,15 @@ export class PortsView extends ViewPane implements GridDelegate {
     this.table.setSelection(rows.flatMap((row, index) => selected.includes(row.id) ? [index] : []));
     this.table.scrollTop = scrollTop;
     if (this.status) {
-      this.status.hidden = !this.model.loadError;
-      this.status.textContent = this.model.loadError;
+      const error = [this.model.loadError, this.model.observationError].filter(Boolean).join('\n');
+      this.status.hidden = !error;
+      this.status.textContent = error;
     }
     if (this.model.loading) this.progress ??= this.getProgressIndicator().show(true, 800);
     else { this.progress?.done(); this.progress = undefined; }
     publishPanelToolbar(this, this.id, [
       { id: 'add', kind: 'action', primary: true, icon: 'add', label: t('hostPorts.add'), disabled: this.model.hosts.length === 0, run: () => this.add() },
-      { id: 'refresh', kind: 'action', primary: true, icon: 'refresh', label: t('hostPorts.refresh'), disabled: this.model.loading || this.model.busy.size > 0, run: () => this.model.refresh() },
+      { id: 'refresh', kind: 'action', primary: true, icon: 'refresh', label: t('hostPorts.refresh'), disabled: this.model.loading || this.model.busy.size > 0, run: () => this.model.refresh(true) },
     ]);
     this.layoutGrid();
     if (refocus) this.focusEdit();
@@ -145,7 +151,9 @@ export class PortsView extends ViewPane implements GridDelegate {
     await this.model.edit(edit.id, edit.field, value);
     this.update();
     if (this.edit) return;
-    if (next && !this.model.error(edit.id)) this.beginEdit(edit.id, editableFields[(editableFields.indexOf(edit.field) + next + editableFields.length) % editableFields.length]);
+    if (next && !this.model.errors.has(edit.id) && (edit.id === NEW || this.model.item(edit.id))) {
+      this.beginEdit(edit.id, editableFields[(editableFields.indexOf(edit.field) + next + editableFields.length) % editableFields.length]);
+    }
     else this.table?.domFocus();
   }
   cancelEdit(): void { this.edit = undefined; this.update(); this.table?.domFocus(); }
@@ -156,7 +164,7 @@ export class PortsView extends ViewPane implements GridDelegate {
   private startAction(id: string): IAction {
     const item = this.model.item(id), busy = this.model.busy.has(id);
     return this.action('toggle', t(item?.status === 'active' ? 'hostPorts.stop' : 'hostPorts.start'),
-      busy ? 'loading codicon-modifier-spin' : item?.status === 'active' ? 'circle-filled' : item?.status === 'error' ? 'error' : 'circle-outline',
+      busy || item?.retrying || item?.status === 'starting' ? 'loading codicon-modifier-spin' : item?.status === 'active' ? 'circle-filled' : item?.status === 'error' ? 'error' : 'circle-outline',
       async () => { if (this.edit?.id === id) await this.finishEdit(this.edit.value, 0); await this.model.toggle(id); }, !busy);
   }
   private endpoint(id: string, side: 'listener' | 'destination'): string {
@@ -176,7 +184,7 @@ export class PortsView extends ViewPane implements GridDelegate {
     ] : [this.action('rename', t('hostPorts.rename'), 'edit', () => this.beginEdit(id, 'label'), enabled)];
     if (field === 'listenerAddress' || field === 'destinationAddress') return [this.action(`copy.${field}`, t('hostPorts.copy'), 'copy', () => this.copy(id, field === 'listenerAddress' ? 'listener' : 'destination')),
       ...(field === 'listenerAddress' && id !== NEW ? [this.action('delete', t('hostPorts.delete'), 'trash', () => this.model.remove(id), enabled)] : [])];
-    if (field === 'error' && this.model.error(id)) return [this.action('error.copy', t('hostPorts.copyError'), 'copy', () => this.clipboard.writeText(this.model.error(id))),
+    if (field === 'details' && this.model.error(id)) return [this.action('error.copy', t('hostPorts.copyError'), 'copy', () => this.clipboard.writeText(this.model.error(id))),
       this.action('error.details', t('hostPorts.errorDetails'), 'info', () => this.notifications.error(this.model.error(id)))];
     return [];
   }
@@ -197,7 +205,7 @@ export class PortsView extends ViewPane implements GridDelegate {
       const action = this.action(`protocol.${protocol}`, protocol.toUpperCase(), 'circle-outline', () => this.model.edit(id, 'protocol', protocol), enabled);
       action.checked = this.model.values(id).protocol === protocol; return action;
     })), this.action('rename', t('hostPorts.rename'), 'edit', () => this.beginEdit(id, 'label'), enabled));
-    if (this.model.error(id)) actions.push(new Separator(), ...this.actions(id, 'error'));
+    if (this.model.error(id)) actions.push(new Separator(), ...this.actions(id, 'details'));
     if (id === NEW) actions.push(...this.actions(id, 'label'));
     else actions.push(new Separator(), this.action('delete', t('hostPorts.delete'), 'trash', () => this.model.remove(id), enabled));
     return [...actions, new Separator(), add];

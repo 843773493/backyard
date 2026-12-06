@@ -3856,6 +3856,27 @@ export declare type GatewayWorkspaceListDTO = Message<"boxteam.gateway.v2.Gatewa
 export declare const GatewayWorkspaceListDTOSchema: GenMessage<GatewayWorkspaceListDTO>;
 
 /**
+ * @generated from message boxteam.gateway.v2.PortForwardProcessDTO
+ */
+export declare type PortForwardProcessDTO = Message<"boxteam.gateway.v2.PortForwardProcessDTO"> & {
+  /**
+   * @generated from field: string name = 1;
+   */
+  name: string;
+
+  /**
+   * @generated from field: uint32 pid = 2;
+   */
+  pid: number;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PortForwardProcessDTO.
+ * Use `create(PortForwardProcessDTOSchema)` to create a new message.
+ */
+export declare const PortForwardProcessDTOSchema: GenMessage<PortForwardProcessDTO>;
+
+/**
  * @generated from message boxteam.gateway.v2.PortForwardDTO
  */
 export declare type PortForwardDTO = Message<"boxteam.gateway.v2.PortForwardDTO"> & {
@@ -3903,6 +3924,21 @@ export declare type PortForwardDTO = Message<"boxteam.gateway.v2.PortForwardDTO"
    * @generated from field: bool enabled = 17;
    */
   enabled: boolean;
+
+  /**
+   * @generated from field: bool retrying = 18;
+   */
+  retrying: boolean;
+
+  /**
+   * @generated from field: boxteam.gateway.v2.PortForwardProcessDTO service_process = 19;
+   */
+  serviceProcess?: PortForwardProcessDTO | undefined;
+
+  /**
+   * @generated from field: string service_error = 20;
+   */
+  serviceError: string;
 };
 
 /**
@@ -3924,6 +3960,11 @@ export declare type PortForwardListDTO = Message<"boxteam.gateway.v2.PortForward
    * @generated from field: string gateway_id = 2;
    */
   gatewayId: string;
+
+  /**
+   * @generated from field: uint32 revision = 3;
+   */
+  revision: number;
 };
 
 /**

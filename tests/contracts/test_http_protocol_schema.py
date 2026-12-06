@@ -172,8 +172,12 @@ def test_agent_http_routes_register_their_actual_public_json_roots(http_openapi:
 def test_file_http_routes_register_their_actual_public_json_roots(http_openapi: JsonSchemaValue) -> None:
     schemas = http_openapi["components"]["schemas"]
     roots: set[str] = set()
+    prefix = "/api/v1/workspaces/{workspace_id}/workspace/files"
     for path, operations in http_openapi["paths"].items():
-        if not (path.startswith("/api/v1/workspaces/{workspace_id}/workspace/files") or "file-tree-" in path):
+        if not (path.startswith(prefix) or "file-tree-" in path):
+            continue
+        # /transfers 是 Gateway 与 Backend 之间单独授权的传输协议，不是公共文件操作 JSON 链。
+        if path == prefix + "/transfers" or path.startswith(prefix + "/transfers/"):
             continue
         for operation in operations.values():
             request = operation.get("requestBody", {}).get("content", {}).get("application/json")
@@ -233,7 +237,7 @@ def test_resource_routes_register_their_actual_requests_and_response_roots(http_
                 envelope = schemas[body["schema"]["$ref"].rsplit("/", 1)[1]]
                 roots.update(branch["$ref"].rsplit("/", 1)[1]
                              for branch in envelope["properties"]["data"]["anyOf"] if "$ref" in branch)
-    assert {"WorkspaceResourceDTO", "ResourceTransportGrantDTO", "SessionResourceListDTO"} <= roots
+    assert {"WorkspaceResourceDTO", "ResourceTransportGrantDTO", "SessionResourceListDTO", "SessionResourceDTO"} <= roots
     assert roots <= HTTP_JSON_DESCRIPTORS.keys(), f"资源入口缺少 proto 结构校验: {sorted(roots - HTTP_JSON_DESCRIPTORS.keys())}"
     assert_public_http_schemas(http_openapi)
 
@@ -423,6 +427,7 @@ def test_tool_http_routes_check_catalog_selection_test_and_connection_management
         "McpServerListResponseDTO", "McpConnectionOperationListResponseDTO", "McpConnectionOperationResponseDTO",
         "McpConnectionRequestDTO", "McpAuthorizationResponseDTO", "McpAuthorizationCallbackDTO", "ToolDTO", "ToolSelectionPatchRequest",
         "ToolTestStartRequest", "ToolTestRunDTO", "ToolTestRunListDTO",
+        "McpPrivateHeaderWriteRequestDTO", "McpPrivateHeaderWriteResponseDTO",
     }
     assert roots <= HTTP_JSON_DESCRIPTORS.keys(), f"工具入口缺少 proto 结构校验: {sorted(roots - HTTP_JSON_DESCRIPTORS.keys())}"
     assert_public_http_schemas(http_openapi)
@@ -753,7 +758,7 @@ def test_context_http_structure_checks_preserve_identity_uri_budget_and_skill_ru
     "TextMutationTransferDTO", "TextMutationReceiptDTO", "TextMutationFileDTO", "TextMutationSnapshotDTO",
     "SessionContextReadRequest", "SessionContextResourceDTO", "SessionContextProvenanceRefDTO",
     "SessionContextSearchMatchDTO", "SessionSkillUntrackResultDTO",
-    "AgentDTO", "AgentModelDTO", "WorkspaceDefaultAgentUpdateRequest", "WorkspaceDefaultModelPlanUpdateRequest",
+    "AgentDTO", "ConfiguredModelDTO", "WorkspaceDefaultAgentUpdateRequest", "WorkspaceDefaultModelPlanUpdateRequest",
 ])
 def test_export_rejects_fresh_http_proto_drift_without_overwriting_snapshots(
     tmp_path: Path, http_descriptor_bundle: FileDescriptorSet, message_name: str,

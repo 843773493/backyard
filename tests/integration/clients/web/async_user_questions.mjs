@@ -53,28 +53,28 @@ try {
   };
   await planChatCalls(session.session_id, thread.thread_id, [
     { label: 'questions', calls: [{ id: 'q1', name: 'ask_user_async', arguments: { markdown: '**部署环境**\n\n请确认测试或生产环境。' } },
-      { id: 'q2', name: 'ask_user_async', arguments: { markdown: '**日志保留**\n\n请确认保留周期。' } }] },
+      { id: 'q2', name: 'ask_user_async', arguments: { markdown: '**日志保留**\n\n请确认保留周期。' } },
+      { id: 'q3', name: 'ask_user_async', arguments: { markdown: '**维护窗口**\n\n请确认开始时间。' } }] },
     { label: 'continue', text: '我已留下问题，继续独立工作。' },
   ], 'browser-chat-tool-loop-stub', process.env.BOXTEAM_BROWSER_MODEL_ENDPOINT);
   result.phase = 'ask';
   await send('继续工作，有问题请留言');
   const trigger = surface.locator('[data-status-section="questions"]');
-  await expect(trigger).toHaveText('问题', { timeout: 30_000 });
+  await expect(trigger).toHaveText('留言 3', { timeout: 30_000 });
   await expect(trigger).toHaveAttribute('aria-expanded', 'false');
   result.collapsedBodyReads = result.reads.length;
   expect(result.collapsedBodyReads).toBe(0);
   await trigger.click();
-  await expect(surface.locator('[data-status-panel="questions"]')).toContainText('问题 · 2');
-  await expect(surface.locator('.composer-question')).toHaveCount(2);
-  await expect(surface.locator('.composer-question strong')).toHaveCount(2);
+  await expect(surface.locator('.composer-question')).toHaveCount(3);
+  await expect(surface.locator('.composer-question strong')).toHaveCount(3);
   await page.screenshot({ path: join(artifacts, 'questions.png') });
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await expect(trigger).toHaveText('问题', { timeout: 30_000 });
+  await expect(trigger).toHaveText('留言 3', { timeout: 30_000 });
   await expect(trigger).toHaveAttribute('aria-expanded', 'false');
   await trigger.click();
-  await expect(surface.locator('.composer-question')).toHaveCount(2);
+  await expect(surface.locator('.composer-question')).toHaveCount(3);
   await surface.locator('.composer-question button').first().click();
-  await expect(surface.locator('.composer-question')).toHaveCount(1);
+  await expect(surface.locator('.composer-question')).toHaveCount(2);
   result.questionsAfterDelete = (await api(questions, { headers })).count;
   await trigger.click();
   result.phase = 'queue';
@@ -113,12 +113,18 @@ try {
   const rowHeight = (await rows.last().boundingBox()).height;
   await queuedActions.press('Enter');
   await expect(menu.getByRole('menuitemradio', { checked: true })).toHaveText('执行结束后');
-  await expect(menu.getByRole('menuitem', { name: '全部撤回' })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: '撤回全部排队消息' })).toHaveCount(0);
   expect((await rows.last().boundingBox()).height).toBe(rowHeight);
   await page.screenshot({ path: join(artifacts, 'queue-menu-narrow.png') });
   await menu.getByRole('menuitemradio', { checked: true }).press('Escape');
   await expect(menu).toHaveCount(0);
   await expect(queuedActions).toBeFocused();
+  const queueTrigger = status.locator('button[data-status-section=queue]');
+  await queueTrigger.click({ button: 'right' });
+  await expect(queueTrigger).toHaveAttribute('aria-expanded', 'true');
+  const withdrawAll = page.getByRole('menuitem', { name: '撤回全部排队消息', exact: true });
+  await expect(withdrawAll).toBeVisible();
+  await withdrawAll.press('Escape');
   await queuedActions.click();
   await menu.getByRole('menuitem', { name: '撤回排队消息', exact: true }).click();
   await expect(rows).toHaveCount(2);
@@ -137,16 +143,25 @@ try {
     .sort((left, right) => left.ordinal - right.ordinal).map(turn => turn.user_messages[0].content);
   expect(result.consumedOrder).toEqual(['B 用户回答', 'A 普通消息']);
   await expect(rows).toHaveCount(0);
-  expect((await api(questions, { headers })).count).toBe(1);
+  expect((await api(questions, { headers })).count).toBe(2);
   await page.setViewportSize({ width: 720, height: 600 });
   await trigger.click();
-  await expect(surface.locator('.composer-question')).toHaveCount(1);
+  await expect(surface.locator('.composer-question')).toHaveCount(2);
   await page.screenshot({ path: join(artifacts, 'questions-narrow.png') });
+  const openBulkDelete = async () => {
+    await trigger.press('Shift+F10');
+    await page.getByRole('menuitem', { name: '删除全部留言', exact: true }).press('Enter');
+    return page.getByRole('dialog', { name: '删除全部留言', exact: true });
+  };
+  await (await openBulkDelete()).getByRole('button', { name: '取消', exact: true }).click();
+  await expect(surface.locator('.composer-question')).toHaveCount(2);
+  const dialog = await openBulkDelete();
   const cleared = page.waitForResponse(response => response.request().method() === 'DELETE'
     && new URL(response.url()).pathname === questions);
-  await surface.locator('.composer-questions .thread-status-list-actions button').click();
+  await dialog.getByRole('button', { name: '删除全部留言', exact: true }).click();
   expect((await cleared).ok()).toBe(true);
   await expect(trigger).toHaveCount(0);
+  await expect(composer).toBeFocused();
   result.questionsAfterClear = (await api(questions, { headers })).count;
   result.phase = 'complete';
 } catch (error) {

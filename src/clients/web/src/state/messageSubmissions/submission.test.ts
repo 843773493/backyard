@@ -166,6 +166,7 @@ test("拒绝状态保存失败仍保留唯一冻结输入，不向Composer报告
 
 test("拒绝输入不在重启时发送；明确重提原子交接，丢弃不影响B及共享引用", async () => {
   const request = input();
+  request.message.skill_selection = { skill_refs: ["skill-entry:workspace:review"] };
   const record = await freezeMessageSubmission(owner, request);
   const shared = await freezeMessageSubmission(owner, { ...request, operation_id: `op_${crypto.randomUUID()}` });
   const draftKey = `submission-draft-${owner.threadId}`;
@@ -186,10 +187,14 @@ test("拒绝输入不在重启时发送；明确重提原子交接，丢弃不�
   const next = await resubmitRejectedMessage(rejected, "明确编辑后的A");
   expect(next.request.operation_id).not.toBe(request.operation_id);
   expect(next.request.message.attachments).toEqual(request.message.attachments);
+  expect(next.request.message.skill_selection).toEqual(request.message.skill_selection);
   expect("run" in next.request && next.request.run).toEqual(request.run);
   expect((await loadMessageSubmissions(owner)).map(item => item.request.operation_id)).toEqual([next.request.operation_id, shared.request.operation_id]);
   await releaseMessageSubmission(next);
   expect((await loadMessageSubmissions(owner))[0]!.request.message.attachments).toEqual(shared.request.message.attachments);
+  const omitted = await resubmitRejectedMessage((await loadMessageSubmissions(owner))[0]!, "不带失效技能重新发送", true);
+  expect(omitted.request.message.skill_selection).toBeUndefined();
+  expect(omitted.request.message.attachments).toEqual(shared.request.message.attachments);
   expect(await readComposerDraft(draftKey)).toBe("草稿B");
 });
 

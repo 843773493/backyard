@@ -1,0 +1,23 @@
+import { requestJson, unwrapApiData, workspaceHeader } from "./http";
+import { getWorkspaceFileRoots } from "./workspaceFilesystem";
+import { workspaceOwnerFromKey } from "./workspaceIdentity";
+import type { APIResponse } from "../types/backend";
+import type { ComposerSkillDTO, ResourceNavigationResultDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
+
+export type ComposerSkill = Pick<ComposerSkillDTO, "id" | "name">;
+
+export async function listComposerSkills(port: number, workspace: string, query: string, signal: AbortSignal) {
+  return unwrapApiData(await requestJson<APIResponse<ComposerSkillDTO[]>>(port,
+    `/api/v1/resources/composer-skills?${new URLSearchParams({ query })}`, { headers: workspaceHeader(workspace), signal }));
+}
+
+export async function searchComposerFiles(port: number, workspace: string, query: string, signal: AbortSignal) {
+  const { workspaceId } = workspaceOwnerFromKey(workspace);
+  const roots = await getWorkspaceFileRoots(port, workspace, signal);
+  return unwrapApiData(await requestJson<APIResponse<ResourceNavigationResultDTO>>(port,
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/resources/navigation`, {
+      method: "POST", headers: workspaceHeader(workspace), signal,
+      body: JSON.stringify({ uri: roots.workspace_uri, operation: "search", query, search_mode: "fuzzy",
+        search_options: { files_only: true }, limit: 20, timeout_ms: 5000 }),
+    }));
+}

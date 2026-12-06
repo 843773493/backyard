@@ -56,7 +56,7 @@ async def test_questions_and_queue_reorder_through_real_workbench(chat_backend, 
     actual = json.loads(result_path.read_text())
     assert actual["phase"] == "complete" and actual["pageErrors"] == []
     assert actual["collapsedBodyReads"] == 0
-    assert actual["questionsAfterDelete"] == 1
+    assert actual["questionsAfterDelete"] == 2
     assert actual["questionsAfterClear"] == 0
     assert actual["order"] == ["B 用户回答", "A 普通消息"]
     assert actual["consumedOrder"] == ["B 用户回答", "A 普通消息"]

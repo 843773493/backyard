@@ -136,15 +136,15 @@ afterEach(() => {
 const executionMocks: Array<() => void> = [];
 
 describe("Composer 切换类动作失败必须可见", () => {
-  test("权威状态确认失败进入输出，不新增状态栏入口或错误块", () => {
+  test("执行同步失败在状态栏可见，原始诊断仍进入输出", () => {
     installComposerEnvironment();
     const state = appState([agent("default")]);
     state.sessionExecutionSyncError = "工作区连接已断开";
     const messages: string[] = [];
     const renderer = mountComposer(state, baseActions(), message => messages.push(message));
     expect(messages.some(message => message.includes("工作区连接已断开"))).toBe(true);
-    expect(renderer.root.findAllByProps({ "data-status-section": "sync" })).toHaveLength(0);
-    expect(JSON.stringify(renderer.toJSON())).not.toContain("工作区连接已断开");
+    expect(renderer.root.findByProps({ "data-status-section": "system" }).props["aria-label"]).toBe("提示 1");
+    expect(renderer.root.findByProps({ "data-status-panel": "system" }).props.hidden).toBe(true);
     act(() => renderer.unmount());
   });
 
@@ -176,13 +176,13 @@ describe("Composer 切换类动作失败必须可见", () => {
       loaded: true, error: null, onAction: async () => {}, onManage() {},
     });
     expect(renderer.root.findAllByProps({ "data-status-section": "goal" })).toHaveLength(0);
-    expect(renderer.root.findByProps({ "data-status-section": "tasks" }).props["aria-label"]).toBe("任务");
+    expect(renderer.root.findByProps({ "data-status-section": "tasks" }).props["aria-label"]).toBe("任务 1");
     expect(renderer.root.findByProps({ "data-task-id": "goal_1" })).toBeDefined();
     expect(JSON.stringify(renderer.toJSON())).toContain("完成当前任务并验证结果");
     act(() => renderer.unmount());
   });
 
-  test("同一任务订阅错误只输出一次，不新增入口或错误详情卡片", () => {
+  test("同一任务订阅错误只输出一次，已有任务分区承接错误摘要", () => {
     installComposerEnvironment();
     const state = appState([agent("default")]);
     state.goalError = "HTTP 503 · task-stream";
@@ -190,9 +190,8 @@ describe("Composer 切换类动作失败必须可见", () => {
     const renderer = mountComposer(state, baseActions(), message => messages.push(message), {
       items: [], loaded: true, error: state.goalError, onAction: async () => {}, onManage() {},
     });
-    expect(messages).toEqual(["持续任务: HTTP 503 · task-stream"]);
-    expect(renderer.root.findAllByType("button").filter(button => button.props["data-status-section"]))
-      .toHaveLength(0);
+    expect(messages).toEqual(["任务: HTTP 503 · task-stream"]);
+    expect(renderer.root.findByProps({ "data-status-section": "tasks" }).props.className).toContain("needs-attention");
     expect(JSON.stringify(renderer.toJSON())).not.toContain("HTTP 503");
     act(() => renderer.unmount());
   });

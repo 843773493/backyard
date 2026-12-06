@@ -230,6 +230,62 @@
   max-width: min(90%, 760px);
 }
 
+.chat-user-skill-marker {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  inline-size: 100%;
+  block-size: 12px;
+  margin-block-start: 1px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--bt-radius-small);
+  color: var(--bt-text-muted);
+  background: transparent;
+}
+
+button.chat-user-skill-marker {
+  cursor: pointer;
+}
+
+.chat-user-skill-marker:is(:hover, :focus-visible) {
+  color: var(--bt-chat-request-foreground);
+}
+
+.chat-user-skill-marker:focus-visible {
+  outline: 1px solid var(--bt-focus-border);
+}
+
+.chat-user-skill-rule {
+  display: grid;
+  grid-template-columns: min(6px, 10%) 1fr 4px 1fr min(6px, 10%);
+  align-items: center;
+  gap: min(4px, 4%);
+  inline-size: 100%;
+}
+
+.chat-user-skill-rule::before,
+.chat-user-skill-rule::after {
+  content: "";
+}
+
+.chat-user-skill-rule::before,
+.chat-user-skill-rule::after {
+  border-block-start: 1px solid currentColor;
+}
+
+.chat-user-skill-rule > span:not(:nth-child(2)) {
+  border-block-start: 1px dashed currentColor;
+}
+
+.chat-user-skill-rule > span:nth-child(2) {
+  box-sizing: border-box;
+  block-size: 4px;
+  border: 1px solid currentColor;
+  border-radius: 1px;
+  transform: rotate(45deg);
+}
+
 .chat-response-bubble {
   box-sizing: border-box;
   max-width: 100%;

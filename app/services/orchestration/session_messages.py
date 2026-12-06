@@ -376,6 +376,7 @@ class SessionMessageOrchestrator:
                 **message.metadata,
                 "boxteam_model_plan_id": selection.model_plan_id,
             }
+            job_message_metadata.pop("message_skills", None)
             if automation_source_id is not None:
                 job_message_metadata["internal"] = True
             if execution_binding is None:

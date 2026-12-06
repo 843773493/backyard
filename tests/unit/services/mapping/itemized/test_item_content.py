@@ -61,6 +61,28 @@ def test_attachment_uses_its_canonical_reference_and_unknown_structure_stays_jso
     assert content.language == "json" and '"unknown": 42' in content.content
 
 
+def test_user_skill_has_its_own_read_only_document_alongside_attachments(item):
+    uri = "boxteam://gateway_1/workspace/workspace_1/resources/attachments/att_1/original/content"
+    frozen = "## 已冻结的版本\n\n```sh\necho hello\n```\n"
+    message = item({
+        "content": [
+            {"type": "text", "text": "正文"},
+            {"type": "text", "text": frozen, "metadata": {
+                "origin": "generated", "kind": "message_skill",
+                "id": "skill-entry:workspace:demo", "name": "demo", "revision": "original",
+            }},
+        ],
+        "attachments": [{"file_id": uri, "name": "attachment.txt"}],
+    }, kind="user_input", payload_kind="structured_content")
+
+    body, attachment, skill = item_contents(message)
+    assert body.content == "正文"
+    assert (attachment.name, attachment.uri) == ("attachment.txt", uri)
+    assert (skill.name, skill.language, skill.content) == ("$demo", "plaintext", frozen)
+    raw, _ = item_contents(message, preserve_text=True)
+    assert raw.content == "正文" + frozen
+
+
 def test_protected_item_is_not_exposed_by_content_open(item):
     protected = replace(item("hidden"), source_manifest=ItemSourceManifest(
         source_revision="revision", visibility="public", protection="protected",

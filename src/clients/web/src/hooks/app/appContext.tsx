@@ -47,6 +47,7 @@ export interface AppContextType {
     attachments?: AttachmentRef[],
     queueDispatchPolicy?: QueueDispatchPolicy,
     executionId?: string,
+    skillRefs?: string[],
   ) => Promise<void>;
   removePendingRequest: (messageId: string) => Promise<void>;
   clearPendingRequests: () => Promise<void>;
@@ -81,6 +82,7 @@ export interface AppContextType {
     displayContent: string,
     content?: string,
     attachments?: AttachmentRef[],
+    skillRefs?: string[],
   ) => Promise<void>;
   compactSession: () => Promise<SessionCompactResult>;
   refreshGoal: () => Promise<SessionGoal | null>;

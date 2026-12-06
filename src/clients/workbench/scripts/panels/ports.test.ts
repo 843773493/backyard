@@ -7,8 +7,11 @@ const forward: GatewayPortForward = { gateway_id: 'gateway', forward_id: 'rule',
   destination: { host_id: 'remote', address: '127.0.0.1', port: 8080 }, protocol: 'tcp', enabled: true, status: 'active', error: null };
 function fixture() {
   let items = [structuredClone(forward)];
+  let revision = 0;
+  const snapshot = () => ({ gateway_id: 'gateway', revision, items: structuredClone(items) });
   const api: PortApi = {
-    list: mock(async () => ({ gateway_id: 'gateway', items: structuredClone(items) })),
+    list: mock(async () => snapshot()),
+    watch: mock(async () => {}),
     hosts: mock(async () => ({ gateway_id: 'gateway', items: [
       { host_id: 'local', label: 'Gateway Host', description: '', kind: 'local' as const },
       { host_id: 'remote', label: 'SSH Host', description: '', kind: 'ssh' as const },
@@ -17,13 +20,15 @@ function fixture() {
       const updated = { ...payload, label: payload.label ?? null, forward_id: id ?? 'new', gateway_id: 'gateway',
         status: payload.enabled ? 'active' as const : 'stopped' as const, error: null };
       items = id ? items.map(item => item.forward_id === id ? updated : item) : [...items, updated];
-      return { gateway_id: 'gateway', items: structuredClone(items) };
+      revision++;
+      return snapshot();
     }),
     setRunning: mock(async (_port, id, running) => {
       items = items.map(item => item.forward_id === id ? { ...item, enabled: running, status: running ? 'active' : 'stopped' } : item);
-      return { gateway_id: 'gateway', items: structuredClone(items) };
+      revision++;
+      return snapshot();
     }),
-    remove: mock(async (_port, id) => { items = items.filter(item => item.forward_id !== id); return { gateway_id: 'gateway', items: structuredClone(items) }; }),
+    remove: mock(async (_port, id) => { items = items.filter(item => item.forward_id !== id); revision++; return snapshot(); }),
   };
   return { api, model: new PortModel(api) };
 }

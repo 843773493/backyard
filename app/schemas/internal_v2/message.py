@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
 
 from .attachment import AttachmentRef, ResolvedAttachmentRef
 from .common import MessageRole, RunMode, TimestampedDTO
@@ -13,11 +13,31 @@ from .job import (
 from .pending_request import QueueDispatchPolicy
 
 
+class MessageSkillSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    skill_refs: list[Annotated[str, Field(min_length=1, max_length=1024)]] = Field(default_factory=list, max_length=8)
+
+    @field_validator("skill_refs")
+    @classmethod
+    def unique_skill_refs(cls, refs: list[str]) -> list[str]:
+        if len(set(refs)) != len(refs):
+            raise ValueError("同一条消息不能重复选择同一技能")
+        return refs
+
+
+class ComposerSkillDTO(BaseModel):
+    id: str
+    name: str
+    description: str
+
+
 class MessageCreateRequest(BaseModel):
     role: MessageRole = MessageRole.user
     content: str
     attachments: list[AttachmentRef] = Field(default_factory=list)
     metadata: dict[str, object] = Field(default_factory=dict)
+    skill_selection: MessageSkillSelection | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("metadata")
     @classmethod
@@ -130,6 +150,7 @@ class MessageReplayRequest(BaseModel):
     acknowledge_context_only: bool = False
     selection_revision: int | None = Field(default=None, ge=1)
     attachment_selection: MessageReplayAttachmentSelection | None = None
+    skill_selection: MessageSkillSelection | None = None
 
 
 class MessageReplayAccepted(MessageRunAccepted):
@@ -150,6 +171,7 @@ class MessageDTO(TimestampedDTO):
     content: str
     attachments: list[ResolvedAttachmentRef] = Field(default_factory=list)
     metadata: dict[str, object] = Field(default_factory=dict)
+    _skill_blocks: tuple[dict[str, object], ...] = PrivateAttr(default=())
 
 
 class AgentStateMessagesDTO(BaseModel):

@@ -1127,7 +1127,7 @@ try {
   const unavailable = await unavailableResponse;
   expect(unavailable.status()).toBe(404);
   const notice = internalPane.getByTestId('thread-status');
-  await notice.getByRole('button',{name:'提示',exact:true}).click();
+  await notice.locator("button[data-status-section=system]").click();
   await expect(notice.getByText('Item 不存在或已不在当前 Thread 的可见历史中',{exact:false})).toBeVisible();
   await expect(notice.getByText('无法在聊天视口中完成定位',{exact:false})).toHaveCount(0);
   anchorPhase = undefined;
@@ -1155,7 +1155,7 @@ try {
   try {
     await expect(mark).toHaveText(query);
   } catch (error) {
-    const notice = sourcePane.getByTestId('thread-status').getByRole('button',{name:'提示',exact:true});
+    const notice = sourcePane.getByTestId('thread-status').locator("button[data-status-section=system]");
     if (await notice.isVisible()) {
       await notice.click();
       result.toolNavigationNotice = await sourcePane.getByTestId('thread-status').innerText();

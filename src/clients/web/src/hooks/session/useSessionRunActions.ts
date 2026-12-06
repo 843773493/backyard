@@ -170,11 +170,12 @@ export function useSessionRunActions({
       attachments: AttachmentRef[] = [],
       queueDispatchPolicy: QueueDispatchPolicy = "after_execution",
       executionId?: string,
+      skillRefs: string[] = [],
     ) => {
       if (executionId !== undefined) {
         if (!currentSession || !currentSessionGatewayWorkspaceId || !submissionThread) throw new Error("补充输入缺少精确执行归属");
         const receipt = await sendExecutionSteer(apiPort, { workspaceKey: currentSessionGatewayWorkspaceId,
-          sessionId: currentSession.session_id, threadId: submissionThread }, executionId, content, attachments);
+          sessionId: currentSession.session_id, threadId: submissionThread }, executionId, content, attachments, undefined, skillRefs);
         receiveExecutionSteer(receipt);
         return;
       }
@@ -277,6 +278,7 @@ export function useSessionRunActions({
           targetThreadId,
           pendingSubmissionId,
           selection.revision,
+          skillRefs,
         );
         if (currentThreadId !== undefined && accepted.thread_id !== targetThreadId) throw new Error("消息接受结果的 Thread 归属不一致");
       } catch (error) {
@@ -494,6 +496,7 @@ export function useSessionRunActions({
     displayContent: string,
     content?: string,
     attachments?: AttachmentRef[],
+    skillRefs?: string[],
   ) => {
     const session = currentSession;
     if (!session) {
@@ -524,6 +527,7 @@ export function useSessionRunActions({
           attachment_selection: action === "edit_and_continue" && attachments !== undefined
             ? { attachments }
             : undefined,
+          skill_selection: action === "edit_and_continue" && skillRefs !== undefined ? { skill_refs: skillRefs } : undefined,
           acknowledge_context_only: true,
           selection_revision: threadSelection.revision,
         },

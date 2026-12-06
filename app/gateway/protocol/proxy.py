@@ -6,7 +6,7 @@ from boxteam.gateway.v2 import proxy_pb2
 
 # 实时接入与上游连接池选择共用同一登记，新增订阅不能挤占普通 API 的连接额度。
 _STREAM_PATHS = {
-    "GET": re.compile(r"(?:/api/v1/(?:workspaces/[^/]+/)?(?:session-catalog/(?:events/stream|snapshot/events)|resources/events|persistent-tasks/events|mcp/events|config/events/stream|jobs/control/events|workspace/files/transfers/events|debug/node/events|sessions/[^/]+/(?:traces/stream|child-threads/events|resources/events|threads/[^/]+/(?:questions|history|compaction|transcript)/events))|/api/gateway/(?:config/events/stream|diagnostics/logs/stream|management/gateways/events))"),
+    "GET": re.compile(r"(?:/api/v1/(?:workspaces/[^/]+/)?(?:session-catalog/(?:events/stream|snapshot/events)|resources/events|persistent-tasks/events|mcp/events|config/events/stream|jobs/control/events|workspace/files/transfers/events|debug/node/events|sessions/[^/]+/(?:traces/stream|child-threads/events|resources/events|threads/[^/]+/(?:questions|history|compaction|transcript)/events))|/api/gateway/(?:config/events/stream|diagnostics/logs/stream|management/gateways/events|port-forwards/events))"),
     "POST": re.compile(r"(?:/api/v1/(?:workspaces/[^/]+/)?workspace/files/events|/api/gateway/(?:service-plugins/(?:status|commands|configuration-schemas|inventory)|channels)/events)"),
 }
 _PLUGIN_OBSERVATION_STREAM = re.compile(

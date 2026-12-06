@@ -22,14 +22,6 @@ from tests.contracts.api.openapi_snapshots import (
 )
 
 
-@pytest.fixture
-def skill_descriptor_bundle(http_descriptor_bundle: FileDescriptorSet) -> FileDescriptorSet:
-    descriptor = skill_sources_pb2.DESCRIPTOR
-    if not any(file.name == descriptor.name for file in http_descriptor_bundle.file):
-        descriptor.CopyToProto(http_descriptor_bundle.file.add())
-    return http_descriptor_bundle
-
-
 def test_skill_metadata_roots_follow_actual_routes(http_openapi: JsonSchemaValue) -> None:
     original = deepcopy(http_openapi)
     operation = http_openapi["paths"]["/api/v1/workspaces/{workspace_id}/resources/skill-sources"]["get"]
@@ -95,13 +87,13 @@ def test_skill_metadata_rejects_recursive_structure_drift(
 @pytest.mark.parametrize("model", ["SkillSourcesMetadataDTO", "SkillSourceMetadataDTO", "LocalSkillsMetadataDTO", "LocalSkillMetadataDTO",
                                  "GatewaySkillSourcesMetadataDTO", "GatewaySkillSourceMetadataDTO"])
 def test_candidate_metadata_drift_stops_snapshot_publication(
-    skill_descriptor_bundle: FileDescriptorSet, tmp_path: Path, model: str,
+    http_descriptor_bundle: FileDescriptorSet, tmp_path: Path, model: str,
     openapi_output: Path, openapi_export: Callable[[Path, Path], None],
 ) -> None:
-    message = next(message for file in skill_descriptor_bundle.file for message in file.message_type if message.name == model)
+    message = next(message for file in http_descriptor_bundle.file for message in file.message_type if message.name == model)
     message.field.add(name="unapproved_content", number=100, type=FieldDescriptorProto.TYPE_STRING)
     descriptor = tmp_path / "candidate.binpb"
-    descriptor.write_bytes(skill_descriptor_bundle.SerializeToString())
+    descriptor.write_bytes(http_descriptor_bundle.SerializeToString())
     with pytest.raises(ValueError, match="公开结构与 proto 字段不一致") as caught:
         openapi_export(openapi_output, descriptor)
     assert "unapproved_content" in str(caught.value) and model in str(caught.value)

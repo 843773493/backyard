@@ -9,6 +9,7 @@ PortForwardProtocol = Literal["http", "https", "tcp"]
 
 
 PortForwardStatus = Literal["starting", "active", "error", "stopped"]
+PortForwardServiceError = Literal["connection_refused", "connection_timeout", "connection_failed"]
 
 
 class PortForwardEndpoint(BaseModel):
@@ -45,16 +46,25 @@ class CreatePortForwardRequest(BaseModel):
         return self
 
 
+class PortForwardProcessDTO(BaseModel):
+    name: str
+    pid: int
+
+
 class PortForwardDTO(CreatePortForwardRequest):
     forward_id: str
     gateway_id: str
     status: PortForwardStatus
     error: str | None
+    retrying: bool = False
+    service_process: PortForwardProcessDTO | None = None
+    service_error: PortForwardServiceError | None = None
 
 
 class PortForwardListDTO(BaseModel):
     gateway_id: str
     items: list[PortForwardDTO]
+    revision: int
 
 
 class PortForwardHostDTO(BaseModel):

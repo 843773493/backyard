@@ -13,7 +13,7 @@ export default function ComposerInput({
   beforeInput, afterInput, toolbarLeft, actions, hidden,
 }: {
   input: InputProps;
-  inputRef?: RefObject<HTMLTextAreaElement | null>;
+  inputRef?: RefObject<HTMLTextAreaElement>;
   attachments: ComponentPropsWithoutRef<typeof ComposerAttachmentTray>;
   onAttachFiles: (files: File[]) => void;
   selection?: ReturnType<typeof useComposerSelection>;

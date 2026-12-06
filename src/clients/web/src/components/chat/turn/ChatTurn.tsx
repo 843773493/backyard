@@ -58,7 +58,7 @@ function ChatTurn({
   return (
     <ChatItemOwnerContext.Provider value={conversation.threadId ? { sessionId: conversation.sessionId, threadId: conversation.threadId } : null}><article className="chat-turn" data-conversation-id={conversation.conversationId} data-turn-id={conversation.turnId} data-root-logical-item-ordinal={conversation.rootLogicalItemOrdinal}>
       <MessageSearchLocation turnId={conversation.turnId} supplementalInputs={conversation.supplementalInputs} />
-      <TurnLeadingContext parts={conversation.responseItems} />
+      <TurnLeadingContext parts={conversation.responseItems} taskTrigger={conversation.taskTrigger} />
       <ChatTurnUserSection
         apiPort={apiPort}
         workspaceId={workspaceId}

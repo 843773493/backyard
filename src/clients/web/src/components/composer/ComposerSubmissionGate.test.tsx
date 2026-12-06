@@ -256,7 +256,7 @@ describe("Composer 提交闸门：同一次提交不得被重复触发", () => {
     });
     expect(sent.length).toBe(1);
     const system = renderer.root.findByProps({ "data-status-section": "system" });
-    expect(system.props["aria-label"]).toBe("提示");
+    expect(system.props["aria-label"]).toBe("提示 1");
     expect(system.props["aria-expanded"]).toBe(false);
     act(() => system.props.onClick());
     const detail = renderer.root.findByProps({ "data-status-panel": "system" });

@@ -70,7 +70,7 @@ try {
     await api(sourcePath + '/preflight', { method: 'POST', headers: headers(target), body: intent });
     await api(sourcePath, { method: 'PUT', headers: headers(target), body: intent });
   }
-  const quick = page.locator('.quick-input-widget'), modal = page.locator('.monaco-dialog-box[role="dialog"]');
+  const quick = page.locator('.quick-input-widget');
   const pick = async label => { await expect(quick).toBeVisible(); await quick.locator('.monaco-list-row').filter({ hasText: label }).first().click(); };
   const pane = target => page.locator('.editor-group-container').filter({
     has: page.locator('.settings-context-label').filter({ hasText: target.workspace_id })
@@ -92,9 +92,7 @@ try {
     await command('settings.action.search'); await page.keyboard.press('Control+A'); await page.keyboard.insertText(value);
   };
   const save = async () => {
-    const saving = command('workbench.action.files.save');
-    await expect(modal).toContainText('保存目标配置来源');
-    await modal.getByRole('button', { name: '保存来源', exact: true }).click(); await saving;
+    await command('workbench.action.files.save');
     await expect(page.locator('.editor-group-container.active .tabs-container .tab.active')).not.toHaveClass(/\bdirty\b/);
   };
   const [a, b] = targets;

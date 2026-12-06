@@ -119,3 +119,22 @@
 }
 .monaco-workbench:has(.part.sidebar.right) > .boxteam-theme-corner-material.primary,
 .monaco-workbench:has(.part.sidebar.left) > .boxteam-theme-corner-material.auxiliary { mask: var(--boxteam-theme-sidebar-mask-right); }
+
+/* 背景画布在所有内容与侧栏材质下方，覆盖原预览；遮罩在同一背景层中。 */
+.monaco-workbench:has(> .boxteam-scene-wallpaper) { isolation: isolate; }
+.boxteam-scene-wallpaper {
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  overflow: hidden;
+  pointer-events: none;
+  visibility: hidden;
+}
+.boxteam-scene-wallpaper.is-ready { visibility: visible; }
+.boxteam-scene-wallpaper::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image: var(--bt-background-overlay, none);
+  background-size: cover;
+}

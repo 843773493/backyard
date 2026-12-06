@@ -89,3 +89,34 @@ def test_invalid_theme_is_not_published(theme_package: tuple, case: str) -> None
     if case == "texture-slice":
         assert "controls.button.default.border_texture.slice" in str(failure.value)
     assert store.inventory() == []
+
+
+@pytest.mark.parametrize(("path", "project", "include_pkg"), [
+    ("../scene", {"type": "scene", "file": "scene.json"}, True),
+    ("scene", {"type": "scene", "file": "scene.json"}, False),
+    ("scene", {"type": "web", "file": "scene.json"}, True),
+    ("scene", {"type": "scene", "file": "nested/scene.json"}, True),
+    ("scene", {"type": "scene", "file": "scene.json", "dependency": "another-project"}, True),
+])
+def test_scene_asset_validation_is_shared_by_install_and_development(
+    theme_package: tuple, tmp_path: Path, path: str, project: dict, include_pkg: bool,
+) -> None:
+    store, manifest, image, archive_path = theme_package
+    manifest["plugins"][0]["contributes"]["themes"] = [{
+        "id": "scene", "name": "Scene", "background": {"image": "preview.webp", "scene": {"path": path}},
+    }]
+    with ZipFile(archive_path, "w") as archive:
+        archive.writestr("plugin.jsonc", json.dumps(manifest))
+        archive.writestr("preview.webp", image)
+        archive.writestr("scene/project.json", json.dumps(project))
+        if include_pkg:
+            archive.writestr("scene/scene.pkg", b"scene package")
+    reason = "路径越界" if path.startswith("../") else "场景"
+    with pytest.raises(ValueError, match=reason):
+        store.install_zip(archive_path)
+    unpacked = tmp_path / "development"
+    with ZipFile(archive_path) as archive:
+        archive.extractall(unpacked)
+    with pytest.raises(ValueError, match=reason):
+        store.install_directory(unpacked)
+    assert store.inventory() == []

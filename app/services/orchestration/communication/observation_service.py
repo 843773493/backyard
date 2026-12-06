@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 import time
 from collections.abc import AsyncIterator, Awaitable
@@ -157,7 +158,7 @@ class CommunicationObservationService:
                 store.rotate_observation_cursor_key()
 
     async def on_event(self, event: Event) -> None:
-        if event.type in {"job_created", "job_started", "job_completed", "job_failed", "job_cancelled", "status_change"}:
+        if event.type in {"job_created", "job_started", "job_completed", "job_failed", "job_cancelled", "status_change", "llm_request"}:
             await self.notify()
 
     def _source_cursor(self, store: SessionControlStore, source: GlobalThreadAddress, cursor: str) -> tuple[str, str, int]:
@@ -574,6 +575,20 @@ class CommunicationObservationService:
             for identity in identities:
                 if identity["kind"] == "communication":
                     inbox = store.get_communication_inbox(identity["id"])
+                    if inbox.target_thread_id != target.thread_id:
+                        raise RemoteObservationError("selector_not_found")
+                    if inbox.state in {"cancelled", "failed"} or inbox.terminal_outcome is not None:
+                        state = "failed" if inbox.state == "failed" or (inbox.terminal_outcome or "").startswith("steer-") else "cancelled"
+                        observed.append(WaitObservation("communication", inbox.communication_id, state, inbox.updated_at))
+                        continue
+                    if inbox.collaboration_json is not None:
+                        directed = json.loads(inbox.collaboration_json).get("directed")
+                        if directed is not None and directed["mode"] == "steer":
+                            steer = service._saver.execution_steer(target.session_id, target.thread_id, inbox.admission_id)
+                            if steer is not None:
+                                state = {"pending": "pending", "applied": "completed", "not_applied": "cancelled"}[steer.status]
+                                observed.append(WaitObservation("communication", inbox.communication_id, state, str(steer.revision)))
+                                continue
                     if inbox.job_id is None:
                         observed.append(WaitObservation("communication", inbox.communication_id, "pending", inbox.state))
                         continue

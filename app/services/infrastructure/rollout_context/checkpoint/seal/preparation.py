@@ -175,6 +175,7 @@ class PreparedProviderContext:
     item_sequence: int = 0
     reassess_sources: Callable[[ContextAssemblySnapshot, Sequence[CanonicalItemRecord]], tuple[ProviderContextRequest, tuple[ContextContribution, ...], ToolSetSnapshot]] | None = None
     project_retained_input: Callable[[], ProviderContextRequest] | None = None
+    composer_supplements: tuple[CanonicalItemRecord, ...] = ()
 
 
 class ProviderPreparationConflict(RuntimeError):
@@ -654,25 +655,52 @@ def freeze_registered_context(
                             session_id, thread_id, checkpoint_ns, retained.as_sealed_plan(), None, snapshot=read_snapshot,
                         )
                         bodies.update(retained_bodies)
-                    compile_plan = full_plan
                     transition = rebuild.transition if rebuild is not None else None
-                    plan, preparation = compile_prefix_context(
-                        compile_plan, items, batch, tool_set, overlay_bodies=overlay_bodies,
-                        source_message_grouping=source_message_grouping,
-                        previous=previous,
-                        initial_assembly=initial_assembly,
-                        transition=transition,
-                        retained_source_assembly=retained,
-                        retained_source_refs=retained_refs,
-                        rewind_source_refs=rewind_refs,
-                        retained_source_bodies=retained_bodies,
-                        provider_profile=f"{target_format}:{provider_version}", turn_id=turn_id,
-                        allow_provider_reprojection=allow_provider_reprojection,
-                        deselected_source_ids=context_source_manager.deselected_skill_source_ids(),
-                    )
+
+                    def compile_for(candidate_plan, candidate_items):
+                        return compile_prefix_context(
+                            candidate_plan, candidate_items, batch, tool_set, overlay_bodies=overlay_bodies,
+                            source_message_grouping=source_message_grouping,
+                            previous=previous,
+                            initial_assembly=initial_assembly,
+                            transition=transition,
+                            retained_source_assembly=retained,
+                            retained_source_refs=retained_refs,
+                            rewind_source_refs=rewind_refs,
+                            retained_source_bodies=retained_bodies,
+                            provider_profile=f"{target_format}:{provider_version}", turn_id=turn_id,
+                            allow_provider_reprojection=allow_provider_reprojection,
+                            deselected_source_ids=context_source_manager.deselected_skill_source_ids(),
+                        )
+                    compile_plan = full_plan
+                    plan, preparation = compile_for(compile_plan, items)
                     _validate_provider_tool_boundary(
                         owner, read_snapshot, items, previous=previous, preparation=preparation,
                     )
+                    supplement_items: list[CanonicalItemRecord] = []
+                    # 查找真实队首；仅在本次请求有完整工具边界后才能开始选入正文。
+                    insert_at = next((index for index, ref in enumerate(full_plan.refs)
+                                      if ref.ref_type != "canonical_item"), len(full_plan.refs))
+                    for item in owner._storage.executions.composer_supplement_items(
+                        read_snapshot, execution_id=execution_id, turn_id=turn_id, after_sequence=item_sequence,
+                    ):
+                        trial_items = (*items, item)
+                        trial = replace(compile_plan, refs=(*compile_plan.refs[:insert_at],
+                            ContextRef.canonical_item(item, session_id=session_id, thread_id=thread_id),
+                            *compile_plan.refs[insert_at:]))
+                        trial_plan, trial_preparation = compile_for(trial, trial_items)
+                        if model_capacity is not None and model_capacity.capacity_known:
+                            trial_request = _project_prepared_context(
+                                owner, plan=trial_plan, preparation=trial_preparation, items=trial_items, bodies=bodies,
+                                turn_id=turn_id, execution_id=execution_id, model_call_id=model_call_id,
+                                activation=activation_snapshot, provider_version=provider_version, target_format=target_format,
+                                wire_profile=wire_profile, wire_params=wire_params,
+                            )
+                            if trial_request.budget(model_capacity).exceeds_capacity:
+                                break
+                        supplement_items.append(item)
+                        insert_at += 1
+                        items, compile_plan, plan, preparation = trial_items, trial, trial_plan, trial_preparation
                 omitted = ()
             if derived:
                 # 派生请求沿显式块计划封存，不触发主会话自动压缩。
@@ -817,7 +845,7 @@ def freeze_registered_context(
                 provider_version, target_format, plan_creation_idempotency_key, seal_idempotency_key,
                 input_hash, plan, preparation, bodies, omitted, validated_predecessors,
                 activation_snapshot, wire_profile, wire_params, model_capacity, context_source_manager, csm_batch,
-                request, simulate_candidate, item_sequence, reassess_sources, project_retained_input,
+                request, simulate_candidate, item_sequence, reassess_sources, project_retained_input, tuple(supplement_items),
             )
         plan = projection.plan
         preimage = _require_sealed_wire(snapshot, projection, wire_profile=wire_profile, wire_params=wire_params)
@@ -841,29 +869,46 @@ __all__ = ["PreparedProviderContext", "ProviderPreparationConflict", "freeze_reg
            "prepared_context_plan_id", "seal_prepared_context"]
 
 
-def seal_prepared_context(owner, prepared: PreparedProviderContext) -> dict[str, object]:
+class ProviderSealInputChanged(SteerPendingError):
+    """仅携带本次封存未提交的草稿 CAS 资格，不允许重写已封存请求。"""
+
+    def __init__(self, *, creation_key: str, revision: int):
+        super().__init__("封存期间待发输入前缀已变化")
+        self.creation_key = creation_key
+        self.revision = revision
+
+
+def seal_prepared_context(owner, prepared: PreparedProviderContext, *,
+                          replacing_revision: int | None = None) -> dict[str, object]:
     """只提交上一步冻结的计划；原 writer 仍核 CAS、来源与容量。"""
     with owner._lock:
-        registered = owner.create_context_plan(
-            prepared.session_id, replace(prepared.plan, plan_creation_idempotency_key=prepared.creation_key),
-            checkpoint_ns=prepared.checkpoint_ns,
-        )
-        sealed = seal_registered_plan(
-            owner, prepared.session_id, prepared.thread_id, registered.draft, registered=registered,
-            validated_predecessors=prepared.validated_predecessors,
-            seal_idempotency_key=prepared.seal_key,
-            assembly_options={
-                "turn_id": prepared.turn_id, "execution_id": prepared.execution_id,
-                "provider_version": prepared.provider_version, "model_call_id": prepared.model_call_id,
-                "target_format": prepared.target_format, "loss": (),
-                "omitted_ref_identities": frozenset(prepared.omitted),
-            },
-            wire_profile=prepared.wire_profile, wire_params=prepared.wire_params, model_capacity=prepared.capacity,
-            prepared_request=prepared.request,
-            request_input_hash=prepared.input_hash, request_only_content=prepared.bodies,
-            context_preparation=prepared.preparation, activation_snapshot=prepared.activation,
-            checkpoint_ns=prepared.checkpoint_ns,
-        )
+        plan = replace(prepared.plan, plan_creation_idempotency_key=prepared.creation_key)
+        if replacing_revision is None:
+            registered = owner.create_context_plan(prepared.session_id, plan, checkpoint_ns=prepared.checkpoint_ns)
+        else:
+            registered = owner.revise_context_plan(
+                prepared.session_id, plan, expected_revision=replacing_revision,
+                checkpoint_ns=prepared.checkpoint_ns,
+            )
+        try:
+            sealed = seal_registered_plan(
+                owner, prepared.session_id, prepared.thread_id, registered.draft, registered=registered,
+                validated_predecessors=prepared.validated_predecessors,
+                seal_idempotency_key=prepared.seal_key,
+                assembly_options={
+                    "turn_id": prepared.turn_id, "execution_id": prepared.execution_id,
+                    "provider_version": prepared.provider_version, "model_call_id": prepared.model_call_id,
+                    "target_format": prepared.target_format, "loss": (),
+                    "omitted_ref_identities": frozenset(prepared.omitted),
+                },
+                wire_profile=prepared.wire_profile, wire_params=prepared.wire_params, model_capacity=prepared.capacity,
+                prepared_request=prepared.request, composer_supplements=prepared.composer_supplements,
+                request_input_hash=prepared.input_hash, request_only_content=prepared.bodies,
+                context_preparation=prepared.preparation, activation_snapshot=prepared.activation,
+                checkpoint_ns=prepared.checkpoint_ns,
+            )
+        except SteerPendingError as error:
+            raise ProviderSealInputChanged(creation_key=prepared.creation_key, revision=registered.revision) from error
         snapshot, projection = sealed.snapshot, sealed.projection
         if projection is None:
             raise RuntimeError("source-mismatch: Provider seal 未返回本次 wire projection")

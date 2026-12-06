@@ -39,6 +39,7 @@ function session(): Session {
     title: "连接恢复测试",
     title_source: "user",
     parent_session_id: null,
+    archived_at: undefined,
     created_at: "2026-07-24T00:00:00Z",
     updated_at: "2026-07-24T00:01:00Z",
   };
@@ -135,6 +136,7 @@ function appState(): AppState {
     },
   );
   return {
+    threadSelection: null,
     apiPort: 49_100,
     gatewayWorkspaces: [],
     activeGatewayWorkspaceId: WORKSPACE_ID,

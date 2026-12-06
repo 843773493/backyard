@@ -6,6 +6,7 @@ import json
 import os
 import time
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import AbstractAsyncContextManager, nullcontext
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -14,6 +15,7 @@ from typing import TYPE_CHECKING, Protocol
 from boxteam_plugin_sdk.lifecycle import LifetimeHandle, LifetimeScope
 
 from app.core.failures import failure_detail
+from app.core.phase_observer import observe_phase
 from app.core.shielded_cleanup import run_sync_shielded
 
 if TYPE_CHECKING:
@@ -630,7 +632,9 @@ class TurnControlCoordinator:
         command_id: str,
         idempotency_key: str,
         reason: str = "user_requested",
+        source: Mapping[str, object] | None = None,
         on_accepted: Callable[[], None] | None = None,
+        admission: AbstractAsyncContextManager[None] | None = None,
     ) -> dict[str, object]:
         # 直接提交与 AgentLoop 消费同一条命令，必须串行核对最新状态。
         async with self.inbox.control_lock:
@@ -639,29 +643,28 @@ class TurnControlCoordinator:
                     "type": "interrupt.rejected", "status": "rejected",
                     "command_id": command_id, "reason": "turn_not_active",
                 }
-            command = await self.inbox.accept(
-                command_id=command_id,
-                kind="interrupt",
-                idempotency_key=idempotency_key,
-                payload={"reason": reason},
-            )
-            if command.status != "accepted":
-                return {"status": command.status, "command_id": command.command_id}
-            stopped = self.scope.is_closed or self.scope.cancellation_signal.is_cancelled
-            if stopped and await self.writer.get_event(command.command_id) is None:
-                await self.inbox.mark(command.command_id, "rejected")
-                return {
-                    "type": "interrupt.rejected", "status": "rejected",
-                    "command_id": command.command_id, "reason": "turn_not_active",
-                }
-            event = await self.writer.commit(
-                "interrupt.requested",
-                {
-                    "interrupt_request_id": command.command_id,
-                    "reason": reason,
-                },
-                event_id=command.command_id,
-            )
+            async with admission if admission is not None else nullcontext():
+                payload = {"reason": reason, **({"source": dict(source)} if source is not None else {})}
+                command = await self.inbox.accept(
+                    command_id=command_id,
+                    kind="interrupt",
+                    idempotency_key=idempotency_key,
+                    payload=payload,
+                )
+                if command.status != "accepted":
+                    return {"status": command.status, "command_id": command.command_id}
+                stopped = self.scope.is_closed or self.scope.cancellation_signal.is_cancelled
+                if stopped and await self.writer.get_event(command.command_id) is None:
+                    await self.inbox.mark(command.command_id, "rejected")
+                    return {
+                        "type": "interrupt.rejected", "status": "rejected",
+                        "command_id": command.command_id, "reason": "turn_not_active",
+                    }
+                event = await self.writer.commit(
+                    "interrupt.requested",
+                    {"interrupt_request_id": command.command_id, **payload},
+                    event_id=command.command_id,
+                )
             if event["type"] == "interrupt.rejected":
                 await self.inbox.mark(command.command_id, "rejected")
                 return {**event, "command_id": command.command_id}
@@ -669,6 +672,8 @@ class TurnControlCoordinator:
                 # 原中断已提交并完成取消，只补控制日志终态，不重放 owner 副作用。
                 await self.inbox.mark(command.command_id, "consumed")
                 return {**event, "command_id": command.command_id}
+            if source is not None:
+                await observe_phase(command.command_id, "communication.interrupt.accepted", details=source)
             # 接受事实已提交；发布或 hook 失败也必须完成取消，并保留原始异常。
             try:
                 if on_accepted is not None:
@@ -692,6 +697,7 @@ class AgentLoopControlCoordinator:
 
     async def process(self, command: AgentControlCommand) -> dict[str, object]:
         if command.kind == "interrupt" and self.writer is not None:
+            source = command.payload.get("source")
             return await TurnControlCoordinator(
                 scope=self.scope,
                 inbox=self.inbox,
@@ -700,6 +706,7 @@ class AgentLoopControlCoordinator:
                 command_id=command.command_id,
                 idempotency_key=command.idempotency_key,
                 reason=str(command.payload.get("reason") or "user_requested"),
+                source=source if isinstance(source, Mapping) else None,
             )
         current = self.inbox.get(command.command_id)
         if current is None:

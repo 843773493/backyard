@@ -5,11 +5,14 @@ from collections.abc import Awaitable, Callable
 
 from app.abstractions.execution_queue import ExecutionQueueLoad, ExecutionQueueProtocol
 from app.abstractions.job_executor import JobInputOwnerProtocol
-from app.domain.itemized.execution_queue import ExecutionQueueSnapshot
+from app.domain.itemized.execution_queue import (
+    ComposerDelivery,
+    ComposerPendingRecord,
+    ExecutionQueueSnapshot,
+)
 from app.schemas.internal_v2.pending_request import (
     PendingRequestListDTO,
     PendingRequestSummaryListDTO,
-    QueueDispatchPolicy,
 )
 from app.services.business.job.pending_queue import JobPendingQueue
 from app.services.business.job.pending_request_controller import (
@@ -35,8 +38,6 @@ class JobPendingRequestService:
     ) -> None:
         self._execution_queue = execution_queue
         self._pending_queue = pending_queue
-        # 只区分可否使用进程内摘要投影；恢复阶段以持久 claim 为准。
-        self._loaded_sessions: set[str] = set()
         self._controller = JobPendingRequestController(
             pending_queue=pending_queue,
             lock=lock,
@@ -50,8 +51,10 @@ class JobPendingRequestService:
     async def load(self, session_id: str) -> ExecutionQueueLoad:
         return await self.execution_queue.load(session_id)
 
-    def mark_loaded(self, session_id: str) -> None:
-        self._loaded_sessions.add(session_id)
+    async def unpaused_composer_inputs(self) -> tuple[ComposerPendingRecord, ...]:
+        if self._execution_queue is None:
+            return ()
+        return await self._execution_queue.unpaused_composer_inputs()
 
     async def list(
         self, session_id: str, *, thread_id: str | None = None, selected: ExecutionQueueSnapshot | None = None,
@@ -68,7 +71,7 @@ class JobPendingRequestService:
         limit: int,
         thread_id: str | None = None,
     ) -> PendingRequestSummaryListDTO:
-        if session_id in self._loaded_sessions or self._execution_queue is None:
+        if self._execution_queue is None:
             return await self._controller.list_summaries(session_id, limit=limit, thread_id=thread_id)
         return await self._execution_queue.load_summaries(session_id, limit=limit, thread_id=thread_id)
 
@@ -77,7 +80,7 @@ class JobPendingRequestService:
         session_id: str,
         message_id: str,
         *,
-        queue_dispatch_policy: QueueDispatchPolicy,
+        queue_dispatch_policy: ComposerDelivery,
         thread_id: str,
         expected_thread_revision: int,
     ) -> str:
@@ -109,6 +112,3 @@ class JobPendingRequestService:
         if self._execution_queue is not None:
             version = await self._execution_queue.snapshot_version(session_id)
             self._pending_queue.set_snapshot_version(session_id, version)
-
-    async def delete(self, session_id: str) -> None:
-        self._loaded_sessions.discard(session_id)

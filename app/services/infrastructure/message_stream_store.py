@@ -1304,19 +1304,20 @@ class MessageStreamStore:
             job_id=state.get("job_id"),
         )
 
-    async def has_requested_interrupt(self, admission: ExecutionAdmission) -> bool:
+    async def requested_interrupt_id(self, admission: ExecutionAdmission) -> str | None:
         """冷恢复读取原 execution 的中断请求，无流时不创建记录。"""
         if admission.turn_id is None:
-            return False
+            return None
         try:
             stream = await self.open_existing(
                 session_id=admission.session_id, thread_id=admission.thread_id,
                 turn_id=admission.turn_id, execution_id=admission.execution_id,
             )
         except MessageStreamNotFoundError:
-            return False
+            return None
         state = await self.get_state(stream.turn_stream_id)
-        return state["stream_status"] == "interrupting"
+        interrupt = state.get("interrupt_state")
+        return interrupt["request_id"] if isinstance(interrupt, Mapping) and interrupt.get("status") == "requested" else None
 
     async def publish_interrupt_terminal(
         self, owner: TurnTerminalStatusWriter, admission: ExecutionAdmission,

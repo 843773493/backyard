@@ -17,9 +17,9 @@ import { IUserDataProfileService } from '../../upstream/src/vs/workbench/service
 import type { SettingsCategoryOptions } from '../settings/categories.js';
 import { upgradeAppearanceSelection } from '../../../web/src/theme/migrations/v1_json_to_v2_json.js';
 import { ConfigurationTarget, type IConfigurationService } from '../../upstream/src/vs/platform/configuration/common/configuration.js';
-import { DEFAULT_APPEARANCE, readAppearanceSettings, surfaceRoles, ornamentRoles, type AppearanceSettings } from '../../../web/src/theme/appearance.js';
+import { DEFAULT_APPEARANCE, readAppearanceSettings, surfaceRoles, ornamentRoles, themeSelectionKeys, localWallpaperKeys, localWallpaperSources, type AppearanceSettings } from '../../../web/src/theme/appearance.js';
 import { assetIdPattern, buttonSlots } from '../../../web/src/theme/buttonTextures.js';
-import { APPEARANCE_SETTING, readAppearanceBackground } from '../../../web/src/theme/theme.js';
+import { APPEARANCE_SETTING, readAppearanceBackground } from '../../../web/src/theme/backgroundImage.js';
 
 const appearanceWrites = new Sequencer();
 
@@ -27,7 +27,7 @@ const appearanceWrites = new Sequencer();
 export function updateAppearanceSettings(configuration: IConfigurationService, change: (current: AppearanceSettings) => AppearanceSettings): Promise<void> {
   return appearanceWrites.queue(() => {
     const current = readAppearanceSettings(configuration.getValue(APPEARANCE_SETTING));
-    return configuration.updateValue(APPEARANCE_SETTING, change(current), ConfigurationTarget.USER);
+    return configuration.updateValue(APPEARANCE_SETTING, readAppearanceSettings(change(current)), ConfigurationTarget.USER);
   });
 }
 
@@ -40,6 +40,10 @@ const buttonStyleSchema: IJSONSchema = {
         asset_id: { type: 'string', pattern: assetIdPattern }, slice: { type: 'integer', minimum: 1 } } },
   ] } },
 };
+const themeIdentity = {
+  type: 'object', additionalProperties: false, required: [...themeSelectionKeys],
+  properties: Object.fromEntries(themeSelectionKeys.map(key => [key, { type: 'string', minLength: 1 }])),
+} satisfies IJSONSchema;
 
 Registry.as<IConfigurationRegistry>(Extensions.Configuration).registerConfiguration({
   id: 'boxteam.appearance', title: t('appearance.title'),
@@ -49,9 +53,7 @@ Registry.as<IConfigurationRegistry>(Extensions.Configuration).registerConfigurat
       description: t('appearance.pluginThemeDescription'), additionalProperties: false,
       properties: {
         theme: {
-          type: ['object', 'null'], default: null, additionalProperties: false,
-          required: ['gateway_id', 'package_id', 'plugin_id', 'theme_id'],
-          properties: Object.fromEntries(['gateway_id', 'package_id', 'plugin_id', 'theme_id'].map(key => [key, { type: 'string', minLength: 1 }])),
+          ...themeIdentity, type: ['object', 'null'], default: null,
         },
         overrides: {
           type: 'object', default: {}, additionalProperties: false,
@@ -66,7 +68,18 @@ Registry.as<IConfigurationRegistry>(Extensions.Configuration).registerConfigurat
             } },
             background: {
               type: 'object', additionalProperties: false,
+              not: { required: ['image', 'scene'] },
               properties: {
+                scene: { oneOf: [themeIdentity, {
+                  type: 'object', additionalProperties: false, required: [...localWallpaperKeys], properties: {
+                    gateway_id: { type: 'string', minLength: 1 }, source: { enum: [...localWallpaperSources] },
+                    library_id: { type: 'string', pattern: '^[a-f0-9]{64}$' },
+                    project_id: { type: 'string', minLength: 1 },
+                  },
+                }] },
+                playback: { type: 'object', additionalProperties: false, properties: {
+                  mode: { enum: ['motion', 'still'] }, fit: { enum: ['cover', 'contain'] },
+                } },
                 image: { type: 'string', pattern: '^(https?://.+)?$', description: t('appearance.imageDescription') },
                 position: { type: 'string', description: t('appearance.positionDescription') },
                 size: { type: 'string', description: t('appearance.sizeDescription') },

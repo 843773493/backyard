@@ -2,19 +2,11 @@ import { useEffect, useState } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
 import React from "react";
 import type { SelectedAttachment } from "../../utils/media/mediaAttachments";
+import { messageMediaKind } from "../../utils/media/messageMedia";
 import { failureSummary } from "../../../../shared/core/failurePresentation";
 import { copyItemAction, useChatItemMenu } from "../chat/itemContextMenu";
 import TooltipButton, { TooltipText } from "../overlays/TooltipButton";
-
-const attachmentFileIcons = new Map([
-  ["pdf", "file-pdf"],
-  ["txt", "file-text"], ["log", "file-text"], ["doc", "file-text"], ["docx", "file-text"],
-  ["md", "markdown"], ["markdown", "markdown"],
-  ["csv", "table"], ["tsv", "table"], ["xls", "table"], ["xlsx", "table"],
-  ["zip", "file-zip"], ["tar", "file-zip"], ["gz", "file-zip"], ["7z", "file-zip"], ["rar", "file-zip"],
-  ["json", "json"], ["xml", "file-code"], ["html", "file-code"], ["py", "file-code"], ["js", "file-code"], ["ts", "file-code"],
-  ["mp3", "music"], ["wav", "music"], ["flac", "music"], ["m4a", "music"],
-]);
+import AttachmentFileIcon from "../cards/AttachmentFileIcon";
 
 function AttachmentPreview({ attachment, name, details }: { attachment: SelectedAttachment; name: string; details: string }) {
   const { mediaKind, previewBlob } = attachment;
@@ -26,12 +18,10 @@ function AttachmentPreview({ attachment, name, details }: { attachment: Selected
     return () => URL.revokeObjectURL(url);
   }, [previewBlob]);
   const previewUrl = attachment.previewUrl || objectUrl;
-  const extension = /\.([^.]+)$/.exec(name)?.[1].toLowerCase() ?? "";
-  const fileIcon = attachmentFileIcons.get(extension) ?? (mediaKind === "file" ? "file" : "file-media");
   return <TooltipText className="composer-attachment-preview" tooltip={details} aria-label={name}>
     {mediaKind === "image" && previewUrl ? <img src={previewUrl} alt={name} className="composer-attachment-thumb" draggable={false} />
       : <span className="composer-attachment-file">
-        <span className={`composer-attachment-file-icon codicon codicon-${fileIcon}`} aria-hidden="true" />
+        <AttachmentFileIcon name={name} kind={messageMediaKind(attachment)} />
         <span className="composer-attachment-name">{name}</span>
       </span>}
   </TooltipText>;

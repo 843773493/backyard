@@ -15,6 +15,8 @@ from app.domain.itemized.execution_admission import (
 )
 
 QueueDispatchPolicy = Literal["after_execution", "after_execution_interrupt"]
+ComposerDelivery = Literal["after_execution", "after_execution_interrupt", "supplement"]
+ComposerDisposition = Literal["queued", "opened", "applied", "withdrawn"]
 QueueDispatchBoundary = Literal["idle", "execution_finished", "execution_interrupted"]
 ExecutionQueuePhase = Literal["queued", "claimed", "started", "terminal"]
 
@@ -36,6 +38,61 @@ class QueueOrderConflictError(RuntimeError):
 
 
 @dataclass(frozen=True, slots=True)
+class InterruptDependency:
+    """这条输入仅依赖一个精确执行的原打断命令。"""
+
+    execution_id: str
+    request_id: str
+    turn_id: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class ComposerQueueReceipt:
+    """同一队列项在受理、开轮及封存后的权威结果，不假定有待发 Job。"""
+
+    operation_id: str
+    message_id: str
+    received_commit_id: int
+    submission_hash: str
+    delivery: ComposerDelivery
+    disposition: ComposerDisposition
+    job_id: str | None
+    execution_id: str | None
+    turn_id: str | None
+    assembly_id: str | None
+    revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class ComposerQueueInput:
+    """待发项引用的冻结内容；调度状态由同一 Thread 的队列行持有。"""
+
+    agent_id: str
+    model_plan_id: str
+    gateway_id: str | None
+    request_id: str | None
+    created_at: str
+    payload: object
+    payload_kind: str
+    extensions: dict[str, object]
+
+
+@dataclass(frozen=True, slots=True)
+class ComposerPendingRecord:
+    """不读取正文即可参与调度、摘要及有序队列投影。"""
+
+    session_id: str
+    thread_id: str
+    operation_id: str
+    message_id: str
+    received_commit_id: int
+    queue_dispatch_policy: ComposerDelivery
+    created_at: str
+    updated_at: str
+    projection_input: ComposerQueueInput | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class ExecutionQueueInput:
     """准入事务冻结的调度信息；后续 policy 更新不改写该输入。"""
 
@@ -52,6 +109,7 @@ class ExecutionQueueInput:
     # 提交方显式将持续任务设为后台；其余按 execution binding 区分用户输入和内部通知。
     # background 只影响下一项领取，不抢占正在运行的执行。
     background: bool = False
+    interrupt_dependency: InterruptDependency | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.execution_binding, (TurnExecutionIdentity, InternalExecutionIntent)):
@@ -81,7 +139,9 @@ class ExecutionQueueInput:
         if not isinstance(binding, dict):
             raise TypeError("队列输入缺少 execution binding")
         identity = TurnExecutionIdentity if "turn_id" in binding else InternalExecutionIntent
-        return cls(**{**value, "execution_binding": identity(**binding)})
+        dependency = value.get("interrupt_dependency")
+        return cls(**{**value, "execution_binding": identity(**binding),
+                      "interrupt_dependency": InterruptDependency(**dependency) if dependency is not None else None})
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,9 +194,14 @@ class ExecutionQueuePause:
 
 @dataclass(frozen=True, slots=True)
 class ExecutionQueueSnapshot:
-    records: tuple[ExecutionQueueRecord, ...]
+    entries: tuple[ExecutionQueueRecord | ComposerPendingRecord, ...]
     revision: int
     pause: ExecutionQueuePause | None = None
+
+    @property
+    def records(self) -> tuple[ExecutionQueueRecord, ...]:
+        """仅供已绑定执行的生命周期消费者；面向输入的读写使用 entries。"""
+        return tuple(entry for entry in self.entries if isinstance(entry, ExecutionQueueRecord))
 
 
 class ExecutionQueueDispatch(NamedTuple):

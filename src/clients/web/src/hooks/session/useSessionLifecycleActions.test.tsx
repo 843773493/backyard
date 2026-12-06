@@ -41,6 +41,7 @@ function session(
     title,
     title_source: "user",
     parent_session_id: null,
+    archived_at: undefined,
     created_at: "2026-07-24T00:00:00Z",
     updated_at: "2026-07-24T00:00:00Z",
   };
@@ -139,6 +140,7 @@ function raceSession(sessionId: string): Session {
     title: sessionId,
     title_source: "user",
     parent_session_id: null,
+    archived_at: undefined,
     created_at: "2026-07-24T00:00:00Z",
     updated_at: "2026-07-24T00:00:00Z",
   };
@@ -146,7 +148,8 @@ function raceSession(sessionId: string): Session {
 
 function selection(value: Session, overrides?: Partial<ThreadSelectionDTO>): ThreadSelectionDTO {
   return { session_id: value.session_id, thread_id: value.thread_id!, revision: 1,
-    agent_id: "default", model_plan_id: "main", ...overrides };
+    agent_id: "default", model_plan_id: "main",
+    session_archived_at: undefined, archived_at: undefined, session_archive_operation: undefined, thread_archive_operation: undefined, ...overrides };
 }
 
 const selectionPath = (item: ThreadSelectionDTO) =>

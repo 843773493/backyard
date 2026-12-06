@@ -16,7 +16,6 @@ from app.api.deps import (
 )
 from app.container import AppContainer
 from app.core.identifier import create_prefixed_id
-from app.core.job_event_bus import EventType
 from app.core.path_utils import workspace_context
 from app.core.trace_middleware import TraceMiddleware
 from app.schemas.internal_v2.session import SessionCreateRequest
@@ -109,10 +108,21 @@ async def test_identity_payload_conflict_does_not_enqueue_and_equal_text_is_inde
     assert conflict.status_code == 409, conflict.text
     second = await case.submit(request_body())
     assert second.status_code == 200, second.text
-    assert first.json()["data"]["job_id"] != second.json()["data"]["job_id"]
-    records = case.container.checkpointer.execution_queue_snapshot(case.session_id, case.thread_id).records
-    assert len(records) == 2
-    assert [record.cursor.commit_id for record in records] == sorted(record.cursor.commit_id for record in records)
+    opened, waiting = (reply.json()["data"] for reply in (first, second))
+    assert opened["disposition"] == "opened" and opened["job_id"]
+    assert waiting["disposition"] == "queued" and waiting["job_id"] is None and waiting["turn_id"] is None
+    assert opened["message_id"] != waiting["message_id"]
+    entries = case.container.checkpointer.execution_queue_snapshot(case.session_id, case.thread_id).entries
+    assert len(entries) == 2
+    assert entries[0].input.message_id == opened["message_id"]
+    assert entries[1].message_id == waiting["message_id"]
+    # 强制排空先撤回未领取项；打断第一个 Job 不得顺便派发第二条草稿。
+    case.container.job_service.close_admission()
+    assert await case.container.job_service.force_interrupt_active(reason="强制排空") == 2
+    await case.container.job_service.drain_finalizations()
+    saved = case.container.checkpointer.composer_queue_receipt(case.session_id, case.thread_id, waiting["operation_id"])
+    assert saved is not None and saved.disposition == "withdrawn"
+    assert saved.message_id == waiting["message_id"] and saved.job_id is saved.turn_id is None
 
 
 async def test_terminal_submission_cold_read_keeps_identity_without_execution_replay(submission_case: SubmissionCase):
@@ -126,13 +136,14 @@ async def test_terminal_submission_cold_read_keeps_identity_without_execution_re
     saver = RolloutCheckpointSaver(sessions_dir=case.container.session_service.path_resolver.sessions_root)
     reader = MessageService(main_thread_resolver=case.container.session_service.path_resolver.main_thread_id,
                             checkpointer=saver, workspace_root=case.container.workspace_root)
-    record = reader.message_submission(case.session_id, case.thread_id, payload["operation_id"])
-    assert record is not None and record.phase == "terminal"
-    assert record.input.message_id == original["message_id"]
-    assert record.cursor.admission.job_id == original["job_id"]
+    record = reader.composer_receipt(case.session_id, case.thread_id, payload["operation_id"])
+    assert record is not None and record.disposition == "opened"
+    assert (record.message_id, record.job_id, record.turn_id) == (
+        original["message_id"], original["job_id"], original["turn_id"],
+    )
     retried = await case.submit(payload)
     assert retried.status_code == 200, retried.text
-    assert retried.json()["data"]["status"] == "cancelled"
+    assert retried.json()["data"]["disposition"] == "opened"
     assert retried.json()["data"]["job_id"] == original["job_id"]
     assert case.container.checkpointer.execution_queue_snapshot(case.session_id, case.thread_id).records == ()
 
@@ -145,41 +156,35 @@ async def test_unknown_operation_is_not_reported_as_rejected(submission_case: Su
     assert response.json()["data"]["accepted"] is None
 
 
-async def test_receipt_during_job_registration_keeps_accepted_identity(
+async def test_receipt_is_readable_while_its_first_claim_is_waiting(
     submission_case: SubmissionCase, monkeypatch: pytest.MonkeyPatch,
 ):
     case = submission_case
     jobs = case.container.job_service
-    registered, release, reading = asyncio.Event(), asyncio.Event(), asyncio.Event()
-    publish, dispatch = jobs._bus.publish, jobs.submission_dispatch
+    entered, release = asyncio.Event(), asyncio.Event()
+    dispatch = jobs.dispatch_composer_input
 
-    async def hold_created(**event):
-        if event["event_type"] == EventType.JOB_CREATED:
-            registered.set()
-            await release.wait()
-        await publish(**event)
+    async def hold_before_claim(session_id, thread_id):
+        entered.set()
+        await release.wait()
+        await dispatch(session_id, thread_id)
 
-    async def read_dispatch(record):
-        reading.set()
-        return await dispatch(record)
-
-    monkeypatch.setattr(jobs._bus, "publish", hold_created)
-    monkeypatch.setattr(jobs, "submission_dispatch", read_dispatch)
+    monkeypatch.setattr(jobs, "dispatch_composer_input", hold_before_claim)
     payload = request_body()
     sending = asyncio.create_task(case.submit(payload))
-    querying = None
     try:
-        await asyncio.wait_for(registered.wait(), 10)
-        querying = asyncio.create_task(case.client.get(
-            case.root + f"/message-submissions/{payload['operation_id']}"))
-        await asyncio.wait_for(reading.wait(), 10)
+        await asyncio.wait_for(entered.wait(), 10)
+        queried = await asyncio.wait_for(case.client.get(
+            case.root + f"/message-submissions/{payload['operation_id']}"), 10)
+        assert queried.status_code == 200
+        queued = queried.json()["data"]["accepted"]
+        assert queued["disposition"] == "queued"
+        assert (queued["job_id"], queued["turn_id"]) == (None, None)
         release.set()
-        sent, queried = await asyncio.gather(sending, querying)
-        assert sent.status_code == queried.status_code == 200
-        accepted = queried.json()["data"]["accepted"]
-        assert queried.json()["data"]["status"] == "accepted"
-        for key in ("operation_id", "message_id", "job_id", "turn_id", "thread_id"):
-            assert accepted[key] == sent.json()["data"][key]
+        opened = (await sending).raise_for_status().json()["data"]
+        assert opened["disposition"] == "opened" and opened["job_id"] and opened["turn_id"]
+        for key in ("operation_id", "message_id", "received_commit_id", "thread_id"):
+            assert queued[key] == opened[key]
     finally:
         release.set()
-        await asyncio.gather(sending, *([querying] if querying else []), return_exceptions=True)
+        await asyncio.gather(sending, return_exceptions=True)

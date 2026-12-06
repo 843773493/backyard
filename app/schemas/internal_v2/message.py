@@ -4,13 +4,14 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
 
+from app.domain.itemized.execution_queue import ComposerDelivery, ComposerDisposition
+
 from .attachment import AttachmentRef, ResolvedAttachmentRef
 from .common import MessageRole, RunMode, TimestampedDTO
 from .job import (
     JobDispatchSnapshotDTO,
     JobDispatchStatus,
 )
-from .pending_request import QueueDispatchPolicy
 
 
 class MessageSkillSelection(BaseModel):
@@ -76,7 +77,7 @@ class RunOptions(BaseModel):
     max_steps: int = 20
     timeout_seconds: int = 600
     context: dict[str, object] = Field(default_factory=dict)
-    queue_dispatch_policy: QueueDispatchPolicy = "after_execution"
+    queue_dispatch_policy: ComposerDelivery = "after_execution"
 
 
 class MessageRunRequest(BaseModel):
@@ -100,12 +101,27 @@ class MessageRunAccepted(BaseModel):
     thread_id: str
 
 
+class ComposerInputAccepted(BaseModel):
+    operation_id: str
+    session_id: str
+    thread_id: str
+    message_id: str
+    delivery: ComposerDelivery
+    disposition: ComposerDisposition
+    received_commit_id: int
+    revision: int
+    job_id: str | None
+    execution_id: str | None
+    turn_id: str | None
+    assembly_id: str | None
+
+
 class MessageSubmissionResultDTO(BaseModel):
     session_id: str
     thread_id: str
     operation_id: str
     status: Literal["accepted", "unknown"]
-    accepted: MessageRunAccepted | None = None
+    accepted: ComposerInputAccepted | None = None
 
 
 class ExecutionSteerRequest(BaseModel):

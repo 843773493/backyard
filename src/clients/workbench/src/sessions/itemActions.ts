@@ -54,17 +54,17 @@ export class ChatItemActions extends Disposable {
 
   private async selectContextSource(sources: NonNullable<ChatItemTarget['contextSources']>) {
     return sources.length === 1 ? sources[0] : (await this.quick.pick(sources.map(value => ({
-      label: value.name, description: value.reference.contribution_id ?? value.reference.item_id, value,
-    })), { placeHolder: t('chat.itemMenu.chooseItem') }))?.value;
+      label: value.name, description: value.detail, value,
+    })), { placeHolder: t('chat.contextNotice.chooseSource') }))?.value;
   }
 
   /** 菜单与详情中的全文按钮共用同一打开链路和发起编辑器组。 */
-  openContent(owner: ThreadOwner, groupId: number, target: ChatItemTarget, contentNames?: readonly string[]): Promise<void> {
+  openContent(owner: ThreadOwner, groupId: number, target: ChatItemTarget, contentName?: string): Promise<void> {
     return this.run(groupId, async (signal, check) => {
       if (target.contextSources) {
         const source = await this.selectContextSource(target.contextSources);
         check();
-        if (source) await this.editors.openEditor({ resource: contextContentUri(owner, source.reference),
+        if (source) await this.editors.openEditor({ resource: contextContentUri(owner, source.reference), label: source.name,
           options: { pinned: true, sourceGroup: groupId } });
         return;
       }
@@ -80,7 +80,7 @@ export class ChatItemActions extends Disposable {
         message_id: itemId ? undefined : target.messageId }, signal);
       check();
       const variants = result.contents.flatMap((content, index) => {
-        if (contentNames) return contentNames.includes(content.name) && content.encoding === 'utf-8' && !content.uri
+        if (contentName) return content.name === contentName && content.encoding === 'utf-8' && !content.uri
           ? [{ label: content.name, index, preview: false }] : [];
         if (content.uri) return [{ label: content.name, index, preview: false }];
         return content.language === 'markdown' ? [
@@ -88,11 +88,11 @@ export class ChatItemActions extends Disposable {
           { label: t('chat.itemMenu.sourceMarkdown'), description: content.name, index, preview: false },
         ] : [{ label: content.name, description: content.language, index, preview: false }];
       });
-      if (contentNames && variants.length !== contentNames.length) {
-        throw new Error(t('chat.itemMenu.skillSnapshotUnavailable', contentNames.join(' · ')));
+      if (contentName && variants.length !== 1) {
+        throw new Error(t('chat.itemMenu.skillSnapshotUnavailable', contentName));
       }
       const pick = variants.length === 1 ? variants[0] : await this.quick.pick(variants, {
-        placeHolder: t(contentNames ? 'chat.itemMenu.chooseSkillSnapshot' : 'chat.itemMenu.chooseContent'),
+        placeHolder: t('chat.itemMenu.chooseContent'),
       });
       check();
       if (!pick) return;
@@ -119,7 +119,7 @@ export class ChatItemActions extends Disposable {
       { id: 'openContextContent', label: t('chat.contextNotice.open'),
         tooltip: t('chat.contextNotice.openHint'), enabled: sources.length > 0,
         run: () => this.openContent(owner, groupId, { contextSources: sources }) },
-      { id: 'copyContextContent', label: t('chat.itemMenu.copy'),
+      { id: 'copyContextContent', label: t('chat.contextNotice.copy'),
         tooltip: t('chat.contextNotice.copyHint'), enabled: sources.length > 0,
         run: () => this.run(groupId, async (signal, check) => {
           const source = await this.selectContextSource(sources);

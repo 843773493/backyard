@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from langchain_core.messages import (
     BaseMessage,
@@ -28,6 +28,9 @@ from app.domain.itemized.execution_admission import (
     TurnExecutionIdentity,
 )
 from app.domain.itemized.execution_queue import (
+    ComposerDelivery,
+    ComposerQueueInput,
+    ComposerQueueReceipt,
     ExecutionQueueInput,
     ExecutionQueueRecord,
     MessageSubmissionConflictError,
@@ -278,6 +281,36 @@ class MessageService:
             message.session_id, message.thread_id, accepted["job_id"],
         )
 
+    def enqueue_composer_input(
+        self, message: MessageDTO, *, operation_id: str, submission_hash: str, delivery: ComposerDelivery,
+        agent_id: str, model_plan_id: str, gateway_id: str | None, request_id: str | None,
+    ) -> ComposerQueueReceipt:
+        saver = self._checkpointer
+        if saver is None or message.thread_id is None:
+            raise RuntimeError("接受 Composer 输入缺少真实 Thread 的持久 owner")
+        payload, extensions = self._user_input_content(message)
+        receipt = saver.enqueue_composer_input(
+            message.session_id, message.thread_id, operation_id=operation_id, message_id=message.message_id,
+            submission_hash=submission_hash, delivery=delivery, frozen=ComposerQueueInput(
+                agent_id, model_plan_id, gateway_id, request_id, message.created_at.isoformat(), payload,
+                "text" if isinstance(payload, str) else "structured_content", extensions,
+            ),
+        )
+        if self._attachment_store is not None:
+            self._attachment_store.complete_message_ingests(
+                message.session_id, thread_id=message.thread_id, message_id=receipt.message_id, messages=saver,
+            )
+        return receipt
+
+    def composer_receipt(self, session_id: str, thread_id: str, operation_id: str, *,
+                         submission_hash: str | None = None) -> ComposerQueueReceipt | None:
+        if self._checkpointer is None:
+            raise RuntimeError("读取 Composer 回执缺少持久 owner")
+        original = self._checkpointer.composer_queue_receipt(session_id, thread_id, operation_id)
+        if original is not None and submission_hash is not None and original.submission_hash != submission_hash:
+            raise MessageSubmissionConflictError("operation_id 已用于不同消息输入")
+        return original
+
     def _user_input_content(self, message: MessageDTO) -> tuple[object, dict[str, object]]:
         """普通根输入与非 root 补充共用唯一正文、附件预览及标注构造。"""
         metadata = dict(message.metadata)
@@ -327,6 +360,7 @@ class MessageService:
             message_id=message_id, submission_hash=submission_hash, payload=payload,
             payload_kind="text" if isinstance(payload, str) else "structured_content",
             extensions=extensions, source_execution_id=source_execution_id,
+            source_kind=None if is_user else str(message.metadata["source"]),
         )
         if is_user and self._attachment_store is not None:
             self._attachment_store.complete_message_ingests(
@@ -344,20 +378,6 @@ class MessageService:
         )):
             raise SteerConflictError("operation_id 已用于不同目标或补充输入")
         return receipt
-
-    def message_submission(
-        self, session_id: str, thread_id: str, operation_id: str, *,
-        submission_hash: str | None = None,
-    ) -> ExecutionQueueRecord | None:
-        """读取原准入与队列输入，不复制业务正文或建立操作账本。"""
-        if self._checkpointer is None:
-            raise RuntimeError("消息操作查询缺少 canonical input owner")
-        record = self._checkpointer.message_submission(session_id, thread_id, operation_id)
-        if record is not None and (record.input.submission_hash is None or (
-            submission_hash is not None and record.input.submission_hash != submission_hash
-        )):
-            raise MessageSubmissionConflictError("operation_id 已用于不同消息输入或非用户提交")
-        return record
 
     def accept_job_input(self, job: JobRuntimeStateProtocol, *, queue_input: ExecutionQueueInput) -> ExecutionQueueRecord:
         """真实 Job 入队前完成唯一次准入；已有输入只按完整 identity 核验。"""
@@ -580,6 +600,7 @@ class MessageService:
     def request_internal_execution_interrupt(
         self, admission: ExecutionAdmission, *, interrupt_request_id: str,
         reminder: str, response_metadata: dict[str, object],
+        reason: Literal["user_requested", "collaboration_requested"] = "user_requested",
     ) -> InternalExecutionInterrupt | str:
         if self._checkpointer is None:
             raise RuntimeError("MessageService 缺少 internal interrupt owner")
@@ -589,7 +610,7 @@ class MessageService:
             response_metadata=response_metadata, checkpoint_source="user_interrupt",
             event_identity=interrupt_request_id,
         )
-        request = InternalExecutionInterrupt(admission, interrupt_request_id, decision.item_id)
+        request = InternalExecutionInterrupt(admission, interrupt_request_id, decision.item_id, reason)
         return self._checkpointer.request_internal_execution_interrupt(request, decision)
 
     def internal_execution_interrupt(self, admission: ExecutionAdmission) -> InternalExecutionInterrupt | None:

@@ -50,6 +50,8 @@ export function useTranscriptNavigation({ items, scopeKey, streamRef, scrollerRe
   const [locatedItem, setLocatedItem] = React.useState<ThreadItemLocationDTO>();
   const current = React.useRef({items, scopeKey, visible, onViewStateChange, onViewStateRestoreStatus});
   current.current = {items, scopeKey, visible, onViewStateChange, onViewStateRestoreStatus};
+  const canAlign = React.useCallback(() =>
+    current.current.visible && globalThis.document?.visibilityState !== "hidden", []);
   const cancelAnchor = React.useCallback((clear = false) => {
     anchorRef.current?.controller.abort(); anchorRef.current = null;
     latestRequest.current = undefined;
@@ -105,7 +107,7 @@ export function useTranscriptNavigation({ items, scopeKey, streamRef, scrollerRe
   }, [cancelAnchor, followsLatestRef, hasNewerMessages, onLoadLatestMessages, scopeKey, streamRef]);
   const align = React.useCallback(() => {
     const task = anchorRef.current, scroller = scrollerRef.current;
-    if (!task || task.loading || !scroller || !current.current.visible || task.scopeKey !== current.current.scopeKey) return;
+    if (!task || task.loading || !scroller || !canAlign() || task.scopeKey !== current.current.scopeKey) return;
     const rows = current.current.items;
     const exact = Boolean(task.itemTarget || task.messageTarget);
     let anchor = task.anchor;
@@ -175,11 +177,11 @@ export function useTranscriptNavigation({ items, scopeKey, streamRef, scrollerRe
         current.current.onViewStateChange?.({reading_anchor:anchor,follow_latest:false},"navigation");
       }
     }
-  }, [cancelAnchor, fail, scrollerRef, streamRef]);
+  }, [canAlign, cancelAnchor, scrollerRef, streamRef]);
   const scheduleAnchorAlignment = React.useCallback(() => {
-    if (!current.current.visible || !anchorRef.current || frame.current !== undefined) return;
+    if (!canAlign() || !anchorRef.current || frame.current !== undefined) return;
     frame.current=requestAnimationFrame(()=>{frame.current=undefined;align();});
-  }, [align]);
+  }, [align, canAlign]);
   const start = React.useCallback((anchor: ReadingAnchor, restoring: boolean, selection?: {turnId?:string;message?: TurnMessageReferenceDTO;tool?:TurnToolResultDTO;item?:TurnItemNavigation}) => {
     cancelAnchor(true); followsLatestRef.current=false; restoredScope.current=scopeKey;
     const task:AnchorTask={scopeKey,anchor:{...anchor},controller:new AbortController(),restoring,loading:false,located:false};
@@ -248,22 +250,34 @@ export function useTranscriptNavigation({ items, scopeKey, streamRef, scrollerRe
     mutations.observe(scroller,{childList:true,subtree:true,attributeFilter:["data-transcript-pending"]});
     return()=>{observer.disconnect();mutations.disconnect();};
   },[items,viewportAnchored,scrollerRef,scheduleAnchorAlignment]);
-  React.useEffect(()=>{
-    const task=anchorRef.current;
-    // 隐藏的原生编辑器没有可定位的布局；重新显示后再等待真实 DOM，不消耗定位期限。
-    if(!visible||!task||task.located||task.loading||navigation?.phase === "loading")return;
-    const timer=setTimeout(()=>{
-      if(!task.located) {
-        const {source_ref, slot} = task.anchor.node_key;
+  React.useEffect(() => {
+    const task = anchorRef.current;
+    if (!visible || !task) return;
+    const page = globalThis.document;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onVisibilityChange = () => {
+      clearTimeout(timer);
+      if (!canAlign() || anchorRef.current !== task) return;
+      scheduleAnchorAlignment();
+      if (task.located || task.loading || navigation?.phase === "loading") return;
+      timer = setTimeout(() => {
+        if (!canAlign() || task.located) return;
+        const { source_ref, slot } = task.anchor.node_key;
         const diagnostic = new Error(JSON.stringify({
           intent: task.restoring ? "restore" : "reveal", source_ref, slot,
-          stage: resolveTranscriptNode(current.current.items,task.anchor.node_key) ? "mount" : "projection",
+          stage: resolveTranscriptNode(current.current.items, task.anchor.node_key) ? "mount" : "projection",
         }));
-        fail(task,new Error(t("chat.turnNavigation.positioningFailed"), {cause: diagnostic}));
-      }
-    },5000);
-    return()=>clearTimeout(timer);
-  },[navigation,visible,fail]);
+        fail(task, new Error(t("chat.turnNavigation.positioningFailed"), { cause: diagnostic }));
+      }, 5000);
+    };
+    // 浏览器后台可能暂停渲染帧，回到前台时用原目标重新测量。
+    page?.addEventListener("visibilitychange", onVisibilityChange);
+    onVisibilityChange();
+    return () => {
+      page?.removeEventListener("visibilitychange", onVisibilityChange);
+      clearTimeout(timer);
+    };
+  }, [canAlign, fail, navigation, scheduleAnchorAlignment, viewportAnchored, visible]);
   React.useEffect(()=>{
     if(!messageNavigation||historyLoading||handledMessage.current===messageNavigation)return;
     handledMessage.current=messageNavigation;

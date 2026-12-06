@@ -775,7 +775,7 @@ describe("上下文分支候选与冻结重试", () => {
     const result: SessionForkResult = {
       title: "用户来源名称-1",
       session: { session_id: "ses-source", workspace_id: "ws-source", resource_identity: "session:ws-source:ses-source",
-        uri: sourcePointFixture().child_container_uri, scope: "workspace", title: "来源", created_at: "2026-10-15T00:00:00Z", updated_at: "2026-10-15T00:00:00Z", archived_at: null, title_source: "default", kind: "normal" },
+        uri: sourcePointFixture().child_container_uri, scope: "workspace", title: "来源", archived_at: undefined, created_at: "2026-10-15T00:00:00Z", updated_at: "2026-10-15T00:00:00Z", title_source: "default", kind: "normal" },
       thread_id: "tid-published", thread_uri: "boxteam://workspace/ws-source/resources/session/ses-source/threads/tid-published",
       target_gateway_id: "gateway_test",
       creation_kind: "new_child_thread", source_uri: sourcePointFixture().source_uri, source_view_id: "view-source", source_view_revision: 9,

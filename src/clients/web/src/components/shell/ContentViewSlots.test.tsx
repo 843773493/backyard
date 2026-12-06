@@ -80,7 +80,7 @@ describe("ContentViewSlots 内容视图编排契约", () => {
   test.each([["requests", true], ["default", false]] as const)("内容槽 %s、编辑器可见=%s 时隐藏聊天不产生定位超时", async (contentView, visible) => {
     let controller: TranscriptViewportController | undefined;
     const props = slotProps({contentView,
-      activeTurnTimeline: {...createSessionTurnTimeline("gw_demo:session-1"), phase: "ready"},
+      activeTurnTimeline: {...createSessionTurnTimeline("gw_demo:session-1", 1), phase: "ready"},
       onViewportReady: value => { controller = value; }});
     let renderer!: ReactTestRenderer;
     try {

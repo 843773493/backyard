@@ -4,7 +4,7 @@ import { observeThreadExecution } from "../../api/jobs";
 import { queryExecutionSteer, reconcileMessageSubmissions, submitFrozenMessage } from "../../api/session/sessionMessages";
 import { subscribeBrowserViews } from "../../state/browserViewStore";
 import {
-  forwardUnappliedSteer, loadMessageSubmissions, messageSubmissionKey, releaseMessageSubmission, resubmitRejectedMessage, retainSteerInput,
+  loadMessageSubmissions, messageSubmissionKey, releaseMessageSubmission, resubmitRejectedMessage, retainSteerInput,
   type FrozenMessageSubmission, type MessageSubmissionOwner,
 } from "../../state/messageSubmissions/storage";
 import { errorMessage } from "../../utils/errorMessage";
@@ -111,17 +111,16 @@ export default function MessageSubmissionRecovery({ owner, port, onAccepted, ren
       .finally(() => setBusyKey(current => current === key ? null : current));
   };
   const attention = failure?.key === key || records.some(record =>
-    record.state === "rejected" || record.state === "steer_forwardable" || Boolean(record.error));
+    record.state === "rejected" || record.state === "steer_not_applied" || Boolean(record.error));
   const content = !records.length ? null : <div aria-label={t("composer.submission.label")} className="composer-submission-recovery" role="list">
     {failure?.key === key && failure.detail ? <div role="alert" className="failure-summary">{failure.detail}</div> : null}
     {records.map(record => {
       const failed = failure?.key === key && failure.operationId === record.request.operation_id;
       const rejected = record.state === "rejected";
-      const forwardable = record.state === "steer_forwardable";
+      const notApplied = record.state === "steer_not_applied";
       const pendingSteer = record.state === "steer_pending";
-      const actionLabel = t(forwardable ? "composer.submission.forwardSteer"
-        : rejected ? "composer.submission.resubmit" : "composer.submission.retry");
-      const status = t(forwardable ? record.steerExpiry === "replaced" ? "composer.steer.targetReplaced"
+      const actionLabel = t(rejected ? "composer.submission.resubmit" : "composer.submission.retry");
+      const status = t(notApplied ? record.steerExpiry === "replaced" ? "composer.steer.targetReplaced"
         : record.steerExpiry === "ended" ? "composer.steer.targetEnded" : "composer.steer.not_applied"
         : pendingSteer ? "composer.steer.pending"
           : rejected ? "composer.submission.rejectedStatus" : "composer.submission.waitingStatus");
@@ -146,15 +145,14 @@ export default function MessageSubmissionRecovery({ owner, port, onAccepted, ren
           ...(failed ? [t("composer.operationFailed")] : [])].join("\n")}>
         {status}
       </TooltipText>
-      {!pendingSteer && <TooltipButton type="button" className="composer-submission-action" disabled={busy}
+      {!pendingSteer && !notApplied && <TooltipButton type="button" className="composer-submission-action" disabled={busy}
         aria-label={actionLabel} tooltip={actionLabel}
         onClick={() => run(record.request.operation_id, async () => {
-        const input = forwardable && record.executionId !== undefined ? await forwardUnappliedSteer(record)
-          : rejected ? await resubmitRejectedMessage(record,
+        const input = rejected ? await resubmitRejectedMessage(record,
             edited[record.request.operation_id] ?? record.request.message.content, omitSkills[record.request.operation_id]) : record;
         await submitFrozenMessage(port, input); return true;
-      })}><span className={`codicon ${rejected || forwardable ? "codicon-arrow-up" : "codicon-refresh"}`} aria-hidden="true" /></TooltipButton>}
-      {rejected || forwardable ? <TooltipButton type="button" className="composer-submission-action" disabled={busy}
+      })}><span className={`codicon ${rejected ? "codicon-arrow-up" : "codicon-refresh"}`} aria-hidden="true" /></TooltipButton>}
+      {rejected || notApplied ? <TooltipButton type="button" className="composer-submission-action" disabled={busy}
         aria-label={t("composer.submission.discard")} tooltip={t("composer.submission.discard")}
         onClick={() => run(record.request.operation_id, () => releaseMessageSubmission(record))}>
         <span className="codicon codicon-trash" aria-hidden="true" /></TooltipButton>

@@ -32,7 +32,7 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     restart_source_case as restart_source_case,  # noqa: PLC0414 - 复用真实进程及model_stream
 )
-from tests.support.api_helpers import create_session
+from tests.support.api_helpers import create_session, wait_for_opened_message
 from tests.support.e2e_control.runtime_ports import control_request
 from tests.support.fork_deadline import ForkDeadlineRegistry
 
@@ -188,7 +188,7 @@ async def test_task_prefix_hard_restart_reuses_frozen_owner_and_initial_job(
     finally:
         _release_match(case, "task-child")
     await _job(case, intent["job_id"])
-    await _job(case, queued["job_id"])
+    await _job(case, (await wait_for_opened_message(case.client, queued))["job_id"])
     await _wait_until(lambda: bool(_sql(case, session, thread,
         "SELECT execution_id FROM executions WHERE execution_origin='internal' AND outcome='completed'")))
     wire = _wire_text(case.request(child_call)["messages"])

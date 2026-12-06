@@ -52,17 +52,22 @@ import ThreadStatusBar, { type ThreadStatusBarProps } from "./ThreadStatusBar";
 import { ComposerDiagnosticsContext } from "./ComposerDiagnosticsContext";
 import { latestThreadExecutionNotice, type ThreadSystemNotice } from "../../state/threadStatus";
 
-function insertLineBreak(value: string, start: number, end: number): string {
-  return value.slice(0, start) + "\n" + value.slice(end);
+const appleKeyboard = typeof navigator !== "undefined" && /^(Mac|iPad|iPhone)/.test(navigator.platform);
+
+
+interface ComposerUserPreferences {
+  defaultStopAction: "pause" | "interrupt";
+  defaultEnterAction: "queue" | "steer";
+  setDefaultStopAction: (action: "pause" | "interrupt") => void;
+  setDefaultEnterAction: (action: "queue" | "steer") => void;
 }
 
-function nextQueueDispatchPolicy(policy: QueueDispatchPolicy): QueueDispatchPolicy {
-  return policy === "after_execution" ? "after_execution_interrupt" : "after_execution";
-}
+export const ComposerUserPreferencesContext = React.createContext<ComposerUserPreferences | undefined>(undefined);
 
 function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { message: string; action?: { label: string; run: () => void } }; threadId?: string; onDraftReady?: (controller: ComposerDraftController | undefined) => void;
   status?: Omit<ThreadStatusBarProps, "submission" | "syncError" | "activeJobId"> }) {
   const reportDiagnostic = useContext(ComposerDiagnosticsContext);
+  const preferences = useContext(ComposerUserPreferencesContext);
   const {
     state,
     setStatus,
@@ -103,7 +108,7 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
   // 重复触发仍可能读到尚未刷新的旧 input，导致同一 payload 被提交两次。
   // 该身份在每次提交同步建立、按 payload 去重，成功的同内容再提交不会被误挡，
   // 失败回填后也会被清空以允许重试。
-  const inFlightSubmissionRef = useRef<{ content: string; skillKey: string; policy: QueueDispatchPolicy; executionId?: string } | null>(null);
+  const inFlightSubmissionRef = useRef<{ content: string; skillKey: string; delivery: QueueDispatchPolicy | "supplement" } | null>(null);
   const currentSessionId = state.currentSession?.session_id ?? null;
   const currentWorkspaceId =
     state.currentSessionWorkspaceId ?? state.activeGatewayWorkspaceId;
@@ -157,8 +162,9 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
     workspaceId: currentWorkspaceId, sessionId: currentSessionId,
     threadId: selectedThreadId, setError: setAttachmentError,
   });
-  const defaultQueueDispatchPolicy =
-    state.uiSettings.layout.queue_dispatch_policy_default ?? "after_execution";
+  const defaultStopAction = preferences?.defaultStopAction ?? "pause";
+  const defaultEnterAction = preferences?.defaultEnterAction ?? "queue";
+  const ordinaryDelivery = state.uiSettings.layout.queue_dispatch_policy_default ?? "after_execution";
   const currentView =
     VIEW_OPTIONS.find((option) => option.id === state.contentView) ??
     VIEW_OPTIONS[0];
@@ -167,7 +173,7 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
     sessionId: currentSessionId, threadId: threadId ?? state.currentSession?.thread_id ?? null,
     active: status?.active ?? true,
   });
-  const showInterrupt = Boolean(executionControls.snapshot?.job_id);
+  const hasActiveJob = Boolean(executionControls.snapshot?.job_id);
   useEffect(() => { if (executionControls.error) reportDiagnostic(executionControls.error); }, [executionControls.error, reportDiagnostic]);
   const refreshExecutionControls = () => { void executionControls.refresh().catch(() => {}); };
 
@@ -470,12 +476,10 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
     setSlashCommandIndex(firstEnabledSlashCommandIndex(matchingSlashCommands));
   }, [matchingSlashCommands]);
 
-  const handleSend = (queueDispatchPolicy: QueueDispatchPolicy = defaultQueueDispatchPolicy, executionId?: string) => {
+  const handleSend = (delivery: QueueDispatchPolicy | "supplement" = ordinaryDelivery) => {
     if (readOnly) return;
-    if (executionId === undefined && submitSlashInput()) {
-      return;
-    }
-    if (executionId === undefined && selection.blocksSubmit()) return;
+    if (delivery === "supplement" ? Boolean(slashInput) : submitSlashInput()) return;
+    if (selection.blocksSubmit()) return;
     if (attachmentUpload.blocksSubmit()) {
       setAttachmentError(t("composer.attachments.waitForUpload"));
       return;
@@ -495,14 +499,13 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
     const inFlight = inFlightSubmissionRef.current;
     const skillRefs = skills.map(skill => skill.id);
     const skillKey = JSON.stringify(skillRefs);
-    if (inFlight && inFlight.content === content && inFlight.skillKey === skillKey && inFlight.policy === queueDispatchPolicy && inFlight.executionId === executionId) {
+    if (inFlight && inFlight.content === content && inFlight.skillKey === skillKey && inFlight.delivery === delivery) {
       return;
     }
     const submission = {
       content,
       skillKey,
-      policy: queueDispatchPolicy,
-      executionId,
+      delivery,
       scopeKey: currentSessionCacheKey,
       draftScopeKey: composerDraftScopeKey(
         currentWorkspaceId,
@@ -531,9 +534,8 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
         content_type: attachment.content_type,
         data_url: attachment.data_url,
       })),
-      queueDispatchPolicy,
-      executionId,
-      ...(skillRefs.length ? [skillRefs] as const : [] as const),
+      delivery,
+      skillRefs,
     ).catch((error: unknown) => {
       const latestSubmission = inFlightSubmissionRef.current === submission;
       if (latestSubmission) {
@@ -570,16 +572,6 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
         inFlightSubmissionRef.current = null;
       }
     });
-  };
-
-  const handleClear = () => {
-    setInput("");
-    references.reset();
-    if (skills.length) setSkills([]);
-    attachmentUpload.clear();
-    setSelectedBrowserElements([]);
-    setAttachmentError("");
-    setComposerNotice("");
   };
 
   const handleViewSelect = (view: ConversationContentView) => {
@@ -628,28 +620,17 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
       return;
     }
 
+    if (e.shiftKey || e.altKey) return;
     if (e.ctrlKey || e.metaKey) {
+      if (appleKeyboard ? !e.metaKey || e.ctrlKey : !e.ctrlKey || e.metaKey) return;
       e.preventDefault();
-      const start = e.currentTarget.selectionStart ?? input.length;
-      const end = e.currentTarget.selectionEnd ?? input.length;
-      setInput(insertLineBreak(input, start, end));
-      return;
-    }
-
-    if (e.shiftKey) {
+      if (!e.repeat && hasContent) handleSend("supplement");
       return;
     }
 
     e.preventDefault();
-    if (!hasContent && !attachmentUpload.isPreparing()) {
-      if (executionControls.snapshot?.can_resume && !executionControls.pending) void executionControls.control("resume");
-      return;
-    }
-    if (e.altKey && showInterrupt) {
-      handleSend(nextQueueDispatchPolicy(defaultQueueDispatchPolicy));
-      return;
-    }
-    handleSend(defaultQueueDispatchPolicy);
+    if (e.repeat || (!hasContent && !attachmentUpload.isPreparing())) return;
+    handleSend(hasActiveJob && !slashInput && defaultEnterAction === "steer" ? "supplement" : ordinaryDelivery);
   };
 
   return (
@@ -749,36 +730,35 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
             {!readOnly && slashInput
               ? <TooltipText className="composer-hint composer-slash-status" role="status"
                   tooltip={hintedSlashCommand?.disabled ? slashHint : hintedSlashCommand?.description}>{slashHint}</TooltipText>
-              : <div className="composer-hint">{t("composer.sendHint")}</div>}
+              : <div className="composer-hint">{hasActiveJob
+                ? t("composer.execution.activeEnterHint", t(defaultEnterAction === "steer" ? "composer.steer.action"
+                  : ordinaryDelivery === "after_execution_interrupt" ? "queueDispatch.afterExecutionInterrupt" : "composer.actions.send.after_execution"))
+                : t("composer.sendHint")} · {t("composer.supplementShortcut", appleKeyboard ? "⌘+Enter" : "Ctrl+Enter")}</div>}
           </>}
           actions={<ComposerActionButtons
+            key={currentSessionCacheKey}
             hasContent={hasContent}
             sendBlocked={!slashInput && (selection.blocked || attachmentUpload.blocksSubmit())}
             slashSubmitLabel={slashInput ? t(slashInput.command && !slashInput.command.disabled
               ? "composer.slash.execute" : "composer.slash.submit") : undefined}
-            showInterrupt={showInterrupt}
+            hasActiveJob={hasActiveJob}
             stopPending={executionControls.pending}
             pausing={executionControls.snapshot?.state === "pausing"}
             controlReady={executionControls.snapshot !== null}
             canResume={executionControls.snapshot?.can_resume ?? false}
-            advancementPaused={executionControls.snapshot?.advancement_paused ?? false}
-            onClear={handleClear}
-            onControl={action => { void executionControls.control(action); }}
-            onRefreshControl={refreshExecutionControls}
-            onSend={() => handleSend(defaultQueueDispatchPolicy)}
-            canSteer={!slashInput && Boolean(executionControls.snapshot?.can_steer)}
-            steerUnavailableReason={executionControls.snapshot?.steer_unavailable_reason ?? "idle"}
-            onSteer={() => {
-              const snapshot = executionControls.snapshot;
-              if (snapshot?.can_steer && snapshot.execution_id) handleSend(defaultQueueDispatchPolicy, snapshot.execution_id);
-            }}
-            onAlternate={() => handleSend(nextQueueDispatchPolicy(defaultQueueDispatchPolicy))}
-            defaultQueueDispatchPolicy={defaultQueueDispatchPolicy}
-            onToggleDefault={() => {
-              const nextPolicy = nextQueueDispatchPolicy(defaultQueueDispatchPolicy);
-              void updateUiSettings({ layout: { queue_dispatch_policy_default: nextPolicy } })
+            defaultStopAction={defaultStopAction}
+            onSetDefaultStopAction={preferences?.setDefaultStopAction}
+            defaultEnterAction={defaultEnterAction}
+            onSetDefaultEnterAction={preferences?.setDefaultEnterAction}
+            ordinaryDelivery={ordinaryDelivery}
+            onSetOrdinaryDelivery={policy => {
+              void updateUiSettings({ layout: { queue_dispatch_policy_default: policy } })
                 .catch((error: unknown) => setAttachmentError(t("composer.saveDeliveryFailed", errorMessage(error))));
             }}
+            onControl={action => { void executionControls.control(action); }}
+            onRefreshControl={refreshExecutionControls}
+            onSend={() => handleSend()}
+            onSupplement={() => handleSend("supplement")}
           />} />
       </footer>
       <SessionNameDialog

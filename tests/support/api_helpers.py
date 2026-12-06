@@ -6,6 +6,9 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Mapping
+
 import httpx
 from langgraph.checkpoint.base import empty_checkpoint
 
@@ -23,6 +26,23 @@ def with_message_run_operation_id(payload: dict[str, object]) -> dict[str, objec
     if "operation_id" not in payload:
         payload["operation_id"] = new_message_operation_id()
     return payload
+
+
+async def wait_for_opened_message(
+    client: httpx.AsyncClient, receipt: Mapping[str, object], *, timeout: float = 20,
+) -> dict:
+    """等待原用户队列操作领取 root，不重发，也不把队列行当作 Job。"""
+    path = f"/api/v1/sessions/{receipt['session_id']}/threads/{receipt['thread_id']}/message-submissions/{receipt['operation_id']}"
+    async with asyncio.timeout(timeout):
+        while True:
+            response = await client.get(path)
+            settled = response.raise_for_status().json()["data"]["accepted"]
+            assert settled["message_id"] == receipt["message_id"]
+            if settled["disposition"] == "opened":
+                assert settled["job_id"] and settled["turn_id"] and settled["execution_id"]
+                return settled
+            assert settled["disposition"] == "queued", settled
+            await asyncio.sleep(0.05)
 
 
 def running_job_dispatch_snapshot(

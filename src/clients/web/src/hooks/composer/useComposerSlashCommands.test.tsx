@@ -231,6 +231,7 @@ describe("Composer /compact 命令", () => {
           uri: "boxteam://workspace/workspace/resources/session/session",
           scope: "workspace",
           title: "压缩测试",
+          archived_at: undefined,
           created_at: "2026-07-28T00:00:00Z",
           updated_at: "2026-07-28T00:00:00Z",
         },
@@ -239,9 +240,7 @@ describe("Composer /compact 命令", () => {
         setInput: () => undefined,
         clearAttachments: () => undefined,
         setAttachmentError: () => undefined,
-        setComposerNotice: (update) => {
-          notice = typeof update === "function" ? update(notice) : update;
-        },
+        setComposerNotice: (message) => { notice = message; },
         setAgentMenuOpen: () => undefined,
         setViewMenuOpen: () => undefined,
         setStatus: () => undefined,
@@ -299,9 +298,7 @@ describe("Composer /copy 命令的剪贴板唯一实现", () => {
         setInput: () => undefined,
         clearAttachments: () => undefined,
         setAttachmentError: () => undefined,
-        setComposerNotice: (update) => {
-          notice = typeof update === "function" ? update(notice) : update;
-        },
+        setComposerNotice: (message) => { notice = message; },
         setAgentMenuOpen: () => undefined,
         setViewMenuOpen: () => undefined,
         setStatus: () => undefined,
@@ -335,7 +332,7 @@ describe("Composer /copy 命令的剪贴板唯一实现", () => {
     });
 
     expect(documentState.copied).toEqual(["最近一条助手回复"]);
-    expect(document.activeElement).toBe(documentState.focused);
+    expect<unknown>(document.activeElement).toBe(documentState.focused);
     expect(documentState.textarea.isConnected).toBe(false);
     expect(notice).toBe("已复制最近助手回复");
     renderer?.unmount();

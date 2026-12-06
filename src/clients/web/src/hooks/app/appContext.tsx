@@ -9,7 +9,7 @@ import type {
   GatewayRuntimeGroupRequest,
   AttachmentRef,
   MessageReplayRequest,
-  QueueDispatchPolicy,
+  ComposerDelivery,
   SessionResourceAction,
   SessionResourceKind,
   SessionFileChange,
@@ -45,15 +45,14 @@ export interface AppContextType {
   sendMessage: (
     content: string,
     attachments?: AttachmentRef[],
-    queueDispatchPolicy?: QueueDispatchPolicy,
-    executionId?: string,
+    queueDispatchPolicy?: ComposerDelivery,
     skillRefs?: string[],
   ) => Promise<void>;
   removePendingRequest: (messageId: string) => Promise<void>;
   clearPendingRequests: () => Promise<void>;
   updatePendingRequestPolicy: (
     messageId: string,
-    queueDispatchPolicy: QueueDispatchPolicy,
+    queueDispatchPolicy: ComposerDelivery,
     expectedThreadRevision?: number,
   ) => Promise<void>;
   loadAroundTurn: LoadAroundTurn;

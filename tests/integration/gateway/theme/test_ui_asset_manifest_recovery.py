@@ -11,12 +11,12 @@ import httpx
 import pytest
 from PIL import Image
 
+from app.gateway.theme.assets import ui_assets_root
 from tests.harness.python.run_context import TestRunContext
 from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
-    reset_gateway_persistent_state,
     start_gateway_process,
 )
 
@@ -34,19 +34,19 @@ async def test_asset_manifest_errors_keep_identity_and_recover_through_gateway(
 ) -> None:
     context = TestRunContext.from_test_file(Path(__file__)).prepare()
     workspace = Path(integration_workspace_root_path)
-    reset_gateway_persistent_state(workspace_root=workspace)
+    boxteam_home = context.boxteam_home_for_node(request.node.nodeid)
     ports = integration_ports_for_file(Path(request.node.fspath))
     evidence = {}
     with ExitStack() as processes:
-        gateway = start_gateway_process(workspace_root=workspace, default_backend_url=None, port=ports.port(0), artifacts_dir=context.artifacts_dir)
+        gateway = start_gateway_process(workspace_root=workspace, default_backend_url=None, port=ports.port(0),
+            boxteam_home=boxteam_home, artifacts_dir=context.artifacts_dir)
         processes.callback(close_gateway_process, gateway)
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS, timeout=30) as client:
             upload = await client.post("/api/gateway/ui-assets", files={"file": ("background.png", theme_image_bytes, "image/png")})
             assert upload.status_code == 200, upload.text
             asset = upload.json()["data"]
             asset_id = asset["asset_id"]
-            gateway_root = context.boxteam_home / "state/gateway"
-            root = gateway_root / "themes/assets/ui-assets"
+            root = ui_assets_root(boxteam_home / "state/gateway")
             manifest = root / "manifest.json"
             image_path = root / asset_id / "original.png"
             original = manifest.read_bytes()

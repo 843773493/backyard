@@ -38,14 +38,16 @@ function SupplementalUserMessage({ input, parent, sessionId, media, waitingForTo
   input: SupplementalInput; parent: TranscriptNodeKey; sessionId: string; media?: SupplementalMedia;
   waitingForTools: boolean; onForkItem?: ForkItem;
 }) {
-  const { item_id, status } = input.steer;
+  const item_id = input.supplement_item_id;
+  const status = input.steer?.status ?? "applied";
+  const userNode = nodeKey({ kind: "item", id: item_id });
   const text = "content" in input ? input.content : input.preview ?? "";
   const target = { itemIds: [{ id: item_id, kind: "user_input" }], messageId: input.message_id };
   const menu = useChatItemMenu(() => [copyItemAction(text), ...forkItemActions(status === "applied" && onForkItem
     ? quickDestination => onForkItem(item_id, quickDestination) : undefined)],
   true, () => target);
   return <div className="chat-user-row"><div className="chat-user-bubble"
-    data-chat-item-id={item_id} {...nodeAttributes(nodeKey({ kind: "item", id: item_id }), parent)} {...menu}>
+    data-chat-item-id={item_id} {...nodeAttributes(userNode, parent)} {...menu}>
     <div className="composer-hint" role="status">{t(`composer.steer.${status === "pending" && waitingForTools ? "waiting_tools" : status}`)}</div>
     <MessageSearchLocation itemId={item_id} role="user">
       <ProgressiveUserMessage content={text} internalLabel={null} />
@@ -54,7 +56,7 @@ function SupplementalUserMessage({ input, parent, sessionId, media, waitingForTo
       sessionId={sessionId} attachments={input.attachments ?? []}
       onOpenAttachment={media.onOpenAttachment
         ? attachment => media.onOpenAttachment?.(sessionId, attachment) : undefined} />}
-    {"metadata" in input && <MessageSkillSnapshots metadata={input.metadata}
+    {"metadata" in input && <MessageSkillSnapshots metadata={input.metadata} userNode={userNode}
       target={status === "applied" ? target : undefined} />}
   </div></div>;
 }

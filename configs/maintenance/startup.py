@@ -34,12 +34,12 @@ from configs.maintenance.session_history import (
     REPLAY_HEADER_INDEX_JOURNAL,
     REQUEST_BUDGET_INDEX_JOURNAL,
     SESSION_ARCHIVE_JOURNAL,
+    THREAD_COLLABORATION_JOURNAL,
     TURNLESS_EXECUTION_INDEX_JOURNAL,
     migrate_session_history,
-    preview_fork_indexes,
-    preview_replay_header_index,
     preview_session_archive,
-    preview_turnless_execution_index,
+    preview_thread_collaboration,
+    require_startable_rollout_indexes,
 )
 from configs.maintenance.workspace_identity_commit import (
     commit_workspace_identity_migration,
@@ -125,13 +125,15 @@ def prepare_startup_migrations(
     roots = list(dict.fromkeys(path.expanduser().resolve() for path in roots))
     session_upgrades: list[Path] = []
     session_recoveries: list[Path] = []
-    rollout_index_plans = (
-        ("fork_indexes", FORK_INDEX_JOURNAL, preview_fork_indexes),
-        ("replay_header_index", REPLAY_HEADER_INDEX_JOURNAL, preview_replay_header_index),
-        ("turnless_execution_index", TURNLESS_EXECUTION_INDEX_JOURNAL, preview_turnless_execution_index),
-    )
-    index_upgrades: dict[str, list[Path]] = {key: [] for key, _, _ in rollout_index_plans}
-    index_recoveries: dict[str, list[Path]] = {key: [] for key, _, _ in rollout_index_plans}
+    # 旧索引阶段只恢复已经冻结的 journal，不以中间版本作为本次启动目标。
+    history_journals = {
+        "thread_collaboration": THREAD_COLLABORATION_JOURNAL,
+        "fork_indexes": FORK_INDEX_JOURNAL,
+        "replay_header_index": REPLAY_HEADER_INDEX_JOURNAL,
+        "turnless_execution_index": TURNLESS_EXECUTION_INDEX_JOURNAL,
+    }
+    collaboration_upgrades: list[Path] = []
+    index_recoveries: dict[str, list[Path]] = {key: [] for key in history_journals}
     for root in roots:
         for name in (".session-task-turns-migration.json", ".session-thread-selection-migration.json",
                      ".session-queue-dispatch-migration.json",
@@ -146,18 +148,14 @@ def prepare_startup_migrations(
             if state == "completed":
                 raise ValueError(f"已完成归档升级的会话目录又变回旧版，须核对原备份: {root}")
             session_upgrades.append(root)
-        for key, journal, preview_index in rollout_index_plans:
+        for key, journal in history_journals.items():
             index_state = _journal_state(root / ".boxteam" / journal)
             if index_state not in {None, "completed"}:
                 index_recoveries[key].append(root)
-            elif index_state is None and (
-                root in session_upgrades or root in session_recoveries
-                or key == "turnless_execution_index" and (
-                    root in index_upgrades["replay_header_index"] or root in index_recoveries["replay_header_index"]
-                )
-                or preview_index(root) is not None
+            elif key == "thread_collaboration" and index_state is None and (
+                root in session_upgrades or root in session_recoveries or preview_thread_collaboration(root) is not None
             ):
-                index_upgrades[key].append(root)
+                collaboration_upgrades.append(root)
     recovering = (*session_recoveries, *(root for paths in index_recoveries.values() for root in paths))
     if preview and recovering:
         # 部分发布的工作区配置由同一个 journal 保护，先恢复原计划。
@@ -172,7 +170,7 @@ def prepare_startup_migrations(
             if report["state"] == "restored":
                 raise RuntimeError("会话升级已完成原回退，本次不启动新版本")
             session_reports.append(report)
-    index_reports: dict[str, list[dict[str, object]]] = {key: [] for key, _, _ in rollout_index_plans}
+    index_reports: dict[str, list[dict[str, object]]] = {key: [] for key in history_journals}
     for key, roots_to_recover in index_recoveries.items():
         for root in roots_to_recover:
             report = migrate_session_history(root, **{key: True})
@@ -180,6 +178,8 @@ def prepare_startup_migrations(
                 if report["state"] == "restored":
                     raise RuntimeError("Rollout 索引维护已完成原回退，本次不启动新版本")
                 index_reports[key].append(report)
+    for root in roots:
+        require_startable_rollout_indexes(root)
     empty_resource_roots = [root for root in roots if retire_empty_legacy_ledger(root, preview=True)]
     databases = (
         (gateway_root / "gateway.sqlite", _GATEWAY_MIGRATIONS),
@@ -270,16 +270,17 @@ def prepare_startup_migrations(
             "workspaces": [str(root) for root in (*session_recoveries, *session_upgrades)],
             "migrations": session_reports,
         }
-    for key, roots_to_upgrade in index_upgrades.items():
-        if not preview:
-            for root in roots_to_upgrade:
-                report = migrate_session_history(root, **{key: True})
-                if report is not None:
-                    index_reports[key].append(report)
-        if (preview and roots_to_upgrade) or index_reports[key]:
+    if not preview:
+        for root in collaboration_upgrades:
+            report = migrate_session_history(root, thread_collaboration=True)
+            if report is not None:
+                index_reports["thread_collaboration"].append(report)
+    for key, migrations in index_reports.items():
+        planned = collaboration_upgrades if key == "thread_collaboration" else []
+        if (preview and planned) or migrations:
             reports[key] = {
                 "state": "migration_required" if preview else "completed",
-                "workspaces": [str(root) for root in (*index_recoveries[key], *roots_to_upgrade)],
-                "migrations": index_reports[key],
+                "workspaces": [str(root) for root in (*index_recoveries[key], *planned)],
+                "migrations": migrations,
             }
     return reports

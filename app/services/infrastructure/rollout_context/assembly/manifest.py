@@ -189,7 +189,11 @@ class ContextAssemblyManifestMixin:
             (_json(sorted(ids)), snapshot.active_view_id),
         ).fetchall()
         visible = {required_text(row[0], field="source-cut.item_id") for row in view_rows}
-        for item_id in canonical_ids - visible:
+        applied_inputs = tuple(item_id for (item_id,) in connection.execute(
+            "SELECT 'item-'||composer_message_id FROM execution_queue "
+            "WHERE composer_assembly_id=? ORDER BY queue_position,composer_received_commit_id", (snapshot.assembly_id,),
+        ))
+        for item_id in canonical_ids - visible - set(applied_inputs):
             pending = connection.execute(
                 "SELECT semantic_kind, turn_scope, turn_id FROM item_catalog WHERE item_id = ?",
                 (item_id,),
@@ -205,6 +209,7 @@ class ContextAssemblyManifestMixin:
         ]
         if admission_root is not None and (admission_root[0], "canonical") not in view_rows:
             raise RuntimeError("source-cut-frontier-conflict: 来源 freeze 缺少当前 Turn 的可见 canonical admission root")
+        canonical.extend(item_id for item_id in applied_inputs if item_id not in visible)
         new_frontier = ("after_canonical", canonical[-1]) if canonical else ("start", None)
         binding = snapshot.seal_binding
         predecessor_id = binding.previous_assembly_id

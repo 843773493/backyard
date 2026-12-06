@@ -3,7 +3,8 @@ import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { expect, test } from "bun:test";
 import OriginalContextNotice from "./ContextNotice";
-import { ChatItemMenuContext, ChatItemOwnerContext,
+import TooltipButton from "../overlays/TooltipButton";
+import { ChatItemMenuContext, ChatItemOwnerContext, OpenChatItemContentContext,
   ContextNoticeContinuationContext,
   type ChatItemMenuRequest } from "./itemContextMenu";
 import type { TurnResponseItem } from "../../types/backend";
@@ -15,8 +16,9 @@ const notice = { kind: "context_notice", id: "notice:context", projection: "summ
   context_content_ref: { kind: "item", item_id: "notice" }, context_content_length: 512,
   context_anchor: "before_model_call", context_anchor_ordinal: 4 } satisfies TurnResponseItem;
 
-test("展开来源、键盘菜单及取消只消费元数据，不读取正文", async () => {
+test("展开与菜单不读取正文，选择一条只打开该来源", async () => {
   let request: ChatItemMenuRequest | undefined;
+  const opened: unknown[] = [];
   let renderer!: ReactTestRenderer;
   const second = { ...notice, id: "second:context", context_content_ref: {
     kind: "sealed_contribution", session_id: "original-session", thread_id: "original-thread",
@@ -25,12 +27,14 @@ test("展开来源、键盘菜单及取消只消费元数据，不读取正文",
   await act(async () => { renderer = create(<>
     <ChatItemOwnerContext.Provider value={{ sessionId: "session", threadId: "thread" }}>
       <ChatItemMenuContext.Provider value={value => { request = value; }}>
-        <ContextNotice notices={[notice, second]} />
+        <OpenChatItemContentContext.Provider value={(target) => { opened.push(target); }}>
+          <ContextNotice notices={[notice, second]} />
+        </OpenChatItemContentContext.Provider>
       </ChatItemMenuContext.Provider>
     </ChatItemOwnerContext.Provider>
   </>); });
   try {
-    const marker = renderer.root.findByProps({ className: "chat-context-marker" });
+    const marker = renderer.root.findByType("button");
     await act(async () => marker.props.onClick());
     expect(renderer.root.findAllByProps({ className: "chat-context-source" })).toHaveLength(2);
     expect(renderer.root.findAllByType("pre")).toHaveLength(0);
@@ -39,7 +43,11 @@ test("展开来源、键盘菜单及取消只消费元数据，不读取正文",
       preventDefault() {}, stopPropagation() {} });
     expect(request?.target?.contextSources?.map(source => source.reference)).toEqual([notice.context_content_ref, second.context_content_ref]);
     expect(request?.actions.map(action => action.id)).toEqual(["toggleContext"]);
-    request = undefined;
+    expect(opened).toEqual([]);
+    const selected = renderer.root.findAllByProps({ className: "chat-context-heading" })[1];
+    await act(async () => selected.props.onClick());
+    expect(opened).toMatchObject([{ sessionId: "session", threadId: "thread",
+      contextSources: [{ reference: second.context_content_ref }] }]);
     await act(async () => marker.props.onClick());
     expect(renderer.root.findAllByProps({ className: "chat-context-source" })).toHaveLength(0);
   } finally { act(() => renderer.unmount()); }
@@ -48,10 +56,10 @@ test("展开来源、键盘菜单及取消只消费元数据，不读取正文",
 test("来源列表只显示可读名称，不暴露版本指纹、内部 ID 或裸长度", async () => {
   const kinds = ["csm_protocol", "agent_instructions", "runtime_identity", "todo-list",
     "filesystem-rules", "compact-tool-usage", "skill_catalog_metadata", "mcp_tool_catalog",
-    "workspace_agents", "goal_control_policy", "goal_state", "goal_advance"];
-  const names = ["上下文来源规则", "CSM 跟踪：Agent 指令", "CSM 跟踪：运行身份", "CSM 跟踪：任务列表规则",
-    "CSM 跟踪：文件操作规则", "CSM 跟踪：上下文压缩规则", "CSM 跟踪：Skill 目录", "扩展工具目录",
-    "CSM 跟踪：工作区指令", "Goal 控制规则", "Goal 状态快照", "Goal 推进指令"];
+    "workspace_agents", "goal_control_policy", "goal_state", "goal_advance", "unrecognized-kind"];
+  const names = ["上下文来源规则", "Agent 指令", "运行身份", "任务列表规则",
+    "文件操作规则", "上下文压缩规则", "Skill 目录", "扩展工具目录",
+    "工作区指令", "Goal 控制规则", "Goal 状态快照", "Goal 推进指令", "运行时上下文"];
   const notices: TurnResponseItem[] = kinds.map((kind, index) => ({ ...notice,
     id: `context:${index}`, context_kind: kind, context_source_id: `instruction:${kind}`,
     context_source_revision: `sha256:jcs:v1:${"a".repeat(64)}`, context_content_length: 2693,
@@ -59,13 +67,23 @@ test("来源列表只显示可读名称，不暴露版本指纹、内部 ID 或�
   let renderer!: ReactTestRenderer;
   await act(async () => { renderer = create(<ContextNotice notices={notices} />); });
   try {
-    const marker = renderer.root.findByProps({ className: "chat-context-marker" });
-    expect(marker.props.title).toContain(names.join(" · "));
+    const marker = renderer.root.findByType("button");
+    expect(marker.props["aria-label"]).toBe("上下文来源 · 13 项");
+    expect(marker.props.title).toBeUndefined();
+    const tooltip = renderer.root.findByType(TooltipButton).props.tooltip;
+    expect(tooltip).toContain("上下文来源 · 13 项 · 上下文来源规则 · Agent 指令");
+    expect(tooltip).not.toContain(names[2]);
     await act(async () => marker.props.onClick());
-    expect(renderer.root.findAllByProps({ className: "chat-context-heading" })
-      .map(heading => heading.children.join(""))).toEqual(names.map((name, index) => `${index + 1}. ${name}`));
+    expect(renderer.root.findByType(TooltipButton).props.tooltip).toBeUndefined();
+    expect(renderer.root.findAllByProps({ className: "chat-source-name" })
+      .map(heading => heading.children.join(""))).toEqual(names);
+    expect(renderer.root.findAllByProps({ className: "chat-source-detail" })
+      .map(detail => detail.children.join(""))).toEqual(Array(7).fill("CSM 跟踪"));
     const rendered = JSON.stringify(renderer.toJSON());
-    for (const internal of ["sha256:", "instruction:", "2693", ...kinds]) expect(rendered).not.toContain(internal);
+    for (const internal of ["sha256:", "instruction:", "2693", ...kinds]) {
+      expect(tooltip).not.toContain(internal);
+      expect(rendered).not.toContain(internal);
+    }
   } finally { act(() => renderer.unmount()); }
 });
 

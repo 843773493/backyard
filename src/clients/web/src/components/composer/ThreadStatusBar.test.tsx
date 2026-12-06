@@ -173,7 +173,7 @@ test("空任务不占位；任务管理来自原生状态菜单，不改变展�
   expect(menu?.anchor).toEqual({ x: 12, y: 24 });
   expect(menu?.actions.map(action => action.label)).toEqual(["打开会话任务"]);
   expect(visiblePanels(renderer)).toEqual(["tasks"]);
-  act(() => menu!.actions[0].run());
+  act(() => { void menu!.actions[0].run(); });
   expect(managed).toBe(1);
   act(() => renderer.update(view({ ...tasks, items: [] })));
   expect(renderer.toJSON()).toBeNull();
@@ -300,7 +300,7 @@ test("队列菜单复用投递边界、撤回和清空 writer", async () => {
   const openActions = () => act(() => renderer.root.findAllByProps({ className: "chat-pending-direction-button" })[0]!.props.onClick());
   const action = (text: string) => renderer.root.findAllByProps({ role: "menuitem" }).find(button => button.children.includes(text));
   openActions();
-  expect(renderer.root.findAllByProps({ role: "menuitemradio" })).toHaveLength(2);
+  expect(renderer.root.findAllByProps({ role: "menuitemradio" })).toHaveLength(3);
   expect(action("全部撤回")).toBeUndefined();
   await act(async () => renderer.root.findAllByProps({ role: "menuitemradio" })[1]!.props.onClick());
   expect(calls[0]).toEqual([queued.userMessage!.message_id, "after_execution_interrupt", 7]);
@@ -342,45 +342,77 @@ test("边界切换失败只标记原消息，保留原边界，详细原因交�
 });
 
 test("停止请求只改变原停止按钮的忙碌状态，不增加菜单或提示块", () => {
-  const callbacks = { onClear() {}, onControl() {}, onRefreshControl() {}, onSend() {}, onAlternate() {}, onToggleDefault() {} };
+  const callbacks = { onControl() {}, onRefreshControl() {}, onSend() {}, onSupplement() {}, onSetOrdinaryDelivery() {} };
+  const controls = { ...callbacks, hasContent: false, sendBlocked: false, hasActiveJob: true, controlReady: true,
+    pausing: false, canResume: false, defaultStopAction: "pause" as const, defaultEnterAction: "queue" as const,
+    ordinaryDelivery: "after_execution" as const };
   let renderer!: ReactTestRenderer;
-  act(() => { renderer = create(<Actions {...callbacks} hasContent={false} showInterrupt controlReady stopPending defaultQueueDispatchPolicy="after_execution" />); });
-  const stop = renderer.root.findByProps({ id: "interruptButton" });
-  expect(stop.props.disabled).toBe(true);
+  act(() => { renderer = create(<Actions {...controls} stopPending />); });
+  const primary = () => renderer.root.findAllByType("button").find(node => node.props.id === "interruptButton")!;
+  const stop = primary();
+  expect(stop.props["aria-disabled"]).toBe(true);
   expect(stop.props["aria-busy"]).toBe(true);
-  expect(stop.props.title).toBe("正在请求停止");
+  expect(stop.props["aria-label"]).toBe("正在处理执行控制");
   expect(renderer.root.findAllByProps({ "data-status-section": "execution" })).toHaveLength(0);
-  act(() => renderer.update(<Actions {...callbacks} hasContent={false} showInterrupt controlReady defaultQueueDispatchPolicy="after_execution" />));
-  expect(renderer.root.findByProps({ id: "interruptButton" }).props.disabled).toBe(false);
+  act(() => renderer.update(<Actions {...controls} stopPending={false} />));
+  expect(primary().props["aria-disabled"]).toBe(false);
   act(() => renderer.unmount());
 });
 
-test("空输入仅在后端允许时继续；右键立即动作和默认选择彼此独立", () => {
+test("主按钮在发送、暂停和继续之间复用；默认选择和执行分开", () => {
   const calls: string[] = [];
-  const callbacks = { onClear() {}, onControl(action: string) { calls.push(action); }, onRefreshControl() {}, onSend() { calls.push("send"); }, onAlternate() {}, onToggleDefault() {} };
-  const props = { ...callbacks, hasContent: false, showInterrupt: true, controlReady: true, defaultQueueDispatchPolicy: "after_execution" as const };
+  const callbacks = { onControl(action: string) { calls.push(action); }, onRefreshControl() {},
+    onSend() { calls.push("send"); }, onSupplement() {},
+    onSetDefaultStopAction(action: string) { calls.push(`default:${action}`); },
+    onSetDefaultEnterAction(action: string) { calls.push(`enter:${action}`); },
+    onSetOrdinaryDelivery(policy: string) { calls.push(`delivery:${policy}`); } };
+  const props = { ...callbacks, hasContent: true, sendBlocked: false, hasActiveJob: true, controlReady: true, stopPending: false,
+    pausing: false, canResume: false, defaultStopAction: "pause" as const, defaultEnterAction: "queue" as const,
+    ordinaryDelivery: "after_execution" as const };
   let renderer!: ReactTestRenderer;
-  act(() => { renderer = create(<Actions {...props} />); });
-  const send = () => renderer.root.findByProps({ id: "sendButton" });
-  expect(send().props["aria-disabled"]).toBe(true);
-  act(() => send().props.onClick());
-  expect(calls).toEqual([]);
-  const context = renderer.root.findAllByProps({ className: "composer-more-control" }).find(node => node.props.onContextMenu)!;
-  act(() => context.props.onContextMenu({ preventDefault() {}, clientX: 4, clientY: 8 }));
-  act(() => renderer.update(<Actions {...props} pausing advancementPaused />));
-  const immediate = renderer.root.findAllByProps({ role: "menuitem" });
-  expect(immediate.find(node => node.children.includes("打断当前执行"))?.props.disabled).toBe(false);
-  expect(immediate.find(node => node.children.includes("完全打断整个会话"))?.props.disabled).toBe(false);
-  const defaults = renderer.root.findAllByProps({ role: "menuitemradio" });
-  act(() => defaults[1]!.props.onClick());
-  expect(calls).toEqual([]);
-  act(() => renderer.root.findByProps({ id: "interruptButton" }).props.onClick());
-  expect(calls).toEqual(["interrupt"]);
-  act(() => renderer.update(<Actions {...props} canResume />));
-  expect(send().props["aria-label"]).toBe("继续执行");
-  act(() => send().props.onClick());
-  act(() => renderer.update(<Actions {...props} hasContent canResume />));
-  act(() => send().props.onClick());
-  expect(calls).toEqual(["interrupt", "resume", "send"]);
+  let menu: ChatItemMenuRequest | undefined;
+  const view = (overrides: Partial<React.ComponentProps<typeof Actions>> = {}) => <ChatItemMenuContext.Provider value={value => { menu = value; }}>
+    <Actions {...props} {...overrides} />
+  </ChatItemMenuContext.Provider>;
+  act(() => { renderer = create(view()); });
+  const buttons = () => renderer.root.findAllByType("button");
+  const primary = () => buttons().find(node => node.props["data-testid"] === "composer-send")!;
+  const openMenu = () => act(() => primary().props.onContextMenu({ preventDefault() {} }));
+  expect(buttons()).toHaveLength(1);
+  expect(primary().props["aria-label"]).toBe("暂停");
+  for (const hasActiveJob of [false, true]) {
+    act(() => renderer.update(view({ hasContent: false, hasActiveJob })));
+    openMenu();
+    expect(menu?.actions.map(item => [item.id, item.enabled])).toEqual([
+      ["steer", false], ["send", false], ["pause", hasActiveJob], ["interrupt", hasActiveJob], ["stop", true],
+    ]);
+    expect(menu?.submenus?.[0].actions.map(item => item.id)).toEqual([
+      "default.pause", "default.interrupt", "enter.queue", "enter.steer",
+      "delivery.after_execution", "delivery.after_execution_interrupt",
+    ]);
+  }
+  act(() => renderer.update(view({ pausing: true, canResume: true })));
+  openMenu();
+  expect(menu?.actions.find(item => item.id === "interrupt")?.enabled).toBe(true);
+  expect(menu?.actions.find(item => item.id === "stop")?.enabled).toBe(true);
+  expect(menu?.actions.filter(item => item.id.startsWith("send")).map(item => item.label)).toEqual(["排队"]);
+  const defaults = menu?.submenus?.[0].actions ?? [];
+  expect(defaults.map(item => [item.id, item.checked])).toEqual([
+    ["default.pause", true], ["default.interrupt", false], ["enter.queue", true], ["enter.steer", false],
+    ["delivery.after_execution", true], ["delivery.after_execution_interrupt", false],
+  ]);
+  act(() => { void defaults.find(item => item.id === "default.interrupt")!.run(); });
+  act(() => { void defaults.find(item => item.id === "enter.steer")!.run(); });
+  act(() => { void defaults.find(item => item.id === "delivery.after_execution_interrupt")!.run(); });
+  expect(calls).toEqual(["default:interrupt", "enter:steer", "delivery:after_execution_interrupt"]);
+  act(() => renderer.update(view({ defaultStopAction: "interrupt" })));
+  act(() => primary().props.onClick({}));
+  act(() => renderer.update(view({ canResume: true })));
+  expect(primary().props["aria-label"]).toBe("继续");
+  act(() => primary().props.onClick({}));
+  act(() => renderer.update(view({ hasActiveJob: false })));
+  expect(primary().props["aria-label"]).toBe("发送消息");
+  act(() => primary().props.onClick({}));
+  expect(calls).toEqual(["default:interrupt", "enter:steer", "delivery:after_execution_interrupt", "interrupt", "resume", "send"]);
   act(() => renderer.unmount());
 });

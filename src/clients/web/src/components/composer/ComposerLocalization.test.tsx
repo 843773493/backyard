@@ -31,8 +31,9 @@ const { default: Bootstrap } = await import(${JSON.stringify(new URL('../shell/B
 const noop = () => {};
 const tool = {tool_id:'read_file', name:'用户工具', description:'原始工具说明', execution_enabled:true,
   model_visible:false, test_supported:false, execution_locked:false, model_visibility_locked:false};
-const actions = renderToStaticMarkup(React.createElement(Actions, {hasContent:true, showInterrupt:true,
-  defaultQueueDispatchPolicy:'after_execution', onClear:noop, onControl:noop, onRefreshControl:noop, onSend:noop, onAlternate:noop, onToggleDefault:noop}));
+const actions = renderToStaticMarkup(React.createElement(Actions, {hasContent:true, sendBlocked:false, hasActiveJob:false,
+  stopPending:false, pausing:false, canResume:false, controlReady:true, defaultStopAction:'pause', defaultEnterAction:'queue',
+  onControl:noop, onRefreshControl:noop, onSend:noop}));
 const model = renderToStaticMarkup(React.createElement(Model, {onOpen:noop,
   models:[{model_ref: { provider_id: 'provider-raw', model_id: "default" }, model:'模型原名', custom_llm_provider:'openai', available:false,
     configuration_error:"Cannot find module '/home/alice/missing.js'"}], currentModel:{provider_id:'provider-raw',model_id:'default'},
@@ -80,8 +81,7 @@ process.stdout.write(JSON.stringify({actions, model, tools, goal, usageUnknown, 
 `], { encoding: 'utf8', timeout: 10_000 });
     expect({ status: child.status, stderr: child.stderr }).toEqual({ status: 0, stderr: '' });
     const output = JSON.parse(child.stdout);
-    expect(output.actions).toContain(locale === 'en' ? 'Send message' : '发送消息');
-    expect(output.actions).toContain(locale === 'en' ? 'Deliver after this turn' : '本轮结束后投递');
+    expect(output.actions).toContain(locale === 'en' ? 'aria-label="Send message"' : 'aria-label="发送消息"');
     expect(output.actions).not.toContain('${');
     expect(output.actions).not.toMatch(/\{\d+\}/);
     expect(output.model).toContain(locale === 'en' ? 'Current model configuration error:' : '当前模型配置错误：');

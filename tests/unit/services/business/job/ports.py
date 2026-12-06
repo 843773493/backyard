@@ -186,6 +186,8 @@ def job_service_factory():
         store.snapshot = AsyncMock(side_effect=snapshot)
         store.record = AsyncMock(side_effect=lambda _session, _thread, identity: records[identity])
         store.records = AsyncMock(return_value=())
+        store.composer_head = AsyncMock(return_value=None)
+        store.unpaused_composer_inputs = AsyncMock(return_value=())
         store.snapshot_version = AsyncMock(side_effect=lambda _session, *, thread_id=None: revision)
         store.claim = AsyncMock(side_effect=claim)
         store.update_policy = AsyncMock(side_effect=update)

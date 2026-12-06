@@ -2,8 +2,9 @@ import { afterEach, expect, test } from 'bun:test';
 import { listAgents, setWorkspaceDefaultAgent, setWorkspaceDefaultModelPlan } from '../workspace';
 import { gatewayWorkspaceKey } from '../workspaceIdentity';
 import { installSessionApiFetchMock, unwrapSessionApiFetch } from '../session/sessionApiFetchMock';
-import { updateSessionModelPlan } from '../session/sessions';
+import { updateThreadSelection } from '../session/sessions';
 import { startToolTest } from '../toolTesting';
+import { TEST_GATEWAY_WORKSPACE_KEY } from '../../tests/fixtures/session/gatewayEnvironment';
 
 afterEach(unwrapSessionApiFetch);
 
@@ -31,17 +32,21 @@ test.each([true, false])('默认值操作保留原目标及完整 Agent 回执�
   ]);
 });
 
-test('会话发送方案 ID，工具测试发送完整模型引用', async () => {
+test('Thread 发送方案 ID，工具测试发送完整模型引用', async () => {
   const models = [{ provider_id: 'shared', model_id: 'main' }, { provider_id: 'shared', model_id: 'backup' }];
   const requests: { path: string; body: unknown }[] = [];
   installSessionApiFetchMock(({ path, init }) => {
     requests.push({ path, body: JSON.parse(String(init?.body)) });
-    return Response.json({ code: 0, message: 'ok', request_id: 'model-request', data: {} });
+    const data = path.endsWith('/selection')
+      ? { session_id: 'session', thread_id: 'thread', model_plan_id: 'backup', agent_id: 'coder', revision: 2 }
+      : {};
+    return Response.json({ code: 0, message: 'ok', request_id: 'model-request', data });
   });
-  await updateSessionModelPlan(0, 'session', 'backup');
+  await updateThreadSelection(0, TEST_GATEWAY_WORKSPACE_KEY, 'session', 'thread',
+    { expected_revision: 1, model_plan_id: 'backup' });
   await startToolTest(0, 'read_file', 'coder', undefined, models, 3);
   expect(requests).toEqual([
-    { path: '/api/v1/sessions/session', body: { model_plan_id: 'backup' } },
+    { path: '/api/v1/sessions/session/threads/thread/selection', body: { expected_revision: 1, model_plan_id: 'backup' } },
     { path: '/api/v1/tools/read_file/tests', body: { agent_id: 'coder', model_refs: models, repetitions: 3 } },
   ]);
 });

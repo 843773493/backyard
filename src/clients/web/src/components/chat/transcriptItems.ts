@@ -75,7 +75,7 @@ function transcriptRowNode(item: ChatTranscriptItem, key: TranscriptNodeKey): Tr
   if (source.kind !== "item" && source.kind !== "stream") return;
   if (item.kind === "internal_execution") return item.displayPart.item_id === source.id && key.slot === "notice" ? key : undefined;
   if (source.kind === "item" && item.kind === "turn" && key.slot === "body" &&
-    item.conversation.supplementalInputs?.some(input => input.steer?.item_id === source.id)) return key;
+    item.conversation.supplementalInputs?.some(input => input.supplement_item_id === source.id)) return key;
   const parts = transcriptParts(item);
   if (!parts?.some(part => (source.kind === "stream" ? !part.source.item_id && part.id === source.id : part.source.item_id === source.id) ||
     key.slot === "group" && part.source.activity_group_item_id === source.id)) return;

@@ -4,10 +4,10 @@ import path from 'node:path';
 import { parse as parseJsonc, modify, applyEdits } from 'jsonc-parser';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
-import { testControl } from '../../../support/e2e_control/browser_client.mjs';
-import { openSessionThreads } from '../../../support/workbench/session-navigation.mjs';
-import { pluginScopeSelector, selectPluginScope } from '../../../support/workbench/service_plugin_controls.mjs';
-import { previewComposerFrame } from './composer_frame.mjs';
+import { testControl } from '../../../../support/e2e_control/browser_client.mjs';
+import { openSessionThreads } from '../../../../support/workbench/session-navigation.mjs';
+import { pluginScopeSelector, selectPluginScope } from '../../../../support/workbench/service_plugin_controls.mjs';
+import { previewComposerFrame } from '../composer_frame.mjs';
 
 const input = JSON.parse(process.env.BOXTEAM_THEME_UI_FIXTURE);
 const result = { phase: 'initialization', pageErrors: [], samples: [], responses: [], settingsEdits: [] };

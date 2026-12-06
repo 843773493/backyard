@@ -11,8 +11,11 @@ from app.domain.itemized.execution_admission import (
     TurnExecutionIdentity,
 )
 from app.domain.itemized.execution_queue import (
+    ComposerDelivery,
     QueueDispatchBoundary,
-    QueueDispatchPolicy,
+)
+from app.domain.itemized.execution_queue import (
+    QueueDispatchPolicy as QueueDispatchPolicy,  # noqa: PLC0414 — 原调度合同由现有调用方导入。
 )
 from app.schemas.canonical_params import CanonicalThreadId
 
@@ -26,14 +29,15 @@ class PendingRequestControl(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    job_id: str
-    execution_binding: ExecutionBinding
+    job_id: str | None
+    execution_binding: ExecutionBinding | None
+    operation_id: str | None = None
     message_id: str
     session_id: str
     thread_id: str
     # 独立对话任务关联真实 turn_id；无 Turn 的内部执行显式为 None。
     turn_id: str | None
-    queue_dispatch_policy: QueueDispatchPolicy
+    queue_dispatch_policy: ComposerDelivery
     enqueue_sequence: int = Field(ge=1)
     position: int = Field(ge=0)
     status: PendingRequestStatus = "queued"
@@ -55,6 +59,10 @@ class PendingRequestControl(BaseModel):
     @model_validator(mode="after")
     def validate_execution_binding(self) -> PendingRequestControl:
         binding = self.execution_binding
+        if binding is None:
+            if self.job_id is not None or self.turn_id is not None or self.operation_id is None:
+                raise ValueError("未领取待发输入必须有原操作身份且不绑定 Job／Turn")
+            return self
         if isinstance(binding, InternalExecutionIntent):
             if binding.message_id != self.message_id:
                 raise ValueError("internal Job execution intent 与消息 identity 不一致")
@@ -85,7 +93,7 @@ class PendingRequestDTO(PendingRequestControl):
 class PendingRequestPolicyUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    queue_dispatch_policy: QueueDispatchPolicy
+    queue_dispatch_policy: ComposerDelivery
     thread_id: CanonicalThreadId
     expected_thread_revision: int = Field(ge=0)
 
@@ -107,11 +115,11 @@ class PendingRequestListDTO(BaseModel):
 
 
 class PendingRequestSummaryDTO(BaseModel):
-    job_id: str
+    job_id: str | None
     message_id: str
     thread_id: str
     enqueue_sequence: int = Field(ge=1)
-    queue_dispatch_policy: QueueDispatchPolicy
+    queue_dispatch_policy: ComposerDelivery
     status: PendingRequestStatus
     updated_at: datetime
 

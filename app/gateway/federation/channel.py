@@ -24,6 +24,7 @@ from app.core.failures import failure_detail
 logger = logging.getLogger(__name__)
 
 from app.gateway.federation.errors import (
+    FEDERATION_CAPABILITY_DENIED,
     FEDERATION_CHANNEL_CLOSED,
     FEDERATION_CHANNEL_EPOCH_STALE,
     FEDERATION_CHANNEL_HEARTBEAT_TIMEOUT,
@@ -40,6 +41,7 @@ from app.gateway.federation.protocol import (
     FRAME_REQUEST,
     FRAME_RESPONSE,
     KNOWN_METHODS,
+    METHOD_RELAY,
     METHOD_STATUS,
     FederationFrame,
     build_request_frame,
@@ -56,6 +58,24 @@ HEARTBEAT_INTERVAL_SECONDS = 2.0
 HEARTBEAT_TIMEOUT_SECONDS = 8.0
 # 单次 RPC 的上界，避免无界挂起；调用方可在业务层叠加更短 deadline。
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 30.0
+
+THREAD_COLLABORATION_OPERATIONS = frozenset({
+    "thread_activity", "thread_steer", "thread_interrupt_then_send", "thread_withdraw",
+})
+THREAD_COLLABORATION_CAPABILITY = "thread_collaboration_v1"
+
+
+def require_relay_capability(channel: FederationChannelSession, operation: str) -> None:
+    if (operation in THREAD_COLLABORATION_OPERATIONS
+            and THREAD_COLLABORATION_CAPABILITY not in channel.handshake.capabilities):
+        raise FederationError(FEDERATION_CAPABILITY_DENIED, "对端 Gateway 不支持精确 Thread 协作")
+
+
+def parse_peer_capabilities(payload: dict[str, object]) -> frozenset[str]:
+    raw = payload.get("capabilities", [])
+    if not isinstance(raw, list) or len(raw) > 64 or any(not isinstance(value, str) for value in raw):
+        raise FederationError(FEDERATION_MALFORMED_FRAME, "Gateway capabilities 非法")
+    return frozenset(raw)
 
 
 class FederationTransport(Protocol):
@@ -97,6 +117,7 @@ class ChannelHandshake:
     #: 本端在 hub/spoke 拓扑中的角色：``hub`` 接受 spoke 的 origin 请求，
     #: ``spoke`` 只接受受信 hub 签发的 grant。
     local_role: Literal["hub", "spoke"] = "spoke"
+    capabilities: frozenset[str] = frozenset()
 
 
 class FederationChannelSession:
@@ -279,6 +300,11 @@ class FederationChannelSession:
                         "deadline_at": deadline_at,
                     },
                 ) from timeout_error
+        except FederationError as error:
+            if (method == METHOD_RELAY and request.get("operation") in (*THREAD_COLLABORATION_OPERATIONS, "send", "reply")
+                    and error.code in {FEDERATION_CHANNEL_CLOSED, FEDERATION_CHANNEL_HEARTBEAT_TIMEOUT, FEDERATION_DEADLINE_EXCEEDED}):
+                raise FederationError(error.code, error.message, detail={**error.detail, "delivery": "unconfirmed"}) from error
+            raise
         finally:
             self._pending.pop(correlation_id, None)
 
@@ -522,6 +548,7 @@ def build_hello_payload(
         "gateway_id": local_gateway_id,
         "public_key_pem": public_key_pem,
         "channel_epoch": channel_epoch,
+        "capabilities": [THREAD_COLLABORATION_CAPABILITY],
     }
 
 

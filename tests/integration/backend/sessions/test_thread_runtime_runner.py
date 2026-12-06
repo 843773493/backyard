@@ -153,7 +153,10 @@ from tests.harness.python.run_context import TestRunContext
 from tests.integration.backend.sessions.test_navigation_worker_lifespan import (
     _build_owned_container,
 )
-from tests.support.api_helpers import with_message_run_operation_id
+from tests.support.api_helpers import (
+    wait_for_opened_message,
+    with_message_run_operation_id,
+)
 from tests.support.rollout.execution import (
     RunnerCase,
     _admit,
@@ -973,7 +976,7 @@ async def test_real_http_queued_child_turn_is_readable_and_fenced_from_active_ex
     runtime_case: RuntimeCase, thread_message_history_client: httpx.AsyncClient,
     monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, replay_main: bool, tail_turns: int,
 ) -> None:
-    """HTTP 接受 queued root 后立即可读，旧执行继续工具循环仍排除它。"""
+    """待发正文仅能按原操作对账；旧工具循环和历史不出现尚未领取的根输入。"""
     case = runtime_case
     container = case.runner.container
     session_id, main_thread_id = await _session(case.runner)
@@ -1015,41 +1018,29 @@ async def test_real_http_queued_child_turn_is_readable_and_fenced_from_active_ex
     client = thread_message_history_client
     endpoint = f"/api/v1/sessions/{session_id}/threads/{thread_id}"
     first_prompt, queued_prompt = "第一条继续真实工具循环。", "第二条仍在 FIFO 等待，不得泄露。"
-    jobs = []
     with workspace_context(container.workspace_id, case.runner.workspace, session_catalog=container.session_catalog):
         try:
             first_response = await client.post(endpoint + "/messages", json=with_message_run_operation_id({"message": {"content": first_prompt}, "run": {}}))
             assert first_response.status_code == 200, first_response.text
             first = first_response.json()["data"]
-            jobs.append(container.job_service._jobs[first["job_id"]])
+            first_job = container.job_service._jobs[first["job_id"]]
             await asyncio.wait_for(entered.wait(), 8)
             compiled_count = len(case.compiled)
             second_response = await client.post(endpoint + "/messages", json=with_message_run_operation_id({"message": {"content": queued_prompt}, "run": {}}))
             assert second_response.status_code == 200, second_response.text
-            second = second_response.json()["data"]
-            queued_job = container.job_service._jobs[second["job_id"]]
-            jobs.append(queued_job)
-            assert second["status"] == "queued" and queued_job.task is None
+            queued = second_response.json()["data"]
+            assert (queued["disposition"], queued["job_id"], queued["turn_id"]) == ("queued", None, None)
             assert container.job_service._thread_current_job[(session_id, thread_id)] == first["job_id"]
-            history = await client.post(endpoint + "/history", json={"turn_ids": [second["turn_id"]]})
-            assert history.status_code == 200, history.text
-            accepted, = history.json()["data"]["items"]
-            assert accepted["status"] == "accepted"
-            assert accepted["job_id"] == second["job_id"]
-            assert accepted["source_message_ids"] == [second["message_id"]]
-            assert accepted["user_messages"][0]["content"] == queued_prompt
-            assert accepted.get("root_logical_item_ordinal") is None
             assert len(case.compiled) == compiled_count
-            assert all(value.job_id != second["job_id"] for value in case.model_admissions)
+            assert {value.job_id for value in case.model_admissions} == {first["job_id"]}
             storage = case.runner.saver._storage.storage
             with storage._connect(thread_id, session_id=session_id, read_only=True) as connection:
-                root = connection.execute("SELECT root_input_item_sequence,initial_execution_id FROM turn_records WHERE turn_id=?", (second["turn_id"],)).fetchone()
-                assert root is not None
-                assert accepted["execution_id"] == root[1]
-                assert connection.execute("SELECT COUNT(*) FROM context_assemblies WHERE execution_id=?", (root[1],)).fetchone()[0] == 0
-                assert connection.execute("SELECT COUNT(*) FROM model_calls WHERE execution_id=?", (root[1],)).fetchone()[0] == 0
+                assert connection.execute(
+                    "SELECT 1 FROM turn_acceptances WHERE accepted_ingress_id=?", (queued["message_id"],),
+                ).fetchone() is None
             release.set()
-            for job in jobs:
+            second = await wait_for_opened_message(client, queued)
+            for job in (first_job, container.job_service._jobs[second["job_id"]]):
                 await asyncio.wait_for(asyncio.shield(job.task), 20)
                 assert job.status == JobStatus.completed, job.error_message
             first_requests = [payload for payload, admission in zip(case.model_requests, case.model_admissions, strict=True) if admission.job_id == first["job_id"]]
@@ -1063,16 +1054,17 @@ async def test_real_http_queued_child_turn_is_readable_and_fenced_from_active_ex
             assert len(queued_requests) == 1
             assert queued_prompt in json.dumps(queued_requests[0]["messages"], ensure_ascii=False)
             with storage._connect(thread_id, session_id=session_id, read_only=True) as connection:
+                root = connection.execute("SELECT root_input_item_sequence,initial_execution_id FROM turn_records WHERE turn_id=?", (second["turn_id"],)).fetchone()
+                assert root is not None and root[1] == second["execution_id"]
                 first_sequences = [row[0] for row in connection.execute("SELECT item_sequence FROM item_catalog WHERE turn_id=? AND turn_scope='turn_member'", (first["turn_id"],))]
-                assert any(sequence < root[0] for sequence in first_sequences)
-                assert any(sequence > root[0] for sequence in first_sequences)
+                assert first_sequences and max(first_sequences) < root[0]
                 assert connection.execute("SELECT COUNT(*) FROM turn_acceptances WHERE accepted_ingress_id=?", (second["message_id"],)).fetchone()[0] == 1
                 old_result, queued_root = connection.execute(
                     "SELECT tool.result_message_sequence, root.user_message_sequence FROM tool_calls tool "
                     "JOIN turns root ON root.turn_id=? WHERE tool.tool_call_id=?",
                     (second["turn_id"], "runtime-queued-read"),
                 ).fetchone()
-                assert old_result > queued_root
+                assert old_result < queued_root
                 previous_assembly = connection.execute(
                     "SELECT assembly_id,snapshot_json FROM context_assemblies WHERE execution_id=?", (root[1],),
                 ).fetchone()
@@ -1080,7 +1072,7 @@ async def test_real_http_queued_child_turn_is_readable_and_fenced_from_active_ex
             assert dispatched_history.status_code == 200, dispatched_history.text
             dispatched, = dispatched_history.json()["data"]["items"]
             assert dispatched["root_logical_item_ordinal"] >= 0
-            assert dispatched["root_input_item_id"] == accepted["root_input_item_id"]
+            assert dispatched["root_input_item_id"] == f"item-{queued['message_id']}"
             if replay_main:
                 replacement = "替换在工具期间排队的输入。"
                 unrelated_turns = [second["turn_id"]]

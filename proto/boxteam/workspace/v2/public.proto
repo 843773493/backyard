@@ -1220,12 +1220,28 @@ message MessageRunRequest {
   optional int64 selection_revision = 4;
 }
 
+// 最初只确认 Thread 内待发身份；Job、Turn 和补充封存在真实消费时产生。
+message ComposerInputAccepted {
+  string operation_id = 1;
+  string session_id = 2;
+  string thread_id = 3;
+  string message_id = 4;
+  string delivery = 5;
+  string disposition = 6;
+  int64 received_commit_id = 7;
+  int64 revision = 8;
+  optional string job_id = 9;
+  optional string execution_id = 10;
+  optional string turn_id = 11;
+  optional string assembly_id = 12;
+}
+
 message MessageSubmissionResultDTO {
   string session_id = 1;
   string thread_id = 2;
   string operation_id = 3;
   string status = 4;
-  optional MessageRunAccepted accepted = 5;
+  optional ComposerInputAccepted accepted = 5;
 }
 
 message ExecutionSteerRequest {
@@ -1580,7 +1596,7 @@ message NodeDebugVariableDTO {
 }
 
 message PendingRequestDTO {
-  string job_id = 1;
+  optional string job_id = 1;
   string message_id = 2;
   string session_id = 3;
   string content = 4;
@@ -1600,11 +1616,12 @@ message PendingRequestDTO {
   optional string gateway_id = 18;
   string thread_id = 19;
   optional string turn_id = 20;
-  google.protobuf.Struct execution_binding = 21;
+  optional google.protobuf.Struct execution_binding = 21;
   bool reorderable = 22;
   optional string request_id = 23;
   optional string execution_id = 24;
   optional string task_trigger = 25;
+  optional string operation_id = 26;
 }
 
 message PendingRequestListDTO {
@@ -1655,7 +1672,7 @@ message PendingRequestPolicyUpdateRequest {
 }
 
 message PendingRequestSummaryDTO {
-  string job_id = 1;
+  optional string job_id = 1;
   string message_id = 2;
   int64 enqueue_sequence = 3;
   string queue_dispatch_policy = 4;
@@ -3632,9 +3649,11 @@ message TurnUserMessageDTO {
   optional google.protobuf.Struct metadata = 5;
   // canonical 用户消息的不可变创建时刻，接口为带时区 ISO8601；沿消息 response_metadata.created_at，保留显式时区偏移，无时区时按 UTC 解释，缺失时报错。复制保留源消息时间事实。
   google.protobuf.Timestamp created_at = 6;
-  // 非根输入沿原执行的补充操作回执，缺省表示 canonical Turn 根输入。
+  // 精确协作控制的回执；Composer 补充不是该控制操作。
   optional ExecutionSteerReceiptDTO steer = 7;
   optional int64 logical_item_ordinal = 8;
+  // 非根用户输入的 canonical Item 坐标；根输入不填。
+  optional string supplement_item_id = 9;
 }
 
 message TurnUserMessageSummaryDTO {
@@ -3646,6 +3665,7 @@ message TurnUserMessageSummaryDTO {
   google.protobuf.Timestamp created_at = 5;
   optional ExecutionSteerReceiptDTO steer = 6;
   optional int64 logical_item_ordinal = 7;
+  optional string supplement_item_id = 8;
 }
 
 message UiSnapshotResultDTO {

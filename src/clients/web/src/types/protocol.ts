@@ -24,6 +24,16 @@ export type ToolApprovalCommand = Omit<JobProtocol.ToolApprovalCommand, "status"
   status: "accepted" | "consumed" | "rejected";
 };
 export type QueueDispatchPolicy = "after_execution" | "after_execution_interrupt";
+export type ComposerDelivery = QueueDispatchPolicy | "supplement";
+export type ComposerInputAccepted = Omit<WorkspaceProtocol.ComposerInputAccepted,
+  "delivery" | "disposition" | "job_id" | "turn_id" | "execution_id" | "assembly_id"> & {
+  delivery: ComposerDelivery;
+  disposition: "queued" | "opened" | "applied" | "withdrawn";
+  job_id: string | null;
+  turn_id: string | null;
+  execution_id: string | null;
+  assembly_id: string | null;
+};
 export type QueueDispatchBoundary = "idle" | "execution_finished" | "execution_interrupted";
 export type ConfigSourceLayer =
   | "inline"
@@ -483,7 +493,7 @@ export type MessageCreateRequest = Omit<WorkspaceProtocol.MessageCreateRequest, 
 export type RunOptions = Omit<WorkspaceProtocol.RunOptions, "mode" | "context" | "queue_dispatch_policy"> & {
   mode?: RunMode;
   context?: JsonObject;
-  queue_dispatch_policy?: QueueDispatchPolicy;
+  queue_dispatch_policy?: ComposerDelivery;
 };
 export type MessageRunRequest = Omit<WorkspaceProtocol.MessageRunRequest, "message" | "run"> & {
   message: MessageCreateRequest;
@@ -512,12 +522,13 @@ export type MessageReplayAccepted = Omit<WorkspaceProtocol.MessageReplayAccepted
 export type AgentStateMessages = WorkspaceProtocol.AgentStateMessagesDTO;
 export type PendingRequest = Omit<
   WorkspaceProtocol.PendingRequestDTO,
-  "attachments" | "queue_dispatch_policy" | "status" | "waiting_reason" | "last_dispatch_boundary" | "message_metadata" | "created_at" | "updated_at" | "turn_id" | "execution_binding"
+  "attachments" | "queue_dispatch_policy" | "status" | "waiting_reason" | "last_dispatch_boundary" | "message_metadata" | "created_at" | "updated_at" | "turn_id" | "execution_binding" | "job_id"
 > & {
   turn_id: string | null;
-  execution_binding: JsonObject;
+  execution_binding: JsonObject | null;
+  job_id: string | null;
   attachments?: AttachmentRef[];
-  queue_dispatch_policy: QueueDispatchPolicy;
+  queue_dispatch_policy: ComposerDelivery;
   status?: "queued";
   waiting_reason?: string | null;
   last_dispatch_boundary?: QueueDispatchBoundary | null;

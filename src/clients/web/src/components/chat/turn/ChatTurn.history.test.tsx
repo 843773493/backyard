@@ -26,7 +26,7 @@ describe("ChatTurn 历史的三层过程", () => {
   test("补充输入按接收时的调用边界分隔工作组，搜索在原气泡中命中", async () => {
     const value = conversation("done");
     const itemId = "item-steer";
-    value.supplementalInputs = [{ message_id: "steer", content: "补充😀原文", metadata: {}, attachments: [],
+    value.supplementalInputs = [{ message_id: "steer", supplement_item_id: itemId, content: "补充😀原文", metadata: {}, attachments: [],
       created_at: "2026-11-29T00:00:00Z", logical_item_ordinal: 3,
       steer: { operation_id: "op", item_id: itemId, message_id: "steer", session_id: value.sessionId,
         thread_id: "thread", execution_id: "execution", job_id: "job", turn_id: value.turnId!,
@@ -63,7 +63,7 @@ describe("ChatTurn 历史的三层过程", () => {
     expect(JSON.parse(groups[0].findByType("button").props["data-transcript-node"]).source_ref.id).toBe("old");
     expect(JSON.parse(groups[1].findByType("button").props["data-transcript-node"]).source_ref.id).toBe("next");
     expect(body.children.map(node => typeof node === "string" ? node : node.props.group?.id
-      ?? node.props.input?.steer.item_id ?? node.props.item?.kind))
+      ?? node.props.input?.supplement_item_id ?? node.props.item?.kind))
       .toEqual(["group:old", "aggregated_text", itemId, "context_event", "work-next"]);
     const marker = body.findByProps({ className: "chat-context-marker" });
     const header = processButton(renderer);

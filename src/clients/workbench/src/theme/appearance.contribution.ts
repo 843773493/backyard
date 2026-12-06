@@ -20,12 +20,14 @@ import { isHighContrast } from '../../upstream/src/vs/platform/theme/common/them
 import { IConfigurationService } from '../../upstream/src/vs/platform/configuration/common/configuration.js';
 import { readAppearanceSettings, mergeAppearanceSurfaces, resolveSurfaceMaterial, type AppearanceSettings } from '../../../web/src/theme/appearance.js';
 import { mergeButtonTextures, onAppearanceAssetChanged } from '../../../web/src/theme/buttonTextures.js';
-import { APPEARANCE_SETTING, DEFAULT_BACKGROUND, applyBackground } from '../../../web/src/theme/theme.js';
+import { APPEARANCE_SETTING, DEFAULT_BACKGROUND, applyBackground } from '../../../web/src/theme/backgroundImage.js';
 import './pluginTheme.css';
 import './productTheme.css';
 import { resolveColorOverlay } from './colors.js';
 import { readWorkbenchBackground } from './appearanceConfiguration.js';
 import { getTerminalTheme } from './terminalColors.js';
+import { SceneWallpaper, type SceneBackground, type SceneWallpaperStatus } from './sceneWallpaper.js';
+import { wallpaperAssetUrl } from './wallpaperLibrary.js';
 
 declare global {
   interface Window {
@@ -40,6 +42,9 @@ interface AppearanceProjection {
   colors: IColorMap;
   styles: Map<string, string>;
   classes: Set<string>;
+  scene?: SceneBackground;
+  sceneStatus: SceneWallpaperStatus;
+  still: boolean;
 }
 
 /** 联合准备图片和控件材质，向本工作台的所有渲染根发布同一次外观。 */
@@ -48,7 +53,9 @@ class AppearanceContribution extends Disposable {
   private readonly inventoryWatch = this._register(new MutableDisposable());
   private readonly overlay = this._register(new MutableDisposable());
   private readonly forcedColors = matchMedia('(forced-colors: active)');
-  private inventory?: PluginInventoryResultDTO;
+  private readonly reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  private readonly wallpaper: SceneWallpaper;
+  private inventory?: PluginInventoryResultDTO | null;
   private images: PreparedAppearanceImages = new Map();
   private readonly unavailableImages = new Set<string>();
   private projection?: AppearanceProjection;
@@ -63,6 +70,13 @@ class AppearanceContribution extends Disposable {
     @IWorkbenchThemeService private readonly themes: IWorkbenchThemeService,
   ) {
     super();
+    this.wallpaper = this._register(new SceneWallpaper(this.layout.mainContainer, error => {
+      this.log.warn(errorMessage(error));
+      this.notifications.warn(t('appearance.sceneFailed', failureSummary(errorMessage(error))));
+    }));
+    const motionChanged = () => this.syncScene();
+    this.reducedMotion.addEventListener('change', motionChanged);
+    this._register(toDisposable(() => this.reducedMotion.removeEventListener('change', motionChanged)));
     this._register(this.configuration.onDidChangeConfiguration(event => {
       if (event.affectsConfiguration(APPEARANCE_SETTING)) this.apply();
     }));
@@ -76,6 +90,7 @@ class AppearanceContribution extends Disposable {
       const accessible = this.forcedColors.matches || isHighContrast(theme.type);
       const changed = this.accessible !== accessible;
       this.accessible = accessible;
+      if (changed) this.syncScene();
       for (const container of this.layout.containers) {
         if (changed) this.paint(container);
         this.publishWindowControls(container);
@@ -124,12 +139,13 @@ class AppearanceContribution extends Disposable {
     return new URL('/api/gateway/ui-assets/' + encodeURIComponent(assetId), this.layout.mainContainer.ownerDocument.baseURI).href;
   }
   private clearGatewayAssets(): void {
+    this.wallpaper.set();
     this.inventoryWatch.clear();
     this.inventory = undefined;
     const origin = this.layout.mainContainer.ownerDocument.location.origin;
     this.images = new Map([...this.images].filter(([key]) => {
       const url = new URL(key.startsWith('texture:') ? key.slice('texture:'.length) : key);
-      return url.origin !== origin || !/^\/api\/gateway\/(?:ui-assets|theme-packages)\//.test(url.pathname);
+      return url.origin !== origin || !/^\/api\/gateway\/(?:ui-assets|theme-packages|wallpaper-library)\//.test(url.pathname);
     }));
   }
   private apply(): void {
@@ -138,6 +154,7 @@ class AppearanceContribution extends Disposable {
     void this.applyCurrent(load.signal).catch(cause => {
       if (load.signal.aborted) return;
       this.projection = undefined;
+      this.wallpaper.set();
       this.images = new Map();
       for (const container of this.layout.containers) this.paint(container);
       this.applyColors();
@@ -157,24 +174,35 @@ class AppearanceContribution extends Disposable {
       this.apply();
     }).catch(error => {
       if (controller.signal.aborted) return;
-      this.inventory = undefined;
+      this.inventory = null;
       this.notifications.error(error instanceof Error ? error : errorMessage(error));
       this.apply();
     });
   }
-  private inputs(settings: AppearanceSettings, resolved: ResolvedTheme | null): AppearanceAssetInputs {
+  private inputs(settings: AppearanceSettings, resolved: ResolvedTheme | null, independent: ResolvedTheme | null) {
     const theme = resolved?.theme;
     const assetUrl = (kind: 'background' | 'ornament' | 'texture', path?: string) => {
       if (!resolved) throw new Error('主题图片缺少已安装主题身份');
       return pluginThemeAssetUrl(resolved.selection, resolved.version, kind, path);
     };
+    const { scene: sceneSelection, playback, ...image } = settings.overrides.background ?? {};
+    const source = sceneSelection ? independent : resolved;
+    const declared = source?.theme.background;
+    const local = sceneSelection && 'source' in sceneSelection && sceneSelection.gateway_id === this.gatewayId ? sceneSelection : undefined;
+    const sceneUrl = local ? wallpaperAssetUrl(local)
+      : source && declared?.scene && image.image === undefined ? pluginThemeAssetUrl(source.selection, source.version, 'scene') : undefined;
+    const scene: SceneBackground | undefined = sceneUrl ? {
+      url: sceneUrl, fit: playback?.fit ?? (declared?.size === 'contain' ? 'contain' : 'cover'),
+    } : undefined;
     const background = readWorkbenchBackground({
       ...DEFAULT_BACKGROUND,
-      ...(theme?.background ? { image: assetUrl('background'),
-        position: theme.background.position ?? DEFAULT_BACKGROUND.position,
-        size: theme.background.size ?? DEFAULT_BACKGROUND.size,
-        overlay: theme.background.overlay ?? DEFAULT_BACKGROUND.overlay } : {}),
-      ...settings.overrides.background,
+      ...(source && declared ? { image: pluginThemeAssetUrl(source.selection, source.version, 'background'),
+        position: declared.position ?? DEFAULT_BACKGROUND.position,
+        size: declared.size ?? DEFAULT_BACKGROUND.size,
+        overlay: declared.overlay ?? DEFAULT_BACKGROUND.overlay } : {}),
+      ...(local ? { image: wallpaperAssetUrl(local, 'preview') } : {}),
+      ...image,
+      ...(scene ? { size: scene.fit, position: 'center', repeat: 'no-repeat' } : {}),
     });
     const packageOrnament = theme?.surfaces.composer?.ornament;
     const userOrnament = settings.overrides.surfaces?.composer?.ornament;
@@ -188,25 +216,48 @@ class AppearanceContribution extends Disposable {
           error: asset.kind === 'user' && asset.gatewayId !== this.gatewayId ? t('appearance.themeGatewayChanged') : undefined,
         }] as const;
       }));
-    return { background, ornaments, packageOrnaments: userOrnament === undefined && Boolean(packageOrnament), textures };
+    const input: AppearanceAssetInputs = { background, independentBackground: Boolean(sceneSelection),
+      ornaments, packageOrnaments: userOrnament === undefined && Boolean(packageOrnament), textures };
+    return { input, scene, still: playback?.mode === 'still' };
   }
   private async applyCurrent(signal: AbortSignal): Promise<void> {
     const settings = readAppearanceSettings(this.configuration.getValue(APPEARANCE_SETTING));
     const selection = settings.theme;
+    const sceneSelection = settings.overrides.background?.scene;
+    const pluginScene = sceneSelection && !('source' in sceneSelection) ? sceneSelection : undefined;
     let resolved: ResolvedTheme | null = null;
+    let independent: ResolvedTheme | null = null;
     const warnings = new Set<string>();
-    if (selection && selection.gateway_id === this.gatewayId) {
-      this.observeInventory(selection.gateway_id);
-      if (this.inventory) {
+    const gatewayId = this.gatewayId;
+    if (gatewayId && (selection?.gateway_id === gatewayId || pluginScene?.gateway_id === gatewayId)) {
+      this.observeInventory(gatewayId);
+    } else {
+      this.inventoryWatch.clear(); this.inventory = undefined;
+    }
+    if (selection && gatewayId && selection.gateway_id !== gatewayId) warnings.add(t('appearance.themeGatewayChanged'));
+    if (gatewayId && this.inventory) {
+      if (selection?.gateway_id === gatewayId) {
         try { resolved = resolvePluginTheme(selection, this.inventory); }
         catch (error) { warnings.add(errorMessage(error)); }
       }
-    } else {
-      this.inventoryWatch.clear(); this.inventory = undefined;
-      if (selection && this.gatewayId) warnings.add(t('appearance.themeGatewayChanged'));
+      if (pluginScene?.gateway_id === gatewayId) {
+        try {
+          const candidate = resolvePluginTheme(pluginScene, this.inventory);
+          if (candidate.theme.background?.scene) independent = candidate;
+        } catch (error) { this.log.warn(errorMessage(error)); }
+      }
     }
+    const missing: SceneWallpaperStatus = !sceneSelection ? 'none'
+      : pluginScene?.gateway_id === gatewayId && this.inventory === undefined ? 'loading' : 'unavailable';
     const readImage = createAppearanceAssetReader(this.images, this.unavailableImages, signal);
-    const input = this.inputs(settings, resolved);
+    let { input, scene, still } = this.inputs(settings, resolved, independent);
+    // 先撤除旧场景。素材异步准备只控制新预览和画布何时发布。
+    if (this.projection?.scene?.url !== scene?.url && this.projection?.scene) {
+      this.projection = { ...this.projection, background: DEFAULT_BACKGROUND, scene: undefined, sceneStatus: 'none' };
+      for (const container of this.layout.containers) this.paint(container);
+    }
+    if (this.projection) this.projection.still = still;
+    this.syncScene(scene ? 'loading' : missing);
     // 只有仍要读取用户素材时，才先撤掉旧主题并保留已准备的用户外观。
     if (!resolved && this.projection?.active && (
       (input.background.image && !this.images.has(input.background.image))
@@ -214,25 +265,27 @@ class AppearanceContribution extends Disposable {
       || [...input.textures.values()].some(asset => asset && !asset.error && !this.images.has(`texture:${asset.url}`)))) {
       const cached = await prepareAppearanceAssets(input, readImage, true);
       signal.throwIfAborted();
-      this.publish(settings, null, cached);
+      this.publish(settings, null, cached, cached.background.image ? scene : undefined, scene ? 'loading' : missing, still);
     }
     let assets = await prepareAppearanceAssets(input, readImage);
     signal.throwIfAborted();
     for (const warning of assets.warnings) warnings.add(warning);
     if (resolved && assets.withdrawTheme) {
       resolved = null;
-      assets = await prepareAppearanceAssets(this.inputs(settings, null), readImage);
+      ({ input, scene, still } = this.inputs(settings, null, independent));
+      assets = await prepareAppearanceAssets(input, readImage);
       signal.throwIfAborted();
       for (const warning of assets.warnings) warnings.add(warning);
     }
     this.images = assets.images;
-    this.publish(settings, resolved, assets);
+    this.publish(settings, resolved, assets, assets.background.image ? scene : undefined, scene ? 'unavailable' : missing, still);
     for (const warning of warnings) {
       this.log.warn(warning);
       this.notifications.warn(failureSummary(warning));
     }
   }
-  private publish(settings: AppearanceSettings, resolved: ResolvedTheme | null, assets: PreparedAppearanceAssets): void {
+  private publish(settings: AppearanceSettings, resolved: ResolvedTheme | null, assets: PreparedAppearanceAssets,
+    scene: SceneBackground | undefined, sceneStatus: SceneWallpaperStatus, still: boolean): void {
     const theme = resolved?.theme;
     const colors: IColorMap = {};
     for (const [id, value] of Object.entries({ ...theme?.colors, ...settings.overrides.colors })) colors[id] = Color.fromHex(value);
@@ -247,9 +300,18 @@ class AppearanceContribution extends Disposable {
     if (Object.keys(assets.ornament).length) classes.add('boxteam-theme-composer-ornament');
     for (const [key, value] of Object.entries(assets.ornament)) styles.set(`--boxteam-theme-composer-ornament-${key}`, value);
     for (const [slot, value] of assets.textures) styles.set(`--boxteam-theme-button-texture-${slot.replaceAll(/[._]/g, '-')}`, value);
-    this.projection = { active: Boolean(theme || Object.keys(settings.overrides).length), background: assets.background, colors, styles, classes };
+    this.projection = { active: Boolean(theme || Object.keys(settings.overrides).length), background: assets.background,
+      colors, styles, classes, scene, sceneStatus, still };
     for (const container of this.layout.containers) this.paint(container);
     this.applyColors();
+    this.syncScene();
+  }
+  private syncScene(fallback?: SceneWallpaperStatus): void {
+    const { scene, still, sceneStatus } = this.projection ?? {};
+    if (!scene) this.wallpaper.set(undefined, fallback ?? sceneStatus);
+    else if (this.accessible || this.reducedMotion.matches) this.wallpaper.set(undefined, 'reduced');
+    else if (still) this.wallpaper.set(undefined, 'still');
+    else this.wallpaper.set(scene);
   }
   private applyColors(): void {
     const colors = this.projection?.colors ?? {};
@@ -264,6 +326,7 @@ class AppearanceContribution extends Disposable {
     const accessible = this.forcedColors.matches || isHighContrast(this.themes.getColorTheme().type);
     if (this.accessible !== accessible) {
       this.accessible = accessible;
+      this.syncScene();
       for (const container of this.layout.containers) this.paint(container);
     }
   }

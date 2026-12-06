@@ -13,11 +13,12 @@ const sessions = Array.from({ length: 21 }, (_, index): Session => ({
   resource_identity: `fixture-${index}`, uri: `boxteam://fixture/${index}`,
   scope: "workspace", title: `第 ${index + 1} 条会话`, title_source: "user",
   parent_session_id: null,
+  archived_at: undefined,
   created_at: "2026-10-19T00:00:00Z", updated_at: "2026-10-19T00:00:00Z",
 }));
 
 for (const hasMore of [true, false]) {
-  test(`${hasMore ? "首页外仍存活的" : "完整列表确认移除的"}当前会话按分页事实收敛`, async () => {
+  test(`${hasMore ? "首页外仍存活的" : "完整列表确认移除的"}会话只更新导航列表，不切换编辑器`, async () => {
     const workspaceId = gatewayWorkspaceKey({ gateway_id: "gateway-test", workspace_id: "backend-workspace" });
     const selected = sessions[20]!;
     const selectedKey = sessionScopeKey(workspaceId, selected.session_id);
@@ -40,16 +41,17 @@ for (const hasMore of [true, false]) {
       state = typeof update === "function" ? update(state) : update;
     });
     expect(state.sessions[0]).toEqual(first);
-    expect(state.currentSession?.session_id).toBe(hasMore ? selected.session_id : first.session_id);
+    expect(state.currentSession).toBe(selected);
+    expect(state.currentSessionWorkspaceId).toBe(workspaceId);
     expect(state.sessions.some((value) => value.session_id === selected.session_id)).toBe(hasMore);
-    expect(state.sessionAttachmentSummaries.has(selectedKey)).toBe(hasMore);
+    expect(state.sessionAttachmentSummaries.get(selectedKey)?.names).toEqual(["附件.txt"]);
     expect(urls.filter((url) => new URL(url, "http://workspace").pathname === "/api/v1/sessions")).toHaveLength(1);
     expect(urls.some((url) => url.includes("cursor="))).toBe(false);
   });
 }
 
 for (const currentWorkspace of ["active", "other", "implicit"] as const) {
-  test(`完整列表刷新按会话owner收敛：${currentWorkspace}`, async () => {
+  test(`完整列表刷新和编辑器归属独立：${currentWorkspace}`, async () => {
     const workspaceId = gatewayWorkspaceKey({ gateway_id: "gateway-test", workspace_id: "backend-workspace" });
     const otherWorkspaceId = gatewayWorkspaceKey({ gateway_id: "gateway-test", workspace_id: "backend-other-workspace" });
     const original = sessions[20]!;
@@ -101,8 +103,8 @@ for (const currentWorkspace of ["active", "other", "implicit"] as const) {
       data: { items: [replacement], next_cursor: null, has_more: false } }));
     await refresh;
     expect(requests).toHaveLength(1);
-    expect(state.currentSession).toEqual(currentWorkspace === "other" ? otherSession : replacement);
-    expect(state.currentSessionWorkspaceId).toBe(currentWorkspace === "other" ? otherWorkspaceId : workspaceId);
+    expect(state.currentSession).toBe(currentWorkspace === "other" ? otherSession : original);
+    expect(state.currentSessionWorkspaceId).toBe(currentWorkspace === "other" ? otherWorkspaceId : currentWorkspace === "active" ? workspaceId : null);
     expect(state.sessionsByWorkspace.get(workspaceId)).toEqual([replacement]);
     expect(state.sessionsByWorkspace.get(otherWorkspaceId)).toEqual([otherSession]);
     expect(state.sessions).toEqual(currentWorkspace === "active" ? [otherSession] : [replacement]);

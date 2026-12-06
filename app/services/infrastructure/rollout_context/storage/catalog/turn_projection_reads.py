@@ -270,7 +270,7 @@ class TurnProjectionReadMixin:
                 "created_at": created_at,
                 "user_created_at": user_created_at,
                 "root_message_id": strict_text(row[9], field=f"messages.root_message_id:{turn_id}"),
-                "steer_receipts": {},
+                "user_supplements": {},
                 "updated_at": updated_at,
                 "activity_stats": activity_stats.get(turn_id, {
                     "duration_ms": None,
@@ -406,22 +406,29 @@ class TurnProjectionReadMixin:
                 raise RuntimeError(f"所选 view final 指针与 canonical Turn 不一致: {view_id}/{turn_id}")
             if final_visible != 1 or final_source_kind != "canonical":
                 raise RuntimeError(f"canonical final item 缺少可见 view membership: {view_id}/{item_id}")
-        # 只读本页 Turn 的引用；正文仍沿原消息窗口，不查询源库或改写 fork 捕获状态。
+        # 所有非根输入沿同一可见 Item 坐标；只有精确协作输入携带控制回执。
         for row in connection.execute(
-            "SELECT s.operation_id,e.session_id,e.thread_id,s.execution_id,e.job_id,e.turn_id,"
+            "SELECT item.turn_id,item.item_id,member.logical_item_ordinal,"
+            "json_extract(item.projection_manifest_json,'$.projection_identity.projection_message_id'),"
+            "s.operation_id,e.session_id,e.thread_id,s.execution_id,e.job_id,e.turn_id,"
             "s.message_id,s.item_id,s.submission_hash,s.status,s.revision,s.created_at,"
-            "s.reason,s.assembly_id,s.model_call_id,json_extract(accepted.metadata_json,'$.after_model_call_id'),"
-            "member.logical_item_ordinal FROM execution_steers s "
-            "JOIN executions e ON e.execution_id=s.execution_id "
-            "JOIN storage_commits accepted ON accepted.commit_id=s.accepted_commit_id "
-            "JOIN context_view_items member ON member.item_id=s.item_id AND member.view_id=? AND member.visible=1 "
-            f"WHERE e.turn_id IN ({placeholders}) ORDER BY s.accepted_commit_id",
+            "s.reason,s.assembly_id,s.model_call_id,json_extract(accepted.metadata_json,'$.after_model_call_id') "
+            "FROM item_catalog item CROSS JOIN context_view_items member "
+            "ON member.item_id=item.item_id AND member.view_id=? AND member.visible=1 "
+            "LEFT JOIN execution_steers s ON s.item_id=item.item_id "
+            "LEFT JOIN executions e ON e.execution_id=s.execution_id "
+            "LEFT JOIN storage_commits accepted ON accepted.commit_id=s.accepted_commit_id "
+            f"WHERE item.turn_id IN ({placeholders}) AND item.turn_scope='turn_member' "
+            "AND item.semantic_kind='user_input'",
             (view_id, *ids),
         ):
-            require_historical_scope(connection, row[1], row[2],
-                                     current_owner=(snapshot.session_id, snapshot.thread_id))
-            receipt = ExecutionSteerReceipt(*row[:-1])
-            result[receipt.turn_id]["steer_receipts"][receipt.message_id] = (receipt, row[-1])
+            turn_id, item_id, ordinal, message_id = row[:4]
+            receipt = None
+            if row[4] is not None:
+                require_historical_scope(connection, row[5], row[6],
+                                         current_owner=(snapshot.session_id, snapshot.thread_id))
+                receipt = ExecutionSteerReceipt(*row[4:])
+            result[turn_id]["user_supplements"][message_id] = (item_id, ordinal, receipt)
         _merge_activity_items(result, tool_rows, activity_rows)
         tool_results = read_tool_result_summaries(connection, view_id, selected_ids)
         # 坐标来自相同轻索引，正文补读和任意分页均不重新猜组首或从页首计时。

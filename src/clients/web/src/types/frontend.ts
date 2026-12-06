@@ -16,7 +16,7 @@ import type {
   TurnResponseItem,
   TurnSummary,
   WebUiSettings,
-  QueueDispatchPolicy,
+  ComposerDelivery,
   JobStatus,
 } from "./backend";
 import type { SessionTurnTimeline } from "../state/session/turnTimeline";
@@ -75,6 +75,10 @@ export type FrontendReceivedEvent =
   | FrontendReceivedTraceEvent
   | FrontendReceivedLifecycleEvent;
 
+export type SupplementalConversationInput = (import("./protocol").TurnUserMessage | import("./protocol").TurnUserMessageSummary) & {
+  supplement_item_id: string;
+};
+
 export interface ConversationView {
   conversationId: string;
   /**
@@ -116,7 +120,7 @@ export interface ConversationView {
   threadId?: string;
   userMessage: Message | null;
   /** 原 Turn 内的补充输入；沿历史正文窗口释放，不建立普通队列项。 */
-  supplementalInputs?: Array<import("./protocol").TurnUserMessage | import("./protocol").TurnUserMessageSummary>;
+  supplementalInputs?: SupplementalConversationInput[];
   /** 当历史 trace 不完整时，用持久化 Assistant 消息恢复最终正文。 */
   assistantMessages?: Message[];
   thinkingBlocks?: Array<{
@@ -148,7 +152,7 @@ export interface ConversationView {
   pending: boolean;
   pendingSubmissionId?: string;
   activeJobOverlay?: boolean;
-  queueDispatchPolicy?: QueueDispatchPolicy;
+  queueDispatchPolicy?: ComposerDelivery;
   enqueueSequence?: number;
   waitingReason?: string | null;
   queueSnapshotVersion?: number;

@@ -12,7 +12,7 @@ import zipfile
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Literal
+from typing import BinaryIO, Literal
 from uuid import uuid4
 
 import commentjson
@@ -26,7 +26,7 @@ from app.gateway.plugins.dependencies import (
     validate_prebuilt_dependencies,
     validate_runtime_target,
 )
-from app.gateway.theme.assets import SUPPORTED_EXTENSIONS, validate_ui_image
+from app.gateway.plugins.theme_assets import validate_theme_assets
 from app.schemas.gateway.service_plugin import (
     PluginPackageManifest,
     ServicePluginManifest,
@@ -94,7 +94,7 @@ class PluginPackageStore:
                 raise ValueError("插件 ZIP 解压大小超过 512 MiB")
             manifest = _parse_manifest(archive.read(manifest_info))
             files = {name for name, info in entries.items() if not info.is_dir()}
-            _validate_package_files(manifest, files, lambda relative: archive.read(entries[relative]))
+            _validate_package_files(manifest, files, lambda relative: archive.open(entries[relative]))
         return manifest, digest
 
     def inspect_directory(self, path: Path) -> tuple[PluginPackageManifest, str]:
@@ -110,7 +110,7 @@ class PluginPackageStore:
         if "plugin.jsonc" not in entries:
             raise ValueError("插件目录根目录必须包含 plugin.jsonc")
         manifest = _parse_manifest((source / "plugin.jsonc").read_bytes())
-        _validate_package_files(manifest, entries, lambda relative: (source / relative).read_bytes())
+        _validate_package_files(manifest, entries, lambda relative: (source / relative).open("rb"))
         return manifest, _directory_digest(source, entries)
 
     def install_zip(
@@ -142,8 +142,7 @@ class PluginPackageStore:
                 package_version=expected_package_version, target=expected_target,
             )
             files = {name for name, info in entries.items() if not info.is_dir()}
-            read_file = lambda relative: archive.read(entries[relative])
-            _validate_package_files(manifest, files, read_file)
+            _validate_package_files(manifest, files, lambda relative: archive.open(entries[relative]))
             with portalocker.Lock(self._lock_path, mode="a+b", timeout=30):
                 def prepare(destination: Path) -> None:
                     _extract(archive, entries, destination)
@@ -177,7 +176,7 @@ class PluginPackageStore:
             manifest, package_id=expected_package_id,
             package_version=expected_package_version, target=expected_target,
         )
-        _validate_package_files(manifest, entries, lambda relative: (source / relative).read_bytes())
+        _validate_package_files(manifest, entries, lambda relative: (source / relative).open("rb"))
         digest = _directory_digest(source, entries)
         if expected_digest is not None and expected_digest.lower().removeprefix("sha256:") != digest:
             raise ValueError("插件目录摘要与受理时冻结的摘要不匹配")
@@ -274,7 +273,7 @@ class PluginPackageStore:
                 raise RuntimeError("发布副本中的 plugin.jsonc 与已校验版本不同")
             _validate_package_files(
                 staged_manifest, staged_entries,
-                lambda relative: (staging / relative).read_bytes(),
+                lambda relative: (staging / relative).open("rb"),
             )
             runtimes = {plugin.runtime for plugin in staged_manifest.plugins if plugin.runtime is not None}
             validate_prebuilt_dependencies(staging, runtimes=runtimes, digest=digest)
@@ -428,31 +427,17 @@ def _parse_manifest(raw: bytes) -> PluginPackageManifest:
     return PluginPackageManifest.model_validate(value)
 
 
-def _validate_package_files(manifest: PluginPackageManifest, names: Iterable[str], read_file: Callable[[str], bytes]) -> None:
+def _validate_package_files(manifest: PluginPackageManifest, names: Iterable[str], open_file: Callable[[str], BinaryIO]) -> None:
     available = set(names)
+
+    def read_file(path: str, limit: int = -1) -> bytes:
+        with open_file(path) as file:
+            return file.read(limit)
+
     for plugin in manifest.plugins:
         _validate_contribution_schemas(plugin)
         for theme in plugin.contributes.themes:
-            images = ([theme.background.image] if theme.background else [])
-            images += [image for surface in theme.surfaces.values() for image in surface.ornament.values()]
-            image_slices: dict[str, list[tuple[str, int]]] = {image: [] for image in images}
-            for field, texture in theme.button_textures():
-                image_slices.setdefault(texture.path, []).append((field, texture.slice))
-            for image, declarations in image_slices.items():
-                label = f"主题 {theme.id} 纹理 {declarations[0][0]}.path" if declarations else f"主题图片 {theme.id}"
-                if _declared_file(image, available, label) is None:
-                    raise ValueError(f"{label} 指定的文件不存在: {image}")
-                try:
-                    image_format, _, _, dimensions = validate_ui_image(read_file(image))
-                except (OSError, ValueError) as error:
-                    raise ValueError(f"{label} 无法读取 {image}: {error}") from error
-                if PurePosixPath(image).suffix.lower() not in SUPPORTED_EXTENSIONS[image_format]:
-                    raise ValueError(f"{label} 的扩展名与图片格式不符: {image}")
-                if declarations and image_format not in {"PNG", "WEBP"}:
-                    raise ValueError(f"{label} 须引用 PNG 或 WebP: {image}")
-                for field, slice_size in declarations:
-                    if 2 * slice_size >= min(dimensions):
-                        raise ValueError(f"主题 {theme.id} 的 {field}.slice 须小于图片宽高的一半: {image}")
+            validate_theme_assets(theme, lambda path, label: _declared_file(path, available, label) is not None, read_file)
         if plugin.runtime is not None:
             entrypoint = plugin.entrypoint
             if entrypoint is None or _declared_file(entrypoint[0], available, f"插件入口: {plugin.id}") is None:

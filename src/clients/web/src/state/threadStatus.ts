@@ -44,7 +44,7 @@ export interface ThreadStatusInput {
 
 /** 只统计后端已接受的队列；提交结果未知不能冒充已排队。 */
 export function queuedThreadMessages(conversations: readonly ConversationView[]): ConversationView[] {
-  return conversations.filter(item => item.pending && item.status === "queued" && item.jobId
+  return conversations.filter(item => item.pending && item.status === "queued" && (item.jobId || item.queueThreadRevision !== undefined)
     && !item.activeJobOverlay && item.userMessage && item.queueDispatchPolicy)
     .sort((a, b) => (a.pendingPosition ?? Number.MAX_SAFE_INTEGER) - (b.pendingPosition ?? Number.MAX_SAFE_INTEGER));
 }

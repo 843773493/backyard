@@ -12,6 +12,7 @@ from app.domain.itemized.enums import CommitKind, CommitMode, TurnStatus
 from app.domain.itemized.errors import ItemSchemaError
 from app.domain.itemized.hashing import canonical_json_bytes
 from app.domain.itemized.identity.detail_ref import DetailRef
+from app.domain.itemized.records import CanonicalItemRecord
 from app.services.infrastructure.rollout_context.assembly.content_store import (
     load_snapshot,
     store_snapshot,
@@ -86,6 +87,7 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
         detail_store: ContextPlanDetailStore | None = None,
         validated_predecessors: _ValidatedPredecessors | None = None,
         provider_preflight: bool = False,
+        composer_supplements: tuple[CanonicalItemRecord, ...] = (),
     ) -> ContextAssemblySealReceipt:
         """在 dispatch 前持久化不可变 assembly snapshot。
 
@@ -246,6 +248,11 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
                 metadata=metadata,
             )
             timestamp = _now()
+            # 先写入同一事务中的 Canonical Item，快照正文去重才能核验其版本和位置。
+            # 队列引用的 assembly 外键在同一提交末尾检查。
+            self._context.executions.apply_composer_supplements(
+                connection, snapshot, composer_supplements, checkpoint_ns=checkpoint_ns,
+            )
             snapshot_json = store_snapshot(connection, json.loads(seal.snapshot_json))
             cursor = connection.execute(
                 "INSERT INTO context_assemblies(assembly_id, session_id, thread_id, turn_id, execution_id, plan_id, plan_hash, request_hash, history_view_revision, source_overlay_epoch, snapshot_json, model_call_id, status, detail_ref, created_at, sealed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'sealed', ?, ?, ?)",

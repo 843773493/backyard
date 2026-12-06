@@ -411,8 +411,8 @@ class RolloutHistoryReader(HistoryPageReadMixin):
         )
         for message in messages:
             if (isinstance(message, HumanMessage) and not is_internal(message)
-                    and message.id != projection["root_message_id"] and message.id not in projection["steer_receipts"]):
-                raise RuntimeError(f"Turn 非根用户输入缺少补充操作身份: {span.turn_id}/{message.id}")
+                    and message.id != projection["root_message_id"] and message.id not in projection["user_supplements"]):
+                raise RuntimeError(f"Turn 非根用户输入缺少可见 Item 坐标: {span.turn_id}/{message.id}")
         response_items = response_items_from_records(
             selected_records,
             projection=projection,

@@ -88,7 +88,8 @@
 │       ├── cases.py                       单端与联邦产品测试共用装具
 │       ├── federation.py                  联邦通信的多节点与SSH装配
 │       ├── workspace.py                   通信与联邦的工作区配置
-│       └── fault_backend.py               通信故障注入后端
+│       ├── fault_backend.py               通信故障注入后端
+│       └── legacy_gateway_app.py          省略新能力声明的隔离 Gateway 握手
 └── API等待、观察与断言
     ├── sealed_request_audit.py           Provider日志、真实transport与sealed registry/checkpoint只读核对
     ├── api_helpers.py / api_waiters.py    HTTP建会话、checkpoint样板与Job等待

@@ -22,7 +22,7 @@ from app.schemas.gateway.channels import (
 )
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.message import (
-    MessageRunAccepted,
+    ComposerInputAccepted,
     MessageSubmissionResultDTO,
 )
 from app.schemas.internal_v2.session import SessionMainThreadDTO
@@ -91,8 +91,8 @@ class ChannelWorkspaceBridge:
             return resolved
 
     @staticmethod
-    def _accepted(value: MessageRunAccepted, target: ChannelBindingTarget, operation_id: str) -> WorkspaceSubmissionResult:
-        if value.operation_id != operation_id or value.thread_id != target.thread_id or not value.turn_id:
+    def _accepted(value: ComposerInputAccepted, target: ChannelBindingTarget, operation_id: str) -> WorkspaceSubmissionResult:
+        if (value.operation_id, value.session_id, value.thread_id) != (operation_id, target.session_id, target.thread_id):
             raise ValueError("Workspace 消息交接回执与原 operation／Thread 不一致")
         return WorkspaceSubmissionResult("accepted", value.turn_id)
 
@@ -128,7 +128,7 @@ class ChannelWorkspaceBridge:
                     },
                 )
                 response.raise_for_status()
-                result = APIResponse[MessageRunAccepted].model_validate(response.json())
+                result = APIResponse[ComposerInputAccepted].model_validate(response.json())
                 if result.data is None:
                     raise ValueError("Workspace 消息交接缺少接收回执")
                 return self._accepted(result.data, target, operation_id)

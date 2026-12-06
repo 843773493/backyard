@@ -117,11 +117,16 @@ export interface PluginChannelDescriptor {
   capabilities: string[];
 }
 
+export interface PluginThemeScene {
+  path: string;
+}
+
 export interface PluginThemeBackground {
   image: string;
   position?: string | undefined;
   size?: string | undefined;
   overlay?: string | undefined;
+  scene: PluginThemeScene | undefined;
 }
 
 export interface PluginThemeTint {
@@ -1159,8 +1164,35 @@ export const PluginChannelDescriptor: MessageFns<PluginChannelDescriptor> = {
   },
 };
 
+function createBasePluginThemeScene(): PluginThemeScene {
+  return { path: "" };
+}
+
+export const PluginThemeScene: MessageFns<PluginThemeScene> = {
+  fromJSON(object: any): PluginThemeScene {
+    return { path: isSet(object.path) ? globalThis.String(object.path) : "" };
+  },
+
+  toJSON(message: PluginThemeScene): unknown {
+    const obj: any = {};
+    if (message.path !== "") {
+      obj.path = message.path;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginThemeScene>, I>>(base?: I): PluginThemeScene {
+    return PluginThemeScene.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginThemeScene>, I>>(object: I): PluginThemeScene {
+    const message = createBasePluginThemeScene();
+    message.path = object.path ?? "";
+    return message;
+  },
+};
+
 function createBasePluginThemeBackground(): PluginThemeBackground {
-  return { image: "", position: undefined, size: undefined, overlay: undefined };
+  return { image: "", position: undefined, size: undefined, overlay: undefined, scene: undefined };
 }
 
 export const PluginThemeBackground: MessageFns<PluginThemeBackground> = {
@@ -1170,6 +1202,7 @@ export const PluginThemeBackground: MessageFns<PluginThemeBackground> = {
       position: isSet(object.position) ? globalThis.String(object.position) : undefined,
       size: isSet(object.size) ? globalThis.String(object.size) : undefined,
       overlay: isSet(object.overlay) ? globalThis.String(object.overlay) : undefined,
+      scene: isSet(object.scene) ? PluginThemeScene.fromJSON(object.scene) : undefined,
     };
   },
 
@@ -1187,6 +1220,9 @@ export const PluginThemeBackground: MessageFns<PluginThemeBackground> = {
     if (message.overlay !== undefined) {
       obj.overlay = message.overlay;
     }
+    if (message.scene !== undefined) {
+      obj.scene = PluginThemeScene.toJSON(message.scene);
+    }
     return obj;
   },
 
@@ -1199,6 +1235,9 @@ export const PluginThemeBackground: MessageFns<PluginThemeBackground> = {
     message.position = object.position ?? undefined;
     message.size = object.size ?? undefined;
     message.overlay = object.overlay ?? undefined;
+    message.scene = (object.scene !== undefined && object.scene !== null)
+      ? PluginThemeScene.fromPartial(object.scene)
+      : undefined;
     return message;
   },
 };

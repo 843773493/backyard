@@ -130,6 +130,21 @@ async def test_authorization_continues_without_new_user_turn(
         await wait_for_job_done(client, accepted["job_id"], max_attempts=140)
         waiting = await task_resource(client, session, task_id, "running")
         assert waiting["metadata"]["thread_id"] == thread and "cancel" in waiting["available_actions"]
+        if not child:
+            source = await create_session(client, "只读检查 MCP 唤醒")
+            source_thread = (await client.get(f"/api/v1/sessions/{source}/main-thread")).raise_for_status().json()["data"]["thread_id"]
+            gateway = (await client.get("/api/gateway/health")).raise_for_status().json()["data"]["gateway_id"]
+            workspace = (await client.get("/api/v1/workspace")).raise_for_status().json()["data"]["workspace_id"]
+            target = {"gateway_id": gateway, "workspace_id": workspace, "session_id": session, "thread_id": thread}
+            response = await client.post("/api/gateway/federation/relay", json={
+                "operation": "thread_activity", "target": target,
+                "body": {"source": {**target, "session_id": source, "thread_id": source_thread}, "target": target},
+            })
+            summary = response.raise_for_status().json()["data"]
+            assert summary["execution"] is None and summary["queue"] == []
+            wakeup, = summary["background_wakeups"]["tasks"]
+            assert wakeup == {"task_id": task_id, "status": "running", "phase": "observe",
+                              "kind": "mcp_connection_wait", "delivery": "conditional_wake_thread", "job_id": None}
         original = json.loads((replay.artifacts / f"{call_ids[1]}.json").read_text())["request"]
         result = next(message for message in original["messages"] if message["role"] == "tool")
         assert result["tool_call_id"] == "debug-e2e-call-0"

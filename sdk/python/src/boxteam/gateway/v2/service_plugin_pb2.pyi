@@ -182,17 +182,25 @@ class PluginChannelDescriptor(_message.Message):
     capabilities: _containers.RepeatedScalarFieldContainer[str]
     def __init__(self, id: _Optional[str] = ..., service_id: _Optional[str] = ..., contract_version: _Optional[int] = ..., registration_methods: _Optional[_Iterable[str]] = ..., capabilities: _Optional[_Iterable[str]] = ...) -> None: ...
 
+class PluginThemeScene(_message.Message):
+    __slots__ = ("path",)
+    PATH_FIELD_NUMBER: _ClassVar[int]
+    path: str
+    def __init__(self, path: _Optional[str] = ...) -> None: ...
+
 class PluginThemeBackground(_message.Message):
-    __slots__ = ("image", "position", "size", "overlay")
+    __slots__ = ("image", "position", "size", "overlay", "scene")
     IMAGE_FIELD_NUMBER: _ClassVar[int]
     POSITION_FIELD_NUMBER: _ClassVar[int]
     SIZE_FIELD_NUMBER: _ClassVar[int]
     OVERLAY_FIELD_NUMBER: _ClassVar[int]
+    SCENE_FIELD_NUMBER: _ClassVar[int]
     image: str
     position: str
     size: str
     overlay: str
-    def __init__(self, image: _Optional[str] = ..., position: _Optional[str] = ..., size: _Optional[str] = ..., overlay: _Optional[str] = ...) -> None: ...
+    scene: PluginThemeScene
+    def __init__(self, image: _Optional[str] = ..., position: _Optional[str] = ..., size: _Optional[str] = ..., overlay: _Optional[str] = ..., scene: _Optional[_Union[PluginThemeScene, _Mapping]] = ...) -> None: ...
 
 class PluginThemeTint(_message.Message):
     __slots__ = ("top", "middle", "bottom")

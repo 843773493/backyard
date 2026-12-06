@@ -32,6 +32,7 @@ def shared_source_assets(request: pytest.FixtureRequest, monkeypatch: pytest.Mon
     monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
 
 
+@pytest.mark.parametrize("mcp_plugin_case", ["user:workspace_local"], indirect=True)
 async def test_shared_configuration_keeps_consumer_results_and_separate_drafts(
     mcp_plugin_case: McpPluginCase,
 ) -> None:

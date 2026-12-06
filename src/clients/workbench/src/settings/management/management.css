@@ -80,6 +80,18 @@
   border: 1px solid var(--bt-input-border); border-radius: 2px; color: var(--bt-input-foreground); background: var(--bt-input-background);
 }
 .appearance-field select { color: var(--vscode-dropdown-foreground); background: var(--vscode-dropdown-background); border-color: var(--vscode-dropdown-border, transparent); }
+.appearance-scenes {
+  list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 6px; margin: 8px 0 0; padding: 2px; max-height: 220px; overflow: auto;
+}
+.appearance-scenes .button-with-icon {
+  display: flex; width: 100%; justify-content: flex-start; text-align: start; min-height: 44px;
+}
+.appearance-scenes [aria-pressed="true"] { border-color: var(--bt-focus-border); }
+.appearance-scenes img { width: 58px; height: 34px; flex: none; object-fit: cover; border-radius: 2px; }
+.appearance-scenes span { min-width: 0; }
+.appearance-scenes :is(strong, small) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.appearance-scenes small { color: var(--bt-text-muted); }
 .appearance-settings :is(input, select, summary):focus-visible { outline: 1px solid var(--bt-focus-border); outline-offset: 1px; }
 .appearance-display-fields {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 135px), 1fr)); gap: 8px; margin-bottom: 8px;

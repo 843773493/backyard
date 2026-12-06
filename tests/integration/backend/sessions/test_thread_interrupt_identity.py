@@ -39,7 +39,10 @@ from tests.integration.backend.sessions.test_thread_runtime_runner import (
 from tests.integration.backend.sessions.test_thread_runtime_runner import (
     runtime_case as runtime_case,  # noqa: PLC0414
 )
-from tests.support.api_helpers import with_message_run_operation_id
+from tests.support.api_helpers import (
+    wait_for_opened_message,
+    with_message_run_operation_id,
+)
 from tests.support.rollout.execution import _session
 
 
@@ -134,18 +137,23 @@ async def test_stop_settles_all_threads_preserves_history_and_allows_explicit_re
             other_job = container.job_service._jobs[active[2]["job_id"]]
             assert other_job.status == JobStatus.running and not other_job.task.done()
             for thread, item in zip((main, child), queued, strict=True):
-                job = container.job_service._jobs[item["job_id"]]
-                assert job.status == (JobStatus.queued if pending_messages == "keep" else JobStatus.cancelled)
-                record = case.runner.saver.execution_queue_record(session_id, thread, item["job_id"])
-                assert record.phase == ("queued" if pending_messages == "keep" else "terminal")
-                if pending_messages == "discard":
-                    assert record.outcome == "cancelled"
+                response = await interrupt_client.get(
+                    f"/api/v1/sessions/{session_id}/threads/{thread}/message-submissions/{item['operation_id']}",
+                )
+                settled = response.raise_for_status().json()["data"]["accepted"]
+                assert settled["message_id"] == item["message_id"]
+                assert (settled["disposition"], settled["job_id"], settled["turn_id"]) == (
+                    "queued" if pending_messages == "keep" else "withdrawn", None, None,
+                )
                 assert await container.session_service.resolve_thread(session_id, thread) == thread
-            await asyncio.sleep(0)
-            assert all(container.job_service._jobs[item["job_id"]].status != JobStatus.running for item in queued)
             release.set()
             restarted = await send(session_id, main, "停止后的显式新操作")
-            assert restarted["job_id"] not in {item["job_id"] for item in active + queued}
+            assert restarted["message_id"] not in {item["message_id"] for item in active + queued}
+            if pending_messages == "keep":
+                assert (restarted["disposition"], restarted["job_id"]) == ("queued", None)
+            else:
+                opened = await wait_for_opened_message(interrupt_client, restarted)
+                assert opened["job_id"] not in {item["job_id"] for item in active}
         finally:
             release.set()
 
@@ -267,8 +275,8 @@ async def test_main_interrupt_never_selects_child_and_explicit_child_is_isolated
                 "message": {"content": "精确打断后继续处理这条排队消息。"}, "run": {},
             }))
             assert queued.status_code == 200, queued.text
-            assert queued.json()["data"]["status"] == "queued"
-            pending_job_id = queued.json()["data"]["job_id"]
+            waiting = queued.json()["data"]
+            assert (waiting["disposition"], waiting["job_id"], waiting["turn_id"]) == ("queued", None, None)
             stale = await client.post(base + "/interrupt", params={"thread_id": child, "execution_id": result["execution_id"]})
             assert stale.status_code == 409, stale.text
             assert child_job.status == JobStatus.running and child_job.user_interrupt.request_id is None
@@ -282,6 +290,7 @@ async def test_main_interrupt_never_selects_child_and_explicit_child_is_isolated
             child_job = container.job_service._jobs[accepted[child]["job_id"]]
             await asyncio.wait_for(asyncio.gather(child_job.task, return_exceptions=True), 8)
             assert child_job.status == JobStatus.cancelled
+            pending_job_id = (await wait_for_opened_message(client, waiting, timeout=8))["job_id"]
             async with asyncio.timeout(8):
                 while (await container.job_service.get(pending_job_id)).status != JobStatus.completed:
                     await asyncio.sleep(0.02)

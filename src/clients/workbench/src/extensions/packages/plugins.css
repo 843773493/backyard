@@ -6,7 +6,7 @@
 .service-plugin-target { margin-bottom: 4px; }
 .service-plugin-controls .actions-container { gap: 4px; }
 .service-plugin-controls .action-item.select-container { min-width: 0; max-width: none; margin: 0; }
-.service-plugin-controls .monaco-select-box { box-sizing: border-box; width: 100%; min-width: 0; text-overflow: ellipsis; }
+.service-plugin-controls .monaco-select-box { box-sizing: border-box; width: 100%; min-width: 0; padding: 2px 23px 2px 8px; text-overflow: ellipsis; }
 .service-plugin-controls .action-label:hover { background-color: var(--vscode-toolbar-hoverBackground); }
 .service-plugin-packages-content { overflow: auto; min-height: 0; flex: 1; }
 .service-plugin-packages-content > p { margin: 6px 12px 6px 20px; color: var(--vscode-descriptionForeground); }

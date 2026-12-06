@@ -108,7 +108,7 @@ Thread 分支候选合同同时运行真实名称查询与最近编辑器投影�
 
 `language_analysis.test.mjs` 编译真实 OutlineModelService、LRU、语言 Provider registry 和取消令牌；仅文本模型与异步符号源为受控依赖。核旧版本取消／迟到不删除新缓存、同版本在途共享及模型移除／owner隔离；不将此装具称为真实 Worker，产品语言回归另由 `test_language_models.py` 证明。
 
-`target_settings.test.mjs` 编译真实默认 Agent 来源 Command 与来源 API；仅 Quick Input、通知、命令交接和 HTTP 回执是服务边界，覆盖 owner／来源取消、进入 Agent 表单的精确 owner 与只读状态/pending 操作。`test_target_settings.py` 经正式 Workbench、真实 Gateway 与 A/B 工作区，从原命令面板选择来源进入 Agent 表单，通过同一 JSONC 模型设置 `default_agent` 并经来源保存；核保存确认取消、导航切换后的冻结目标、未知回执只查原幂等键、真实 source_saved／layer_imported／pending_restart 提示、原 pending discard／active CAS 及只读来源。模型回放仅供启动且要求零调用；不预写配置文件或浏览器存储，不代替 Backend 重启健康证明或原生客户端验收。
+`target_settings.test.mjs` 编译真实默认 Agent 来源 Command 与来源 API；仅 Quick Input、通知、命令交接和 HTTP 回执是服务边界，覆盖 owner／来源取消、进入 Agent 表单的精确 owner 与只读状态/pending 操作。`test_target_settings.py` 经正式 Workbench、真实 Gateway 与 A/B 工作区，从原命令面板选择来源进入 Agent 表单，通过同一 JSONC 模型设置 `default_agent` 并经来源保存；核草稿不自动写入、保存预检中导航切换后的冻结目标、未知回执只查原幂等键、真实 source_saved／layer_imported／pending_restart 提示、原 pending discard／active CAS 及只读来源。模型回放仅供启动且要求零调用；不预写配置文件或浏览器存储，不代替 Backend 重启健康证明或原生客户端验收。
 
 只读恢复故障验收先经产品生成更改、来源及正常编辑器组状态；离开产品文档后，只改坏该组中一条来源序列化记录，分别注入未知版本和损坏 JSON。核重复刷新保留错误、零来源读取、相邻 Diff 正常恢复，以及原占位按钮只移除展示记录；新打开继续通过 Quick Open 的规范 URI Opener。该明确存储故障注入不代表正常业务预写状态，不代替 Electron 或所有资源删除场景。
 

@@ -161,12 +161,9 @@ try {
       return response.request().method() === 'POST'
         && url.pathname === '/api/v1/config/sources/workspace_root_mutable_override/preflight' && !url.search;
     });
+    const saved = page.waitForResponse(response => response.request().method() === 'PUT' && new URL(response.url()).pathname.endsWith('/config/sources/workspace_root_mutable_override'));
     await form.getByRole('button', { name: '保存来源', exact: true }).click();
     await receipt(await preflight);
-    const modal = page.locator('.monaco-dialog-box[role="dialog"]');
-    await expect(modal).toContainText('保存目标配置来源');
-    const saved = page.waitForResponse(response => response.request().method() === 'PUT' && new URL(response.url()).pathname.endsWith('/config/sources/workspace_root_mutable_override'));
-    await modal.getByRole('button', { name: '保存来源', exact: true }).click();
     const reply = await receipt(await saved);
     assert(reply.edit.source_saved);
     await expect(page.locator('.tabs-container .tab.active')).not.toHaveClass(/\bdirty\b/);

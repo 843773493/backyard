@@ -47,6 +47,7 @@ from app.schemas.search_federation import (
     GatewayContextSearchRequest,
     GatewayContextSearchResultDTO,
 )
+from app.services.business.communication.errors import DIRECTED_TARGET_INELIGIBLE
 from app.services.business.session_context_query.gateway import (
     GatewayContextQueryService,
     require_gateway_inventory,
@@ -258,7 +259,7 @@ class WorkspaceSessionMainPort:
                 raise FederationError(FEDERATION_SESSION_MAIN_UNAVAILABLE, f"工作区错误响应 request_id 漂移或信封无效: workspace_id={workspace_id}, method={method}, path={path}, request_id={request_id}, stage=http_response, status={response.status_code}")
             if response.status_code == 409 and path.endswith("/inter-agent-messages") and isinstance(detail, dict):
                 code, reason = detail.get("code"), detail.get("reason")
-                if isinstance(code, str) and code in ARCHIVE_ADMISSION_CODES and isinstance(reason, str):
+                if isinstance(code, str) and (code in ARCHIVE_ADMISSION_CODES or code == DIRECTED_TARGET_INELIGIBLE) and isinstance(reason, str):
                     raise FederationError(FEDERATION_TARGET_OWNER_REJECTED, reason, detail=detail)
             if (path == "/api/v1/resources/navigation" and response.status_code == 404
                     and isinstance(detail, dict) and detail.get("owner") == "resource_file_operations"
@@ -536,14 +537,28 @@ class WorkspaceSessionMainPort:
                 logger.exception("目标 owner 上下文响应不符合合同")
                 raise FederationError(FEDERATION_MALFORMED_FRAME, "目标 owner 上下文响应不符合合同") from error
             return result.model_dump(mode="json")
-        if operation in {"send", "reply"}:
+        if operation in {"send", "reply", "thread_steer", "thread_interrupt_then_send"}:
             from app.schemas.internal_v2.communication import (
                 CommunicationAcceptanceRequest,
             )
             accepted = CommunicationAcceptanceRequest.model_validate(body)
             address = accepted.target
-            if (accepted.payload.kind == "reply") != (operation == "reply"):
-                raise FederationError(FEDERATION_SESSION_MAIN_UNAVAILABLE, "relay operation 与 payload kind 不一致")
+            expected = ("thread_" + accepted.directed.mode if accepted.directed is not None else
+                        "reply" if accepted.payload.kind == "reply" else "send")
+            if expected != operation:
+                raise FederationError(FEDERATION_SESSION_MAIN_UNAVAILABLE, "relay operation 与 payload 投递方式不一致")
+        elif operation == "thread_withdraw":
+            from app.schemas.internal_v2.communication import (
+                TargetCommunicationWithdrawRequest,
+            )
+
+            address = TargetCommunicationWithdrawRequest.model_validate(body).target
+        elif operation == "thread_activity":
+            from app.schemas.internal_v2.communication import (
+                TargetThreadActivityRequest,
+            )
+
+            address = TargetThreadActivityRequest.model_validate(body).target
         else:
             from app.schemas.internal_v2.communication import (
                 CommunicationObservationRequest,
@@ -558,8 +573,18 @@ class WorkspaceSessionMainPort:
         if body.get("target") != target:
             raise FederationError(FEDERATION_SESSION_MAIN_UNAVAILABLE, "通信 body target 与冻结 target main 不一致")
         session_id = address.session_id
-        path = f"/api/v1/sessions/{session_id}/" + ("inter-agent-messages" if operation in {"send", "reply"} else "communication-observations")
-        return await self._request(workspace_id=address.workspace_id, method="POST", path=path, origin=origin, body=body, timeout=timeout)
+        endpoint = {"send": "inter-agent-messages", "reply": "inter-agent-messages", "thread_steer": "inter-agent-messages", "thread_interrupt_then_send": "inter-agent-messages",
+                    "thread_activity": "thread-activity", "thread_withdraw": "communication-withdrawals"}.get(operation, "communication-observations")
+        path = f"/api/v1/sessions/{session_id}/{endpoint}"
+        try:
+            return await self._request(workspace_id=address.workspace_id, method="POST", path=path, origin=origin, body=body, timeout=timeout)
+        except httpx.RequestError as error:
+            if operation not in {"send", "reply", "thread_steer", "thread_interrupt_then_send", "thread_withdraw"}:
+                raise
+            raise FederationError(
+                FEDERATION_SESSION_MAIN_UNAVAILABLE, "目标 Backend 传输中断，未取得原操作回执",
+                detail={"delivery": "unconfirmed", "cause_type": type(error).__name__},
+            ) from error
 
 
 __all__ = ["LOCAL_TOKEN", "SESSION_MAIN_THREAD_ENDPOINT", "FederationSpokeDirectory", "WorkspaceCatalogPort", "WorkspaceSessionMainPort"]

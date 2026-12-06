@@ -6,7 +6,7 @@ import {
   QUEUE_DISPATCH_POLICY_LABELS,
 } from "../../queueDispatchPolicyPresentation";
 
-import type { QueueDispatchPolicy } from "../../../types/backend";
+import type { ComposerDelivery } from "../../../types/backend";
 import type { ConversationView } from "../../../types/frontend";
 import { queuedThreadMessages } from "../../../state/threadStatus";
 import { ComposerDiagnosticsContext } from "../../composer/ComposerDiagnosticsContext";
@@ -24,7 +24,7 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
   onRemove: (messageId: string) => Promise<void>;
   onChangePolicy: (
     messageId: string,
-    policy: QueueDispatchPolicy,
+    policy: ComposerDelivery,
     expectedThreadRevision?: number,
   ) => Promise<void>;
 }): React.ReactNode {
@@ -112,7 +112,7 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
           onClick={() => { if (!actionRunning) setMenuOpen(open => !open); }}
         >
           <span className="chat-pending-compact-label">{policyLabel}</span>
-          <span className={`codicon ${conversation.queueDispatchPolicy === "after_execution" ? "codicon-clock" : "codicon-debug-pause"} chat-pending-policy-icon`} aria-hidden="true" />
+          <span className={`codicon ${conversation.queueDispatchPolicy === "supplement" ? "codicon-send" : conversation.queueDispatchPolicy === "after_execution" ? "codicon-clock" : "codicon-debug-pause"} chat-pending-policy-icon`} aria-hidden="true" />
           <span className={`codicon ${actionRunning ? "codicon-loading codicon-modifier-spin" : "codicon-chevron-down"}`} aria-hidden="true" />
         </TooltipButton>
       </div>
@@ -123,7 +123,7 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
             if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(key)) return;
             event.preventDefault();
             event.stopPropagation();
-            const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button"));
+            const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
             const index = items.indexOf(event.target as HTMLButtonElement);
             const next = key === "Home" ? 0 : key === "End" ? items.length - 1
               : (index + (key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
@@ -135,6 +135,7 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
               type="button"
               role="menuitemradio"
               aria-checked={conversation.queueDispatchPolicy === policy}
+              disabled={Boolean(conversation.jobId && policy === "supplement")}
               onClick={() => {
                 if (conversation.queueDispatchPolicy === policy) closeMenu();
                 else void runAction(() => onChangePolicy(
@@ -169,7 +170,7 @@ export default function PendingQueueBar({
   onRemove: (messageId: string) => Promise<void>;
   onChangePolicy: (
     messageId: string,
-    policy: QueueDispatchPolicy,
+    policy: ComposerDelivery,
     expectedThreadRevision?: number,
   ) => Promise<void>;
 }): React.ReactNode {

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+
 from langchain_core.tools import BaseTool
 
 from app.abstractions.communication import SessionCommunicationProtocol
@@ -9,7 +10,12 @@ from app.abstractions.session_subagent import (
 )
 from app.abstractions.team import TeamCoordinationProtocol
 from app.agents.tool_invocation_context import ToolInvocationContext
-from app.agents.tools.session_messaging import create_send_message_to_session_tool
+from app.agents.tools.session_messaging import (
+    create_inspect_thread_tool,
+    create_send_message_to_session_tool,
+    create_send_team_message_tool,
+    create_withdraw_communication_tool,
+)
 from app.agents.tools.session_subagent import create_session_subagent_tool
 from app.agents.tools.session_wait import (
     create_wait_for_session_tool,
@@ -37,6 +43,18 @@ def build_agent_collaboration_tools(
             communication_service=session_communication_service,
             invocation_context=invocation_context,
         ),
+        create_inspect_thread_tool(
+            session_id=session_id,
+            communication_service=session_communication_service,
+            invocation_context=invocation_context,
+            include_team_tools=include_team_tools,
+        ),
+        create_withdraw_communication_tool(
+            session_id=session_id,
+            communication_service=session_communication_service,
+            invocation_context=invocation_context,
+            include_team_tools=include_team_tools,
+        ),
         create_send_message_to_session_tool(
             sender_session_id=session_id,
             communication_service=session_communication_service,
@@ -53,6 +71,11 @@ def build_agent_collaboration_tools(
     if include_team_tools:
         if team_service is None:
             raise RuntimeError("启用团队工具时必须显式传入 TeamCoordinationService")
+        tools.append(create_send_team_message_tool(
+            session_id=session_id,
+            communication_service=session_communication_service,
+            invocation_context=invocation_context,
+        ))
         tools.extend(
             create_team_tools(
                 session_id=session_id,

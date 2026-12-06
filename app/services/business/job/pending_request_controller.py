@@ -13,7 +13,11 @@ from app.domain.itemized.execution_admission import (
     InternalExecutionIntent,
     TurnExecutionIdentity,
 )
-from app.domain.itemized.execution_queue import ExecutionQueueSnapshot
+from app.domain.itemized.execution_queue import (
+    ComposerDelivery,
+    ComposerPendingRecord,
+    ExecutionQueueSnapshot,
+)
 from app.schemas.internal_v2.common import JobStatus
 from app.schemas.internal_v2.message import AttachmentRef
 from app.schemas.internal_v2.pending_request import (
@@ -214,18 +218,28 @@ class JobPendingRequestController:
         session_id: str,
         message_id: str,
         *,
-        queue_dispatch_policy: QueueDispatchPolicy,
+        queue_dispatch_policy: ComposerDelivery,
         thread_id: str,
         expected_thread_revision: int,
     ) -> str:
         async with self._lock:
-            job = self._job_by_message_id(session_id, message_id)
-            if job.thread_id != thread_id:
-                raise ValueError("待处理消息不属于目标 Thread")
             if self._execution_queue is None:
                 raise RuntimeError("待处理消息控制缺少持久执行队列 owner")
             if self._guard is not None:
                 self._guard(session_id, thread_id)
+            entry = next((entry for entry in (await self._execution_queue.load(session_id)).entries
+                          if isinstance(entry, ComposerPendingRecord) and entry.message_id == message_id
+                          and entry.thread_id == thread_id), None)
+            if entry is not None:
+                await self._execution_queue.update_composer_delivery(
+                    entry, queue_dispatch_policy, expected_revision=expected_thread_revision,
+                )
+                return thread_id
+            job = self._job_by_message_id(session_id, message_id)
+            if job.thread_id != thread_id:
+                raise ValueError("待处理消息不属于目标 Thread")
+            if queue_dispatch_policy == "supplement":
+                raise ValueError("已绑定独立执行的待发项不能改为补充")
             await self._execution_queue.update_policy(
                 session_id, thread_id, job.job_id, queue_dispatch_policy,
                 expected_thread_revision=expected_thread_revision,
@@ -238,6 +252,14 @@ class JobPendingRequestController:
 
     async def remove(self, session_id: str, message_id: str) -> str:
         async with self._lock:
+            if self._execution_queue is not None:
+                entry = next((entry for entry in (await self._execution_queue.load(session_id)).entries
+                              if isinstance(entry, ComposerPendingRecord) and entry.message_id == message_id), None)
+                if entry is not None:
+                    if self._guard is not None:
+                        self._guard(session_id, entry.thread_id)
+                    await self._execution_queue.withdraw_composer(entry)
+                    return entry.thread_id
             job = self._job_by_message_id(session_id, message_id)
             if self._guard is not None:
                 self._guard(session_id, job.thread_id)
@@ -258,6 +280,12 @@ class JobPendingRequestController:
                 targets = dict.fromkeys(job.thread_id for job in jobs) if thread_id is None else (thread_id,)
                 for target in targets:
                     self._guard(session_id, target)
+            if self._execution_queue is not None:
+                for entry in (await self._execution_queue.load(session_id)).entries:
+                    if isinstance(entry, ComposerPendingRecord) and (thread_id is None or entry.thread_id == thread_id):
+                        if self._guard is not None:
+                            self._guard(session_id, entry.thread_id)
+                        await self._execution_queue.withdraw_composer(entry)
             now = datetime.now()  # noqa: DTZ005
             for job in jobs:
                 await self._persist_terminal_status(job, "cancelled")

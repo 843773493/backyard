@@ -6,7 +6,7 @@ import asyncio
 import json
 import os
 import signal
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -128,12 +128,15 @@ class CommunicationCase:
     def tool_result(self, session_id: str, call_id: str) -> dict[str, object]:
         return _committed_tool_result(self.replay, session_id, call_id)
 
-    async def hard_restart(self) -> None:
+    async def hard_restart(self, *, before_start: Callable[[], None] | None = None) -> None:
         previous = self.backend
         await asyncio.to_thread(terminate_process, previous.process, force=True)
         # Windows kill 使用 TerminateProcess(1)，POSIX 使用 SIGKILL。
         assert previous.process.returncode == (1 if os.name == "nt" else -signal.SIGKILL)
         await asyncio.to_thread(close_backend_process, previous)
+        if before_start is not None:
+            await asyncio.to_thread(close_gateway_process, self.gateway)
+            await asyncio.to_thread(before_start)
         self.backend = await asyncio.to_thread(
             start_backend_process, workspace_root=str(self.workspace), port=previous.port,
             log_name="communication-restarted", asgi_app="tests.support.e2e_control.communication_backend_app:app",
@@ -141,6 +144,13 @@ class CommunicationCase:
                            "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{self.gateway.port}"},
         )
         assert self.backend.process.pid != previous.process.pid
+        if before_start is not None:
+            self.gateway = await asyncio.to_thread(
+                start_gateway_process, workspace_root=self.workspace, port=self.gateway.port,
+                default_backend_url=f"http://127.0.0.1:{self.backend.port}",
+            )
+            health = await self.client.get("/api/gateway/health")
+            assert health.raise_for_status().json()["data"]["gateway_id"] == self.gateway_id
 
 
 @pytest.fixture
@@ -271,8 +281,10 @@ async def communication_triad(request: pytest.FixtureRequest) -> AsyncIterator[F
             prepared_developer_tools_package=request.getfixturevalue("prepared_developer_tools_package")
             if browser_plugin_nodes else None,
             shared_session_ids=getattr(request, "param", {}).get("shared_session_ids", ()),
+            gateway_asgi_apps=getattr(request, "param", {}).get("gateway_asgi_apps"),
             backend_asgi_app="tests.support.e2e_control.communication_backend_app:app",
-            backend_environment={**replay.environment, "LITELLM_LOCAL_MODEL_COST_MAP": "true"},
+            backend_environment={**replay.environment, "LITELLM_LOCAL_MODEL_COST_MAP": "true",
+                                 "BOXTEAM_TEST_REAL_COMMUNICATION_WAIT_CLOCK": "1"},
         ) as nodes:
             case = FederatedCommunicationCase(nodes, replay, artifacts)
             try:

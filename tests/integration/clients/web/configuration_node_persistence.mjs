@@ -107,11 +107,8 @@ try {
   };
   const save = async () => {
     await command('notifications.hideToasts');
-    await form.getByRole('button', { name: '保存来源', exact: true }).click();
-    const modal = page.locator('.monaco-dialog-box[role="dialog"]');
-    await expect(modal).toContainText('保存目标配置来源');
     const response = page.waitForResponse(value => value.request().method() === 'PUT' && new URL(value.url()).pathname === sourceUrl);
-    await modal.getByRole('button', { name: '保存来源', exact: true }).click();
+    await form.getByRole('button', { name: '保存来源', exact: true }).click();
     const saved = await response, receipt = await saved.json();
     assert.equal(saved.status(), 200, JSON.stringify(receipt));
     assert(receipt.data.edit.source_saved);

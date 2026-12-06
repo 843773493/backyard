@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
+import { selectManagementTargetOption } from '../../../support/workbench/service_plugin_controls.mjs';
 
 const input = JSON.parse(process.env.BOXTEAM_SOURCE_OWNERSHIP_FIXTURE);
 assert(input.artifacts && input.resultPath, '必须显式设置正式产物目录');
@@ -26,12 +27,8 @@ try {
   }, { path, owner });
   const ownerA = { gatewayId: input.gatewayA, workspaceId: input.workspaceId };
   const ownerB = { gatewayId: input.gatewayB, workspaceId: input.workspaceId, connectionId: input.connectionId };
-  const selectTarget = async (page, name) => {
-    await page.locator('.settings-editor:visible').getByRole('button', { name: /^运行目标 · / }).click();
-    const menu = page.locator('.monaco-menu-container:visible');
-    await menu.getByRole('menuitemcheckbox', { name, exact: true }).click({ delay: 150 });
-    await expect(menu).toBeHidden();
-  };
+  const selectTarget = (page, name) => selectManagementTargetOption(page,
+    page.locator('.settings-editor:visible').getByRole('combobox', { name: /^运行目标 · / }), name);
   const text = page => page.locator('.editor-instance:visible .monaco-editor .view-lines').last();
   const tab = page => page.locator('.tabs-container .tab.active:visible').last();
   const modal = page => page.locator('.monaco-dialog-box[role="dialog"]');
@@ -48,10 +45,8 @@ try {
     return page.evaluate(() => navigator.clipboard.readText());
   };
   const save = async page => {
-    const pending = command(page, 'workbench.action.files.save');
-    await expect(modal(page)).toContainText('保存目标配置来源');
-    await modal(page).getByRole('button', { name: '保存来源', exact: true }).click();
-    await pending;
+    await command(page, 'workbench.action.files.save');
+    await expect(modal(page)).toBeHidden();
     await expect(tab(page)).not.toHaveClass(/\bdirty\b/);
   };
   const openSource = async (page, sourceKey) => {

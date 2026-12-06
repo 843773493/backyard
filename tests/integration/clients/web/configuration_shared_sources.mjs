@@ -54,28 +54,25 @@ try {
   };
   const save = async (index, owner, key) => {
     await focus(index);
+    const response = page.waitForResponse(response => {
+      const request = response.request(), pathname = new URL(response.url()).pathname;
+      return request.headers()['x-boxteam-workspace-id'] === owner.workspaceId
+        && (request.method() === 'PUT' && pathname === sourceUrl(key)
+          || request.method() === 'POST' && pathname === sourceUrl(key) + '/preflight' && !response.ok());
+    });
     const saved = command('workbench.action.files.save');
-    await expect(modal).toContainText('保存目标配置来源');
-    await expect(modal).toContainText(owner.workspaceId);
-    if (key === sharedKey) {
-      await expect(modal).toContainText('同一 Home');
-      await expect(modal).toContainText('并非完整名单');
-      await expect(modal).toContainText('未知');
-    }
-    const response = page.waitForResponse(response => response.request().method() === 'PUT'
-      && new URL(response.url()).pathname === sourceUrl(key)
-      && response.request().headers()['x-boxteam-workspace-id'] === owner.workspaceId);
-    await modal.getByRole('button', { name: '保存来源', exact: true }).click();
     const received = await response, body = await received.json();
     assert.equal(received.status(), 200, JSON.stringify(body));
     assert.equal(body.request_id, received.headers()['x-request-id']);
     assert(body.data.edit.source_saved);
     assert.equal(body.data.workspace_id, owner.workspaceId);
-    await saved; await expect(tab(index)).not.toHaveClass(/\bdirty\b/);
+    await saved; await expect(modal).toBeHidden();
+    await expect(tab(index)).not.toHaveClass(/\bdirty\b/);
     return body.data;
   };
   const update = (jsonc, field, value) => applyEdits(jsonc, modify(jsonc, field, value,
     { formattingOptions: { insertSpaces: true, tabSize: 2 } }));
+  const autoSummarizePath = ['settings', 'workspace', 'ui', 'auto_summarize'];
   await page.goto(fixture.baseUrl, { waitUntil: 'domcontentloaded' });
   await expect(page.locator('#workbench .monaco-workbench')).toBeVisible({ timeout: 30000 });
   await page.waitForFunction(() => !!globalThis.workbench?.commands?.executeCommand);
@@ -97,10 +94,13 @@ try {
   await command('boxteam.gateway.connections');
   const gatewayDialog = page.locator('.settings-editor:visible');
   await expect(gatewayDialog).toBeVisible();
-  const refreshedDirectory = page.waitForResponse(response => response.request().method() === 'GET'
-    && new URL(response.url()).pathname === '/api/gateway/workspaces');
-  await gatewayDialog.getByRole('button', { name: '刷新', exact: true }).click();
-  const directoryResponse = await refreshedDirectory, directoryBody = await directoryResponse.json();
+  await gatewayDialog.locator('.settings-management-actions').getByRole('button', { name: '更多操作...', exact: true }).click();
+  const [directoryResponse] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === 'GET'
+      && new URL(response.url()).pathname === '/api/gateway/workspaces'),
+    page.locator('.monaco-menu-container:visible').getByText('刷新', { exact: true }).click(),
+  ]);
+  const directoryBody = await directoryResponse.json();
   assert.equal(directoryResponse.status(), 200, JSON.stringify(directoryBody));
   assert.equal(directoryBody.request_id, directoryResponse.headers()['x-request-id']);
   const directory = directoryBody.data;
@@ -115,7 +115,7 @@ try {
   result.phase = 'private-override-via-product';
   const privateBefore = await source(fixture, privateKey);
   await open(fixture, privateKey);
-  await replace(0, update(privateBefore.jsonc, ['ui', 'auto_summarize'], true));
+  await replace(0, update(privateBefore.jsonc, autoSummarizePath, true));
   await save(0, fixture, privateKey);
   assert.equal((await source(fixture, privateKey)).effective.ui.auto_summarize, true);
 
@@ -127,7 +127,7 @@ try {
   await expect(groups).toHaveCount(2);
   const marker = '// B 独立的尚未保存草稿';
   await replace(1, beforeB.jsonc + '\n' + marker + '\n');
-  await replace(0, update(beforeA.jsonc, ['ui', 'auto_summarize'], false));
+  await replace(0, update(beforeA.jsonc, autoSummarizePath, false));
   const submitted = await save(0, fixture, sharedKey);
   await expect(tab(1)).toHaveClass(/\bdirty\b/);
   await expect(text(1)).toContainText(marker);
@@ -172,7 +172,7 @@ try {
   await expect(tab(1)).not.toHaveClass(/\bdirty\b/);
   await replace(1, afterConflict.jsonc + '\n// B 显式重读后保存\n');
   const bSaved = await save(1, other, sharedKey);
-  assert.equal(parse(bSaved.jsonc).ui.auto_summarize, false);
+  assert.equal(parse(bSaved.jsonc).settings.workspace.ui.auto_summarize, false);
   assert.equal((await api('/api/gateway/workspaces', fixture)).data.active_workspace.workspace_id, fixture.workspaceId,
     '打开另一工作区设置不能激活它');
   assert(result.writes.every(write => write.gatewayId === fixture.gatewayId
@@ -215,13 +215,17 @@ try {
   const selectedAfterSwitch = await header().locator('details[title]').getAttribute('title');
   await expect(form).toBeVisible();
   await expect(quick).not.toBeVisible();
-  await expect(page.locator('.editor-group-container.active .tab.active')).not.toHaveClass(/\bdirty\b/);
+  // 工作台标签仍标记旧草稿，但普通保存只面向当前范围，不能把 A 的隐藏草稿写出去。
+  await expect(tab(0)).toHaveClass(/\bdirty\b/);
+  await command('workbench.action.files.save');
+  await expect(modal).toBeHidden();
+  assert.equal(result.writes.length, writesBeforeTargetSwitch, 'B 的普通保存不能提交 A 的草稿');
   // 下次同入口沿管理选择继续 B，直接进入共享后端默认来源。
   await chooseGlobalSource(other);
   const bPrivate = await source(other, privateKey);
   const userLayer = bPrivate.layers.find(layer => layer.source_key === sharedKey);
   assert(userLayer);
-  await header().locator('summary').click();
+  await header().getByLabel('来源、保存与生效状态', { exact: true }).click();
   const sourceSelector = header().getByRole('combobox', { name: '配置来源', exact: true });
   await expect(sourceSelector).toBeEnabled();
   await sourceSelector.selectOption({ label: '默认设置（此目标的所有工作区）' });

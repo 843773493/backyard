@@ -22,10 +22,6 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
   const reads = useRef(createSnapshotReadCoordinator());
   const owner = useMemo(() => ({}), [apiPort, currentSessionId, currentThreadId, currentWorkspaceId, currentSessionCacheKey]);
   const ownerRef = useRef(owner); ownerRef.current = owner;
-  const receiver = useRef<{ owner: object; receive: (receipt: ExecutionSteerReceiptDTO) => Promise<void> } | null>(null);
-  const receiveExecutionSteer = useCallback((receipt: ExecutionSteerReceiptDTO) => {
-    if (ownerRef.current === owner && receiver.current?.owner === owner) void receiver.current.receive(receipt);
-  }, [owner]);
   const activeRef = useRef(active); activeRef.current = active;
   const currentThreadIdRef = useRef(currentThreadId); currentThreadIdRef.current = currentThreadId;
   const currentSessionCacheKeyRef = useRef(currentSessionCacheKey); currentSessionCacheKeyRef.current = currentSessionCacheKey;
@@ -111,7 +107,6 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
             [turn.turn_id]: { ...turn, user_messages: users } as typeof turn } }) };
       });
     };
-    receiver.current = { owner, receive: receiveSteer };
     const reconcileSteer = async (item: ExecutionSteerReceiptDTO) => {
       try {
         const receipt = await queryExecutionSteer(apiPort, inputOwner, item.execution_id, item.operation_id, controller.signal);
@@ -184,7 +179,7 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
       if (!controller.signal.aborted && ownerRef.current === owner)
         setState(previous => ({ ...previous, sessionExecutionSyncError: errorMessage(error) }));
     });
-    return () => { controller.abort(); reads.current.dispose(); if (receiver.current?.owner === owner) receiver.current = null; };
+    return () => { controller.abort(); reads.current.dispose(); };
   }, [active, apiPort, currentSessionId, currentThreadId, currentWorkspaceId, currentSessionCacheKey, owner, setState, readState, refreshTurnInputs]);
-  return { confirmExecutionSnapshot, receiveExecutionSteer };
+  return { confirmExecutionSnapshot };
 }

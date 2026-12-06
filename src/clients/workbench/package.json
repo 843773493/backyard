@@ -102,7 +102,8 @@
     "react-dom": "18.3.1",
     "tas-client": "0.4.6",
     "vscode-oniguruma": "1.7.0",
-    "vscode-textmate": "9.3.2"
+    "vscode-textmate": "9.3.2",
+    "webwallgl": "3.1.1"
   },
   "devDependencies": {
     "@types/kerberos": "1.1.2",
@@ -125,5 +126,8 @@
     "fs-extra": "^11.4.1",
     "typescript": "^6.0.2",
     "vite": "8.3.6"
+  },
+  "patchedDependencies": {
+    "webwallgl@3.1.1": "patches/webwallgl@3.1.1.patch"
   }
 }

@@ -9,6 +9,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.schemas.internal_v2.mcp import McpConnectionOperationDTO
 
+MCP_CONNECTION_WAIT_KIND = "mcp_connection_wait"
+
 
 class McpWaitPayload(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)

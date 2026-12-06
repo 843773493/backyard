@@ -9,26 +9,40 @@ from app.domain.itemized.hashing import canonical_json_bytes
 from app.services.infrastructure.rollout_context.assembly.content_store import (
     load_snapshot,
 )
+from app.services.infrastructure.rollout_context.storage.schema import (
+    EXECUTION_QUEUE_SCHEMA_SQL,
+)
 
 
 def restore_schema26(connection: sqlite3.Connection) -> None:
     """移除27版的调度与留言结构，保留原队列及历史。"""
     # 这些历史 fixture 没有团队投递；不能将新 hash 内容伪装成旧正文。
     assert connection.execute("SELECT 1 FROM team_source_observations LIMIT 1").fetchone() is None
+    assert connection.execute("SELECT 1 FROM execution_queue WHERE composer_operation_id IS NOT NULL LIMIT 1").fetchone() is None
+    revision = connection.execute("SELECT revision FROM execution_queue_revision").fetchone()[0]
     connection.executescript("""
         ALTER TABLE team_source_observations RENAME COLUMN facet_hashes_json TO payload_json;
         DROP TRIGGER user_question_insert;
         DROP TRIGGER user_question_update;
         DROP TABLE user_questions;
         DROP TABLE user_question_state;
-        DROP INDEX execution_queue_scheduling;
-        DROP INDEX execution_queue_dispatch_order;
-        ALTER TABLE execution_queue DROP COLUMN queue_position;
-        ALTER TABLE execution_queue DROP COLUMN priority;
-        ALTER TABLE execution_queue DROP COLUMN dispatch_order;
-        ALTER TABLE execution_queue DROP COLUMN notice_selection_json;
+        DROP TABLE composer_input_payloads;
+        DROP TRIGGER execution_queue_terminal;
+        DROP TRIGGER execution_queue_insert_revision;
+        DROP TRIGGER execution_queue_update_revision;
+        DROP INDEX execution_queue_single_active;
+        DROP INDEX execution_queue_runnable;
+        ALTER TABLE execution_queue RENAME TO execution_queue_current_fixture;
+    """ + EXECUTION_QUEUE_SCHEMA_SQL + """
+        INSERT INTO execution_queue
+        SELECT checkpoint_ns,job_id,execution_id,admission_commit_id,input_json,input_hash,
+            CASE queue_dispatch_policy WHEN 'after_execution_interrupt' THEN 'after_interrupt' ELSE 'after_turn' END,
+            phase,claim_owner,claim_generation,created_at,updated_at
+        FROM execution_queue_current_fixture;
+        DROP TABLE execution_queue_current_fixture;
         UPDATE database_meta SET schema_version=26;
     """)
+    connection.execute("UPDATE execution_queue_revision SET revision=?", (revision,))
     connection.execute("UPDATE schema_migrations SET to_version=26,migration_name='rollout_sqlite_v26',migration_checksum=? WHERE from_version=0",
                        (hashlib.sha256(b"rollout_sqlite_v26").hexdigest(),))
     connection.commit()

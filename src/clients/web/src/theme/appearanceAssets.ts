@@ -1,13 +1,14 @@
 import { DEFAULT_API_REQUEST_TIMEOUT_MS } from '../api/http.js';
 import { errorMessage } from '../utils/errorMessage.js';
 import { ornamentRoles, resolveComposerOrnament } from './appearance.js';
-import { preloadThemeImage, type AppearanceBackground, type ImageDimensions } from './theme.js';
+import { preloadThemeImage, type AppearanceBackground, type ImageDimensions } from './backgroundImage.js';
 import { t } from '../../../shared/core/i18n/index.js';
 
 type ImageAsset = { url: string; packageAsset: boolean };
 interface TextureAsset extends ImageAsset { slice: number; field: string; error?: string }
 export interface AppearanceAssetInputs {
   background: AppearanceBackground;
+  independentBackground?: boolean;
   ornaments?: Record<string, string>;
   packageOrnaments: boolean;
   textures: ReadonlyMap<string, TextureAsset | null>;
@@ -104,7 +105,7 @@ export async function prepareAppearanceAssets(
     catch (error) {
       result.background = { ...input.background, image: '' };
       if (!cachedOnly) {
-        result.withdrawTheme = true;
+        result.withdrawTheme ||= !input.independentBackground;
         result.warnings.add(t('appearance.imageWarning', errorMessage(error)));
       }
     }

@@ -84,7 +84,11 @@ from app.domain.itemized.execution_admission import (
     DerivedExecutionReference,
     ExecutionAdmission,
 )
-from app.domain.itemized.execution_steering import SteerModelRestart, SteerPendingError
+from app.domain.itemized.execution_steering import (
+    ExecutionSteerReceipt,
+    SteerModelRestart,
+    SteerPendingError,
+)
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.identity.detail_ref import DetailRef
 from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
@@ -116,6 +120,7 @@ from app.services.infrastructure.rollout_context.checkpoint.owner.context_projec
 )
 from app.services.infrastructure.rollout_context.checkpoint.seal.preparation import (
     PreparedProviderContext,
+    ProviderSealInputChanged,
 )
 from app.services.infrastructure.rollout_context.runtime.composer import (
     ContextPlanComposer,
@@ -374,7 +379,10 @@ class _GraphRequestState:
     overflow_model: BaseChatModel | None = None
     compaction_applied: bool = False
     steer_operation_id: str | None = None
+    steer_candidate: ExecutionSteerReceipt | None = None
     task_wrap_up: bool = False
+    unsealed_retry: ProviderSealInputChanged | None = None
+    composer_inputs_committed: bool = False
 
 
 class ModelCallExecution:
@@ -393,6 +401,7 @@ class ModelCallExecution:
         compaction_runtime: AgentSummarizationCompactor | None = None,
         prepare_task_context: Callable[[ExecutionAdmission], Awaitable[bool]] | None = None,
         agent_id: str | None = None,
+        notify_inputs_changed: Callable[[], None] | None = None,
     ) -> None:
         if not session_id or not thread_id:
             raise ValueError("model-call execution 需要显式 SessionThread owner")
@@ -411,6 +420,7 @@ class ModelCallExecution:
         self._compaction_runtime = compaction_runtime
         self._prepare_task_context = prepare_task_context
         self._agent_id = agent_id
+        self._notify_inputs_changed = notify_inputs_changed
         self._graph_request: ContextVar[_GraphRequestState | None] = ContextVar("graph_request", default=None)
         self._graph_model_binding: Callable[[ModelRequest[Any]], tuple[Runnable[Any, AIMessage], ResponseFormat[Any] | None]] | None = None
         self._decode_output: Callable[..., Mapping[str, Any]] | None = None
@@ -1029,8 +1039,12 @@ class ModelCallExecution:
         if conflict is not None:
             raise conflict
         if isinstance(result, _CompactionPreparation):
-            return await self._resolve_compaction(request, context, frozen, callback_id, result)
+            result = await self._resolve_compaction(request, context, frozen, callback_id, result)
         if result is not None:
+            if state is not None and state.composer_inputs_committed:
+                state.composer_inputs_committed = False
+                if self._notify_inputs_changed is not None:
+                    self._notify_inputs_changed()
             if "compaction_target" in result:
                 try:
                     handle = await self._request_compaction(
@@ -1159,6 +1173,12 @@ class ModelCallExecution:
     ) -> _PreparedModelCall | _CompactionPreparation:
         admission = context.admission
         session_id, thread_id, turn_id = admission.session_id, admission.thread_id, admission.turn_id
+        state = self._graph_request.get()
+        # 候选读取与封存准入之间可以成功撤回；即使没有后继 Steer，也要重建原请求。
+        if state is not None and state.steer_candidate is not None:
+            steer = self._checkpointer.execution_steer(session_id, thread_id, state.steer_candidate.operation_id)
+            if steer is not None and steer.status == "not_applied" and steer.reason == "withdrawn":
+                raise SteerPendingError("准备期间原协作补充已撤回，须重取候选")
         checkpoint_ns = context.checkpoint_ns
         include_structured_output = context.include_structured_output
         original = None if sealed is None else sealed.sealed_snapshot
@@ -1259,9 +1279,15 @@ class ModelCallExecution:
         else:
             # 重用原封存正文仍须核实际模型能力，不能因跳过新计划而绕过检查。
             require_provider_capabilities(request.model, frozen["messages"])
+        draft_retry = state.unsealed_retry if state is not None else None
         prepared = dict(self._checkpointer.seal_context_for_provider(
             frozen, callback_model_call_id=callback_id, checkpoint_ns=checkpoint_ns,
+            **({"replacing_revision": draft_retry.revision}
+               if draft_retry is not None and draft_retry.creation_key == context.creation_key else {}),
         ))
+        if state is not None:
+            state.unsealed_retry = None
+            state.composer_inputs_committed |= isinstance(frozen, PreparedProviderContext) and bool(frozen.composer_supplements)
         if background_target is not None:
             prepared["compaction_target"] = background_target
         prepared["bound_model"] = context.bound_model
@@ -1611,6 +1637,12 @@ class ModelCallExecution:
                 request, known_pending = await self._adopt_execution_steers(request)
             try:
                 prepared, messages, tools = self._project_prepared(request, await self._aprepare(request))
+            except ProviderSealInputChanged as error:
+                state = self._graph_request.get()
+                if state is None:
+                    raise
+                state.unsealed_retry = error
+                continue
             except SteerPendingError:
                 # 准备期间新输入先提交，由原 owner 重取候选和请求身份后再封存。
                 continue
@@ -1717,13 +1749,17 @@ class ModelCallExecution:
         if state is None:
             raise RuntimeError("steer 请求必须属于原 Graph 节点")
         messages = state.messages if state.messages is not None else request.messages
-        pending, additions, operation = await run_sync_shielded(
+        candidate = None if state.steer_candidate is None else state.steer_candidate.message_id
+        pending, additions, operation, discard = await run_sync_shielded(
             self._checkpointer.steer_request_messages, scope.admission,
             known_message_ids=frozenset(message.id for message in messages if message.id is not None),
+            previous_candidate_id=candidate,
         )
-        if additions:
-            state.messages = (*messages, *additions)
+        if additions or discard:
+            retained = tuple(message for message in messages if not discard or message.id != candidate)
+            state.messages = (*retained, *additions)
         state.steer_operation_id = operation
+        state.steer_candidate = pending[0] if pending else None
         if state.messages is not None:
             request = request.override(messages=list(state.messages))
         return request, frozenset(receipt.operation_id for receipt in pending)

@@ -229,6 +229,10 @@ class _Harness:
         self.service = SessionCommunicationService(
             sessions=self.sessions,
             saver=self.saver,
+            jobs=_RuntimeForbidden(),
+            interrupt=_RuntimeForbidden(),
+            messages=_RuntimeForbidden(),
+            persistent_tasks=_RuntimeForbidden(),
             query_service=self.query,
             transport=self.transport,
             dispatcher=_RuntimeForbidden(),
@@ -296,6 +300,10 @@ def harness(tmp_path: Path) -> AsyncIterator[_Harness]:
     service = SessionCommunicationService(
         sessions=sessions,
         saver=saver,
+        jobs=_RuntimeForbidden(),
+        interrupt=_RuntimeForbidden(),
+        messages=_RuntimeForbidden(),
+        persistent_tasks=_RuntimeForbidden(),
         query_service=query,
         transport=transport,
         dispatcher=_RuntimeForbidden(),

@@ -105,7 +105,7 @@ export function sourceStatus(document: SourceDocument): string {
     edit.layer_imported ? t('settings.source.layerImported') : t('settings.source.layerNotImported'), edit.idempotency_key, edit.state) : '',
   document.active_revision ?? t('plugins.none'), status?.pending_revision ?? t('plugins.none'),
   status?.restart_required ? t('settings.source.restartRequired') : t('settings.source.noRestart'))
-    + ` · ${status?.reason ?? ''} ${status?.last_error ?? ''}` + sourceFanoutStatus(document);
+    + [status?.reason, status?.last_error].filter(Boolean).map(line => '\n' + line).join('') + sourceFanoutStatus(document);
 }
 
 /** 已保存和层导入是不同领域结果；关联留在诊断中，不把成功保存改成异常提交。 */
@@ -123,7 +123,7 @@ export function sourceFanoutStatus(document: SourceDocument): string {
   return scope
     + t('settings.source.observedWorkspaces', fanout.workspaces.map(item =>
       `${item.workspace_id}: ${item.status === 'unobserved' ? t('settings.source.unobserved') : item.result ?? item.status}${item.error ? ' · ' + item.error : ''}`)
-      .join(t('settings.source.observationSeparator')) || t('settings.source.noWorkspaces'))
+      .join('\n') || t('settings.source.noWorkspaces'))
     + t('settings.source.fanoutResult', fanout.fanout_id, fanout.result === 'unobserved'
       ? t('settings.source.fanoutUnknown') : fanout.result);
 }

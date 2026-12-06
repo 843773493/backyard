@@ -86,8 +86,8 @@ export function pendingSnapshotToConversations(
   );
   const conversations: ConversationView[] = [];
   for (const request of orderedRequests) {
-    // 没有任务 Turn 的执行不在对话队列创建回合。
-    if (request.turn_id === null) {
+    // 无 Turn 的内部执行隐藏，未领取的用户输入仍是可编辑队列行。
+    if (request.turn_id === null && request.operation_id == null) {
       continue;
     }
     let userMessage: ConversationView["userMessage"] = null;
@@ -106,7 +106,7 @@ export function pendingSnapshotToConversations(
         metadata: {
           ...request.message_metadata,
           source: "pending",
-          job_id: request.job_id,
+          ...(request.job_id ? { job_id: request.job_id } : {}),
           queue_dispatch_policy: request.queue_dispatch_policy,
         },
         created_at: request.message_created_at,
@@ -221,8 +221,10 @@ export function writePendingSnapshot(
       retainedConversationKeys.add(key);
     }
   }
+  const receivedOperations = new Set((snapshot.requests ?? []).map(request => request.operation_id));
   for (const conversation of existingPending) {
-    if (conversation.pendingSubmissionId && !conversation.jobId) retainIfUnmatched(conversation);
+    if (conversation.pendingSubmissionId && !conversation.jobId
+      && !receivedOperations.has(conversation.pendingSubmissionId)) retainIfUnmatched(conversation);
     if (
       conversation.pending
       && conversation.source === "pending"

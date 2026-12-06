@@ -245,12 +245,34 @@ class CollaborationFanoutMixin:
                                (event["event_id"], team_id, revision, _json(event)))
             return revision
 
+    def collaboration_task_activity(self, team_id: str, task_id: str, *, connection: sqlite3.Connection | None = None) -> dict[str, object]:
+        self._ensure_open()
+        row = (connection or self._connection).execute(
+            "SELECT json_extract(t.value,'$.assignee_thread_id') AS thread_id,"
+            "json_extract(t.value,'$.status') AS status,json_extract(t.value,'$.assigned_turn_id') AS turn_id "
+            "FROM collaboration_boards b JOIN json_each(b.board_json,'$.tasks') t "
+            "WHERE b.team_id=? AND json_extract(t.value,'$.task_id')=? LIMIT 1", (team_id, task_id),
+        ).fetchone()
+        if row is None:
+            raise KeyError(f"团队任务不存在: {task_id}")
+        return dict(row)
+
     def collaboration_boards(self, team_id: str | None = None) -> tuple[str, ...]:
         self._ensure_open()
         return tuple(str(row[0]) for row in self._connection.execute(
             "SELECT board_json FROM collaboration_boards" + (" WHERE team_id=?" if team_id is not None else " ORDER BY team_id"),
             () if team_id is None else (team_id,),
         ))
+
+    def collaboration_pending_wakeups(self, thread_id: str, *, limit: int) -> list[dict[str, object]]:
+        """只查原待交付的明确启动意图；面板变更不包含 wakeup。"""
+        self._ensure_open()
+        return [dict(row) for row in self._connection.execute(
+            """SELECT ledger_revision,json_extract(wakeup_json,'$.source_id') AS source_id
+               FROM collaboration_fanouts WHERE state='pending' AND wakeup_receipt_json IS NULL
+               AND json_extract(wakeup_json,'$.target_thread_id')=?
+               ORDER BY ledger_revision LIMIT ?""", (thread_id, limit),
+        )]
 
     def collaboration_recent_events(
         self, team_id: str, limit: int, *, membership_only: bool = False,
@@ -282,8 +304,8 @@ class CollaborationFanoutMixin:
         ).fetchone()
         return None if row is None else str(row[0])
 
-    def collaboration_assignment_revision(self, team_id: str, task_id: str) -> int:
-        row = self._connection.execute(
+    def collaboration_assignment_revision(self, team_id: str, task_id: str, *, connection: sqlite3.Connection | None = None) -> int:
+        row = (connection or self._connection).execute(
             "SELECT ledger_revision FROM collaboration_events WHERE team_id=? "
             "AND json_extract(event_json,'$.payload.task_id')=? AND json_extract(event_json,'$.type')='task.assigned'",
             (team_id, task_id),

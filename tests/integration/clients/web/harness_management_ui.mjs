@@ -77,8 +77,8 @@ try {
   const targetSelector = pluginTargetSelector(page);
   const scopeSelector = pluginScopeSelector(page);
   const workspaceName = result.initialization[1].body.data.items.find(item => item.workspace_id === fixture.workspaceId).name;
-  await expect(sidebar.getByRole('combobox')).toHaveCount(1);
-  await expect(targetSelector).toHaveText('本地');
+  await expect(sidebar.getByRole('combobox')).toHaveCount(2);
+  await expect(targetSelector).toHaveValue('本地');
   await expect(scopeSelector).toHaveValue(workspaceName);
   const [targetBox, scopeBox] = await Promise.all([targetSelector.boundingBox(), scopeSelector.boundingBox()]);
   assert(targetBox.y < scopeBox.y, '运行目标应排在配置范围上方');

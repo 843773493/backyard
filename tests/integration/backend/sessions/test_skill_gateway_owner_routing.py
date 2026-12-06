@@ -20,8 +20,11 @@ from app.services.business.session_context_query.resources import session_resour
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
 from tests.integration.backend.agents.test_resource_navigation import _tracking_counts
-from tests.support.api_helpers import create_session, with_message_run_operation_id
-from tests.support.communication import federation
+from tests.support.api_helpers import (
+    create_session,
+    wait_for_opened_message,
+    with_message_run_operation_id,
+)
 from tests.support.communication.cases import (
     _completed,
 )
@@ -73,6 +76,12 @@ class SkillGatewayCase:
         path = f"/api/gateway/skill-source-connections/{node.gateway_id}/workspaces/{node.workspace_id}"
         return [row for row in self.observations()
                 if row["event"] == "workspace_response" and row["path"] == path]
+
+    def publication_responses(self, gateway: str) -> list[dict[str, object]]:
+        node = self.nodes[gateway]
+        path = f"/api/gateway/skill-source-connections/{node.gateway_id}/workspaces/{node.workspace_id}/publications/wait"
+        return [row for row in self.observations()
+                if row["event"] == "workspace_response" and row["path"] == path and row["status"] == 200]
 
     def assert_exchange(self, row: dict[str, object], gateway: str, request_id: str | None) -> None:
         node = self.nodes[gateway]
@@ -193,7 +202,7 @@ class SkillGatewayCase:
 
 
 @pytest.fixture
-async def skill_gateways(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
+async def skill_gateways(request: pytest.FixtureRequest):
     base = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     run_node = base.runtime_root_for_node(request.node.nodeid).relative_to(base.output_root)
     context = replace(base, workspace_root=base.workspace_root / run_node).prepare()
@@ -204,12 +213,6 @@ async def skill_gateways(request: pytest.FixtureRequest, monkeypatch: pytest.Mon
     if barrier is not None:
         environment.update({"BOXTEAM_TEST_COMMUNICATION_BARRIER_DIR": str(context.artifacts_dir),
                             "BOXTEAM_TEST_COMMUNICATION_BARRIER_STAGE": barrier})
-    start_gateway = federation.start_gateway_process
-
-    def observed_gateway(**kwargs):
-        return start_gateway(**kwargs, asgi_app=OBSERVATION_APP)
-
-    monkeypatch.setattr(federation, "start_gateway_process", observed_gateway)
     with model_stream_replay(
         context.artifacts_dir, runtime_root=base.runtime_root_for_node(request.node.nodeid),
         business_assertion="gateway-skill-owner-routing-and-cold-recovery",
@@ -219,6 +222,7 @@ async def skill_gateways(request: pytest.FixtureRequest, monkeypatch: pytest.Mon
             context, prepare_communication_workspace, ports=ports, same_backend_routes=True,
             backend_asgi_app=OBSERVATION_APP,
             backend_environment=environment,
+            gateway_asgi_apps={"a": OBSERVATION_APP, "b": OBSERVATION_APP},
             gateway_environment={**observation_environment, "BOXTEAM_TEST_SKILL_OBSERVATION_ROLE": "gateway"},
         ) as nodes:
             snapshots = {}
@@ -312,26 +316,38 @@ async def test_shared_backend_routes_snapshot_navigation_and_concurrent_messages
         await case.assert_created_owner(sessions[name], job["job_id"], name, "req-owner-run-" + name)
         await case.assert_first_snapshot(name, "req-owner-run-" + name)
 
+    # 默认以发布通知触发正文对账，不等周期性 304。先等两端在初始 cursor 上完成一次空闲等待。
+    def independent_snapshots(name):
+        return [row for row in case.source_responses(name) if row["sent_request_id"] is None]
+
+    before = {}
+    cursors = {}
     for name in case.nodes:
-        await _until(lambda name=name: any(row["sent_request_id"] is None and row["status"] == 304
-                                          for row in case.source_responses(name)))
+        await _until(lambda name=name: any(not row["publication"]["changed"]
+                                           for row in case.publication_responses(name)))
+        cursors[name] = case.publication_responses(name)[-1]["publication"]["cursor"]
+        before[name] = len(independent_snapshots(name))
     for name, node in case.nodes.items():
         skill = node.gateway_home / "skills" / SKILL_NAME / "SKILL.md"
         skill.write_text(skill.read_text() + "独立观察新 revision " + name + "\n")
     observer_rows = []
     for name in case.nodes:
-        def refreshed(name=name):
-            return [row for row in case.source_responses(name)
-                    if row["sent_request_id"] is None and row["status"] == 200]
-
-        await _until(lambda: bool(refreshed()))
-        revision = refreshed()[-1]["etag"]
-        await _until(lambda name=name, revision=revision: any(
-            row["sent_request_id"] is None and row["status"] == 304 and row["etag"] == revision
-            for row in case.source_responses(name)
-        ))
-        rows = [row for row in case.source_responses(name) if row["sent_request_id"] is None]
-        assert len(rows) >= 3 and {row["status"] for row in rows} == {200, 304}
+        await _until(lambda name=name: any(not row["publication"]["changed"] and
+                                           row["publication"]["cursor"] != cursors[name]
+                                           for row in case.publication_responses(name)))
+        publications = [row for row in case.publication_responses(name)
+                        if row["publication"]["cursor"] != cursors[name]]
+        changed, idle = publications[:2]
+        assert changed["publication"]["changed"] and not idle["publication"]["changed"]
+        assert changed["publication"]["cursor"] == idle["publication"]["cursor"]
+        for row in (changed, idle):
+            assert row["sent_request_id"] is row["context_request_id"] is None
+            assert row["response_request_id"] == row["envelope_request_id"]
+            assert row["publication"]["gateway_id"] == case.nodes[name].gateway_id
+            assert row["publication"]["workspace_id"] == case.nodes[name].workspace_id
+        rows = independent_snapshots(name)[before[name]:]
+        refreshed, = rows
+        assert refreshed["status"] == 200 and refreshed["etag"] != refreshed["if_none_match"]
         for row in rows:
             assert row["task"] == "workspace-gateway-skill-sources:" + case.nodes[name].gateway_id
             case.assert_exchange(row, name, None)
@@ -701,7 +717,8 @@ async def test_queued_job_cold_restore_keeps_frozen_gateway_and_request_id(skill
             queued = await case.nodes["a"].client.get(f"/api/v1/sessions/{session_id}/pending-requests")
             assert queued.status_code == 200, queued.text
             entry, = queued.json()["data"]["requests"]
-            assert entry["job_id"] == pending["job_id"]
+            assert entry["message_id"] == pending["message_id"]
+            assert entry["job_id"] is pending["job_id"] is None
             assert (entry["gateway_id"], entry["request_id"]) == (case.nodes["b"].gateway_id, "req-owner-pending-b")
             # 原 active 在后端停止后才解除；待处理输入仍由真实队列 owner 恢复。
             await asyncio.to_thread(case.nodes["a"].restart_backend, "kill")
@@ -712,9 +729,10 @@ async def test_queued_job_cold_restore_keeps_frozen_gateway_and_request_id(skill
         assert backend.process.pid != previous.process.pid
         restored = await case.nodes["a"].client.get(f"/api/v1/sessions/{session_id}/pending-requests")
         assert restored.status_code == 200, restored.text
-        job = await _completed(case.nodes["a"].client, pending["job_id"])
+        opened = await wait_for_opened_message(case.nodes["a"].client, pending)
+        job = await _completed(case.nodes["a"].client, opened["job_id"])
         case.assert_skill_calls("b", calls, allow_history=True)
-        await case.assert_created_owner(session_id, pending["job_id"], "b", "req-owner-pending-b")
+        await case.assert_created_owner(session_id, opened["job_id"], "b", "req-owner-pending-b")
         await case.assert_first_snapshot("b", "req-owner-pending-b", backend_pid=backend.process.pid)
         case.record("pending-cold-owner", {"queued": queued.json(), "job": job, "old_pid": previous.process.pid, "new_pid": backend.process.pid})
     finally:

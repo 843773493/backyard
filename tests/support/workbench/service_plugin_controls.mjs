@@ -4,21 +4,22 @@ export function waitForPluginWorkbench(page) {
 }
 
 export function pluginTargetSelector(page) {
-  return page.locator('.service-plugin-packages-view').getByRole('button', { name: /^(运行目标|Runtime Target) · / });
+  return page.locator('.service-plugin-packages-view').getByRole('combobox', { name: /^(运行目标|Runtime Target) · / });
 }
 
 export function pluginScopeSelector(page) {
   return page.locator('.service-plugin-packages-view').getByRole('combobox', { name: /^(配置范围|Configuration Scope)$/ });
 }
 
-export async function selectPluginTarget(page, name, query = name) {
-  await pluginTargetSelector(page).click();
-  const picker = page.locator('.quick-input-widget');
-  const search = picker.locator('input').first();
-  await search.fill(query);
-  await pluginQuickOption(page, name).and(picker.locator('.monaco-list-row.focused')).waitFor({ state: 'visible' });
-  await search.press('Enter');
-  await picker.waitFor({ state: 'hidden' });
+export async function selectPluginTarget(page, name) {
+  await selectManagementTargetOption(page, pluginTargetSelector(page), name);
+}
+
+export async function selectManagementTargetOption(page, selector, name) {
+  await selector.click();
+  const list = page.locator('.monaco-select-box-dropdown-container.visible').getByRole('listbox');
+  await list.getByRole('option').filter({ has: page.getByText(name, { exact: true }) }).click();
+  await list.waitFor({ state: 'hidden' });
 }
 
 export async function selectPluginScope(page, scope) {

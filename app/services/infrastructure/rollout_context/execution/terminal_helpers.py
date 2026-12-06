@@ -143,7 +143,7 @@ def read_terminal_result(
         raise RuntimeError("terminal convergence failure 合同损坏")
     if commit.outcome in {"completed", "completed_empty"} and failure is not None:
         raise RuntimeError("成功 terminal convergence 不得携带 failure")
-    return ExecutionTerminalResult(commit.commit_id, strict_text(commit.outcome, field="terminal outcome"), failure, bool(metadata.get("after_interrupt_requested", False)))
+    return ExecutionTerminalResult(commit.commit_id, strict_text(commit.outcome, field="terminal outcome"), failure, bool(metadata.get("after_interrupt_requested", False)), metadata.get("interrupt_request_id"))
 
 
 class RolloutTerminalProjectionMixin:

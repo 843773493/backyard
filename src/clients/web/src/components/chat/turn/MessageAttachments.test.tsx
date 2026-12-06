@@ -49,7 +49,7 @@ describe("MessageAttachments", () => {
     act(() => renderer.unmount());
   });
 
-  test("通用文件即使没有图片预览也可以通过右侧入口打开", () => {
+  test("PDF 显示文件类型图标，并保留右侧打开入口", () => {
     const file: AttachmentRef = {
       file_id: "boxteam://workspace/019d1b4a-1111-7000-8000-000000000001/resources/attachments/att_6466e450a16b77b865c5829d6b6c56d9/original/content",
       directory_uri: "boxteam://workspace/019d1b4a-1111-7000-8000-000000000001/resources/attachments/att_6466e450a16b77b865c5829d6b6c56d9",
@@ -72,6 +72,9 @@ describe("MessageAttachments", () => {
     const button = renderer.root.findAllByProps({
       "aria-label": "在右侧打开附件：report.pdf",
     })[0];
+    expect(button.findByProps({
+      className: "attachment-file-icon codicon codicon-file-pdf",
+    }).props["aria-hidden"]).toBe("true");
     act(() => button.props.onClick());
 
     expect(opened).toEqual([file]);

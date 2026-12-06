@@ -17,7 +17,7 @@ import { errorDiagnostic, errorMessage } from '../../../../web/src/utils/errorMe
 import { copyTextToClipboard } from '../../../../web/src/utils/clipboard.js';
 
 import type { IConfigurationService } from '../../../upstream/src/vs/platform/configuration/common/configuration.js';
-import { APPEARANCE_SETTING } from '../../../../web/src/theme/theme.js';
+import { APPEARANCE_SETTING } from '../../../../web/src/theme/backgroundImage.js';
 import { readAppearanceSettings, themeSelectionKeys } from '../../../../web/src/theme/appearance.js';
 import { openPluginThemeSettings } from './pluginThemes.js';
 import { installedThemes } from './pluginInventory.js';

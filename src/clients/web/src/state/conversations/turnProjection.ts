@@ -23,7 +23,7 @@ function turnConversationStatus(
 
 export function conversationFromTurn(turn: TurnRecord, threadId: string): ConversationView {
   const userMessages = turn.user_messages ?? [];
-  const firstUserMessage = userMessages.find(message => !message.steer);
+  const firstUserMessage = userMessages.find(message => !message.supplement_item_id);
   const userContent = firstUserMessage
     ? "content" in firstUserMessage ? firstUserMessage.content : firstUserMessage.preview ?? ""
     : "";
@@ -120,7 +120,8 @@ export function conversationFromTurn(turn: TurnRecord, threadId: string): Conver
       : undefined,
     sessionId: turn.session_id,
     userMessage,
-    supplementalInputs: userMessages.filter(message => message.steer),
+    supplementalInputs: userMessages.flatMap(message => message.supplement_item_id
+      ? [{ ...message, supplement_item_id: message.supplement_item_id }] : []),
     assistantMessages,
     thinkingBlocks,
     toolSummary,

@@ -9,7 +9,11 @@ from pathlib import Path
 
 import pytest
 
-from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.api_helpers import (
+    create_session,
+    wait_for_opened_message,
+    with_message_run_operation_id,
+)
 from tests.support.communication.cases import (
     CommunicationCase,
     _completed,
@@ -43,10 +47,12 @@ def _state(database: Path) -> dict[str, list[dict[str, object]]]:
                           "admission_idempotency_key,admission_payload_hash,accepted_ingress_id,"
                           "attempt,execution_ordinal,created_at FROM executions ORDER BY job_id",
             "queue_identity": "SELECT checkpoint_ns,job_id,execution_id,admission_commit_id,input_json,"
-                              "input_hash,created_at FROM execution_queue ORDER BY admission_commit_id",
+                              "input_hash,created_at,composer_operation_id,composer_message_id,composer_received_commit_id"
+                              " FROM execution_queue ORDER BY COALESCE(composer_received_commit_id,admission_commit_id)",
             "roots": "SELECT item_id,item_sequence,turn_id,execution_id,content_hash FROM item_catalog "
                      "WHERE semantic_kind='user_input' ORDER BY item_sequence",
-            "queue": "SELECT job_id,phase,claim_owner,claim_generation FROM execution_queue ORDER BY admission_commit_id",
+            "queue": "SELECT job_id,phase,claim_owner,claim_generation FROM execution_queue"
+                     " ORDER BY COALESCE(composer_received_commit_id,admission_commit_id)",
             "outcomes": "SELECT job_id,outcome FROM executions ORDER BY job_id",
             "turns": "SELECT turn_id,status,final_item_id FROM turn_records ORDER BY turn_ordinal",
             "calls": "SELECT model_call_id,execution_id,outcome FROM model_calls ORDER BY created_at,model_call_id",
@@ -81,50 +87,55 @@ async def test_real_agent_recovers_original_fifo_after_queue_process_loss(
         await asyncio.to_thread(control.acknowledged, head_call, "model.response_ready", 60)
         middle = await _send(case, session, "queue-middle-input")
         tail = await _send(case, session, "queue-tail-input")
-        dispatches = [head, middle, tail]
-        jobs = [dispatch["job_id"] for dispatch in dispatches]
-        assert len(set(jobs)) == 3
+        receipts = [head, middle, tail]
+        assert all((item["disposition"], item["job_id"], item["turn_id"]) == ("queued", None, None)
+                   for item in receipts[1:])
         pending = await case.client.get(f"/api/v1/sessions/{session}/pending-requests")
         assert pending.status_code == 200, pending.text
-        assert [row["job_id"] for row in pending.json()["data"]["requests"]] == jobs[1:]
+        assert [(row["message_id"], row["job_id"]) for row in pending.json()["data"]["requests"]] == [
+            (item["message_id"], None) for item in receipts[1:]
+        ]
         database = case.main_thread_node(session) / "rollout/index.sqlite"
         before = _state(database)
-        assert [row["job_id"] for row in before["queue_identity"]] == jobs
+        keys = ("composer_operation_id", "composer_message_id", "composer_received_commit_id")
+        original_inputs = [tuple(row[key] for key in keys) for row in before["queue_identity"]]
+        assert original_inputs == [(item["operation_id"], item["message_id"], item["received_commit_id"]) for item in receipts]
+        assert [row["job_id"] for row in before["queue_identity"]] == [head["job_id"], None, None]
         assert [row["phase"] for row in before["queue"]] == ["started", "queued", "queued"]
-        assert len(before["acceptances"]) == len(before["executions"]) == len(before["roots"]) == 3
-        for dispatch, turn in zip(dispatches, before["turn_identity"], strict=True):
-            execution, = [row for row in before["executions"] if row["job_id"] == dispatch["job_id"]]
-            assert (execution["turn_id"], turn["turn_id"], turn["thread_id"]) == (
-                dispatch["turn_id"], dispatch["turn_id"], dispatch["thread_id"],
-            )
-            assert turn["initial_execution_id"] == execution["execution_id"]
+        assert len(before["acceptances"]) == len(before["executions"]) == len(before["roots"]) == 1
         control.arm_match(barrier, "execution.queue." + phase, {
             "session_id": session, "thread_id": middle["thread_id"], "claim_generation": 1,
         })
         barrier_armed = True
         control.release(head_call, "model.response_ready")
         crash = await asyncio.to_thread(control.acknowledged_match, barrier)
-        assert crash["operation_id"] == middle["job_id"]
         assert crash["pid"] == case.backend.process.pid
         at_crash = _state(database)
-        _same_inputs(before, at_crash)
+        assert [tuple(row[key] for key in keys) for row in at_crash["queue_identity"]] == original_inputs
+        assert at_crash["queue_identity"][0] == before["queue_identity"][0]
+        assert at_crash["queue_identity"][2] == before["queue_identity"][2]
+        middle_job = crash["operation_id"]
+        middle_execution, = [row for row in at_crash["executions"] if row["job_id"] == middle_job]
+        assert (middle_execution["execution_id"], middle_execution["accepted_ingress_id"]) == (
+            crash["details"]["execution_id"], middle["message_id"],
+        )
         assert [row["phase"] for row in at_crash["queue"]] == ["terminal", phase, "queued"]
         assert [row["claim_generation"] for row in at_crash["queue"]] == [1, 1, 0]
         assert [row["model_call_id"] for row in at_crash["calls"]] == [head_call]
         assert not (case.replay.artifacts / (middle_call + ".json")).exists()
         assert not (case.replay.artifacts / (tail_call + ".json")).exists()
-        case.record("queue-before-crash", {"dispatches": dispatches, "state": at_crash, "ack": crash})
+        case.record("queue-before-crash", {"receipts": receipts, "state": at_crash, "ack": crash})
 
         # 屏障期间不向持有 dispatch lock 的 Backend 发 HTTP；由 pytest 直接硬杀进程。
         await case.hard_restart()
         await asyncio.to_thread(control.acknowledged, middle_call, "model.response_ready", 60)
         recovered = _state(database)
-        _same_inputs(before, recovered)
+        _same_inputs(at_crash, recovered)
         assert [row["phase"] for row in recovered["queue"]] == ["terminal", "started", "queued"]
         assert [row["claim_generation"] for row in recovered["queue"]] == [1, 2, 0]
         assert recovered["queue"][1]["claim_owner"] != at_crash["queue"][1]["claim_owner"]
         recovered_start, = [event for event in control.events
-                            if event["operation_id"] == middle["job_id"]
+                            if event["operation_id"] == middle_job
                             and event["phase"] == "execution.queue.started"
                             and event["pid"] == case.backend.process.pid]
         assert recovered_start["details"]["claim_generation"] == 2
@@ -133,10 +144,20 @@ async def test_real_agent_recovers_original_fifo_after_queue_process_loss(
         case.record("queue-recovered-before-response", {"state": recovered, "ack": recovered_start})
         control.release(middle_call, "model.response_ready")
         # 已完成的 head 不会恢复为内存 Job；其终态沿下方 canonical owner 核验。
+        dispatches = [head, await wait_for_opened_message(case.client, middle), await wait_for_opened_message(case.client, tail)]
+        jobs = [dispatch["job_id"] for dispatch in dispatches]
+        assert len(set(jobs)) == 3 and jobs[1] == middle_job
         for job in jobs[1:]:
             await _completed(case.client, job)
         finished = _state(database)
-        _same_inputs(before, finished)
+        assert [tuple(row[key] for key in keys) for row in finished["queue_identity"]] == original_inputs
+        assert finished["queue_identity"][:2] == at_crash["queue_identity"][:2]
+        for dispatch, turn in zip(dispatches, finished["turn_identity"], strict=True):
+            execution, = [row for row in finished["executions"] if row["job_id"] == dispatch["job_id"]]
+            assert (execution["turn_id"], turn["turn_id"], turn["thread_id"]) == (
+                dispatch["turn_id"], dispatch["turn_id"], dispatch["thread_id"],
+            )
+            assert turn["initial_execution_id"] == execution["execution_id"] == dispatch["execution_id"]
         assert [row["phase"] for row in finished["queue"]] == ["terminal"] * 3
         assert [row["outcome"] for row in finished["outcomes"]] == ["completed"] * 3
         assert [row["status"] for row in finished["turns"]] == ["completed"] * 3
@@ -217,7 +238,7 @@ async def test_interrupt_paused_execution_continues_queued_input(communication_c
             json={"action": "interrupt", "expected_execution_id": snapshot["execution_id"]})
         assert interrupted.status_code == 200, interrupted.text
         assert not interrupted.json()["data"]["advancement_paused"]
-        await _completed(case.client, queued["job_id"])
+        await _completed(case.client, (await wait_for_opened_message(case.client, queued))["job_id"])
         with sqlite3.connect(case.main_thread_node(session) / "rollout/index.sqlite") as connection:
             assert connection.execute("SELECT COUNT(*) FROM execution_queue_pause").fetchone() == (0,)
             assert connection.execute("SELECT outcome FROM executions WHERE job_id=?", (first["job_id"],)).fetchone() == ("cancelled",)
@@ -346,7 +367,9 @@ async def test_paused_execution_survives_process_loss_and_continues_before_pendi
         state = recovered.json()["data"]
         assert (state["state"], state["execution_id"], state["job_id"], state["can_resume"]) == ("paused", original, None, True)
         pending = await case.client.get(f"/api/v1/sessions/{session}/pending-requests")
-        assert [row["job_id"] for row in pending.json()["data"]["requests"]] == [queued["job_id"]]
+        assert [(row["message_id"], row["job_id"]) for row in pending.json()["data"]["requests"]] == [
+            (queued["message_id"], None),
+        ]
         assert not (case.replay.artifacts / (continued_call + ".json")).exists()
         stale = await case.client.post("/api/v1/jobs/control", params=query,
                                       json={"action": "resume", "expected_execution_id": "stale"})
@@ -366,7 +389,7 @@ async def test_paused_execution_survives_process_loss_and_continues_before_pendi
         detail = refused.json()["detail"]
         assert (detail["code"], detail["reason"]) == ("steer_target_expired", "replaced")
         control.release(continued_call, "model.response_ready")
-        await _completed(case.client, queued["job_id"])
+        await _completed(case.client, (await wait_for_opened_message(case.client, queued))["job_id"])
         with sqlite3.connect(case.main_thread_node(session) / "rollout/index.sqlite") as connection:
             executions = connection.execute("SELECT execution_id,execution_origin,outcome FROM executions ORDER BY execution_ordinal").fetchall()
             assert len(executions) == 3

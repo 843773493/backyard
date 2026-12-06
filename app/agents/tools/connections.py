@@ -8,7 +8,11 @@ from boxteam_plugin_sdk.request_context import get_current_request_id
 from langchain_core.tools import BaseTool, StructuredTool, ToolException
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.abstractions.mcp_connection_wait import McpWaitPayload, mcp_wait_task_id
+from app.abstractions.mcp_connection_wait import (
+    MCP_CONNECTION_WAIT_KIND,
+    McpWaitPayload,
+    mcp_wait_task_id,
+)
 from app.agents.custom_tools import CustomToolFactoryContext
 from app.core.execution_admission_context import require_current_execution_admission
 from app.core.trace_middleware import get_current_gateway_id
@@ -97,7 +101,7 @@ def create_connections_tool(context: CustomToolFactoryContext) -> BaseTool:
                     handle = await context.background_task_registry.spawn(
                         session_id=binding.session_id, thread_id=binding.thread_id, agent_id=context.agent_id,
                         task_id=task_id, descriptor=BackgroundTaskDescriptor(
-                            kind="mcp_connection_wait", version=1, payload=payload.model_dump(mode="json"),
+                            kind=MCP_CONNECTION_WAIT_KIND, version=1, payload=payload.model_dump(mode="json"),
                         ),
                     )
                 result["wait"] = {"task_id": handle.task_id, "status": handle.status, "thread_id": handle.thread_id,

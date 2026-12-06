@@ -11,7 +11,10 @@ from pydantic import ValidationError
 
 from app.abstractions.job_service import JobServiceProtocol
 from app.abstractions.session_read import SessionThreadReaderProtocol
-from app.abstractions.state_conflict import SessionArchiveConflictError
+from app.abstractions.state_conflict import (
+    ClientStateConflictError,
+    SessionArchiveConflictError,
+)
 from app.api.deps import (
     get_attachment_blob_store,
     get_job_service,
@@ -48,16 +51,18 @@ from app.schemas.internal_v2.communication import (
     CommunicationAcceptanceRequest,
     CommunicationObservationRequest,
     CommunicationReceipt,
+    TargetCommunicationWithdrawRequest,
+    TargetThreadActivityRequest,
 )
 from app.schemas.internal_v2.message import (
     AgentStateMessagesDTO,
     AttachmentRef,
+    ComposerInputAccepted,
     ExecutionSteerReceiptDTO,
     ExecutionSteerRequest,
     MessageDTO,
     MessageReplayAccepted,
     MessageReplayRequest,
-    MessageRunAccepted,
     MessageRunRequest,
     MessageSubmissionResultDTO,
 )
@@ -67,6 +72,7 @@ from app.schemas.internal_v2.pending_request import (
     PendingRequestReorderRequest,
 )
 from app.schemas.internal_v2.turn import ThreadAttachmentListDTO
+from app.services.business.communication.errors import DIRECTED_TARGET_INELIGIBLE
 from app.services.business.job.service import JobAdmissionClosedError
 from app.services.business.message_service import MessageService
 from app.services.infrastructure.attachment_blob_catalog.store import (
@@ -235,8 +241,8 @@ async def update_pending_request_policy(
 
 @router.post(
     "/{session_id}/messages",
-    response_model=APIResponse[MessageRunAccepted],
-    summary="发送消息并创建任务",
+    response_model=APIResponse[ComposerInputAccepted],
+    summary="按原操作身份接收 Composer 消息",
 )
 async def create_message_and_run(
     session_id: CanonicalSessionId,
@@ -262,8 +268,8 @@ async def create_message_and_run(
 
 @router.post(
     "/{session_id}/threads/{thread_id}/messages",
-    response_model=APIResponse[MessageRunAccepted],
-    summary="向精确 thread 发送消息并创建任务",
+    response_model=APIResponse[ComposerInputAccepted],
+    summary="接收发往精确 Thread 的 Composer 消息",
 )
 async def create_thread_message_and_run(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId, payload: MessageRunRequest,
@@ -309,7 +315,7 @@ async def get_message_submission(
 @router.post(
     "/{session_id}/threads/{thread_id}/executions/{execution_id}/steer",
     response_model=APIResponse[ExecutionSteerReceiptDTO],
-    summary="补充精确的活动任务执行",
+    summary="协作：补充精确的活动任务执行",
 )
 async def steer_execution(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId, execution_id: str,
@@ -367,6 +373,8 @@ async def dispatch_inter_agent_message(
         result = await service.accept(payload)
     except SessionArchiveConflictError as error:
         raise state_conflict_error(error) from error
+    except ClientStateConflictError as error:
+        raise HTTPException(status_code=409, detail={"code": DIRECTED_TARGET_INELIGIBLE, "reason": str(error)}) from error
     except (ValueError, RuntimeError, KeyError) as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     return APIResponse(data=result, request_id=request_id)
@@ -390,6 +398,42 @@ async def rotate_communication_cursor_key(
     except SessionDeletionPendingError as error:
         raise state_conflict_http_error(error) from error
     return APIResponse(data=None, request_id=request_id)
+
+
+@router.post("/{session_id}/communication-withdrawals")
+async def withdraw_communication(
+    session_id: CanonicalSessionId, payload: TargetCommunicationWithdrawRequest,
+    origin: Annotated[str, Header(alias="X-BoxTeam-Communication-Origin")],
+    _: Annotated[str, Depends(verify_local_token)], request_id: Annotated[str, Depends(get_request_id)],
+    service: Annotated[SessionCommunicationService, Depends(get_session_communication_service)],
+):
+    if payload.target.session_id != session_id or payload.source.gateway_id != origin:
+        raise HTTPException(status_code=400, detail="撤回 path/source 与认证 origin 不一致")
+    try:
+        result = await service.withdraw_main(payload)
+    except (KeyError, NotFoundError, PermissionError) as error:
+        raise HTTPException(status_code=403, detail="当前 Thread 不可撤回该通信") from error
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    return APIResponse(data=result, request_id=request_id)
+
+
+@router.post("/{session_id}/thread-activity")
+async def inspect_thread_activity(
+    session_id: CanonicalSessionId, payload: TargetThreadActivityRequest,
+    origin: Annotated[str, Header(alias="X-BoxTeam-Communication-Origin")],
+    _: Annotated[str, Depends(verify_local_token)], request_id: Annotated[str, Depends(get_request_id)],
+    service: Annotated[SessionCommunicationService, Depends(get_session_communication_service)],
+):
+    if payload.target.session_id != session_id or payload.source.gateway_id != origin:
+        raise HTTPException(status_code=400, detail="活动查询 path/source 与认证 origin 不一致")
+    try:
+        result = await service.inspect_main(payload)
+    except (KeyError, NotFoundError) as error:
+        raise HTTPException(status_code=404, detail="没有可披露的 Thread 活动或回执") from error
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    return APIResponse(data=result, request_id=request_id)
 
 
 @router.post("/{session_id}/communication-observations")

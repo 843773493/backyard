@@ -24,7 +24,7 @@ from starlette.requests import HTTPConnection
 from app.gateway.auth import GatewayAuthContext
 from app.gateway.federation.ports import principal_ref_for_gateway
 
-Capability = Literal["discovery", "send", "read", "wait", "reply", "transit", "fork_source", "fork_target", "file_write", "managed_workspace_admin", "configuration_read", "configuration_write", "service_plugin_installation_manage", "service_plugin_runtime_manage"]
+Capability = Literal["discovery", "send", "read", "wait", "reply", "transit", "fork_source", "fork_target", "file_write", "thread_activity", "thread_steer", "thread_interrupt_then_send", "managed_workspace_admin", "configuration_read", "configuration_write", "service_plugin_installation_manage", "service_plugin_runtime_manage"]
 Effect = Literal["allow", "deny"]
 
 CORE_CAPABILITIES: tuple[Capability, ...] = (
@@ -37,6 +37,9 @@ CORE_CAPABILITIES: tuple[Capability, ...] = (
     "fork_source",
     "fork_target",
     "file_write",
+    "thread_activity",
+    "thread_steer",
+    "thread_interrupt_then_send",
 )
 
 ADMINISTRATIVE_CAPABILITIES: tuple[Capability, ...] = (
@@ -97,18 +100,19 @@ class FederationPolicySnapshot:
         capability: Capability,
         origin_gateway_id: str,
         principal_ref: str,
+        require_explicit: bool = False,
     ) -> bool:
         """返回该实际操作/披露点是否获准；规则命中优先于默认值。"""
 
-        administrative = capability in ADMINISTRATIVE_CAPABILITIES
-        effect = "deny" if administrative else self.default_effect
+        explicit = require_explicit or capability in ADMINISTRATIVE_CAPABILITIES
+        effect = "deny" if explicit else self.default_effect
         for rule in self.rules:
             # 管理能力只接受精确认证主体的显式 allow；通配 allow 不授予它。
             if rule.matches(
                 capability=capability,
                 origin_gateway_id=origin_gateway_id,
                 principal_ref=principal_ref,
-            ) and (not administrative or rule.effect == "deny" or rule.principal_ref == principal_ref):
+            ) and (not explicit or rule.effect == "deny" or rule.principal_ref == principal_ref):
                 effect = rule.effect
         return effect == "allow"
 

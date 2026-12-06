@@ -27,7 +27,8 @@ ROLLOUT_SCHEMA_VERSION: Annotated[
     "boxteam.version:rollout.schema",
     "boxteam.contract-files:schema_*.py",
     "boxteam.contract-files:migrations/*.sql",
-] = 39
+    "boxteam.contract-files:migrations/execution/execution_queue_current.sql",
+] = 40
 CHECKPOINT_REWIND_SCHEMA_SQL = load_sql(__package__, "migrations/v37_sqlite_to_v38_sqlite.sql")
 TURNLESS_EXECUTION_INDEX_SQL = load_sql(__package__, "migrations/v38_sqlite_to_v39_sqlite.sql")
 COMPACTION_CANDIDATES_SCHEMA_SQL = load_sql(__package__, "migrations/context_sources/compaction_candidates.sql")

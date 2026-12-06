@@ -46,6 +46,7 @@ import { CancellationError } from '../../../../base/common/errors.js';
 import { DisposableStore, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ServiceCollection } from '../../../../platform/instantiation/common/serviceCollection.js';
+import { SaveReason, type ISaveOptions } from '../../../common/editor.js';
 import { parseSettingsLocation, prepareSettingsPane, settingsEditorIdentity, type SourceSettings } from ${editor};
 import { ITargetSettingsContext, type TargetSettingsLocation } from ${scope};
 import { configSourceEditorUri } from ${sourceEditor};
@@ -61,7 +62,7 @@ import { t } from ${i18n};
   private readonly sources = new Map<IInstantiationService, Map<string, { source: SourceSettings; model: Settings2EditorModel }>>();
   private readonly paneLifetimes = new WeakMap<IInstantiationService, DisposableStore>();
   private readonly recoveryPane = this._register(new MutableDisposable<DisposableStore>());
-  private readonly writers = new Map<number, { pending(): boolean; save(): Promise<void>; revert(): Promise<void> }>();
+  private readonly writers = new Map<number, { currentSource(): SourceSettings | undefined; pending(): boolean; save(): Promise<void>; revert(): Promise<void> }>();
 
   constructor(location: TargetSettingsLocation | undefined, private initialContext: SourceDocument | undefined,
     @IPreferencesService private readonly preferencesService: IPreferencesService,
@@ -150,15 +151,22 @@ import { t } from ${i18n};
     if (!model) throw new Error('设置模型尚未绑定当前编辑器组');
     return model;
   }
-  registerSettingsWriter(group: number, writer: { pending(): boolean; save(): Promise<void>; revert(): Promise<void> }) {
+  registerSettingsWriter(group: number, writer: { currentSource(): SourceSettings | undefined; pending(): boolean; save(): Promise<void>; revert(): Promise<void> }) {
     this.writers.set(group, writer);
     return toDisposable(() => { if (this.writers.get(group) === writer) this.writers.delete(group); });
   }
   notifySettingsDirty(): void { this._onDidChangeDirty.fire(); }
   override isDirty(): boolean { return [...this.writers.values()].some(writer => writer.pending()) || [...this.sources.values()].some(bindings => [...bindings.values()].some(({ source }) => source.model.isDirty())); }
-  override async save(): Promise<EditorInput> {
-    await Promise.all([...this.writers.values()].map(writer => writer.save()));
-    for (const bindings of this.sources.values()) for (const { source } of bindings.values()) if (source.model.isDirty() && !await source.model.save()) throw new Error('配置来源未保存，草稿仍保留');
+  override async save(group: number, options?: ISaveOptions): Promise<EditorInput | undefined> {
+    const writer = this.writers.get(group);
+    const current = writer?.currentSource()?.model;
+    // 原生 Ctrl+S 携带 force；全部保存和关闭时确认保存仍结清此输入保留的草稿。
+    const models = options?.force ? (current?.isDirty() ? [current] : [])
+      : [...new Set([...this.sources.values()].flatMap(bindings => [...bindings.values()].map(({ source }) => source.model)))].filter(model => model.isDirty());
+    if (models.length && options?.reason !== SaveReason.EXPLICIT) return undefined;
+    const writers = options?.force ? (writer ? [writer] : []) : [...this.writers.values()];
+    await Promise.all(writers.map(writer => writer.save()));
+    for (const model of models) if (model.isDirty() && !await model.save()) throw new Error('配置来源未保存，草稿仍保留');
     return this;
   }
   override async revert(): Promise<void> {
@@ -500,6 +508,7 @@ export class SettingsEditor2 extends EditorPane {`);
     this.settingsWriterInput = input;
     this.modelDisposables.add({ dispose: () => { this.settingsWriterInput = undefined; } });
     this.modelDisposables.add(input.registerSettingsWriter(this.group.id, {
+      currentSource: () => this.targetSettingsContext.target,
       pending: () => this.pendingSettingUpdates.size > 0 || !!this.pendingSettingWrite,
       save: () => this.flushSettingsUpdates(), revert: () => this.discardSettingsUpdates(),
     }));

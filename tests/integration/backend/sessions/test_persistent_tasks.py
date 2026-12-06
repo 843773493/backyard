@@ -31,7 +31,7 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     source_case as source_case,  # noqa: PLC0414 - 按当前文件隔离
 )
-from tests.support.api_helpers import create_session
+from tests.support.api_helpers import create_session, wait_for_opened_message
 from tests.support.e2e_control.harness import control_request
 from tests.support.goal_control import goal_control_payload
 from tests.support.session_navigation.http_operations import submit_navigation_operation
@@ -1086,7 +1086,7 @@ async def test_session_archival_serializes_with_messages_and_automation(restart_
         accepted = await _post(case, f"{root}/messages", message)
         await asyncio.to_thread(case.control.acknowledged, call, "model.response_ready")
         queued = await _send(case, session_id, "archive-queued")
-        assert queued["status"] == "queued"
+        assert (queued["disposition"], queued["job_id"], queued["turn_id"]) == ("queued", None, None)
         execution = (await case.client.get(f"/api/v1/jobs/control?session_id={session_id}&thread_id={thread_id}")).json()["data"]
         assert execution["execution_id"]
         await enqueue_archival("archive_session", active_revision, operation=operation)
@@ -1095,7 +1095,9 @@ async def test_session_archival_serializes_with_messages_and_automation(restart_
         for params in ({}, {"thread_id": thread_id}):
             snapshot = await case.client.get(f"{root}/pending-requests", params=params)
             assert snapshot.status_code == 200, snapshot.text
-            assert [item["job_id"] for item in snapshot.json()["data"]["requests"]] == [queued["job_id"]]
+            assert [(item["message_id"], item["job_id"]) for item in snapshot.json()["data"]["requests"]] == [
+                (queued["message_id"], None),
+            ]
         repeated = await _post(case, f"{root}/messages", message)
         assert repeated["job_id"] == accepted["job_id"]
         competing = with_message_run_operation_id({"message": {"content": "archiving-race"}, "run": {"mode": "single_agent", "agent_id": "default"}})
@@ -1157,11 +1159,10 @@ async def test_session_archival_serializes_with_messages_and_automation(restart_
     queue_path = f"{root}/pending-requests"
     pending = (await case.client.get(queue_path, params={"thread_id": thread_id})).json()["data"]
     waiting, = pending["requests"]
-    assert waiting["job_id"] == queued["job_id"]
+    assert waiting["message_id"] == queued["message_id"] and waiting["job_id"] is None
     for response in (
         await case.client.delete(queue_path),
         await case.client.delete(f"{queue_path}/{waiting['message_id']}"),
-        await case.client.post(f"/api/v1/jobs/{queued['job_id']}/control", json={"action": "cancel"}),
         await case.client.post(f"{root}/stop"),
     ):
         assert response.status_code == 409 and response.json()["detail"]["code"] == "session_archived", response.text
@@ -1179,10 +1180,10 @@ async def test_session_archival_serializes_with_messages_and_automation(restart_
     assert restored["state"] == "committed", restored
     await case.plan(session_id, [{"content": "archive-queued-preserved"}, {"content": "archive-restored"}])
     sent = await _post(case, f"{root}/messages", next_message)
-    assert sent["status"] == "queued"
+    assert (sent["disposition"], sent["job_id"], sent["turn_id"]) == ("queued", None, None)
     assert (await case.client.get(control_path)).json()["data"]["state"] == "paused"
     assert case.call_count(session_id, thread_id) == 1
     await _post(case, control_path, {"action": "resume", "expected_execution_id": restarted_control["execution_id"]})
-    await _job(case, queued["job_id"])
-    await _job(case, sent["job_id"])
+    await _job(case, (await wait_for_opened_message(case.client, queued))["job_id"])
+    await _job(case, (await wait_for_opened_message(case.client, sent))["job_id"])
     assert case.call_count(session_id, thread_id) == 3

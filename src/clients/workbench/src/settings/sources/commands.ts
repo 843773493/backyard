@@ -144,6 +144,7 @@ registerAction2(class extends Action2 {
     const groupId = request?.editorOptions?.sourceGroup ?? request?.groupId ?? groups.activeGroup.id;
     const explicitLocation = request && parseSettingsLocation(request.location);
     const openToSide = request?.openToSide, editorOptions = { ...(request?.editorOptions ?? { pinned: true }), sourceGroup: groupId };
+    await workspaceContext.ensureReady();
     const lifecycle = createManagementTargetLifecycle(t('workbench.settings.reopenSource'));
     try {
       const captured = explicitLocation ? { location: explicitLocation,
@@ -194,7 +195,8 @@ for (const operation of ['sourceStatus', 'rebaseSource'] as const) registerActio
     if (operation === 'rebaseSource') { await provider.rebase(resource); return; }
     const document = await provider.query(resource);
     await quickInput.pick([
-      { label: t('workbench.settings.sourceSaved'), detail: sourceStatus(document) },
+      { type: 'separator', label: t('workbench.settings.sourceSaved') },
+      ...sourceStatus(document).split('\n').filter(Boolean).map(label => ({ label })),
       { label: t('workbench.settings.sourceBaseline'), detail: t('workbench.settings.revisionDigest', document.file_digest ?? t('workbench.settings.missingValue'), document.layer_revision ?? t('workbench.settings.missingValue'), document.layer_digest ?? t('workbench.settings.missingValue'), document.active_revision ?? t('workbench.settings.missingValue'), document.active_digest ?? t('workbench.settings.missingValue')) },
       { label: t('workbench.settings.appliedDeferred'), detail: t('workbench.settings.appliedDeferredValues', document.status?.applied_paths.join(t('workbench.settings.listSeparator')) || t('workbench.settings.missingValue'), document.status?.deferred_paths.join(t('workbench.settings.listSeparator')) || t('workbench.settings.missingValue')) },
       ...document.layers.map(layer => ({ label: t('workbench.settings.sourceLayer', layer.source_key), description: t('workbench.settings.layerDescription', sourceLayerLabels[layer.layer as ConfigSourceLayer] ?? layer.layer, layer.precedence, t(layer.writable ? 'workbench.settings.writable' : 'workbench.settings.readOnly')), detail: JSON.stringify(layer.payload) })),
@@ -209,8 +211,10 @@ registerAction2(class extends Action2 {
   async run(accessor: ServicesAccessor, target?: ManagementTarget, scope?: { workspace_id?: string; source_key?: string; source_scope?: 'gateway' | 'backend' | 'workspace' | 'default' }, options?: DefinitionEditorOptions): Promise<void> {
     const parent = accessor.get(IInstantiationService), editors = accessor.get(IEditorService);
     const groups = accessor.get(IEditorGroupsService), groupId = groups.activeGroup.id;
-    const frozen = { ...(target ?? managementGateway('settings')) };
     const explicit = scope ? { ...scope } : undefined;
+    const requestedTarget = target && { ...target };
+    await workspaceContext.ensureReady();
+    const frozen = requestedTarget ?? managementGateway('settings');
     const lifecycle = createManagementTargetLifecycle(t('workbench.settings.reopenSource'));
     try {
       const captured = await captureSettingsLocation(parent, lifecycle.token, frozen, explicit);
@@ -234,11 +238,10 @@ for (const kind of ['providers', 'agents', 'modelPlans'] as const) registerActio
     const frozen = location && 'source_key' in location ? parseSettingsLocation(location) : undefined;
     if (frozen && !frozen.workspace_id) throw new Error(t('configuration.entities.workspaceRequired'));
     const explicitOwner = location && 'workspaceId' in location ? { ...location } : undefined;
+    await workspaceContext.ensureReady();
     const target = frozen ?? managementGateway('settings', explicitOwner?.gatewayId);
     const lifecycle = createManagementTargetLifecycle(t('workbench.settings.reopenSource'));
     try {
-      await workspaceContext.ensureReady();
-      lifecycle.check();
       // 全局入口直接进入后端默认来源；精确来源和会话入口保持原归属。
       const workspace = frozen?.workspace_id ? frozen : explicitOwner ? { workspace_id: explicitOwner.workspaceId }
         : managementWorkspace('settings', target);

@@ -26,7 +26,7 @@ from app.abstractions.session_subagent import SessionSubagentProtocol
 from app.abstractions.team import TeamCoordinationProtocol
 from app.abstractions.tool_selection import ToolSelectionReader
 from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
-from app.domain.itemized.execution_queue import ExecutionQueueInput
+from app.domain.itemized.execution_queue import ComposerQueueInput, ExecutionQueueInput
 from app.services.business.browser_resources.owner import BrowserResourceOwner
 from app.services.business.terminal_resources.owner import TerminalResourceOwner
 from app.services.infrastructure.config_service import ConfigService
@@ -126,7 +126,7 @@ def build_model_plan_candidates(
 
 
 async def queued_model_retry_delay(
-    config_service: ConfigService, queued: ExecutionQueueInput,
+    config_service: ConfigService, queued: ExecutionQueueInput | ComposerQueueInput,
 ) -> float | None:
     """队首预检只读取现有冷却事实；完全可用的工作区不额外解析凭据。"""
     cooldowns = config_service.model_cooldowns

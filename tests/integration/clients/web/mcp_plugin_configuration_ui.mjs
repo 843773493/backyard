@@ -429,11 +429,7 @@ try {
   await page.evaluate(value => navigator.clipboard.writeText(value), changedJsonc);
   await page.keyboard.press('Control+V');
   await expect(page.locator('.tabs-container .tab.active:visible').last()).toHaveClass(/\bdirty\b/);
-  const saving = page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.files.save'));
-  const dialog = page.locator('.monaco-dialog-box[role="dialog"]');
-  await expect(dialog).toContainText('保存目标配置来源');
-  await dialog.getByRole('button', { name: '保存来源', exact: true }).click();
-  await saving;
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.files.save'));
   const savedSource = await api(sourcePath);
   assert.deepEqual(parse(savedSource.jsonc).settings.gateway.plugins.sources.entries, entries);
   assert.deepEqual(savedSource.source_effective.plugins.sources.entries, entries);

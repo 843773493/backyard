@@ -118,15 +118,28 @@ try {
   const targetSelector = pluginTargetSelector(page);
   const scopeSelector = pluginScopeSelector(page);
   const firstLocalWorkspace = workspaces.items.find(item => item.gateway_id === input.gatewayA);
-  await expect(targetSelector).toHaveText('本地');
+  await expect(targetSelector).toHaveValue('本地');
   await expect(scopeSelector).toHaveValue(firstLocalWorkspace.name);
+  await expect(targetSelector).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await targetSelector.press('Enter');
+  const targetOptions = page.locator('.monaco-select-box-dropdown-container.visible').getByRole('listbox');
+  await expect(targetOptions.getByRole('option', { name: '本地', exact: true })).toBeVisible();
+  await expect(quick).toBeHidden();
+  await expect(targetSelector).toHaveAttribute('aria-expanded', 'true');
+  await expect.poll(async () => {
+    const [anchor, menu] = await Promise.all([targetSelector.boundingBox(), targetOptions.boundingBox()]);
+    return Math.max(Math.abs(anchor.x - menu.x), Math.abs(anchor.y + anchor.height - menu.y));
+  }, { message: '菜单应贴在运行目标按钮下方' }).toBeLessThan(12);
+  await page.keyboard.press('Escape');
+  await expect(targetOptions).toBeHidden();
+  await expect(targetSelector).toBeFocused();
   const chooseTarget = async label => {
-    await selectPluginTarget(page, label, label === input.remoteName ? '长名称示例' : label);
-    await expect(targetSelector).toHaveText(label);
+    await selectPluginTarget(page, label);
+    await expect(targetSelector).toHaveValue(label);
   };
   await chooseTarget(input.remoteName);
   await expect(view).toContainText('请选择目标工作区后查看插件。');
-  assert(await targetSelector.locator('.monaco-button-mdlabel').evaluate(label => label.scrollWidth > label.clientWidth));
+  await expect(targetSelector).toHaveCSS('text-overflow', 'ellipsis');
   await page.screenshot({ path: input.resultPath.replace(/\.json$/, '-long-target.png') });
   await chooseTarget('本地');
   await expect(scopeSelector).toHaveValue(firstLocalWorkspace.name);

@@ -37,6 +37,14 @@ export function contextContentUri(owner: ThreadOwner, reference: ContextContentR
   });
 }
 
+/** 只简化来源补丁的版本头；冻结原文与剪贴板不经过此处。 */
+function contextPreviewText(text: string): string {
+  return text.replace(
+    /^(--- ([^\r\n]+))@sha256:(?:jcs:v1:)?[0-9a-f]{64}(\r?\n)(\+\+\+ \2)@sha256:(?:jcs:v1:)?[0-9a-f]{64}(\r?\n)(?=@@ -)/,
+    '$1$3$4$5',
+  );
+}
+
 export class ItemDocuments extends Disposable implements IFileSystemProviderWithFileReadStreamCapability {
   readonly capabilities = FileSystemProviderCapabilities.FileReadStream | FileSystemProviderCapabilities.Readonly | FileSystemProviderCapabilities.PathCaseSensitive;
   readonly onDidChangeCapabilities = Event.None;
@@ -87,7 +95,8 @@ export class ItemDocuments extends Disposable implements IFileSystemProviderWith
           ? { content_ref: context.reference, operation: 'content' } : { item_id: itemId, operation: 'content' }) }, gatewayWorkspaceKey(target));
       reading.throwIfAborted();
       if (!context && result.location?.item_id !== itemId) throw new Error('Item 内容响应身份不一致');
-      return { result, index: Number(index) };
+      return { result, index: Number(index), sourceUpdate: context?.reference.kind === 'sealed_contribution'
+        && context.reference.contribution_id?.startsWith('source-update:') };
     } finally { this.pending.delete(read); releaseToken(); releaseGateway(); }
   }
   private contextReference(resource: URI): { reference: ContextContentReferenceDTO } | undefined {
@@ -101,11 +110,11 @@ export class ItemDocuments extends Disposable implements IFileSystemProviderWith
     return { type: FileType.File, ctime: 0, mtime: 0, size: 0, permissions: FilePermission.Readonly };
   }
   private async readBytes(resource: URI, signal?: AbortSignal): Promise<Uint8Array> {
-    const { result, index } = await this.inspect(resource, signal);
+    const { result, index, sourceUpdate } = await this.inspect(resource, signal);
     const content = result.contents[index];
     if (!content || content.content === undefined || content.uri) throw new Error('Item 文本已不可用，请重新打开其内容');
     return content.encoding === 'base64' ? Uint8Array.from(atob(content.content), character => character.charCodeAt(0))
-      : new TextEncoder().encode(content.content);
+      : new TextEncoder().encode(sourceUpdate ? contextPreviewText(content.content) : content.content);
   }
   readFileStream(resource: URI, options: IFileReadStreamOptions, token: CancellationToken): ReadableStreamEvents<Uint8Array> {
     const stream = newWriteableStream<Uint8Array>(chunks => VSBuffer.concat(chunks.map(chunk => VSBuffer.wrap(chunk))).buffer);

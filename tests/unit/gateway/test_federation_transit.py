@@ -23,9 +23,11 @@ from boxteam_plugin_sdk.request_context import (
 from fastapi import FastAPI
 
 from app.gateway.credentials import FederationCredentialStore
+from app.gateway.federation import endpoint
 from app.gateway.federation.dialer import HubDialRequest, dial_spoke_channel
 from app.gateway.federation.errors import (
     FEDERATION_AUTHORIZATION_REVOKED,
+    FEDERATION_CAPABILITY_DENIED,
     FEDERATION_CHANNEL_CLOSED,
     FEDERATION_DEADLINE_EXCEEDED,
     FEDERATION_GRANT_KIND_MISMATCH,
@@ -362,6 +364,37 @@ async def test_spoke_b_reaches_spoke_c_through_hub_and_gets_reply(
         assert target_envelope["target"] == relay_body["target"]
         assert gateway_c.service.session_main.operations[0]["body"] == relay_body
         assert gateway_c.service.session_main.operations[0]["origin"] == "gateway_b"
+
+
+@pytest.mark.asyncio
+async def test_old_spoke_handshake_keeps_ordinary_relay_but_rejects_thread_activity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, relay_body: dict[str, object],
+) -> None:
+    build_hello = endpoint.build_hello_payload
+
+    def welcome(**kwargs):
+        payload = build_hello(**kwargs)
+        if kwargs["local_gateway_id"] == "gateway_c":
+            del payload["capabilities"]
+        return payload
+
+    monkeypatch.setattr(endpoint, "build_hello_payload", welcome)
+    target = GrantTarget(gateway_id="gateway_c", workspace_id="22222222-2222-4222-8222-222222222222",
+                         session_id="ses_019b9dffc29a779e8564d196f78bb0a6")
+    async with _federation(tmp_path, c_catalog={target.session_id: (target.workspace_id,)}) as (_, source, old_target):
+        with pytest.raises(FederationError) as refused:
+            await source.service.relay_operation(
+                target=target, operation="thread_activity", body={"source": relay_body["source"], "target": relay_body["target"]},
+            )
+        assert refused.value.code == FEDERATION_CAPABILITY_DENIED
+        assert "delivery" not in refused.value.detail
+        assert old_target.service.session_main.operations == []
+        await source.service.relay_operation(target=target, operation="send", body={
+            "source": relay_body["source"], "target": relay_body["target"],
+            "payload": {"kind": "result", "content": "旧联邦仍可转发普通消息"},
+            "observation_id": "stub-response-id",  # 测试 Workspace port 不执行真实后端。
+        })
+        assert [item["operation"] for item in old_target.service.session_main.operations] == ["send"]
 
 
 @pytest.mark.asyncio

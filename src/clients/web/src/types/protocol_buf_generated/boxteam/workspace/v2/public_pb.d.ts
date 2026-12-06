@@ -5359,6 +5359,79 @@ export declare type MessageRunRequest = Message<"boxteam.workspace.v2.MessageRun
 export declare const MessageRunRequestSchema: GenMessage<MessageRunRequest>;
 
 /**
+ * 最初只确认 Thread 内待发身份；Job、Turn 和补充封存在真实消费时产生。
+ *
+ * @generated from message boxteam.workspace.v2.ComposerInputAccepted
+ */
+export declare type ComposerInputAccepted = Message<"boxteam.workspace.v2.ComposerInputAccepted"> & {
+  /**
+   * @generated from field: string operation_id = 1;
+   */
+  operationId: string;
+
+  /**
+   * @generated from field: string session_id = 2;
+   */
+  sessionId: string;
+
+  /**
+   * @generated from field: string thread_id = 3;
+   */
+  threadId: string;
+
+  /**
+   * @generated from field: string message_id = 4;
+   */
+  messageId: string;
+
+  /**
+   * @generated from field: string delivery = 5;
+   */
+  delivery: string;
+
+  /**
+   * @generated from field: string disposition = 6;
+   */
+  disposition: string;
+
+  /**
+   * @generated from field: int64 received_commit_id = 7;
+   */
+  receivedCommitId: bigint;
+
+  /**
+   * @generated from field: int64 revision = 8;
+   */
+  revision: bigint;
+
+  /**
+   * @generated from field: optional string job_id = 9;
+   */
+  jobId?: string | undefined;
+
+  /**
+   * @generated from field: optional string execution_id = 10;
+   */
+  executionId?: string | undefined;
+
+  /**
+   * @generated from field: optional string turn_id = 11;
+   */
+  turnId?: string | undefined;
+
+  /**
+   * @generated from field: optional string assembly_id = 12;
+   */
+  assemblyId?: string | undefined;
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.ComposerInputAccepted.
+ * Use `create(ComposerInputAcceptedSchema)` to create a new message.
+ */
+export declare const ComposerInputAcceptedSchema: GenMessage<ComposerInputAccepted>;
+
+/**
  * @generated from message boxteam.workspace.v2.MessageSubmissionResultDTO
  */
 export declare type MessageSubmissionResultDTO = Message<"boxteam.workspace.v2.MessageSubmissionResultDTO"> & {
@@ -5383,9 +5456,9 @@ export declare type MessageSubmissionResultDTO = Message<"boxteam.workspace.v2.M
   status: string;
 
   /**
-   * @generated from field: optional boxteam.workspace.v2.MessageRunAccepted accepted = 5;
+   * @generated from field: optional boxteam.workspace.v2.ComposerInputAccepted accepted = 5;
    */
-  accepted?: MessageRunAccepted | undefined;
+  accepted?: ComposerInputAccepted | undefined;
 };
 
 /**
@@ -7020,9 +7093,9 @@ export declare const NodeDebugVariableDTOSchema: GenMessage<NodeDebugVariableDTO
  */
 export declare type PendingRequestDTO = Message<"boxteam.workspace.v2.PendingRequestDTO"> & {
   /**
-   * @generated from field: string job_id = 1;
+   * @generated from field: optional string job_id = 1;
    */
-  jobId: string;
+  jobId?: string | undefined;
 
   /**
    * @generated from field: string message_id = 2;
@@ -7120,7 +7193,7 @@ export declare type PendingRequestDTO = Message<"boxteam.workspace.v2.PendingReq
   turnId?: string | undefined;
 
   /**
-   * @generated from field: google.protobuf.Struct execution_binding = 21;
+   * @generated from field: optional google.protobuf.Struct execution_binding = 21;
    */
   executionBinding?: JsonObject | undefined;
 
@@ -7143,6 +7216,11 @@ export declare type PendingRequestDTO = Message<"boxteam.workspace.v2.PendingReq
    * @generated from field: optional string task_trigger = 25;
    */
   taskTrigger?: string | undefined;
+
+  /**
+   * @generated from field: optional string operation_id = 26;
+   */
+  operationId?: string | undefined;
 };
 
 /**
@@ -7354,9 +7432,9 @@ export declare const PendingRequestPolicyUpdateRequestSchema: GenMessage<Pending
  */
 export declare type PendingRequestSummaryDTO = Message<"boxteam.workspace.v2.PendingRequestSummaryDTO"> & {
   /**
-   * @generated from field: string job_id = 1;
+   * @generated from field: optional string job_id = 1;
    */
-  jobId: string;
+  jobId?: string | undefined;
 
   /**
    * @generated from field: string message_id = 2;
@@ -15719,7 +15797,7 @@ export declare type TurnUserMessageDTO = Message<"boxteam.workspace.v2.TurnUserM
   createdAt?: Timestamp | undefined;
 
   /**
-   * 非根输入沿原执行的补充操作回执，缺省表示 canonical Turn 根输入。
+   * 精确协作控制的回执；Composer 补充不是该控制操作。
    *
    * @generated from field: optional boxteam.workspace.v2.ExecutionSteerReceiptDTO steer = 7;
    */
@@ -15729,6 +15807,13 @@ export declare type TurnUserMessageDTO = Message<"boxteam.workspace.v2.TurnUserM
    * @generated from field: optional int64 logical_item_ordinal = 8;
    */
   logicalItemOrdinal?: bigint | undefined;
+
+  /**
+   * 非根用户输入的 canonical Item 坐标；根输入不填。
+   *
+   * @generated from field: optional string supplement_item_id = 9;
+   */
+  supplementItemId?: string | undefined;
 };
 
 /**
@@ -15777,6 +15862,11 @@ export declare type TurnUserMessageSummaryDTO = Message<"boxteam.workspace.v2.Tu
    * @generated from field: optional int64 logical_item_ordinal = 7;
    */
   logicalItemOrdinal?: bigint | undefined;
+
+  /**
+   * @generated from field: optional string supplement_item_id = 8;
+   */
+  supplementItemId?: string | undefined;
 };
 
 /**

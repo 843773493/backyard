@@ -1,5 +1,6 @@
 import React, { useMemo, useRef } from "react";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import * as executionApi from "../../api/jobs";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { ComposerContext, type ComposerContextType } from "../../hooks/app/appContext";
@@ -8,6 +9,7 @@ import {
   selectComposerState,
   type ComposerStateSnapshot,
 } from "../../state/composerState";
+import { sessionScopeKey } from "../../state/session/sessionScope";
 import WarmConfirmProvider from "../shell/WarmConfirmProvider";
 import type { AppState } from "../../types/frontend";
 import type { Agent, SessionGoal } from "../../types/backend";
@@ -17,9 +19,9 @@ import { installComposerTestGlobals } from "./composerTestFixtures";
 import type { ComposerTasks } from "./ComposerTaskList";
 import type { ModelPickerRequest } from "../../state/modelPicker";
 
-const WORKSPACE_ID = JSON.stringify(["gateway", "workspace"]);
+const WORKSPACE_ID = gatewayWorkspaceKey({ gateway_id: "gateway", workspace_id: "workspace" });
 const SESSION_ID = "session";
-const SCOPE_KEY = "workspace::session";
+const SCOPE_KEY = sessionScopeKey(WORKSPACE_ID, SESSION_ID);
 
 const agent = (agentId: string, extra: Partial<Agent> = {}): Agent => ({
   agent_id: agentId,
@@ -38,7 +40,8 @@ function appState(agents: Agent[]): AppState {
     activeGatewayWorkspaceId: WORKSPACE_ID,
     currentSession: {
       session_id: SESSION_ID,
-      workspace_id: WORKSPACE_ID,
+      workspace_id: "workspace",
+      thread_id: "main",
       title: "失败可见性",
       created_at: "2026-01-01T00:00:00Z",
       updated_at: "2026-01-01T00:00:00Z",
@@ -47,6 +50,11 @@ function appState(agents: Agent[]): AppState {
       sync_version: 0,
     },
     currentSessionWorkspaceId: WORKSPACE_ID,
+    threadSelection: {
+      session_id: SESSION_ID, thread_id: "main", agent_id: "default", model_plan_id: "default", revision: 0,
+      session_archived_at: undefined, archived_at: undefined,
+      session_archive_operation: undefined, thread_archive_operation: undefined,
+    },
     contentView: "default",
     uiSettings: {
       layout: {},
@@ -80,9 +88,6 @@ function baseActions(overrides: Partial<Actions> = {}): Actions {
     clearGoal: async () => undefined,
     switchAgent: async () => undefined,
     switchModelPlan: async () => undefined,
-    refreshAgents: async () => [agent("default"), agent("reviewer")],
-    setWorkspaceDefaultAgent: async () => undefined,
-    setWorkspaceDefaultModelPlan: async () => undefined,
     switchContentView: () => undefined,
     createSession: async () => undefined,
     renameSession: async () => undefined,
@@ -120,6 +125,12 @@ function mountComposer(state: AppState, actions: Actions, report: (message: stri
     throw new Error("Composer 未渲染");
   }
   return renderer;
+}
+
+function selectReviewer(renderer: ReactTestRenderer): void {
+  renderer.root.findAllByType("button").find(node =>
+    node.props.className === "composer-agent-menu-item" && node.props["aria-pressed"] === false,
+  )!.props.onClick();
 }
 
 let restoreComposerGlobals = () => {};
@@ -212,10 +223,7 @@ describe("Composer 切换类动作失败必须可见", () => {
       renderer.root.findByProps({ id: "agentSelectButton" }).props.onClick();
     });
     await act(async () => {
-      renderer.root
-        .findAllByProps({ role: "menuitemradio" })
-        .find((node) => node.props["aria-checked"] === false)
-        ?.props.onClick();
+      selectReviewer(renderer);
       await Promise.resolve();
     });
 
@@ -223,86 +231,6 @@ describe("Composer 切换类动作失败必须可见", () => {
       "Agent 切换失败：请求失败 500 : 上游模型不可用",
     );
     act(() => renderer.unmount());
-  });
-
-  test("三类切换动作的失败文案都能落到可见错误区", async () => {
-    installComposerEnvironment();
-
-    const cases: Array<{
-      name: string;
-      expected: string;
-      actions: Partial<Actions>;
-      open: (renderer: ReactTestRenderer) => void;
-      select: (renderer: ReactTestRenderer) => void;
-      pick?: (request: ModelPickerRequest) => Promise<void>;
-    }> = [
-      {
-        name: "switchAgent",
-        expected: "Agent 切换失败：agent 挂了",
-        actions: {
-          switchAgent: async () => {
-            throw new Error("agent 挂了");
-          },
-        },
-        open: (renderer) => {
-          renderer.root.findByProps({ id: "agentSelectButton" }).props.onClick();
-        },
-        select: (renderer) => {
-          renderer.root
-            .findAllByProps({ role: "menuitemradio" })
-            .find((node) => node.props["aria-checked"] === false)
-            ?.props.onClick();
-        },
-      },
-      {
-        name: "setWorkspaceDefaultAgent",
-        expected: "设置工作区默认 Agent 失败：pin 挂了",
-        actions: {
-          setWorkspaceDefaultAgent: async () => {
-            throw new Error("pin 挂了");
-          },
-        },
-        open: (renderer) => {
-          renderer.root.findByProps({ id: "agentSelectButton" }).props.onClick();
-        },
-        select: (renderer) => {
-          renderer.root
-            .findAllByProps({ className: "composer-workspace-default-button" })[0]
-            ?.props.onClick();
-        },
-      },
-      {
-        name: "switchModelPlan",
-        expected: "无法切换模型方案：model 挂了",
-        actions: {
-          switchModelPlan: async () => {
-            throw new Error("model 挂了");
-          },
-        },
-        open: (renderer) => {
-          renderer.root.findByProps({ className: "composer-model-pill" }).props.onClick({ currentTarget: {}, shiftKey: false });
-        },
-        select: () => {},
-      },
-    ];
-
-    for (const item of cases) {
-      const renderer = mountComposer(
-        appState([agent("default"), agent("reviewer")]),
-        baseActions(item.actions), () => {}, undefined, item.pick,
-      );
-      // 先渲染出菜单，再点击条目：两次 act 分别对应 React 的两次提交。
-      act(() => item.open(renderer));
-      await act(async () => {
-        item.select(renderer);
-        await Promise.resolve();
-        await Promise.resolve();
-      });
-      expect(`${item.name}: ${JSON.stringify(renderer.toJSON())}`).toContain(
-        item.expected,
-      );
-      act(() => renderer.unmount());
-    }
   });
 
   test("下一次成功的切换动作会清掉先前的可见错误", async () => {
@@ -323,10 +251,7 @@ describe("Composer 切换类动作失败必须可见", () => {
       renderer.root.findByProps({ id: "agentSelectButton" }).props.onClick();
     };
     const selectOtherAgent = () => {
-      renderer.root
-        .findAllByProps({ role: "menuitemradio" })
-        .find((node) => node.props["aria-checked"] === false)
-        ?.props.onClick();
+      selectReviewer(renderer);
     };
 
     act(() => openAgentMenu());
@@ -363,7 +288,9 @@ describe("Composer 切换类动作失败必须可见", () => {
     );
 
     await act(async () => {
-      renderer.root.findByProps({ className: "composer-model-pill" }).props.onClick({ currentTarget: {}, shiftKey: false });
+      await renderer.root.findAllByType("button").find(node =>
+        node.props.className?.split(" ").includes("composer-model-pill"),
+      )!.props.onClick({ currentTarget: {}, shiftKey: false });
       await Promise.resolve();
       await Promise.resolve();
     });
@@ -378,7 +305,6 @@ describe("Composer 切换类动作失败必须可见", () => {
     installComposerEnvironment();
     const state = appState([agent("default")]);
     state.activeJobIdsBySession.set(SCOPE_KEY, "job_running");
-    state.currentSession!.thread_id = "main";
     const snapshot = { session_id: SESSION_ID, thread_id: "main", job_id: "job_running", execution_id: "execution_running",
       state: "running" as const, advancement_paused: false, can_resume: false, pending_steers: [], steer_revision: 0 };
     const observe = spyOn(executionApi, "observeThreadExecution").mockImplementation(async (_port, _workspace, _session, _thread, listener) => {
@@ -413,10 +339,9 @@ describe("Composer 切换类动作失败必须可见", () => {
     act(() => renderer.unmount());
   });
 
-  test("空输入 Enter 继续原执行，有正文 Enter 仍发送消息", async () => {
+  test("空输入 Enter 保持暂停，有正文 Enter 仍发送消息，主按钮继续执行", async () => {
     installComposerEnvironment();
     const state = appState([agent("default")]);
-    state.currentSession!.thread_id = "main";
     const paused = { session_id: SESSION_ID, thread_id: "main", job_id: "job_running", execution_id: "execution_running",
       state: "paused" as const, advancement_paused: true, can_resume: true, pending_steers: [], steer_revision: 0 };
     const observe = spyOn(executionApi, "observeThreadExecution").mockImplementation(async (_port, _workspace, _session, _thread, listener) => {
@@ -428,14 +353,18 @@ describe("Composer 切换类动作失败必须可见", () => {
     const renderer = mountComposer(state, baseActions({ sendMessage: async content => { sent.push(content); } }));
     await act(async () => { await Promise.resolve(); });
     const input = () => renderer.root.findByProps({ id: "input" });
-    await act(async () => { input().props.onKeyDown({ key: "Enter", preventDefault() {} }); });
-    expect(control.mock.calls[0]?.[3]).toBe("resume");
-    expect(control.mock.calls[0]?.[2].execution_id).toBe("execution_running");
+    const pressEnter = () => input().props.onKeyDown({ key: "Enter", nativeEvent: { isComposing: false }, preventDefault() {} });
+    await act(async () => { pressEnter(); });
+    expect(control).toHaveBeenCalledTimes(0);
     expect(sent).toEqual([]);
     act(() => input().props.onChange({ target: { value: "正常正文" } }));
-    await act(async () => { input().props.onKeyDown({ key: "Enter", preventDefault() {} }); });
+    await act(async () => { pressEnter(); });
     expect(sent).toEqual(["正常正文"]);
+    expect(control).toHaveBeenCalledTimes(0);
+    await act(async () => { renderer.root.findByProps({ id: "sendButton" }).props.onClick(); });
     expect(control).toHaveBeenCalledTimes(1);
+    expect(control.mock.calls[0]?.[3]).toBe("resume");
+    expect(control.mock.calls[0]?.[2].execution_id).toBe("execution_running");
     act(() => renderer.unmount());
   });
 });

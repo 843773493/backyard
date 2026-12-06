@@ -1,26 +1,23 @@
-import { useContext } from "react";
 import { t } from "../../../../../shared/core/i18n/index.js";
+import type { TranscriptNodeKey } from "../../../state/timeline/transcriptNodes";
 import { messageSkills } from "../../composer/ComposerReferences";
-import TooltipButton, { TooltipText } from "../../overlays/TooltipButton";
-import { ChatItemOwnerContext, OpenChatItemContentContext, type ChatItemTarget } from "../itemContextMenu";
+import type { ChatItemTarget } from "../itemContextMenu";
+import TranscriptSourceDisclosure from "../TranscriptSourceDisclosure";
 
-export default function MessageSkillSnapshots({ metadata, target }: {
+export default function MessageSkillSnapshots({ metadata, target, userNode }: {
   metadata: Record<string, unknown> | undefined;
   target?: ChatItemTarget;
+  userNode: TranscriptNodeKey;
 }) {
-  const owner = useContext(ChatItemOwnerContext);
-  const open = useContext(OpenChatItemContentContext);
   const skills = messageSkills(metadata);
   if (!skills.length) return null;
 
-  const names = skills.map(skill => `$${skill.name}`);
-  const label = names.join(" · ");
-  const hint = t("chat.itemMenu.skillSnapshotHint", label);
-  const line = <span className="chat-user-skill-rule" aria-hidden="true"><span /><span /><span /></span>;
-  return owner && open && target
-    ? <TooltipButton className="chat-user-skill-marker" type="button" tooltip={hint}
-      aria-label={t("chat.itemMenu.openSkillSnapshot", label)} onClick={() => open({ ...target, ...owner }, names)}>
-      {line}
-    </TooltipButton>
-    : <TooltipText className="chat-user-skill-marker" tooltip={hint} role="img" aria-label={hint}>{line}</TooltipText>;
+  const entries = skills.map(skill => {
+    const label = `$${skill.name}`;
+    return { id: skill.id, label, target, contentName: label };
+  });
+  return <TranscriptSourceDisclosure node={{ ...userNode, slot: "user_skills" }}
+    className="chat-user-skill-sources" markerClass="chat-user-skill-marker" title={t("chat.itemMenu.skillSnapshots")}
+    label={t("chat.itemMenu.skillSnapshotHint", entries.map(entry => entry.label).join(" · "))}
+    rule={<span className="chat-user-skill-rule" aria-hidden="true"><span /><span /><span /></span>} entries={entries} />;
 }

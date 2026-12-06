@@ -1,7 +1,7 @@
 import { mergeThreadSelection } from "../../state/session/sessions";
 import { getThreadSelection } from "../../api/session/sessions";
 import { useCallback, useEffect, useRef } from "react";
-import { MessageSubmissionUnknownError, ThreadSelectionChangedError, reconcileMessageSubmissions, sendExecutionSteer } from "../../api/session/sessionMessages";
+import { MessageSubmissionUnknownError, ThreadSelectionChangedError, reconcileMessageSubmissions } from "../../api/session/sessionMessages";
 import { loadMessageSubmissions, messageSubmissionKey } from "../../state/messageSubmissions/storage";
 import { mergeSubmissionConversation, submissionConversation } from "../../state/messageSubmissions/projection";
 import { subscribeBrowserViews } from "../../state/browserViewStore";
@@ -16,17 +16,15 @@ import {
 import type {
   AttachmentRef,
   MessageReplayRequest,
-  MessageRunAccepted,
-  QueueDispatchPolicy,
+  ComposerInputAccepted,
+  ComposerDelivery,
   Session,
   SessionCompactResult,
   ThreadSelectionDTO,
 } from "../../types/backend";
-import type { ExecutionSteerReceiptDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
 import type { AppState, ConversationContentView, ConversationView } from "../../types/frontend";
 import { updateSessionAttachmentSummary } from "../../state/attachments";
 import {
-  dispatchToConversationProjection,
   writeDispatchActiveJob,
 } from "../../state/conversations";
 import { appendFrontendEvent } from "../../state/traceEvents";
@@ -65,9 +63,7 @@ export function useSessionRunActions({
   setState,
   refreshAgentStateSnapshot,
   createSession,
-  receiveExecutionSteer,
 }: {
-  receiveExecutionSteer: (receipt: ExecutionSteerReceiptDTO) => void;
   apiPort: number;
   currentSession: Session | null;
   currentThreadId?: string;
@@ -102,16 +98,16 @@ export function useSessionRunActions({
     const canPublish = () => observing && document.visibilityState !== "hidden";
     const apply = (results: Awaited<ReturnType<typeof reconcileMessageSubmissions>>) => {
       if (!canPublish()) return;
-      for (const { steer } of results) if (steer) receiveExecutionSteer(steer);
       setState(previous => {
         if (!canPublish()) return previous;
-        const next = { ...previous, pendingConversations: new Map(previous.pendingConversations),
-          activeJobIdsBySession: new Map(previous.activeJobIdsBySession), pendingQueueVersions: new Map(previous.pendingQueueVersions) };
+        const next = { ...previous, pendingConversations: new Map(previous.pendingConversations) };
+        let pending = next.pendingConversations.get(currentSessionCacheKey) ?? [];
         for (const { record, accepted } of results) {
-          const existing = next.pendingConversations.get(currentSessionCacheKey) ?? [];
-          next.pendingConversations.set(currentSessionCacheKey, mergeSubmissionConversation(existing, submissionConversation(record, accepted)));
-          if (accepted) writeDispatchActiveJob(next.activeJobIdsBySession, accepted.dispatch, currentSessionCacheKey, next.pendingQueueVersions);
+          pending = accepted
+            ? pending.filter(item => item.pendingSubmissionId !== accepted.operation_id)
+            : mergeSubmissionConversation(pending, submissionConversation(record));
         }
+        next.pendingConversations.set(currentSessionCacheKey, pending);
         return next;
       });
     };
@@ -162,23 +158,15 @@ export function useSessionRunActions({
       window.removeEventListener("focus", refresh); window.removeEventListener("online", refresh);
       document.removeEventListener("visibilitychange", visibilityChanged);
     };
-  }, [active, apiPort, submissionSession, submissionThread, currentSessionGatewayWorkspaceId, currentSessionCacheKey, setState, receiveExecutionSteer]);
+  }, [active, apiPort, submissionSession, submissionThread, currentSessionGatewayWorkspaceId, currentSessionCacheKey, setState]);
   const pendingCreation = useRef<{ workspace: string; key: string }>();
   const sendMessage = useCallback(
     async (
       content: string,
       attachments: AttachmentRef[] = [],
-      queueDispatchPolicy: QueueDispatchPolicy = "after_execution",
-      executionId?: string,
+      queueDispatchPolicy: ComposerDelivery = "after_execution",
       skillRefs: string[] = [],
     ) => {
-      if (executionId !== undefined) {
-        if (!currentSession || !currentSessionGatewayWorkspaceId || !submissionThread) throw new Error("补充输入缺少精确执行归属");
-        const receipt = await sendExecutionSteer(apiPort, { workspaceKey: currentSessionGatewayWorkspaceId,
-          sessionId: currentSession.session_id, threadId: submissionThread }, executionId, content, attachments, undefined, skillRefs);
-        receiveExecutionSteer(receipt);
-        return;
-      }
       const activeSessionGatewayWorkspaceId = currentSessionGatewayWorkspaceId ??
         activeGatewayWorkspaceId ?? defaultGatewayWorkspaceId;
       if (!activeSessionGatewayWorkspaceId) throw new Error("发送消息缺少工作区");
@@ -265,7 +253,7 @@ export function useSessionRunActions({
         return next;
       });
 
-      let accepted: MessageRunAccepted;
+      let accepted: ComposerInputAccepted;
       try {
         accepted = await apiSendMessage(
           apiPort,
@@ -326,74 +314,18 @@ export function useSessionRunActions({
         }
         throw error;
       }
-      const messageId = accepted.message_id;
-      const jobId = accepted.job_id;
-
-      setState((prev) => {
-        const next = {
+      setState(prev => {
+        const pending = prev.pendingConversations.get(activeSessionCacheKey) ?? [];
+        const current = isCurrentSessionOwner(prev, activeSession.session_id, activeSessionGatewayWorkspaceId);
+        return {
           ...prev,
-          pendingConversations: new Map(prev.pendingConversations),
-          pendingQueueVersions: new Map(prev.pendingQueueVersions),
-          activeJobIdsBySession: new Map(prev.activeJobIdsBySession),
+          pendingConversations: new Map(prev.pendingConversations).set(activeSessionCacheKey,
+            pending.filter(item => item.pendingSubmissionId !== pendingSubmissionId)),
+          ...(current ? {
+            contentView: prev.contentView === "agent" ? "default" : prev.contentView,
+            status: accepted.disposition === "queued" ? "已加入待发队列" : "消息已接收",
+          } : {}),
         };
-        const conversation: ConversationView = {
-          conversationId: messageId,
-          displayMode: "live",
-          sessionId: activeSession.session_id,
-          threadId: accepted.thread_id,
-          userMessage: {
-            message_id: messageId,
-            session_id: activeSession.session_id,
-            thread_id: accepted.thread_id,
-            role: "user",
-            content,
-            metadata: {
-              source: "optimistic",
-              job_id: jobId,
-              pending_submission_id: pendingSubmissionId,
-            },
-            attachments,
-            created_at: submittedAt,
-            updated_at: submittedAt,
-          },
-          assistantMessages: [],
-          events: [],
-          status: accepted.status === "queued" ? "queued" : accepted.status === "completed" ? "done"
-            : ["failed", "cancelled", "timed_out"].includes(accepted.status) ? "error" : "running",
-          jobId,
-          turnId: accepted.turn_id ?? undefined,
-          pending: !["completed", "failed", "cancelled", "timed_out"].includes(accepted.status),
-          activeJobOverlay: !["queued", "completed", "failed", "cancelled", "timed_out"].includes(accepted.status),
-          pendingSubmissionId,
-          source: "pending",
-          ...dispatchToConversationProjection(accepted.dispatch),
-        };
-        const pendingList = next.pendingConversations.get(activeSessionCacheKey) ?? [];
-        next.pendingConversations.set(activeSessionCacheKey, mergeSubmissionConversation(pendingList, conversation));
-        writeDispatchActiveJob(
-          next.activeJobIdsBySession,
-          accepted.dispatch,
-          activeSessionCacheKey,
-          next.pendingQueueVersions,
-        );
-        // 当前 Gateway workspace + Session owner 已切走时，旧会话的接受结果不得改写新状态栏；
-        // 乐观回合本身仍按 activeSessionCacheKey 落在发起会话自己的队列里。
-        if (
-          isCurrentSessionOwner(
-            prev,
-            activeSession.session_id,
-            activeSessionGatewayWorkspaceId,
-          )
-        ) {
-          next.status =
-            accepted.status === "queued" ? "已排队，等待当前任务结束" : "已发送，等待生成";
-        }
-        // 普通发送只是向当前历史追加一个回合，不改变 context view。
-        // 保留已有时间线，由 pending 镜像、SSE 和目标 Turn 详情增量补齐。
-        if (isCurrentSessionOwner(prev, activeSession.session_id, activeSessionGatewayWorkspaceId)) {
-          next.contentView = prev.contentView === "agent" ? "default" : prev.contentView;
-        }
-        return next;
       });
     },
     [
@@ -406,7 +338,6 @@ export function useSessionRunActions({
       currentSessionGatewayWorkspaceId,
       createSession,
       defaultGatewayWorkspaceId,
-      receiveExecutionSteer,
       setState,
     ],
   );

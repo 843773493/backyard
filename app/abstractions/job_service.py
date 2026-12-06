@@ -11,8 +11,8 @@ from app.domain.itemized.execution_admission import (
     TurnExecutionIdentity,
 )
 from app.domain.itemized.execution_queue import (
+    ComposerDelivery,
     ExecutionQueuePause,
-    ExecutionQueueRecord,
 )
 from app.schemas.internal_v2.execution_control import ThreadExecutionControlDTO
 from app.schemas.internal_v2.job import (
@@ -35,6 +35,8 @@ T = TypeVar("T")
 
 @runtime_checkable
 class JobServiceProtocol(Protocol):
+    async def dispatch_composer_input(self, session_id: str, thread_id: str) -> None: ...
+
     def notify_execution_input_changed(self, session_id: str, thread_id: str) -> None: ...
     def advancement_paused(self, session_id: str, thread_id: str) -> bool: ...
 
@@ -68,7 +70,6 @@ class JobServiceProtocol(Protocol):
 
     async def get(self, job_id: str) -> JobDTO: ...
 
-    async def submission_dispatch(self, record: ExecutionQueueRecord) -> JobDispatchSnapshotDTO: ...
 
     def get_execution_binding(self, job_id: str) -> ExecutionBinding: ...
 
@@ -159,7 +160,7 @@ class JobServiceProtocol(Protocol):
         session_id: str,
         message_id: str,
         *,
-        queue_dispatch_policy: QueueDispatchPolicy,
+        queue_dispatch_policy: ComposerDelivery,
         thread_id: str,
         expected_thread_revision: int,
     ) -> PendingRequestListDTO: ...

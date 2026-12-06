@@ -67,6 +67,8 @@ DEBUGGING_TOOL_NAMES = frozenset(
 DIRECT_AGENT_COLLABORATION_TOOL_NAMES = frozenset(
     {
         "send_message_to_session",
+        "inspect_thread_activity",
+        "withdraw_thread_message",
         "wait_for_session",
         "task",
         "create_team",
@@ -77,6 +79,7 @@ DIRECT_AGENT_COLLABORATION_TOOL_NAMES = frozenset(
         "update_team_task",
         "control_team_task",
         "steer_team_task",
+        "send_message_to_team",
     }
 )
 AGENT_COLLABORATION_EXTENSION_TOOL_NAMES = frozenset(

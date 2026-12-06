@@ -16,7 +16,11 @@ from boxteam_plugin_sdk.request_context import (
 from pydantic import JsonValue
 
 from app.abstractions.job_event_bus import JobEventBusProtocol
-from app.abstractions.mcp_connection_wait import McpWaitCheckpoint, McpWaitPayload
+from app.abstractions.mcp_connection_wait import (
+    MCP_CONNECTION_WAIT_KIND,
+    McpWaitCheckpoint,
+    McpWaitPayload,
+)
 from app.abstractions.tool_selection import ToolSelectionReader
 from app.agents.policy.tool_capability import ToolMetadata
 from app.core.phase_observer import observe_phase
@@ -42,7 +46,7 @@ _INVALID_ORIGIN_OUTCOMES = {"failed", "cancelled", "interrupted", "execution_los
 
 
 class McpConnectionWaitHandler:
-    kind = "mcp_connection_wait"
+    kind = MCP_CONNECTION_WAIT_KIND
     version = 1
     effect: Literal["atomic_mailbox"] = "atomic_mailbox"
 

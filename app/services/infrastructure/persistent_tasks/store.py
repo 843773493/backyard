@@ -11,7 +11,7 @@ from datetime import datetime
 
 from app.abstractions.state_conflict import ClientStateConflictError
 from app.core.identifier import create_prefixed_id
-from app.core.resource_uri import parse_session_thread_uri
+from app.core.resource_uri import parse_session_thread_uri, thread_resource_uri
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.core.time_schedule import evaluate_schedule
 from app.domain.background_work import AutomationEvaluationOwner
@@ -175,6 +175,39 @@ class PersistentTaskStore(TaskGoals, TaskProgress):
                 active = {node.node_id for node in catalog.nodes if node.kind == "session" and node.state == "active"}
             return [self._view(connection, row["task_id"]) for row in rows
                     if row["application_type"] == "automation" or row["owner_session_id"] in active]
+
+    def thread_activity(self, *, gateway_id: str, session_id: str, thread_id: str, limit: int) -> list[dict[str, object]]:
+        """按既有会话关联索引缩小范围，再严格匹配动作而不是触发源。"""
+        uri = thread_resource_uri(self.workspace_id, session_id, thread_id)
+        qualified_uri = thread_resource_uri(self.workspace_id, session_id, thread_id, gateway_authority=gateway_id)
+        with closing(self._store.connection()) as connection:
+            rows = connection.execute(
+                "SELECT t.task_id,t.lifecycle,t.revision,s.next_run_at,"
+                "json_extract(d.configuration_json,'$.action.delivery_mode') AS delivery_mode,"
+                "json_extract(d.configuration_json,'$.action.generation.session_strategy.mode') AS strategy,"
+                "json_extract(d.configuration_json,'$.action.generation.session_strategy.report_back') AS report_back "
+                "FROM persistent_task_sessions p JOIN persistent_tasks t USING(task_id) "
+                "JOIN persistent_task_definitions d ON d.task_id=t.task_id AND d.definition_revision=t.definition_revision "
+                "LEFT JOIN persistent_task_schedules s ON s.task_id=t.task_id "
+                "WHERE p.session_id=? AND p.source='configuration' AND t.workspace_id=? "
+                "AND t.application_type='automation' AND t.retired_at IS NULL "
+                "AND (json_extract(d.configuration_json,'$.action.target_uri') IN (?,?) OR ("
+                "json_extract(d.configuration_json,'$.action.generation.session_strategy.target.workspace_id')=? AND "
+                "json_extract(d.configuration_json,'$.action.generation.session_strategy.target.session_id')=? AND "
+                "json_extract(d.configuration_json,'$.action.generation.session_strategy.target.thread_id')=?)) "
+                "ORDER BY p.task_id LIMIT ?",
+                (session_id, self.workspace_id, uri, qualified_uri, self.workspace_id, session_id, thread_id, limit),
+            )
+            return [
+                {"task_id": row["task_id"], "lifecycle": row["lifecycle"], "revision": row["revision"],
+                 "next_run_at": row["next_run_at"],
+                 "delivery": ("wake_thread" if row["delivery_mode"] == "context_and_run"
+                              or row["strategy"] == "continue_existing" else "context_only"
+                              if row["delivery_mode"] == "context_only" else "new_session_and_report"
+                              if row["strategy"] == "fork_new_and_report_back" and row["report_back"] != "none"
+                              else "new_session")}
+                for row in rows
+            ]
 
     def get_for_session(self, task_id: str, session_id: str) -> PersistentTaskDTO | None:
         with closing(self._store.connection()) as connection:

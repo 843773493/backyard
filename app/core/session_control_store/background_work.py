@@ -9,6 +9,7 @@ from typing import cast
 
 from pydantic import JsonValue
 
+from app.abstractions.mcp_connection_wait import MCP_CONNECTION_WAIT_KIND
 from app.core.session_control_thread_catalog.thread_catalog import read_fence_row
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.core.sqlite_state import load_sql
@@ -132,6 +133,20 @@ class BackgroundWorkMixin:
             ended_at=datetime.fromisoformat(row["ended_at"]) if row["ended_at"] else None,
             metadata=json.loads(row["metadata_json"]),
         ) for row in rows]
+
+    def background_thread_wakeups(self, thread_id: str, *, limit: int) -> list[dict[str, object]]:
+        """只查可提交同 Thread 后续执行的既有任务；派生执行和 mailbox emitter 不进入。"""
+        self._ensure_open()
+        return [dict(row) for row in self._connection.execute(
+            """SELECT task_id, status, json_extract(checkpoint_json,'$.phase') AS phase,
+                      json_extract(descriptor_json,'$.kind') AS kind
+               FROM background_tasks
+               WHERE thread_id=? AND status IN ('pending','running','reconcile_required')
+                 AND json_extract(descriptor_json,'$.kind')=?
+                 AND json_extract(checkpoint_json,'$.wait_expired') IS NOT 1
+               ORDER BY created_at,task_id LIMIT ?""",
+            (thread_id, MCP_CONNECTION_WAIT_KIND, limit),
+        )]
 
     def list_unsettled_background_tasks(self) -> list[BackgroundTaskHandle]:
         self._ensure_open()

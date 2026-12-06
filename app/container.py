@@ -1106,9 +1106,18 @@ def _build_app_container(
     persistent_task_service = PersistentTaskService(runtime=persistent_task_runtime, sessions=session_service)
     dependency_provider.set_persistent_task_service(persistent_task_service)
 
+    session_interrupt_service = SessionInterruptService(
+        session_service=session_service,
+        job_service=job_service,
+        job_event_bus=job_event_bus,
+        message_service=message_service,
+        message_stream_store=message_stream_store,
+        execution_scope_registry=agent_execution_service.execution_scope_registry,
+    )
     session_communication_service = SessionCommunicationService(
         sessions=session_service, saver=checkpointer, dispatcher=runtime_source_dispatcher,
-        transport=communication_transport, query_service=session_context_query_service,
+        transport=communication_transport, query_service=session_context_query_service, persistent_tasks=persistent_task_store,
+        messages=session_orchestrator, jobs=job_service, interrupt=session_interrupt_service,
         wait_clock=clock_ports.wait, deadline_timer=clock_ports.deadline_timer,
     )
     dependency_provider.set_session_communication_service(session_communication_service)
@@ -1155,14 +1164,6 @@ def _build_app_container(
         terminal_status_writer=checkpointer,
         pending_tool_checkpoint_id=agent_execution_service.pending_tool_checkpoint_id,
         execution_queue_service=execution_queue_service,
-    )
-    session_interrupt_service = SessionInterruptService(
-        session_service=session_service,
-        job_service=job_service,
-        job_event_bus=job_event_bus,
-        message_service=message_service,
-        message_stream_store=message_stream_store,
-        execution_scope_registry=agent_execution_service.execution_scope_registry,
     )
     session_skill_untrack_service = SessionSkillUntrackService(
         checkpointer=checkpointer,
@@ -1213,7 +1214,7 @@ def _build_app_container(
         fanout=team_fanout_service,
         session_subagent_service=session_subagent_service,
         thread_creation_factory=thread_creation_factory,
-        saver=checkpointer, jobs=job_service, controls=session_stop_service, messages=session_orchestrator,
+        saver=checkpointer, jobs=job_service, controls=session_stop_service, communication=session_communication_service,
     )
     team_fanout_service.bind_wakeup_finalizer(team_service.finalize_wakeup)
     dependency_provider.set_team_service(team_service)

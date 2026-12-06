@@ -82,6 +82,8 @@ def validate_commit_contract(
         raise ItemSchemaError("metadata-only commit 不得包含 canonical item")
     if outcome is not None and outcome not in _CONTROL_OUTCOME_VALUES:
         raise ItemSchemaError(f"未知 storage commit outcome: {outcome}")
+    if commit_kind == CommitKind.COMPOSER_RECEIVED.value and (commit_mode != CommitMode.METADATA_ONLY.value or outcome is not None):
+        raise ItemSchemaError("composer_received 必须只有接收元数据，不得伪造 Item 或终态")
     if commit_kind == CommitKind.ACCEPTANCE.value and commit_mode != CommitMode.ITEM_BEARING.value:
         raise ItemSchemaError("acceptance commit 必须是 item-bearing")
     if commit_kind == CommitKind.EXECUTION_ADMISSION.value and (

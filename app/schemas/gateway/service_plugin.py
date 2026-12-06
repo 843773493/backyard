@@ -155,11 +155,16 @@ class PluginChannelContribution(_PluginValue):
         return self
 
 
+class PluginThemeScene(_PluginValue):
+    path: str = Field(min_length=1)
+
+
 class PluginThemeBackground(_PluginValue):
     image: str = Field(min_length=1)
     position: Literal["center", "top", "bottom", "left", "right"] | None = None
     size: Literal["cover", "contain"] | None = None
     overlay: str | None = Field(default=None, pattern=r"^(?:none|#(?:[a-fA-F0-9]{6}|[a-fA-F0-9]{8}))$")
+    scene: PluginThemeScene | None = None
 
 
 class PluginThemeTint(_PluginValue):

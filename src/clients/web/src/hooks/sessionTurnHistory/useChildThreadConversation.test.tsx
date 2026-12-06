@@ -3,7 +3,7 @@ import "fake-indexeddb/auto";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { RealtimeTestSocket } from "../../../../../../tests/harness/js/realtime-socket";
 import { installSessionApiFetchMock, unwrapSessionApiFetch } from "../../api/session/sessionApiFetchMock";
-import type { ChildThreadSummary, MessageRunAccepted } from "../../types/backend";
+import type { ChildThreadSummary, ComposerInputAccepted } from "../../types/backend";
 import { gatewayWorkspaceKey, type WorkspaceOwner } from "../../api/workspaceIdentity";
 import { loadMessageSubmissions, releaseMessageSubmission } from "../../state/messageSubmissions/storage";
 import { resolveTerminalResourceTarget, useChildThreadConversation } from "./useChildThreadConversation";
@@ -18,7 +18,7 @@ const originalWebSocket = globalThis.WebSocket;
 const HISTORY_FIELDS = ["user", "metadata", "reasoning_summary", "tool_summary", "final_response", "internal"];
 const CHILDREN: ChildThreadSummary[] = [1, 2].map((index) => ({
   thread_id: `thr_019fca6474007000800000000000000${index}`,
-  created_at: "2026-10-08T00:00:00Z", status: "completed",
+  created_at: "2026-10-08T00:00:00Z", status: "completed", archive_operation: undefined,
   report_execution_id: `execution-${index}`, report_turn_id: `report-turn-${index}`, report_status: "completed",
 }));
 let current: ReturnType<typeof useChildThreadConversation>;
@@ -37,13 +37,10 @@ const reportTurn = (turnId: string) => ({
 const reportPage = (threadId: string, turnId: string) => ({
   ...history(threadId), items: [reportTurn(turnId)],
 });
-const acceptedMessage = (threadId: string, operationId: string, jobId: string, messageId: string): MessageRunAccepted => ({
-  operation_id: operationId, message_id: messageId, job_id: jobId, turn_id: `turn-${jobId}`,
-  thread_id: threadId, status: "queued",
-  dispatch: {
-    session_id: SESSION, thread_id: threadId, job_id: jobId, job_status: "queued",
-    queued_jobs_ahead: 0, queued_job_count: 1, pending_job_count: 1, queue_snapshot_version: 1,
-  },
+const acceptedMessage = (threadId: string, operationId: string, messageId: string): ComposerInputAccepted => ({
+  operation_id: operationId, session_id: SESSION, thread_id: threadId, message_id: messageId,
+  disposition: "queued", delivery: "after_execution", received_commit_id: 1, revision: 1,
+  job_id: null, turn_id: null, execution_id: null, assembly_id: null,
 });
 
 function Harness({
@@ -489,13 +486,15 @@ test("报告续页合并同一 Turn 的 300 个独立 Item 并按成员坐标排
   ]);
   expect(requests.every(({ path }) => path === `/api/v1/sessions/${SESSION}/threads/${threadId}/history`)).toBe(true);
   expect(loaded?.activityOutline?.beforeCursor).toBeNull();
-  expect(loaded?.response_items).toHaveLength(300);
-  expect(new Set(loaded?.response_items.map(({ id }) => id)).size).toBe(300);
-  expect(loaded?.response_items.map((entry) => entry.source.logical_item_ordinal))
+  const entries = loaded?.response_items;
+  if (!entries) throw new Error("缺少已加载的报告条目");
+  expect(entries).toHaveLength(300);
+  expect(new Set(entries.map(({ id }) => id)).size).toBe(300);
+  expect(entries.map((entry) => entry.source.logical_item_ordinal))
     .toEqual(Array.from({ length: 300 }, (_, ordinal) => ordinal));
-  expect(loaded?.response_items.filter(({ source }) => source.item_id === "item-50").map(({ id }) => id))
+  expect(entries.filter(({ source }) => source.item_id === "item-50").map(({ id }) => id))
     .toEqual(["item-50"]);
-  expect(loaded?.response_items.find(({ id }) => id === "item-100"))
+  expect(entries.find(({ id }) => id === "item-100"))
     .toMatchObject({ projection: "detail", text: "完整投影" });
 });
 
@@ -522,7 +521,7 @@ test("发送期间切到 sibling 后，原 child 的迟到回执不覆盖 siblin
   act(() => current.selectThread(CHILDREN[1]!.thread_id));
   await until(() => current.snapshot.history !== null && !current.snapshot.loading);
   await act(async () => {
-    completeSend!(response(acceptedMessage(CHILDREN[0]!.thread_id, sends[0]!.operationId, "job-a", "message-a")));
+    completeSend!(response(acceptedMessage(CHILDREN[0]!.thread_id, sends[0]!.operationId, "message-a")));
     await pending!;
   });
   expect(sends).toEqual([expect.objectContaining({
@@ -574,7 +573,7 @@ test.each(["accepted", "rejected"] as const)("跨工作区切换后原 child 的
   expect(requestOwners).toContainEqual(OWNER_B);
   expect(requestOwners.every(owner => owner.workspaceId === OWNER_A.workspaceId
     && [OWNER_A.gatewayId, OWNER_B.gatewayId].includes(owner.gatewayId))).toBe(true);
-  const accepted = acceptedMessage(CHILDREN[0]!.thread_id, operationId!, "job-a", "message-a");
+  const accepted = acceptedMessage(CHILDREN[0]!.thread_id, operationId!, "message-a");
   await act(async () => {
     completeSend!(outcome === "accepted" ? response(accepted)
       : Response.json({ detail: "原工作区拒绝消息" }, { status: 422 }));
@@ -610,8 +609,7 @@ test("消息已接受后，历史读取未返回仍允许向同一 child 继续�
       const body = JSON.parse(String(init?.body));
       sends.push({ content: body.message.content, operationId: body.operation_id });
       holdReads = true;
-      return response(acceptedMessage(CHILDREN[0]!.thread_id, body.operation_id,
-        `job-${sends.length}`, `message-${sends.length}`));
+      return response(acceptedMessage(CHILDREN[0]!.thread_id, body.operation_id, `message-${sends.length}`));
     }
     return holdReads ? new Promise<Response>((resolve) => { reads.push(resolve); }) : response(history(CHILDREN[0]!.thread_id));
   });
@@ -685,7 +683,7 @@ test("旧发送失败的历史刷新结算不能释放后继仍待回执的发�
     holdRead = false;
     await act(async () => {
       firstRead?.(response(history(CHILDREN[0]!.thread_id)));
-      secondSend?.(response(acceptedMessage(CHILDREN[0]!.thread_id, secondOperationId!, "job-2", "message-2")));
+      secondSend?.(response(acceptedMessage(CHILDREN[0]!.thread_id, secondOperationId!, "message-2")));
       await Promise.all([first!, second]);
     });
   }

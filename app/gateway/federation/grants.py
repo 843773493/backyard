@@ -37,7 +37,7 @@ from app.gateway.federation.identity import FederationPeerIdentity
 from app.schemas.gateway import federation_targets as grant_targets
 
 GrantKind = Literal["discovery", "operation"]
-OperationKind = Literal["send", "read", "wait", "reply", "fork_source", "fork_target", "file_write"]
+OperationKind = Literal["send", "read", "wait", "reply", "fork_source", "fork_target", "file_write", "thread_activity", "thread_steer", "thread_interrupt_then_send", "thread_withdraw"]
 
 # clock skew 与传输重放余量：wait grant 的剩余寿命必须覆盖它加 effective timeout。
 GRANT_CLOCK_SKEW_SECONDS = 5.0
@@ -107,7 +107,7 @@ def validate_grant_operation(
     elif isinstance(target, (grant_targets.ContextGrantTarget, grant_targets.ResourceNavigationGrantTarget)):
         valid = operation == "read"
     else:
-        valid = operation in {"send", "read", "wait", "reply"}
+        valid = operation in {"send", "read", "wait", "reply", "thread_activity", "thread_steer", "thread_interrupt_then_send", "thread_withdraw"}
     if not valid:
         raise FederationError(FEDERATION_GRANT_KIND_MISMATCH, "grant operation 与 typed target capability 不一致")
 
@@ -180,6 +180,10 @@ class FederationGrant:
                 "fork_source",
                 "fork_target",
                 "file_write",
+                "thread_activity",
+                "thread_steer",
+                "thread_interrupt_then_send",
+                "thread_withdraw",
             ):
                 raise FederationError(
                     FEDERATION_GRANT_KIND_MISMATCH, f"未知 operation: {operation!r}"

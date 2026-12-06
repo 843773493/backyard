@@ -166,7 +166,7 @@ def team_case():
     fanout = Fanout(store)
     service = TeamCoordinationService(store=store, session_service=Sessions(), fanout=fanout,
                                       session_subagent_service=subagents, thread_creation_factory=factory,
-        saver=None, jobs=None, controls=None, messages=None)
+        saver=None, jobs=None, controls=None, communication=None)
     fanout.finalizer = service.finalize_wakeup
     return SimpleNamespace(service=service, store=store, factory=factory, subagents=subagents, fanout=fanout)
 
@@ -228,7 +228,7 @@ async def test_restart_projection_uses_sqlite_readiness_and_never_json_activatio
     board, member = await create_reviewer(team_case)
     fresh = TeamCoordinationService(store=team_case.store, session_service=Sessions(), fanout=team_case.fanout,
                                     session_subagent_service=team_case.subagents, thread_creation_factory=team_case.factory,
-        saver=None, jobs=None, controls=None, messages=None)
+        saver=None, jobs=None, controls=None, communication=None)
     restored: TeamBoardDTO = await fresh.get_board(requester_session_id="ses_owner", requester_thread_id=member.member.thread_id, team_id=board.team_id)
     assert [item.thread_id for item in restored.members] == ["thr_main", member.member.thread_id]
     team_case.factory.members[0].state = "cancelled"
@@ -304,7 +304,7 @@ async def test_original_dispatch_recovery_clears_only_its_failure_after_long_eve
         "lease", json.dumps(wakeup), None, "pending", ())
     fresh = TeamCoordinationService(store=case.store, session_service=Sessions(), fanout=case.fanout,
         session_subagent_service=case.subagents, thread_creation_factory=case.factory,
-        saver=None, jobs=None, controls=None, messages=None)
+        saver=None, jobs=None, controls=None, communication=None)
     receipt = dispatch_receipt(member.member.thread_id, "original-job")
     await fresh.finalize_wakeup(record, receipt)
     restored = case.store.get("ses_owner", board.team_id).tasks[0]

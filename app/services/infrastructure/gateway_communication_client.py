@@ -18,14 +18,21 @@ from app.abstractions.state_conflict import (
 from app.core.resource_uri import parse_resource_uri
 from app.gateway.auth import get_gateway_local_token
 from app.gateway.federation.errors import (
+    FEDERATION_AUTHORIZATION_REVOKED,
+    FEDERATION_CAPABILITY_DENIED,
     FEDERATION_ERROR_CODES,
+    FEDERATION_HARDENING_ACTIVE,
     FEDERATION_TARGET_OWNER_REJECTED,
 )
 from app.services.business.communication.addresses import (
     GlobalThreadAddress,
     ResolvedMainTargetBinding,
 )
-from app.services.business.communication.errors import CommunicationContractError
+from app.services.business.communication.errors import (
+    DIRECTED_TARGET_INELIGIBLE,
+    CommunicationContractError,
+    CommunicationRelayRefused,
+)
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
 
@@ -135,14 +142,24 @@ class GatewayCommunicationClient:
                     code = detail.get("code") if isinstance(detail, dict) else None
                     if isinstance(code, str) and code in FEDERATION_ERROR_CODES:
                         message += f", code={code}"
+                    proof = detail.get("detail") if isinstance(detail, dict) else None
+                    unconfirmed = isinstance(proof, dict) and proof.get("delivery") == "unconfirmed"
+                    if path.endswith("/relay") and isinstance(code, str) and (
+                        unconfirmed or code in {FEDERATION_AUTHORIZATION_REVOKED, FEDERATION_CAPABILITY_DENIED, FEDERATION_HARDENING_ACTIVE}
+                    ):
+                        raise CommunicationRelayRefused(
+                            code, message, unconfirmed=unconfirmed,
+                        )
                     if (response.status_code == 409 and code == FEDERATION_TARGET_OWNER_REJECTED
-                            and body.get("operation") in ("send", "reply")):
+                            and body.get("operation") in ("send", "reply", "thread_steer", "thread_interrupt_then_send")):
                         refusal = detail.get("detail")
                         target = body["target"]
                         if isinstance(refusal, dict) and isinstance(target, dict):
                             business_code, reason = refusal.get("code"), refusal.get("reason")
                             if isinstance(business_code, str) and business_code in ARCHIVE_ADMISSION_CODES and isinstance(reason, str):
                                 raise SessionArchiveConflictError(business_code, target["session_id"], target["thread_id"], reason)
+                            if business_code == DIRECTED_TARGET_INELIGIBLE and isinstance(reason, str):
+                                raise CommunicationRelayRefused(business_code, reason, unconfirmed=False)
             logger.error("%s；原始响应=%s", message, response.text[:2000])
             if observation_code is not None:
                 raise RemoteObservationError(observation_code)
@@ -189,6 +206,11 @@ class GatewayCommunicationClient:
         self, *, operation: str, target: GlobalThreadAddress,
         body: dict[str, object], timeout: float | None = None,
     ) -> dict[str, object]:
-        return await self._request("/api/gateway/federation/relay", {
-            "operation": operation, "target": asdict(target), "body": body,
-        }, timeout=timeout)
+        try:
+            return await self._request("/api/gateway/federation/relay", {
+                "operation": operation, "target": asdict(target), "body": body,
+            }, timeout=timeout)
+        except httpx.RequestError as error:
+            if operation not in {"send", "reply", "thread_steer", "thread_interrupt_then_send", "thread_withdraw"}:
+                raise
+            raise CommunicationRelayRefused("gateway_transport_failure", str(error), unconfirmed=True) from error

@@ -284,6 +284,25 @@ try {
   thread = await selectThread(page, owner, 0);
   await expect(thread.getByText(firstReply, { exact: true })).toBeVisible();
   await expect(thread.getByText("下一轮采用新的来源版本。", { exact: true })).toBeVisible();
+  if (boundary === "model_call" && !mixedSkill) {
+    const updateIndex = facts.coldMarkers.findIndex(marker => marker.context_source_id === "agents:workspace"
+      && marker.context_anchor === "before_model_call");
+    assert(updateIndex >= 0);
+    const update = facts.coldMarkers[updateIndex];
+    assert.match(markerContents[updateIndex][0].content, /^--- .+@sha256:/);
+    const process = thread.locator(`[data-turn-id="${facts.firstTurn.turn_id}"] .chat-turn-activity .chat-process-header .chat-thinking-toggle`);
+    await process.click();
+    const marker = thread.locator(`[data-context-marker~="${update.id}"]`);
+    await marker.locator(".chat-context-marker").click();
+    const source = marker.getByRole("button", { name: /^工作区指令.*已更新/ });
+    await source.click();
+    const editor = page.locator(".editor-group-container.active .editor-instance .monaco-editor .view-lines");
+    await expect(editor).toContainText("WEB_TURN_SOURCE_B");
+    await expect(editor).not.toContainText(/sha256:|source-update:/);
+    await page.screenshot({ path: join(artifacts, "context-change-preview.png") });
+    await page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.closeActiveEditor"));
+    await expect(thread).toBeVisible();
+  }
   await thread.locator("#viewModeButton").click();
   await thread.getByRole("menuitemradio", { name: /^上下文状态/ }).click();
   await thread.getByRole("button", { name: "冻结请求", exact: true }).click();

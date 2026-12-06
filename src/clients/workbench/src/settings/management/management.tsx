@@ -17,8 +17,8 @@ import { ReactSurface } from '../../react/surface.js';
 import { productStyles } from '../../react/productStyles.js';
 import WarmConfirmProvider from '../../../../web/src/components/shell/WarmConfirmProvider.js';
 import GatewaySettingsContent from '../../../../web/src/components/workspace/gateway/GatewaySettingsContent.js';
-import { APPEARANCE_SETTING, type AppearanceBackground } from '../../../../web/src/theme/theme.js';
-import { readAppearanceSettings } from '../../../../web/src/theme/appearance.js';
+import { APPEARANCE_SETTING } from '../../../../web/src/theme/backgroundImage.js';
+import { readAppearanceSettings, type BackgroundOverride } from '../../../../web/src/theme/appearance.js';
 import { readWorkbenchBackground, updateAppearanceSettings } from '../../theme/appearanceConfiguration.js';
 import { createManagementTargetLifecycle, listManagementTargets } from '../../workspace/managementTarget.js';
 import { workspaceContext } from '../../workspace/workspaceContext.js';
@@ -31,7 +31,7 @@ import type { SourceSettings } from '../sources/editor.js';
 import { settingsCategories, type AppearancePage, type ManagementPage, type SettingsCategory, type SettingsCategoryOptions } from '../categories.js';
 import { settingsSourceScope } from '../sources/sourceOwner.js';
 import { CompactionPolicyCatalog } from '../models/compactionPolicyCatalog.js';
-import { BackgroundSettings } from './appearanceSettings.js';
+import { BackgroundSettings } from './backgroundSettings.js';
 import { PluginThemeSetting } from './pluginThemeSetting.js';
 import { networkSettings } from './networkSettings.js';
 import { selectPluginTheme } from '../../extensions/packages/pluginThemes.js';
@@ -307,10 +307,19 @@ export class SettingsManagementView extends Disposable {
       this.request = { ...this.request, themePlugin: undefined };
       this.render();
     };
-    const updateBackground = (patch: Partial<AppearanceBackground>) => updateAppearanceSettings(this.configuration, current => {
+    const updateBackground = (patch: BackgroundOverride) => updateAppearanceSettings(this.configuration, current => {
       this.lifetime.check();
-      const background = Object.fromEntries(Object.entries({ ...current.overrides.background, ...patch }).filter(([, value]) => value !== undefined));
-      readWorkbenchBackground(background);
+      const background = { ...current.overrides.background, ...patch };
+      if (patch.playback) {
+        const playback = { ...current.overrides.background?.playback, ...patch.playback };
+        if (playback.fit === undefined) delete playback.fit;
+        background.playback = Object.keys(playback).length ? playback : undefined;
+      }
+      for (const key of Object.keys(background) as (keyof BackgroundOverride)[]) {
+        if (background[key] === undefined) delete background[key];
+      }
+      const { scene: _scene, playback: _playback, ...image } = background;
+      readWorkbenchBackground(image);
       const overrides = { ...current.overrides };
       if (Object.keys(background).length) overrides.background = background;
       else delete overrides.background;
@@ -339,7 +348,7 @@ export class SettingsManagementView extends Disposable {
             onChange={selection => this.run(() => selectPluginTheme(this.configuration, selection))} />
         </section>
       </> : <BackgroundSettings gatewayId={this.lifetime.entryGatewayId}
-        background={appearance.overrides.background ?? {}} update={updateBackground} />}
+        settings={appearance} update={updateBackground} />}
     </div>);
   }
 }

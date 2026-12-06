@@ -386,7 +386,7 @@ async function verifyInterruptFailure(page, owner, main, child, receipt) {
     });
     await main.locator("#interruptButton").click({ button: "right" });
     await page.getByRole("menu", { name: "执行控制", exact: true })
-      .getByRole("menuitem", { name: "打断当前执行", exact: true }).click();
+      .getByRole("menuitem", { name: "打断", exact: true }).click();
     const response = await recovery, snapshot = await response.json();
     expect(response.headers()["x-request-id"]).toBe(snapshot.request_id);
     expect(snapshot.request_id).toBeTruthy();

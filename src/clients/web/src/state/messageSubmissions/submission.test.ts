@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { installSessionApiFetchMock, unwrapSessionApiFetch } from "../../api/session/sessionApiFetchMock";
 import { MessageSubmissionRejectedError, MessageSubmissionUnknownError, reconcileMessageSubmissions, sendUserMessage, submitFrozenMessage } from "../../api/session/sessionMessages";
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
-import type { MessageRunAccepted, MessageRunRequest } from "../../types/backend";
+import type { ComposerInputAccepted, MessageRunRequest } from "../../types/backend";
 import { installWindowWithTimers, restoreGlobalDescriptor } from "../../tests/testGlobals";
 import { openBrowserViewDatabase, readBrowserView, updateBrowserView } from "../browserViewStore";
 import { readComposerDraft, writeComposerDraft } from "../composerDrafts/storage";
@@ -34,12 +34,10 @@ function input(): MessageRunRequest {
     { file_id: "inline-b", name: "b.txt", content_type: "text/plain", data_url: "data:text/plain;base64,Qg==" },
   ], metadata: {} }, run: { mode: "single_agent", agent_id: "default", response_mode: "stream", async: true, queue_dispatch_policy: "after_execution_interrupt" } };
 }
-function receipt(operationId: string): MessageRunAccepted {
-  return { operation_id: operationId, message_id: "msg_canonical", turn_id: "turn_canonical", job_id: "job_canonical",
-    thread_id: owner.threadId, status: "queued", dispatch: {
-      session_id: owner.sessionId, thread_id: owner.threadId, job_id: "job_canonical", job_status: "queued",
-      queued_jobs_ahead: 0, queued_job_count: 1, pending_job_count: 1, queue_snapshot_version: 4,
-    } };
+function receipt(operationId: string): ComposerInputAccepted {
+  return { operation_id: operationId, message_id: "msg_canonical", session_id: owner.sessionId,
+    thread_id: owner.threadId, disposition: "queued", delivery: "after_execution_interrupt", received_commit_id: 2,
+    revision: 4, job_id: null, turn_id: null, execution_id: null, assembly_id: null };
 }
 function response(data: unknown) { return Response.json({ code: 0, request_id: "req_submission", data }); }
 function unknown(operationId: string) { return response({ session_id: owner.sessionId, thread_id: owner.threadId, operation_id: operationId, status: "unknown", accepted: null }); }
@@ -112,7 +110,7 @@ test("响应丢失按原身份查询并交接，不产生第二个POST", async (
       status: "accepted", accepted: receipt(record.request.operation_id) });
   });
   const accepted = await submitFrozenMessage(PORT, record);
-  expect(accepted.job_id).toBe("job_canonical");
+  expect(accepted).toEqual(receipt(record.request.operation_id));
   expect(methods).toEqual(["POST", "GET"]);
   expect(await loadMessageSubmissions(owner)).toEqual([]);
 });
@@ -245,12 +243,12 @@ test("易失URL、重复身份和非拒绝输入改写均不会覆盖原记录",
 
 test("回执属于另一Session或缺少队列水位时，不能释放唯一冻结输入", async () => {
   const record = await freezeMessageSubmission(owner, input());
-  const invalid = receipt(record.request.operation_id);
-  invalid.dispatch = { ...invalid.dispatch, session_id: "ses_another" };
+  const accepted = receipt(record.request.operation_id);
+  let invalid = { ...accepted, session_id: "ses_another" } as Partial<ComposerInputAccepted>;
   installSessionApiFetchMock(({ method }) => method === "POST" ? response(invalid) : unknown(record.request.operation_id));
   await expect(submitFrozenMessage(PORT, record)).rejects.toBeInstanceOf(MessageSubmissionUnknownError);
   expect(await loadMessageSubmissions(owner)).toEqual([record]);
-  invalid.dispatch = { ...invalid.dispatch, session_id: owner.sessionId, queue_snapshot_version: undefined };
+  invalid = { ...accepted, revision: undefined };
   await expect(submitFrozenMessage(PORT, record)).rejects.toBeInstanceOf(MessageSubmissionUnknownError);
   expect(await loadMessageSubmissions(owner)).toEqual([record]);
 });

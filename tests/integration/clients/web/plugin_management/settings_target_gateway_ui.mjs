@@ -62,14 +62,13 @@ try {
     await expect(page.locator(selector)).toBeVisible();
   };
   const settings = page.locator('.settings-editor:visible');
-  const targetButton = settings.getByRole('button', { name: /^运行目标 · / });
-  const targetMenu = page.locator('.monaco-menu-container:visible').getByRole('menu');
-  const targetOption = name => targetMenu.getByRole('menuitemcheckbox')
-    .filter({ has: page.getByText(name, { exact: true }) });
-  const menuColor = () => page.locator('.monaco-menu-container:visible .monaco-scrollable-element').first()
-    .evaluate(node => getComputedStyle(node).backgroundColor);
-  const scope = settings.getByRole('combobox', { name: '配置范围', exact: true });
+  const targetSelector = settings.getByRole('combobox', { name: /^运行目标 · / });
   const dropdown = page.locator('.monaco-select-box-dropdown-container.visible');
+  const targetOptions = dropdown.getByRole('listbox');
+  const targetOption = name => targetOptions.getByRole('option')
+    .filter({ has: page.getByText(name, { exact: true }) });
+  const menuColor = () => dropdown.evaluate(node => getComputedStyle(node).backgroundColor);
+  const scope = settings.getByRole('combobox', { name: '配置范围', exact: true });
   const workspaceName = gatewayId => directory.items.find(item => item.gateway_id === gatewayId && item.workspace_id === input.workspaceId).name;
   const selectWorkspace = async gatewayId => {
     await scope.click();
@@ -77,16 +76,16 @@ try {
     await expect(dropdown).toBeHidden();
   };
   const openTargetMenu = async (keyboard = false) => {
-    if (keyboard) await targetButton.press('Enter');
-    else await targetButton.click();
-    await expect(targetMenu).toBeVisible();
-    await expect(targetButton).toHaveAttribute('aria-expanded', 'true');
+    if (keyboard) await targetSelector.press('Enter');
+    else await targetSelector.click();
+    await expect(targetOptions).toBeVisible();
+    await expect(targetSelector).toHaveAttribute('aria-expanded', 'true');
     await expect(quick).toBeHidden();
   };
   const selectTarget = async name => {
     await openTargetMenu();
-    await targetOption(name).click({ delay: 150 });
-    await expect(targetMenu).toBeHidden();
+    await targetOption(name).click();
+    await expect(targetOptions).toBeHidden();
   };
   await expect(header).toContainText(input.gatewayA);
   await expect(header).toContainText(input.workspaceId);
@@ -94,16 +93,16 @@ try {
   assert(localRead, '首次 Agent 管理必须读取本地 Gateway 的首个工作区');
   await selectTheme('Dark Modern', '.monaco-workbench.vs-dark');
   await openTargetMenu(true);
-  await expect(targetOption('本地')).toHaveAttribute('aria-checked', 'true');
-  const [triggerBounds, menuBounds] = await Promise.all([targetButton.boundingBox(), targetMenu.boundingBox()]);
+  await expect(targetSelector).toHaveValue('本地');
+  const [triggerBounds, menuBounds] = await Promise.all([targetSelector.boundingBox(), dropdown.boundingBox()]);
   assert(Math.abs(triggerBounds.x - menuBounds.x) < 12
     && Math.abs(triggerBounds.y + triggerBounds.height - menuBounds.y) < 12, '菜单应贴在运行目标按钮下方');
   const darkMenuColor = await menuColor();
   await page.screenshot({ path: `${artifacts}/settings-target-menu-dark.png` });
   await page.keyboard.press('Escape');
-  await expect(targetMenu).toBeHidden();
-  await expect(targetButton).toHaveAttribute('aria-expanded', 'false');
-  await expect(targetButton).toBeFocused();
+  await expect(targetOptions).toBeHidden();
+  await expect(targetSelector).toHaveAttribute('aria-expanded', 'false');
+  await expect(targetSelector).toBeFocused();
   await selectWorkspace(input.gatewayA);
   await expect(scope).toHaveValue(workspaceName(input.gatewayA));
   const tabCount = await page.locator('.tabs-container .tab').count();
@@ -117,11 +116,10 @@ try {
     '未选工作区时不得读取远端配置');
   await page.setViewportSize({ width: 680, height: 900 });
   await expect.poll(() => settings.evaluate(element => element.getBoundingClientRect().width)).toBeLessThan(600);
-  const [targetRect, scopeRect] = await Promise.all([targetButton.boundingBox(), scope.boundingBox()]);
+  const [targetRect, scopeRect] = await Promise.all([targetSelector.boundingBox(), scope.boundingBox()]);
   assert(targetRect.x + targetRect.width <= scopeRect.x, '长目标名不能遮挡后面的范围选择器');
-  const label = targetButton.locator('.monaco-button-mdlabel');
-  assert(await label.evaluate(node => node.scrollWidth > node.clientWidth), '窄屏应截断长目标名');
-  await targetButton.hover();
+  await expect(targetSelector).toHaveCSS('text-overflow', 'ellipsis');
+  await targetSelector.hover();
   const hover = page.locator('.monaco-hover:visible').filter({ hasText: input.remoteName });
   await expect(hover.getByText(input.remoteName, { exact: true })).toBeVisible();
   await expect(hover).toHaveCSS('opacity', '1');

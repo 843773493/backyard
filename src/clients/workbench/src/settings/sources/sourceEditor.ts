@@ -2,7 +2,7 @@ import { RunOnceScheduler } from '../../../upstream/src/vs/base/common/async.js'
 import { t } from '../../../../shared/core/i18n/index.js';
 import { VSBuffer } from '../../../upstream/src/vs/base/common/buffer.js';
 import { Emitter, Event } from '../../../upstream/src/vs/base/common/event.js';
-import { CancellationError, getErrorMessage } from '../../../upstream/src/vs/base/common/errors.js';
+import { getErrorMessage } from '../../../upstream/src/vs/base/common/errors.js';
 import { Disposable, DisposableStore, type IDisposable } from '../../../upstream/src/vs/base/common/lifecycle.js';
 import { parse, parseTree, findNodeAtLocation } from '../../../upstream/src/vs/base/common/json.js';
 import { dirname, resolvePath } from '../../../upstream/src/vs/base/common/resources.js';
@@ -24,7 +24,7 @@ import { IFilesConfigurationService } from '../../../upstream/src/vs/workbench/s
 import { HttpRequestError } from '../../../../web/src/api/http.js';
 import type { GatewayRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
 import type { PluginConfigurationSchemasDTO } from '../../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
-import { ConfigurationSourceOwner, sourceBaseline, sourceStatus, sourceFailure, sourceFanoutStatus, type SourceDocument, type SourceBaseline } from './sourceOwner.js';
+import { ConfigurationSourceOwner, sourceBaseline, sourceStatus, sourceFailure, type SourceDocument, type SourceBaseline } from './sourceOwner.js';
 import { workspaceContext } from '../../workspace/workspaceContext.js';
 
 export const configSourceScheme = 'boxteam-config-source';
@@ -273,7 +273,7 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
     if (!this.models.getModel(resource)) edit.baseline = sourceBaseline(document);
     return VSBuffer.fromString(document.jsonc).buffer;
   }
-  async query(resource: URI): Promise<SourceDocument> {
+  async query(resource: URI, { acknowledge = false } = {}): Promise<SourceDocument> {
     const edit = this.edit(resource);
     const submission = edit.submission, key = submission?.key;
     const owner = submission ? new ConfigurationSourceOwner({ ...edit.owner.target, gateway_connection_id: submission.gatewayConnectionId }) : edit.owner;
@@ -282,13 +282,33 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
     // 查不到回执仍是未知，不能因重开编辑器便换键提交。
     if (key && document.edit && (document.edit.source_saved || ['rejected', 'discarded', 'conflict'].includes(document.edit.state))) {
       await this.setSubmission(resource, edit);
-      if (document.edit.source_saved && !document.edit.layer_imported) this.notifications.error(sourceFailure(document));
-      else this.notifications.info(sourceStatus(document));
-      if (document.edit.source_saved && document.edit.file_digest !== document.file_digest) {
+      if (!document.edit.source_saved) {
+        this.notifications.error(t('settings.editor.originalNotSaved'));
+      } else if (document.edit.file_digest !== document.file_digest) {
         this.notifications.warn(t('settings.editor.savedThenChanged'));
+      } else {
+        this.reportSavedSource(document, { acknowledge });
       }
     }
     return document;
+  }
+  private reportSavedSource(document: SourceDocument, { unchanged = false, acknowledge = false } = {}): void {
+    const state = document.edit?.state;
+    if (state === 'candidate_validated' || state === 'applying') {
+      this.notifications.info(t('settings.editor.savedAwaitingApplication'));
+    } else if (!document.edit?.layer_imported) {
+      this.notifications.error(sourceFailure(document));
+      return;
+    } else if (state === 'pending_restart') this.notifications.warn(t('settings.editor.savedPendingRestart'));
+    else if (state && ['rejected', 'discarded', 'conflict', 'recovery_required'].includes(state)) {
+      this.notifications.error(new Error(t('settings.editor.savedNotApplied'), { cause: new Error(sourceStatus(document)) }));
+    } else if (state === 'active' && unchanged) this.notifications.info(t('settings.editor.savedEffectiveUnchanged'));
+    else if (acknowledge) this.notifications.info(t('settings.editor.originalSaveConfirmed'));
+    // 历史工作区尚未上报或正在应用不是失败；只提示收到实际未能应用的回执。
+    if ('fanout' in document && document.fanout?.workspaces.some(item =>
+      item.status === 'conflict' || item.status === 'failed' || item.result === 'restart_required')) {
+      this.notifications.warn(t('settings.editor.savedPartialApplication'));
+    }
   }
   async writeFile(resource: URI, content: Uint8Array, options: IFileWriteOptions): Promise<void> {
     if (this.schemaDocument(resource)) throw createFileSystemProviderError(t('settings.editor.schemaReadOnly'), FileSystemProviderErrorCode.NoPermissions);
@@ -302,66 +322,56 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
     if (edit.saving) throw new Error(t('configuration.entities.saveInProgress'));
     edit.saving = true;
     try {
-    if (edit.submission) {
-      const original = await this.query(resource);
-      if (edit.submission) throw new Error(t('settings.editor.originalSaveUnknown', edit.submission.key));
-      // 查询只确认旧提交；当前草稿仍须显式重读／重新预检，不能被当作已经保存。
-      if (original.edit?.source_saved) throw new Error(t('settings.editor.savedDraftDifferent'));
-    }
-    let document = edit.document;
-    if (!document) {
-      document = await owner.read(edit.sourceKey);
-      edit.document = document;
-    }
-    if (!document.writable) throw createFileSystemProviderError(t('settings.editor.selectedReadOnly'), FileSystemProviderErrorCode.NoPermissions);
-    if (!edit.baseline) throw new Error(t('settings.editor.restoredBaselineMissing'));
-    const intent = owner.intent(edit.sourceKey, jsonc, edit.baseline);
-    let saving = false;
-    try {
-      const preflight = await owner.preflight(intent);
-      const accepted = await this.dialogs.confirm({ type: 'question', message: t('settings.editor.confirmSourceSave'), primaryButton: t('settings.editor.saveSource'),
-        detail: t('settings.editor.sourceSaveDetail', owner.target.gateway_id, owner.target.workspace_id ? t('settings.editor.workspaceSuffix') + owner.target.workspace_id : ' · Gateway', edit.sourceKey, preflight.changed_paths.join(t('plugins.listSeparator')) || t('settings.editor.formatOrShadowed'), sourceFanoutStatus(preflight.document!)) });
-      if (!accepted.confirmed) throw new CancellationError();
-      await this.setSubmission(resource, edit, { key: intent.idempotency_key, gatewayConnectionId: owner.target.gateway_connection_id });
-      saving = true;
-      const saved = await owner.save(intent);
-      if (model === this.models.getModel(resource) && version === model?.getVersionId()) this.clearValidation(resource);
-      this.update(resource, edit, saved);
-      if (saved.edit && (saved.edit.source_saved || ['rejected', 'discarded', 'conflict'].includes(saved.edit.state))) await this.setSubmission(resource, edit);
-      if (!saved.edit?.source_saved) throw new Error(t('settings.editor.sourceNotSaved', sourceStatus(saved)));
-      edit.baseline = sourceBaseline(saved);
-      if (!saved.edit.layer_imported) this.notifications.error(sourceFailure(saved));
-      else this.notifications.info(sourceStatus(saved));
-      return;
-    } catch (error) {
-      this.showValidation(resource, jsonc, model, version, error);
-      if (error instanceof CancellationError && !saving) {
-        await this.setSubmission(resource, edit);
-        throw error;
+      if (edit.submission) {
+        const original = await this.query(resource);
+        if (edit.submission) throw new Error(t('settings.editor.originalSaveUnknown', edit.submission.key));
+        // 查询只确认旧提交；当前草稿仍须显式重读／重新预检，不能被当作已经保存。
+        if (original.edit?.source_saved) throw new Error(t('settings.editor.savedDraftNeedsReview'));
       }
-      // PUT 的网络或服务端错误可能已经提交；只沿原键查询，后续保存也不能换键重放。
-      const uncertain = saving && !(error instanceof HttpRequestError && error.status >= 400 && error.status < 500);
-      if (!uncertain) await this.setSubmission(resource, edit);
-      const latest = await owner.read(edit.sourceKey, saving ? intent.idempotency_key : undefined).catch(readError => {
-        throw new AggregateError([error, readError], uncertain ? t('settings.editor.unknownAndReadFailed', intent.idempotency_key) : t('settings.editor.changeAndReadFailed'));
-      });
-      this.update(resource, edit, latest);
-      if (uncertain) {
-        if (!latest.edit) throw new Error(t('settings.editor.unknownNotResubmitted', intent.idempotency_key, getErrorMessage(error)), { cause: error });
-        if (latest.edit.source_saved || ['rejected', 'discarded', 'conflict'].includes(latest.edit.state)) await this.setSubmission(resource, edit);
-        if (latest.edit.source_saved) {
-          if (latest.edit.file_digest !== latest.file_digest) {
-            edit.baseline = sourceBaseline(latest);
-            throw new Error(t('settings.editor.savedThenChanged'), { cause: error });
-          }
-          edit.baseline = sourceBaseline(latest);
-          if (!latest.edit.layer_imported) this.notifications.error(sourceFailure(latest));
-          else this.notifications.info(sourceStatus(latest));
-          return;
+      let document = edit.document;
+      if (!document) {
+        document = await owner.read(edit.sourceKey);
+        edit.document = document;
+      }
+      if (!document.writable) throw createFileSystemProviderError(t('settings.editor.selectedReadOnly'), FileSystemProviderErrorCode.NoPermissions);
+      if (!edit.baseline) throw new Error(t('settings.editor.restoredBaselineMissing'));
+      const intent = owner.intent(edit.sourceKey, jsonc, edit.baseline);
+      let writing = false;
+      let unchanged = false;
+      let saved: SourceDocument;
+      try {
+        const preflight = await owner.preflight(intent);
+        unchanged = preflight.changed_paths.length === 0;
+        await this.setSubmission(resource, edit, { key: intent.idempotency_key, gatewayConnectionId: owner.target.gateway_connection_id });
+        writing = true;
+        saved = await owner.save(intent);
+      } catch (error) {
+        this.showValidation(resource, jsonc, model, version, error);
+        // PUT 的网络或服务端错误可能已经提交；只沿原键查询，后续保存也不能换键重放。
+        const uncertain = writing && !(error instanceof HttpRequestError && error.status >= 400 && error.status < 500);
+        if (!uncertain) await this.setSubmission(resource, edit);
+        const latest = await owner.read(edit.sourceKey, writing ? intent.idempotency_key : undefined).catch(readError => {
+          throw new AggregateError([error, readError], uncertain ? t('settings.editor.unknownAndReadFailed', intent.idempotency_key) : t('settings.editor.changeAndReadFailed'));
+        });
+        if (!uncertain || !latest.edit) {
+          this.update(resource, edit, latest);
+          throw new Error(uncertain ? t('settings.editor.unknownNotResubmitted', intent.idempotency_key, getErrorMessage(error))
+            : t('settings.editor.changeFailedDraftPreserved', getErrorMessage(error)), { cause: error });
         }
+        saved = latest;
       }
-      throw new Error(t('settings.editor.changeFailedDraftPreserved', getErrorMessage(error)), { cause: error });
-    }
+      this.update(resource, edit, saved);
+      const receipt = saved.edit;
+      if (receipt && (receipt.source_saved || ['rejected', 'discarded', 'conflict'].includes(receipt.state))) await this.setSubmission(resource, edit);
+      if (!receipt?.source_saved) {
+        if (edit.submission) throw new Error(t('settings.editor.originalSaveUnknown', intent.idempotency_key));
+        throw new Error(t('settings.editor.originalNotSaved'), { cause: new Error(sourceStatus(saved)) });
+      }
+      // 文件回读是用户的对照依据，不自动将并发修改采用为当前草稿的基线。
+      if (receipt.file_digest !== saved.file_digest) throw new Error(t('settings.editor.savedThenChanged'));
+      if (model === this.models.getModel(resource) && version === model?.getVersionId()) this.clearValidation(resource);
+      edit.baseline = sourceBaseline(saved);
+      this.reportSavedSource(saved, { unchanged });
     } finally { edit.saving = false; }
   }
   async rebase(resource: URI): Promise<void> {

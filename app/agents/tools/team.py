@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from langchain_core.tools import BaseTool, tool
+from langchain_core.tools import BaseTool, ToolException, tool
 from pydantic import BaseModel, Field, StrictBool
 
+from app.abstractions.state_conflict import ClientStateConflictError
 from app.abstractions.team import TeamCoordinationProtocol
 from app.agents.tool_invocation_context import ToolInvocationContext
 from app.core.execution_admission_context import require_current_execution_admission
@@ -221,11 +222,13 @@ def create_team_tools(
     async def steer_team_task(team_id: str, task_id: str, expected_execution_id: str, text: str) -> dict[str, object]:
         """以协调者身份向正在执行的团队任务补充说明，回执说明是否已进入模型请求。"""
         current_session_id()
-        result = await team_service.steer_task(
-            source=require_current_execution_admission(), tool_call_id=invocation_context.require_tool_call_id(),
-            team_id=team_id, task_id=task_id, expected_execution_id=expected_execution_id, text=text,
-        )
-        return result.model_dump(mode="json")
+        try:
+            return await team_service.steer_task(
+                source=require_current_execution_admission(), tool_call_id=invocation_context.require_tool_call_id(),
+                team_id=team_id, task_id=task_id, expected_execution_id=expected_execution_id, text=text,
+            )
+        except ClientStateConflictError as error:
+            raise ToolException(str(error)) from error
 
     @tool("update_team_task", args_schema=UpdateTeamTaskInput)
     async def update_team_task(

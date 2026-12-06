@@ -18,6 +18,7 @@ from app.core.turn_execution_scope import TurnExecutionScopeRegistry
 from app.domain.itemized.execution_admission import (
     TurnExecutionIdentity,
 )
+from app.domain.itemized.execution_queue import ComposerQueueReceipt
 from app.domain.itemized.hashing import sha256_jcs
 from app.schemas.internal_v2.common import MessageRole
 from app.schemas.internal_v2.job import JobDispatchSnapshotDTO
@@ -249,8 +250,9 @@ class _FakeMessageService:
         self.accepted_messages.append((message, execution_identity))
         return SimpleNamespace(input=SimpleNamespace(message_id=message.message_id))
 
-    def message_submission(self, _session_id, _thread_id, _operation_id, *, submission_hash=None):
+    def composer_receipt(self, _session_id, _thread_id, _operation_id, *, submission_hash=None):
         return None
+
 
     async def create(self, session_id: str, message_create, *, thread_id: str):
         from app.schemas.internal_v2.message import MessageDTO
@@ -269,6 +271,27 @@ class _FakeMessageService:
             created_at=datetime.now(UTC),
             updated_at=datetime.now(UTC),
         )
+
+
+class _QueuedMessageProbe(_FakeMessageService):
+    def __init__(self):
+        super().__init__()
+        self.enqueued = None
+        self.receipt = None
+        self.reads = []
+
+    def composer_receipt(self, session_id, thread_id, operation_id, *, submission_hash=None):
+        self.reads.append((session_id, thread_id, operation_id, submission_hash))
+        return self.receipt
+
+    def enqueue_composer_input(self, message, *, operation_id, submission_hash, delivery, **routing):
+        self.enqueued = (message, routing)
+        self.receipt = ComposerQueueReceipt(
+            operation_id, message.message_id, 1, submission_hash, delivery,
+            "queued", None, None, None, None, 1,
+        )
+        return self.receipt
+
 
 
 class _FakeSessionService:
@@ -294,106 +317,49 @@ class _FakeSessionService:
         return _FakeSession(session_id, self._current_agent_id, thread_id=self._thread_id)
 
 
-@pytest.mark.asyncio
-async def test_orchestrator_uses_thread_current_agent_when_request_omits_agent(attachment_holder, execution_scope_registry):
+@pytest.fixture
+def queued_composer(attachment_holder, execution_scope_registry):
+    messages = _QueuedMessageProbe()
+    jobs = MagicMock()
+    jobs.thread_input_admission = ThreadInputAdmission().hold
 
-    captured: dict[str, str] = {}
+    async def run_preparation(_session_id, operation):
+        return await operation()
 
-    class _FakeJobService:
-        thread_input_admission = ThreadInputAdmission().hold
+    async def dispatch(_session_id, _thread_id):
+        pass
 
-        def reserve_user_execution_identity(self):
-            return _user_identity("job_test_001")
-
-        def assert_accepting_jobs(self):
-            return None
-
-        async def run_session_preparation(self, _session_id, operation):
-            return await operation()
-
-        async def start_job(self, session_id: str, message: str, agent_id: str = "default", **kwargs):
-            captured["session_id"] = session_id
-            captured["message"] = message
-            captured["agent_id"] = agent_id
-            return _running_dispatch(session_id, "job_test_001")
-
-    class SubmissionProbe(_FakeMessageService):
-        def message_submission(self, session_id, thread_id, operation_id, *, submission_hash=None):
-            assert (session_id, thread_id) == ("ses_test", "thr_ses_test")
-            assert submission_hash == sha256_jcs({
-                "operation_id": operation_id,
-                "message": {"role": "user", "content": "hello", "attachments": [], "metadata": {}},
-                "run": {"mode": "single_agent", "agent_id": None, "response_mode": "stream", "async": True,
-                        "max_steps": 20, "timeout_seconds": 600, "context": {}, "queue_dispatch_policy": "after_execution"},
-            })
-            captured["read_original_receipt"] = True
-
+    jobs.run_session_preparation = run_preparation
+    jobs.dispatch_composer_input = dispatch
     orchestrator = SessionMessageOrchestrator(
         execution_scope_registry=execution_scope_registry,
         attachment_holder=attachment_holder,
-        message_service=SubmissionProbe(),
-        session_service=_FakeSessionService("default"),
-        job_service=_FakeJobService(),
+        message_service=messages,
+        session_service=_FakeSessionService("workspace-agent"),
+        job_service=jobs,
         job_event_bus=JobEventBus(),
     )
-    result = await orchestrator.submit_user_message(
-        "ses_test",
-        MessageRunRequest(
-            message=MessageCreateRequest(content="hello"),
-            run=RunOptions(),
-            operation_id=new_message_operation_id(),
-        ),
+    return orchestrator, messages, jobs
+
+
+@pytest.mark.parametrize(("agent", "policy"), [(None, "after_execution"), ("coder", "after_execution_interrupt")])
+async def test_composer_freezes_selection_and_policy_without_reserving_execution(queued_composer, agent, policy):
+    orchestrator, messages, jobs = queued_composer
+    request = MessageRunRequest(
+        message=MessageCreateRequest(content="<system_reminder>这是用户讨论的字面标签</system_reminder>"),
+        run=RunOptions(agent_id=agent, queue_dispatch_policy=policy),
+        operation_id=new_message_operation_id(),
     )
-
-    assert captured["session_id"] == "ses_test"
-    assert captured["message"] == "hello"
-    assert captured["agent_id"] == "default"
-    assert captured["read_original_receipt"]
-    assert result.job_id == "job_test_001"
-    assert result.turn_id == "turn_job_test_001"
-    assert result.turn_id != result.job_id
-    # 普通聊天入口的 Turn 归属必须来自 SessionDTO 的权威 main thread，
-    # 不得由 session_id 冒充。
-    assert result.thread_id == "thr_ses_test"
-    assert result.thread_id != "ses_test"
-
-@pytest.mark.asyncio
-async def test_orchestrator_allows_literal_internal_markup_on_plain_user_path(attachment_holder, execution_scope_registry):
-    message_service = _FakeMessageService()
-
-    class _FakeJobService:
-        thread_input_admission = ThreadInputAdmission().hold
-
-        def reserve_user_execution_identity(self):
-            return _user_identity("job_literal_markup")
-
-        async def run_session_preparation(self, _session_id, operation):
-            return await operation()
-
-        async def start_job(self, session_id, *_args, **_kwargs):
-            return _running_dispatch(session_id, "job_literal_markup")
-
-    orchestrator = SessionMessageOrchestrator(
-        execution_scope_registry=execution_scope_registry,
-        attachment_holder=attachment_holder,
-        message_service=message_service,
-        session_service=_FakeSessionService("default"),
-        job_service=_FakeJobService(),
-        job_event_bus=JobEventBus(),
-    )
-
-    await orchestrator.submit_user_message(
-        "ses_target",
-        MessageRunRequest(
-            message=MessageCreateRequest(
-                content="<system_reminder>这是用户讨论的字面标签</system_reminder>"
-            ),
-            run=RunOptions(),
-            operation_id=new_message_operation_id(),
-        ),
-    )
-
-    assert message_service.created_messages[0].content.startswith("<system_reminder>")
+    result = await orchestrator.submit_user_message("ses_test", request)
+    message, routing = messages.enqueued
+    assert (message.session_id, message.thread_id, message.content) == ("ses_test", "thr_ses_test", request.message.content)
+    assert (routing["agent_id"], routing["model_plan_id"]) == (agent or "workspace-agent", "default")
+    assert messages.reads[0] == ("ses_test", "thr_ses_test", request.operation_id,
+                                  sha256_jcs(request.model_dump(mode="json", by_alias=True)))
+    assert result.delivery == policy and result.disposition == "queued"
+    assert (result.job_id, result.turn_id) == (None, None)
+    jobs.reserve_user_execution_identity.assert_not_called()
+    jobs.start_job.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -442,89 +408,6 @@ async def test_orchestrator_rejects_reserved_internal_metadata_on_user_path(
 
     with pytest.raises(ValueError, match="普通用户消息不得携带保留的内部结构 metadata"):
         await operation
-
-
-@pytest.mark.asyncio
-async def test_orchestrator_forwards_cross_session_queue_dispatch_policy(attachment_holder, execution_scope_registry):
-    captured: dict[str, object] = {}
-
-    class _FakeJobService:
-        thread_input_admission = ThreadInputAdmission().hold
-
-        def reserve_user_execution_identity(self):
-            return _user_identity("job_interrupt")
-
-        async def run_session_preparation(self, _session_id, operation):
-            return await operation()
-
-        async def start_job(self, session_id, *args, **kwargs):
-            captured.update(kwargs)
-            return _running_dispatch(session_id, "job_interrupt")
-
-    orchestrator = SessionMessageOrchestrator(
-        execution_scope_registry=execution_scope_registry,
-        attachment_holder=attachment_holder,
-        message_service=_FakeMessageService(),
-        session_service=_FakeSessionService("default"),
-        job_service=_FakeJobService(),
-        job_event_bus=JobEventBus(),
-    )
-
-    await orchestrator.submit_user_message(
-        "ses_target",
-        MessageRunRequest(
-            message=MessageCreateRequest(content="调整执行方向"),
-            run=RunOptions(queue_dispatch_policy="after_execution_interrupt"),
-            operation_id=new_message_operation_id(),
-        ),
-    )
-
-    assert captured["queue_dispatch_policy"] == "after_execution_interrupt"
-
-
-@pytest.mark.asyncio
-async def test_orchestrator_prefers_request_agent_over_session_agent(attachment_holder, execution_scope_registry):
-
-    captured: dict[str, object] = {}
-
-    class _FakeJobService:
-        thread_input_admission = ThreadInputAdmission().hold
-
-        def reserve_user_execution_identity(self):
-            return _user_identity("job_test_002")
-
-        def assert_accepting_jobs(self):
-            return None
-
-        async def run_session_preparation(self, _session_id, operation):
-            return await operation()
-
-        async def start_job(self, session_id: str, message: str, agent_id: str = "default", **kwargs):
-            captured["agent_id"] = agent_id
-            captured["model_plan_id"] = kwargs["message_metadata"][
-                "boxteam_model_plan_id"
-            ]
-            return _running_dispatch(session_id, "job_test_002")
-
-    orchestrator = SessionMessageOrchestrator(
-        execution_scope_registry=execution_scope_registry,
-        attachment_holder=attachment_holder,
-        message_service=_FakeMessageService(),
-        session_service=_FakeSessionService("default"),
-        job_service=_FakeJobService(),
-        job_event_bus=JobEventBus(),
-    )
-
-    await orchestrator.submit_user_message(
-        "ses_test",
-        MessageRunRequest(
-            message=MessageCreateRequest(content="hello"),
-            run=RunOptions(mode="single_agent", agent_id="coder"), operation_id=new_message_operation_id(),
-        ),
-    )
-
-    assert captured["agent_id"] == "coder"
-    assert captured["model_plan_id"] == "default"
 
 
 @pytest.mark.asyncio

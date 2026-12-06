@@ -165,7 +165,7 @@ class _Case:
 
     def restore(self) -> None:
         query = SessionContextQueryService(message_source=self.projection, session_lookup=self.sessions, assembly_source=self.projection, workspace_id=self.workspace.workspace_id)
-        self.service = SessionCommunicationService(sessions=self.sessions, saver=self.projection, dispatcher=self.projection, transport=self.transport, query_service=query)
+        self.service = SessionCommunicationService(sessions=self.sessions, saver=self.projection, dispatcher=self.projection, transport=self.transport, query_service=query, persistent_tasks=query, messages=query, jobs=query, interrupt=query)
         self.service.observations._clock = self.clock
         self.transport.owner = self.service.observations
         self.transport.acceptor = self.service

@@ -3,6 +3,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from app.services.infrastructure.rollout_context.execution.composer_queue import (
+    RolloutComposerQueueMixin,
+)
 from app.services.infrastructure.rollout_context.execution.dispatch import (
     RolloutExecutionDispatchMixin,
 )
@@ -62,6 +65,7 @@ class RolloutExecutionStore(
     RuntimeWakeupStorageMixin,
     RolloutTurnsMixin,
     RolloutExecutionQueueMixin,
+    RolloutComposerQueueMixin,
     RolloutReplayMixin,
     RolloutTurnIndexMixin,
     RolloutExecutionsMixin,

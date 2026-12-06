@@ -24,6 +24,7 @@ import {
 } from "./useTranscriptVirtualScroller";
 
 const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
+const documentDescriptor = Object.getOwnPropertyDescriptor(globalThis, "document");
 const elementDescriptor = Object.getOwnPropertyDescriptor(globalThis, "HTMLElement");
 const mutationDescriptor = Object.getOwnPropertyDescriptor(globalThis, "MutationObserver");
 const rafDescriptor = Object.getOwnPropertyDescriptor(globalThis, "requestAnimationFrame");
@@ -35,6 +36,7 @@ afterEach(() => {
   if (mounted) act(() => mounted?.unmount());
   mounted = null;
   restoreGlobalDescriptor("window", windowDescriptor);
+  restoreGlobalDescriptor("document", documentDescriptor);
   restoreGlobalDescriptor("HTMLElement", elementDescriptor);
   restoreGlobalDescriptor("ResizeObserver", observerDescriptor);
   restoreGlobalDescriptor("MutationObserver", mutationDescriptor);
@@ -485,6 +487,25 @@ describe("语义节点导航与虚拟列表", () => {
     h.settle();
     expect(h.state().navigation?.phase).toBe("located");
     expect(h.statuses).toEqual([]);
+  }, 10000);
+  test("定位期间浏览器切后台，回到前台继续对齐同一个阅读目标", async () => {
+    const page = Object.assign(new EventTarget(), { visibilityState: "visible" });
+    Object.defineProperty(globalThis, "document", { configurable: true, value: page });
+    const h = navigationHarness([turn("one", 1), turn("two", 2), turn("three", 3)]);
+    act(() => h.state().navigateToTurn("two"));
+    expect(h.state().navigation?.phase).toBe("positioning");
+    page.visibilityState = "hidden";
+    act(() => { page.dispatchEvent(new Event("visibilitychange")); });
+    h.flush();
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 5100)); });
+    expect(h.state().navigation?.phase).toBe("positioning");
+    expect(h.scroller.mountedId).toBeNull();
+    page.visibilityState = "visible";
+    act(() => { page.dispatchEvent(new Event("visibilitychange")); });
+    h.flush();
+    expect(h.scroller.mountedId).toBe("two");
+    h.resize();
+    expect(h.state().navigation?.phase).toBe("located");
   }, 10000);
   test("定位超时只属于本次导航，取消后不遗留到会话通用状态", async () => {
     const pending = deferred();

@@ -42,3 +42,11 @@ def test_plugin_manifest_structure_is_checked_against_candidate_descriptor(
 
     assert "PluginPackageManifest" in str(caught.value)
     assert "undeclared_public_field" in str(caught.value)
+
+
+def test_background_scene_is_an_optional_versioned_asset_directory(gateway_openapi: JsonSchemaValue) -> None:
+    schemas = gateway_openapi["components"]["schemas"]
+    background = schemas["PluginThemeBackground"]
+    assert "scene" not in background["required"]
+    assert {"$ref": "#/components/schemas/PluginThemeScene"} in background["properties"]["scene"]["anyOf"]
+    assert schemas["PluginThemeScene"]["required"] == ["path"]

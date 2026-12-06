@@ -83,10 +83,8 @@ try {
     await expect(tab).toHaveClass(/\bdirty\b/);
   };
   const save = async () => {
-    const saved = command('workbench.action.files.save');
-    await expect(modal).toContainText('保存目标配置来源', { timeout: 30_000 });
-    await modal.getByRole('button', { name: '保存来源', exact: true }).click();
-    await saved;
+    await command('workbench.action.files.save');
+    await expect(modal).toBeHidden();
     await expect(tab).not.toHaveClass(/\bdirty\b/);
   };
   const gatewayPath = '/api/gateway/config/sources/gateway_mutable_override';
@@ -195,9 +193,7 @@ try {
     await expect(parameter).toBeVisible();
     await parameter.getByRole('checkbox').click();
     const writablePluginSource = '/api/gateway/config/sources/gateway_local_mutable_override';
-    const parameterSaved = command('workbench.action.files.save');
-    await expect(modal).toContainText('保存目标配置来源');
-    await modal.getByRole('button', { name: '保存来源', exact: true }).click(); await parameterSaved;
+    await command('workbench.action.files.save');
     assert.equal(result.writes.at(-1).path, writablePluginSource);
     const pluginDocument = await api(writablePluginSource, { headers: gatewayHeaders });
     assert.equal(parse(pluginDocument.jsonc).settings.gateway.plugins.configuration.values['source.settings-probe'].preference.visible, true);
@@ -216,12 +212,10 @@ try {
   await chooseSource('workspace_mutable_override');
   await expect(tab).toContainText('workspace_mutable_override.jsonc');
   await replace(sharedBefore.jsonc + '\n// 共享用户来源经正式编辑器保存\n');
-  const sharedSaved = command('workbench.action.files.save');
-  await expect(modal).toContainText('共享用户来源：同一 Home');
-  await expect(modal).toContainText('不受 Gateway 登记限制');
-  await expect(modal).toContainText('并非完整名单');
-  await modal.getByRole('button', { name: '保存来源', exact: true }).click();
-  await sharedSaved;
+  await command('notifications.hideToasts');
+  await command('workbench.action.files.save');
+  await expect(modal).toBeHidden();
+  await expect(page.locator('.notifications-toasts').getByText('配置已保存；当前生效的设置没有变化。', { exact: true })).toBeVisible();
   await expect(tab).not.toHaveClass(/\bdirty\b/);
   const sharedAfter = await api(sharedPath, { headers: workspaceHeaders });
   assert(sharedAfter.jsonc.includes('// 共享用户来源经正式编辑器保存'));
@@ -231,7 +225,7 @@ try {
   assert.equal(sharedResult.status, 'applied');
   assert.equal(sharedResult.result, 'unchanged');
   result.shared_user_source = { generation: sharedAfter.fanout.source_generation,
-    fanout_id: sharedAfter.fanout.fanout_id, result: sharedResult.result, preview_scope_shown: true };
+    fanout_id: sharedAfter.fanout.fanout_id, result: sharedResult.result, unchanged_notice_shown: true };
 
   result.phase = 'workspace-save-with-frozen-owner';
   await showSources(); await chooseSource('workspace_root_mutable_override', false, ['Alt']);
@@ -406,6 +400,14 @@ try {
   const settings = page.locator('.settings-editor:visible').last();
   await expect(settings).toBeVisible();
   await expect(settings.locator('.settings-context-label')).toContainText(health.gateway_id);
+  const configStatus = settings.locator('.settings-context-label details').first();
+  const configStatusToggle = configStatus.locator(':scope > summary');
+  const revisionDetail = configStatus.getByText(/生效版本：.*待应用版本：/);
+  await expect(revisionDetail).toBeHidden();
+  await configStatusToggle.click();
+  await expect(revisionDetail).toBeVisible();
+  await expect(revisionDetail).toHaveCSS('white-space', 'pre-line');
+  await configStatusToggle.click();
   await command('settings.action.search');
   await page.keyboard.insertText('@id:logging.runtime.pretty');
   const pretty = settings.locator('[data-key="logging.runtime.pretty"]');
@@ -436,10 +438,7 @@ try {
   }));
   assert(dirtySettingsGroups.every(count => count > 0), JSON.stringify(dirtySettingsGroups));
   result.grid_kept_shared_dirty_source = true;
-  const formSaved = command('workbench.action.files.save');
-  await expect(modal).toContainText('保存目标配置来源');
-  await modal.getByRole('button', { name: '保存来源', exact: true }).click();
-  await formSaved;
+  await command('workbench.action.files.save');
   await expect.poll(async () => parse((await api(gatewayPath, { headers: gatewayHeaders })).jsonc).settings.gateway.logging.runtime.pretty).toBe(expectedPretty);
   await command('settings.action.search');
   await page.keyboard.press('Control+A'); await page.keyboard.insertText('@modified @id:logging.runtime.pretty');

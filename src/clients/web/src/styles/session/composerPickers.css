@@ -167,11 +167,10 @@
   .sessions-chat-config-toolbar .button-with-icon > :is(.button-label, .composer-picker-chevron) { display: none; }
 }
 
-/* 依实际输入区宽度紧凑化；发送和停止不参与压缩。 */
+/* 依实际输入区宽度紧凑化，主操作和菜单保持同一位置。 */
 .new-chat-input-container { container: composer / inline-size; }
 .composer-actions-left { flex: 1 1 0; }
 .composer-actions-right { flex: 0 0 auto; }
-.composer-more-control { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; }
 .send-button[aria-disabled="true"] { opacity: 0.45; cursor: default; }
 .composer-hint.composer-slash-status { color: var(--bt-chat-input-foreground); }
 @container composer (width < 600px) {

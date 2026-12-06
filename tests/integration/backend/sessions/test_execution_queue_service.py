@@ -4,8 +4,10 @@ from __future__ import annotations
 import asyncio
 import json
 import shutil
+import sqlite3
 import threading
 from collections.abc import AsyncIterator
+from contextlib import closing
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,7 +30,11 @@ from app.core.session_thread_context import session_thread_owner_scope
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.execution_admission import InternalExecutionIntent
-from app.domain.itemized.execution_queue import ExecutionQueueInput
+from app.domain.itemized.execution_queue import (
+    ComposerQueueInput,
+    ExecutionQueueInput,
+    QueueOrderConflictError,
+)
 from app.domain.itemized.execution_steering import SteerConflictError, SteerPendingError
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.identity.refs import ContextRef
@@ -40,6 +46,9 @@ from app.services.business.job.service import JobService
 from app.services.business.message_service import MessageService
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
+)
+from app.services.infrastructure.rollout_context.checkpoint.seal.preparation import (
+    ProviderSealInputChanged,
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_control_state import (
     ContextSourceOwnerKey,
@@ -60,6 +69,7 @@ from app.services.orchestration.execution_queue import ExecutionQueueService
 from app.services.orchestration.owner_thread_creation_factory import (
     OwnerThreadCreationFactory,
 )
+from configs.maintenance.session_history import require_startable_rollout_indexes
 from tests.harness.python.run_context import TestRunContext
 from tests.integration.backend.sessions.rollout_context._channel_version_fixtures import (
     restore_schema24,
@@ -139,6 +149,148 @@ async def queue_case(request: pytest.FixtureRequest) -> AsyncIterator[QueueCase]
         yield QueueCase(workspace, saver, messages, store, session, workspace.resolver.main_thread_id(session))
     finally:
         workspace.close()
+
+
+def test_startup_reports_exact_bound_legacy_queue_identity(queue_case: QueueCase) -> None:
+    case = queue_case
+    admitted = case.accept("旧合同下已经公布 Turn 的待发输入").cursor.admission
+    index = case.saver._storage.storage.index_path(case.session, thread_id=case.thread)
+    # 原队列受理仍用于内部和通信来源，并保留旧 Job／Turn 行形态。降级标签只用于预检，
+    # 验证它不改写现有绑定、不运行未注册的转换。
+    with closing(sqlite3.connect(index)) as source, source:
+        source.execute("UPDATE database_meta SET schema_version=39")
+    files = (index, index.with_name("rollout.jsonl"))
+    original = [file.read_bytes() for file in files]
+    with pytest.raises(ValueError) as error:
+        require_startable_rollout_indexes(case.workspace.workspace_root)
+    assert "未结算的公开 Turn 绑定" in str(error.value)
+    assert all(identity in str(error.value) for identity in (
+        case.session, case.thread, admitted.job_id, admitted.turn_id,
+    ))
+    assert [file.read_bytes() for file in files] == original
+
+
+async def test_composer_receipt_has_no_execution_until_whole_queue_head_claim(queue_case: QueueCase):
+    case = queue_case
+    owner = case.saver._storage.executions
+    scope = (case.session, case.thread)
+    operation = create_prefixed_id("adm")
+    message = create_prefixed_id("msg")
+    frozen = ComposerQueueInput(
+        "default", "default", None, "composer-request", datetime.now(UTC).isoformat(),
+        "普通新轮的原正文", "text", {},
+    )
+    submission = {"operation_id": operation, "message_id": message, "submission_hash": "initial-input-hash",
+                  "delivery": "after_execution", "frozen": frozen}
+    receipt = owner.enqueue_composer_input(*scope, **submission)
+    assert receipt.disposition == "queued"
+    assert receipt.job_id is receipt.execution_id is receipt.turn_id is None
+    cold = RolloutCheckpointSaver(sessions_dir=case.workspace.sessions_root)
+    assert cold.composer_queue_receipt(*scope, operation) == receipt
+    cold.update_composer_delivery(*scope, message_id=message, delivery="after_execution_interrupt",
+                                  expected_revision=receipt.revision)
+    edited = owner.enqueue_composer_input(*scope, **submission)
+    assert edited.delivery == "after_execution_interrupt"
+    assert edited.received_commit_id == receipt.received_commit_id
+    later = case.accept("不能先于用户队首", internal=True)
+    with pytest.raises(QueueOrderConflictError):
+        owner.claim_execution_queue(*scope, job_id=later.cursor.admission.job_id, claim_owner="test-holder",
+                                    previous_generation=0)
+
+    claimed = owner.claim_composer_root(*scope, operation_id=operation, claim_owner="test-holder",
+                                       completed_execution_id=None)
+    opened = owner.enqueue_composer_input(*scope, **submission)
+    assert opened.message_id == message
+    assert opened.received_commit_id == receipt.received_commit_id
+    assert opened.disposition == "opened"
+    assert opened.delivery == "after_execution_interrupt"
+    assert cold.composer_queue_receipt(*scope, operation) == opened
+    assert opened.job_id == claimed.cursor.admission.job_id
+    assert opened.turn_id == claimed.cursor.admission.turn_id
+    assert claimed.phase == "claimed"
+    pending = await case.store.read_input(claimed, position=0, snapshot_version=opened.revision)
+    assert pending.content == frozen.payload
+    with case.saver._storage.storage.read_connection(*scope) as connection:
+        assert connection.execute("SELECT count(*) FROM execution_queue").fetchone() == (2,)
+        assert connection.execute("SELECT count(*) FROM composer_input_payloads").fetchone() == (0,)
+
+
+async def test_composer_seal_checks_frozen_prefix_not_queue_revision(
+    queue_case: QueueCase, frozen_provider_activation, frozen_provider_wire,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    case = queue_case
+    scope = (case.session, case.thread)
+    execution = case.accept("主输入")
+    admission = execution.cursor.admission
+    store = case.saver._storage.executions
+    bodies_read: list[int] = []
+    read_input = store._composer_input
+
+    def observe_payload(connection, received):
+        bodies_read.append(received)
+        return read_input(connection, received)
+
+    monkeypatch.setattr(store, "_composer_input", observe_payload)
+
+    def enqueue(text, delivery="supplement"):
+        return store.enqueue_composer_input(
+            *scope, operation_id=create_prefixed_id("adm"), message_id=create_prefixed_id("msg"),
+            submission_hash=sha256_jcs(text), delivery=delivery,
+            frozen=ComposerQueueInput("default", "default", None, None, datetime.now(UTC).isoformat(), text, "text", {}),
+        )
+
+    claim = await case.store.claim(execution)
+    assert claim is not None
+    try:
+        await claim.start()
+        first_text = "第一次补充需要使用 Canonical Item 作为封存的长正文来源。" * 12
+        first = enqueue(first_text)
+        removed = enqueue("会在封存前撤回的补充")
+        barrier = enqueue("普通输入挡住后面的补充", "after_execution")
+        blocked = enqueue("未到队首的补充")
+        _, root = case.saver.accepted_user_message(case.session, thread_id=case.thread,
+            job_id=admission.job_id, message_id=execution.input.message_id)
+        tools = ToolSetSnapshot(selection_revision=sha256_jcs({}), tools=())
+        manager = ContextSourceManager(owner=ContextSourceOwnerKey(*scope), control_state_port=case.saver)
+        with (session_thread_owner_scope(MutationIntentOwner(*scope), langgraph_thread_id=case.thread),
+              execution_admission_scope(admission, langgraph_thread_id=case.thread)):
+            def freeze(key):
+                return case.saver.freeze_context_for_provider(
+                    *scope, turn_id=admission.turn_id, execution_id=admission.execution_id,
+                    plan_creation_idempotency_key=f"create-{key}", seal_idempotency_key=f"seal-{key}",
+                    request_messages=[root], context_source_manager=manager, tool_set_supplier=lambda: tools,
+                    **frozen_provider_wire("composer-provider", "chat_completions"),
+                    **frozen_provider_activation(case.saver, plan_creation_idempotency_key=f"create-{key}"),
+                )
+
+            invalid = freeze("contested")
+            assert bodies_read == [first.received_commit_id, removed.received_commit_id]
+            assert store.withdraw_composer_input(*scope, message_id=removed.message_id)
+            with pytest.raises(ProviderSealInputChanged, match="前缀") as changed:
+                case.saver.seal_context_for_provider(invalid)
+            assert store.composer_queue_receipt(*scope, first.operation_id).disposition == "queued"
+            bodies_read.clear()
+            # 同一请求只能修订未封存草稿，不能借一个新请求身份绕开冲突。
+            assert changed.value.creation_key == invalid.creation_key
+            valid = freeze("contested")
+            assert bodies_read == [first.received_commit_id]
+            tail = enqueue("冻结之后新来的队尾")
+            sealed = case.saver.seal_context_for_provider(valid, replacing_revision=changed.value.revision)["snapshot"]
+            cold = RolloutCheckpointSaver(sessions_dir=case.workspace.sessions_root)
+            applied = cold.composer_queue_receipt(*scope, first.operation_id)
+            assert (applied.disposition, applied.assembly_id, applied.turn_id, applied.job_id) == (
+                "applied", sealed.assembly_id, admission.turn_id, None,
+            )
+            assert bodies_read == [first.received_commit_id]
+            assert all(cold.composer_queue_receipt(*scope, value.operation_id).disposition == "queued"
+                       for value in (barrier, blocked, tail))
+            turn = cold.load_history(*scope, TurnHistoryLoadRequest(turn_ids=[admission.turn_id], include=["user"])).items[0]
+            assert [(entry.message_id, entry.content) for entry in turn.user_messages] == [
+                (execution.input.message_id, "主输入"), (first.message_id, first_text),
+            ]
+    finally:
+        await claim.close()
 
 
 @pytest.mark.parametrize("internal", [False, True])
@@ -243,10 +395,12 @@ async def test_global_queue_scan_holds_read_guard_until_snapshot_finishes(
     drained = asyncio.Event()
     snapshot = case.saver.execution_queue_snapshot
 
-    def blocked_snapshot(session_id: str, thread_id: str, *, validate_inputs: bool = False):
+    def blocked_snapshot(session_id: str, thread_id: str, *, validate_inputs: bool = False,
+                         include_composer_payloads: bool = False):
         entered.set()
         assert release.wait(5), "测试未释放原队列读取"
-        return snapshot(session_id, thread_id, validate_inputs=validate_inputs)
+        return snapshot(session_id, thread_id, validate_inputs=validate_inputs,
+                        include_composer_payloads=include_composer_payloads)
 
     async def drain(session_id: str) -> None:
         assert session_id == case.session
@@ -470,8 +624,9 @@ async def test_steer_prepare_seals_one_input_and_preserves_checkpoint_selection(
             snapshots = []
             request_messages = [root]
             for index in (1, 2):
-                waiting, additions, operation = case.saver.steer_request_messages(admission,
+                waiting, additions, operation, discard = case.saver.steer_request_messages(admission,
                     known_message_ids=frozenset(message.id for message in request_messages))
+                assert not discard
                 assert [entry.operation_id for entry in waiting] == [r.operation_id for r in receipts[index - 1:]]
                 assert operation == receipts[index - 1].operation_id
                 assert [message.id for message in additions] == [receipts[index - 1].message_id]
@@ -536,7 +691,7 @@ async def test_v5_input_is_frozen_and_unregistered_current_import_preserves_orig
     case = queue_case
     original = case.accept(internal=internal)
     path = case.legacy([original])
-    with pytest.raises(RuntimeError, match="migrate_schema"):
+    with pytest.raises(RuntimeError, match="pending-migration-required"):
         await case.store.records()
     original_bytes = path.read_bytes()
     _, (source,) = PendingQueueV5Migration._read_control_snapshot(case.session, path)
@@ -673,7 +828,7 @@ async def test_control_error_exposes_logical_owner_without_native_path(queue_cas
     case.accept()
     native = str(case.workspace.session_dir(case.session) / "private-index.sqlite")
 
-    def reject(session_id: str, thread_id: str, *, validate_inputs: bool = False):
+    def reject(session_id: str, thread_id: str, *, validate_inputs: bool = False, include_composer_payloads: bool = False):
         raise OSError(5, "队列读取失败", native)
 
     monkeypatch.setattr(case.saver, "execution_queue_snapshot", reject)

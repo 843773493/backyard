@@ -22,7 +22,7 @@ export function selectPluginTheme(configuration: IConfigurationService, selectio
   });
 }
 
-export function pluginThemeAssetUrl(selection: PluginThemeSelection, version: string, kind: 'background' | 'ornament' | 'texture', path = ''): string {
+export function pluginThemeAssetUrl(selection: PluginThemeSelection, version: string, kind: 'background' | 'ornament' | 'texture' | 'scene', path = ''): string {
   const base = [selection.gateway_id, selection.package_id, version, selection.plugin_id, selection.theme_id].map(encodeURIComponent).join('/');
   const suffix = path ? '/' + path.split('/').map(encodeURIComponent).join('/') : '';
   return new URL(`/api/gateway/theme-packages/${base}/${kind}${suffix}`, location.href).href;

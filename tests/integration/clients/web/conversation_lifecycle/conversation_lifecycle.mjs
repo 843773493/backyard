@@ -1772,7 +1772,7 @@ async function selectSession(owner) {
   return thread;
 }
 
-async function sendPrompt(owner, prompt) {
+async function sendPrompt(owner, prompt, { expectQueued = false } = {}) {
   const { page, sessionId, threadId } = owner;
   const pathname = `/api/v1/sessions/${sessionId}/threads/${threadId}/messages`;
   const isTargetRequest = request => request.method() === "POST"
@@ -1780,10 +1780,11 @@ async function sendPrompt(owner, prompt) {
     && request.headers()["x-boxteam-workspace-id"] === owner.workspaceId
     && request.headers()["x-boxteam-target-gateway-id"] === owner.gatewayId;
   const thread = threadSurface(owner);
-  await thread.getByTestId("composer-input").fill(prompt);
+  const input = thread.getByTestId("composer-input");
+  await input.fill(prompt);
   const [responseResult, clickResult] = await Promise.allSettled([
     page.waitForResponse(response => isTargetRequest(response.request()), { timeout: 30_000 }),
-    thread.getByTestId("composer-send").click(),
+    expectQueued ? input.press("Enter") : thread.getByTestId("composer-send").click(),
   ]);
   if (clickResult.status === "rejected") throw clickResult.reason;
   if (responseResult.status === "rejected") throw responseResult.reason;
@@ -1800,10 +1801,16 @@ async function sendPrompt(owner, prompt) {
     "Composer 准入回执必须保留实际请求身份");
   assert.equal(responseBody.data.thread_id, threadId);
   const jobId = responseBody?.data?.job_id;
-  assert.equal(typeof jobId, "string", "Composer 响应缺少 job_id");
   const turnId = responseBody?.data?.turn_id;
-  canonicalUuid7(turnId, "turn");
-  assert.notEqual(turnId, jobId, "Composer 不能以 Job 身份代替 Turn");
+  if (expectQueued) {
+    assert.equal(responseBody.data.disposition, "queued");
+    assert.equal(jobId, null);
+    assert.equal(turnId, null);
+  } else {
+    assert.equal(typeof jobId, "string", "已开轮的 Composer 响应缺少 job_id");
+    canonicalUuid7(turnId, "turn");
+    assert.notEqual(turnId, jobId, "Composer 不能以 Job 身份代替 Turn");
+  }
   assert.equal(typeof responseBody.data.message_id, "string");
   assert.ok(responseBody.data.message_id.length > 0);
   return { payload, jobId, turnId, requestId: responseBody.request_id, accepted: responseBody.data };
@@ -4124,7 +4131,9 @@ async function runLifecycleExecutionDeletion(surface) {
           sent = await sendOwnerPrompt(owner, `在 ${actor} 边界与删除竞争。`);
           admitted = await testControl({ action: "acknowledged_match", ...actorBarrier });
           if (actor === "rehydrate") assert.deepEqual(admitted.details.graph_binding, binding);
-          if (actor === "execution") queued = await sendOwnerPrompt(owner, "排队输入必须由同一次删除收敛。");
+          if (actor === "execution") {
+            queued = await sendPrompt(owner, "排队输入必须由同一次删除收敛。", { expectQueued: true });
+          }
         }
         const before = await readSnapshot();
         if (operationFirst) {
@@ -4140,7 +4149,11 @@ async function runLifecycleExecutionDeletion(surface) {
             assert.equal(admitted.details.turn_id, sent.turnId);
           }
           assert.equal(before.queue.find((row) => row.job_id === sent.jobId).phase, "started");
-          if (queued) assert.equal(before.queue.find((row) => row.job_id === queued.jobId).phase, "queued");
+          if (queued) {
+            const waiting = before.queue.find(row => row.composer_message_id === queued.accepted.message_id);
+            assert.equal(waiting.phase, "queued");
+            assert.equal(waiting.job_id, null);
+          }
         }
         await enqueueNavigationIntent(owner, operation);
         await testControl({ action: "acknowledged", ...deletion });
@@ -4176,14 +4189,17 @@ async function runLifecycleExecutionDeletion(surface) {
         if (!operationFirst) assert.deepEqual(after, before, "删除先行不得补建 execution、队列或历史");
         else {
           assert.deepEqual(after.executions.map((row) => row.execution_id), before.executions.map((row) => row.execution_id));
-          for (const accepted of [sent, queued].filter(Boolean)) {
-            const original = before.executions.find((row) => row.job_id === accepted.jobId);
-            const finished = after.executions.find((row) => row.job_id === accepted.jobId);
-            for (const key of ["execution_id", "session_id", "thread_id", "turn_id", "accepted_ingress_id", "admission_idempotency_key", "admission_payload_hash"]) assert.equal(finished[key], original[key]);
-            assert.notEqual(finished.outcome, "unknown", "物理隔离前必须结算原 execution");
-            assert.equal(after.queue.find((row) => row.job_id === accepted.jobId).phase, "terminal");
+          const original = before.executions.find(row => row.job_id === sent.jobId);
+          const finished = after.executions.find(row => row.job_id === sent.jobId);
+          for (const key of ["execution_id", "session_id", "thread_id", "turn_id", "accepted_ingress_id", "admission_idempotency_key", "admission_payload_hash"]) assert.equal(finished[key], original[key]);
+          assert.notEqual(finished.outcome, "unknown", "物理隔离前必须结算原 execution");
+          assert.equal(after.queue.find(row => row.job_id === sent.jobId).phase, "terminal");
+          if (queued) {
+            const withdrawn = after.queue.find(row => row.composer_message_id === queued.accepted.message_id);
+            assert.equal(withdrawn.phase, "terminal");
+            assert.equal(withdrawn.composer_result, "withdrawn");
+            assert.equal(withdrawn.job_id, null);
           }
-          if (queued) assert.equal(after.executions.find((row) => row.job_id === queued.jobId).outcome, "cancelled");
         }
         const graphAfterDrain = (await testControl({ action: "events" })).filter((event) =>
           GRAPH_PHASES.has(event.phase) && event.details?.session_id === owner.sessionId);

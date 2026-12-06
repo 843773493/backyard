@@ -69,6 +69,7 @@ function session(): Session {
     title: "待处理队列错误语义",
     title_source: "user",
     parent_session_id: null,
+    archived_at: undefined,
     created_at: "2026-09-22T00:00:00Z",
     updated_at: "2026-09-22T00:00:00Z",
   };

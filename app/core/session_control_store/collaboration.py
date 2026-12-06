@@ -321,6 +321,22 @@ class CollaborationMixin:
             self._collaboration_member_from_row(row) for row in rows
         )
 
+    @staticmethod
+    def _team_member_revision(connection: sqlite3.Connection, team_id: str, thread_id: str) -> int:
+        row = connection.execute(
+            "SELECT CASE WHEN json_extract(b.board_json,'$.coordinator_thread_id')=? THEN 0 "
+            "ELSE m.registered_revision END FROM collaboration_boards b "
+            "LEFT JOIN collaboration_team_memberships m ON m.team_id=b.team_id AND m.child_thread_id=? "
+            "WHERE b.team_id=?", (thread_id, thread_id, team_id),
+        ).fetchone()
+        if row is None or row[0] is None:
+            raise PermissionError("目标或来源 Thread 不具有当前团队成员资格")
+        return row[0]
+
+    def team_member_revision(self, team_id: str, thread_id: str) -> int:
+        self._ensure_open()
+        return self._team_member_revision(self._connection, team_id, thread_id)
+
     def list_team_memberships(self) -> tuple[dict[str, object], ...]:
         """只投影当前资格；委派的初始准入状态继续来自原 intent。"""
         self._ensure_open()

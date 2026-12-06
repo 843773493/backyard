@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+DIRECTED_TARGET_INELIGIBLE = "directed_target_ineligible"
+
 COMMUNICATION_CONTRACT_ERROR_CODES: frozenset[str] = frozenset(
     {
         "communication-target-not-main",
@@ -32,3 +34,13 @@ class CommunicationContractError(Exception):
         super().__init__(f"{code}: {detail}")
         self.code = code
         self.detail = detail
+
+
+class CommunicationRelayRefused(Exception):
+    """协议拒绝与转发后未确认使用不同的结算结论。"""
+
+    def __init__(self, code: str, message: str, *, unconfirmed: bool) -> None:
+        self.code = code
+        self.unconfirmed = unconfirmed
+        outcome = "目标结果未确认；仅可恢复原操作" if unconfirmed else "该次请求未获授权转交"
+        super().__init__(f"{outcome}：{message} ({code})")

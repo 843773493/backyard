@@ -22,7 +22,7 @@ from app.domain.itemized.hashing import (
     canonical_json_bytes_and_hash,
     sha256_jcs,
 )
-from app.domain.itemized.identity.refs import ref_identity
+from app.domain.itemized.identity.refs import ContextRef, ref_identity
 from app.domain.itemized.plans.request import ContextRequestPlan
 from app.domain.itemized.records import CanonicalItemRecord
 from app.domain.itemized.resource_activation import ResourceActivationSnapshotRef
@@ -164,6 +164,7 @@ def seal_snapshot(
     validated_predecessors: _ValidatedPredecessors | None = None,
     model_capacity: ModelCapacity | None = None,
     prepared_request: ProviderContextRequest | None = None,
+    composer_supplements: tuple[CanonicalItemRecord, ...] = (),
 ) -> tuple[ContextAssemblySealReceipt, ContextProjectionResult | None]:
     source_refs = tuple(
         entry.ref for entry in snapshot.selection
@@ -186,9 +187,15 @@ def seal_snapshot(
                 raise ValueError("source-mismatch: wire seal 缺少已绑定 prefix")
             # wire 首次投影、tool preflight 与 source 验证只消费本次 fresh 读。
             # read_ref_items 返回前已关闭读 snapshot，后续 projector 不持有读锁。
+            transient = {
+                ref_identity(ContextRef.canonical_item(item, session_id=session_id, thread_id=thread_id)): item
+                for item in composer_supplements
+            }
             items = owner._storage.storage.read_ref_items(
-                session_id, thread_id, refs=source_refs, checkpoint_ns=checkpoint_ns,
+                session_id, thread_id, refs=tuple(ref for ref in source_refs if ref_identity(ref) not in transient),
+                checkpoint_ns=checkpoint_ns,
             )
+            items.update(transient)
             snapshot, projection = _project_wire_snapshot(
                 owner, snapshot, sealed_plan, items, prepared_details, wire[0], wire[1], checkpoint_ns,
                 activation_binding.snapshot if activation_binding is not None else None,
@@ -335,6 +342,7 @@ def seal_snapshot(
             detail_store=owner._detail_store,
             validated_predecessors=validated_predecessors,
             provider_preflight=prepared_request is not None and snapshot.selection_policy != "derived_request",
+            composer_supplements=composer_supplements,
         )
         return receipt, projection
     except BaseException as error:

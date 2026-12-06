@@ -213,7 +213,11 @@ class WorkspaceRuntimeLifecycleService:
                     queue_record=claim.record, queue_claim=claim,
                 )
                 paused = self._job_service.advancement_paused(admission.session_id, admission.thread_id)
-                interrupted = await self._message_stream_store.has_requested_interrupt(admission)
+                interrupt_id = await self._message_stream_store.requested_interrupt_id(admission)
+                if admission.turn_id is None:
+                    internal_interrupt = self._terminal_status_writer.internal_execution_interrupt(admission)
+                    interrupt_id = None if internal_interrupt is None else internal_interrupt.interrupt_request_id
+                interrupted = interrupt_id is not None
                 if interrupted and paused:
                     pause = await self._execution_queue_service.pause_state(admission.session_id, admission.thread_id)
                     if pause is not None and pause.execution_id == admission.execution_id:
@@ -241,7 +245,8 @@ class WorkspaceRuntimeLifecycleService:
                         )
                         if not self._terminal_status_writer.mark_job_terminal_status(
                             session_id=admission.session_id, thread_id=admission.thread_id,
-                            job_id=job.job_id, status="execution_lost", failure=failure,
+                            job_id=job.job_id, status="cancelled" if interrupted else "execution_lost", failure=failure,
+                            interrupt_request_id=interrupt_id,
                         ):
                             raise RuntimeError("原持久执行缺少 terminal admission")
                         now = datetime.now(UTC)
@@ -249,7 +254,8 @@ class WorkspaceRuntimeLifecycleService:
                             event_id=create_prefixed_id("evt"), job_id=job.job_id, agent_id="runtime_reconciler", timestamp=now,
                             payload=SessionInterruptedPayload(
                                 session_id=admission.session_id, phase="process_exit", interrupted_at=now,
-                                code="execution_lost", message=loss_message, resumable=False,
+                                code="user_interrupt" if interrupted else "execution_lost",
+                                message="重启后结算原打断" if interrupted else loss_message, resumable=False,
                             ),
                         ))
                         reconciled += 1

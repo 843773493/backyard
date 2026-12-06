@@ -852,6 +852,8 @@ def assemble_deep_agent(
         tool_set_producer=tool_set_producer,
         compaction_runtime=compaction_runtime,
         prepare_task_context=prepare_task_context,
+        notify_inputs_changed=(None if job_service is None else
+                               lambda: job_service.notify_execution_input_changed(session_id, thread_id)),
         agent_id=agent_id,
         extension_policy_resolver=resolve_extension_capabilities,
         extension_call_scope=extension_call_scope,

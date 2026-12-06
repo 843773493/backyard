@@ -13,7 +13,7 @@ import {
   writePendingSnapshot,
 } from "../../state/conversations";
 import type {
-  QueueDispatchPolicy,
+  ComposerDelivery,
   PendingRequestList,
   Session,
 } from "../../types/backend";
@@ -152,7 +152,7 @@ export function usePendingRequestActions({
 
   const updatePendingRequestPolicy = useCallback(async (
     messageId: string,
-    queueDispatchPolicy: QueueDispatchPolicy,
+    queueDispatchPolicy: ComposerDelivery,
     expectedThreadRevision?: number,
   ) => {
     const target = requireTarget();

@@ -26,6 +26,7 @@ afterEach(() => { unmount?.(); restores.splice(0).forEach(restore => restore());
 async function mount() {
   const initial = { ...cloneMaps(INITIAL_APP_STATE), currentSessionWorkspaceId: workspace,
     currentSession: { session_id: goal.session_id, thread_id: goal.thread_id, workspace_id: "workspace-one", resource_identity: "session:one", uri: "boxteam://workspace/workspace-one/resources/session/session-one", scope: "workspace", title: "会话",
+      archived_at: undefined,
       created_at: goal.created_at, updated_at: goal.updated_at } };
   const mounted = createSessionGoalControllerHarness({ apiPort: 49_406, initial });
   unmount = await mountReactTestHarness(mounted.Harness, 1);

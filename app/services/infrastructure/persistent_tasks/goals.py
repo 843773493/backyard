@@ -149,6 +149,20 @@ class TaskGoals:
                 sync_version=self._slot_sync_version(connection, self.workspace_id, session_id),
             )
 
+    def goal_activity(self, session_id: str) -> dict[str, object] | None:
+        """读取当前 Goal 的活动字段，不加载目标正文或使用明细。"""
+        with closing(self._store.connection()) as connection:
+            row = connection.execute(
+                "SELECT task_id,lifecycle,json_extract(application_json,'$.status'),"
+                "CAST(json_extract(application_json,'$.control_revision') AS INTEGER) "
+                "FROM persistent_tasks WHERE workspace_id=? AND owner_session_id=? "
+                "AND application_type='goal' AND retired_at IS NULL "
+                "ORDER BY CAST(json_extract(application_json,'$.control_revision') AS INTEGER) DESC LIMIT 1",
+                (self.workspace_id, session_id),
+            ).fetchone()
+        return (None if row is None else
+                dict(zip(("goal_id", "lifecycle", "status", "control_revision"), row, strict=True)))
+
     def goal_model_state(self, session_id: str) -> GoalModelState | None:
         """只读槽位最新控制事实，不加载定义历史或逐 Job 账户。"""
         with closing(self._store.connection()) as connection:

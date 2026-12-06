@@ -9,15 +9,16 @@ import type { TranscriptViewportPosition, TranscriptViewportChangeReason } from 
 import { nodeKey, type TranscriptNodeKey } from '../../../web/src/state/timeline/transcriptNodes.js';
 import { EditorPaneSelectionChangeReason } from '../../upstream/src/vs/workbench/common/editor.js';
 import type { ThreadLocation } from './threadPane.js';
-import { toDisposable, type IDisposable } from '../../upstream/src/vs/base/common/lifecycle.js';
+import { DisposableStore, toDisposable, type IDisposable } from '../../upstream/src/vs/base/common/lifecycle.js';
 import ContentViewSlots from '../../../web/src/components/shell/ContentViewSlots.js';
-import Composer from '../../../web/src/components/composer/Composer.js';
+import Composer, { ComposerUserPreferencesContext } from '../../../web/src/components/composer/Composer.js';
 import type { ModelPickerRequest } from '../../../web/src/state/modelPicker.js';
 import { ComposerModelPicker } from './modelPicker.js';
 import { ComposerDiagnosticsContext } from '../../../web/src/components/composer/ComposerDiagnosticsContext.js';
 import { ThreadSystemNoticeContext } from '../../../web/src/components/composer/ThreadSystemNotices.js';
 import type { ThreadSystemNotice } from '../../../web/src/state/threadStatus.js';
 import { ILogService } from '../../upstream/src/vs/platform/log/common/log.js';
+import { IStorageService, StorageScope, StorageTarget } from '../../upstream/src/vs/platform/storage/common/storage.js';
 import type { ComposerDraftController } from '../../../web/src/hooks/composer/useComposerDraft.js';
 import WarmConfirmProvider from '../../../web/src/components/shell/WarmConfirmProvider.js';
 import { ComposerContext } from '../../../web/src/hooks/app/appContext.js';
@@ -427,8 +428,17 @@ function ChatView({ input, initialSession, initialWorkspaces, presentation, acti
         : error ? <p role="alert">{t('thread.host.initializeFailed', error)}</p> : <p role="status">{t('thread.host.restoring')}</p>}</div>}</div>;
 }
 
+const composerInterruptPreference = 'boxteam.composer.interruptByDefault';
+const composerSteerPreference = 'boxteam.composer.steerOnEnter';
+
 export class ChatSurface {
   private readonly log: ILogService;
+  private readonly storage: IStorageService;
+  private readonly preferenceBindings = new DisposableStore();
+  private readonly setDefaultStopAction = (action: 'pause' | 'interrupt') =>
+    this.storage.store(composerInterruptPreference, action === 'interrupt' ? true : undefined, StorageScope.PROFILE, StorageTarget.MACHINE);
+  private readonly setDefaultEnterAction = (action: 'queue' | 'steer') =>
+    this.storage.store(composerSteerPreference, action === 'steer' ? true : undefined, StorageScope.PROFILE, StorageTarget.MACHINE);
   private readonly surface: ReactSurface;
   private readonly renderDebugOutput: DebugOutputRenderer;
   private readonly renderCodePreview: WorkspaceCodePreviewRenderer;
@@ -454,6 +464,10 @@ export class ChatSurface {
     private readonly initialSession?: Session,
     private readonly presentation?: ReturnType<ThreadInput['getPresentation']>) {
     this.log = instantiation.invokeFunction(accessor => accessor.get(ILogService));
+    this.storage = instantiation.invokeFunction(accessor => accessor.get(IStorageService));
+    this.preferenceBindings.add(this.storage.onDidChangeValue(StorageScope.PROFILE, undefined, this.preferenceBindings)(({ key }) => {
+      if (key === composerInterruptPreference || key === composerSteerPreference) this.render();
+    }));
     this.renderDebugOutput = createDebugOutputRenderer(instantiation);
     this.renderCodePreview = createCodePreviewRenderer(instantiation);
     this.modelPicker = instantiation.createInstance(ComposerModelPicker);
@@ -570,7 +584,7 @@ export class ChatSurface {
   focusConfigurationControl(kind: 'providers' | 'agents'): void {
     this.configurationControl = this.surface.focus(kind === 'providers' ? '.composer-model-pill' : '.composer-agent-button') ? undefined : kind;
   }
-  dispose(): void { this.modelPicker.dispose(); this.itemMenu.dispose(); this.itemActions.dispose(); this.viewport?.cancel(); this.viewport = undefined; this.draft = undefined; this.surface.dispose(); }
+  dispose(): void { this.preferenceBindings.dispose(); this.modelPicker.dispose(); this.itemMenu.dispose(); this.itemActions.dispose(); this.viewport?.cancel(); this.viewport = undefined; this.draft = undefined; this.surface.dispose(); }
   private readonly onPickModel = (request: ModelPickerRequest) => this.modelPicker.show(this.input.owner, request);
   private readonly onUpdate = () => this.render();
   private readonly onError = (message: string) => this.notifications.error(t('thread.host.ownerError', this.input.owner.title, this.input.owner.sessionId, this.input.owner.threadId, message));
@@ -587,10 +601,19 @@ export class ChatSurface {
       else if (result.trace) this.revealLocation({ kind: 'trace', match: result.trace, recordOnly: true });
     })] });
   };
-  private readonly openItemContent = (target: NonNullable<ChatItemMenuRequest['target']>, names: readonly string[]): void => {
+  private readonly openItemContent = (target: NonNullable<ChatItemMenuRequest['target']>, contentName?: string): void => {
     const owner = { ...this.input.owner, sessionId: target.sessionId, threadId: target.threadId };
-    void this.itemActions.openContent(owner, this.groupId, target, names).catch(cause => this.onError(String(cause)));
+    void this.itemActions.openContent(owner, this.groupId, target, contentName).catch(cause => this.onError(String(cause)));
   };
   private readonly openForkSource = (uri: string, label?: string) => this.itemActions.openForkSource(uri, this.groupId, label);
-  private render(): void { this.surface.render(<OpenForkSourceContext.Provider value={this.openForkSource}><TranscriptVisibilityContext.Provider value={this.active}><ChatHoverContext.Provider value={this.itemMenu.bindHover}><ChatItemMenuContext.Provider value={this.showItemMenu}><OpenChatItemContentContext.Provider value={this.openItemContent}><ComposerDiagnosticsContext.Provider value={this.reportComposerDiagnostic}><WorkspaceCodePreviewContext.Provider value={this.renderCodePreview}><DebugOutputContext.Provider value={this.renderDebugOutput}><ChatView input={this.input} initialSession={this.initialSession} initialWorkspaces={this.initialWorkspaces} presentation={this.presentation} editors={this.editors} groupId={this.groupId} commands={this.commands} onPickModel={this.onPickModel} active={this.active} onUpdate={this.onUpdate} onFileOpenMenu={this.onFileOpenMenu} onError={this.onError} onChooseThread={this.onChooseThread} navigation={this.location?.kind === 'viewport' ? undefined : this.location} onViewportReady={this.onViewportReady} onDraftReady={this.onDraftReady} onPositionChange={this.onPositionChange} onCloseNavigation={this.onCloseNavigation} onLocateSystemNotice={this.onLocateSystemNotice} /></DebugOutputContext.Provider></WorkspaceCodePreviewContext.Provider></ComposerDiagnosticsContext.Provider></OpenChatItemContentContext.Provider></ChatItemMenuContext.Provider></ChatHoverContext.Provider></TranscriptVisibilityContext.Provider></OpenForkSourceContext.Provider>); }
+  private render(): void {
+    this.surface.render(<ComposerUserPreferencesContext.Provider value={{
+      defaultStopAction: this.storage.getBoolean(composerInterruptPreference, StorageScope.PROFILE, false) ? 'interrupt' : 'pause',
+      defaultEnterAction: this.storage.getBoolean(composerSteerPreference, StorageScope.PROFILE, false) ? 'steer' : 'queue',
+      setDefaultStopAction: this.setDefaultStopAction,
+      setDefaultEnterAction: this.setDefaultEnterAction,
+    }}>
+      <OpenForkSourceContext.Provider value={this.openForkSource}><TranscriptVisibilityContext.Provider value={this.active}><ChatHoverContext.Provider value={this.itemMenu.bindHover}><ChatItemMenuContext.Provider value={this.showItemMenu}><OpenChatItemContentContext.Provider value={this.openItemContent}><ComposerDiagnosticsContext.Provider value={this.reportComposerDiagnostic}><WorkspaceCodePreviewContext.Provider value={this.renderCodePreview}><DebugOutputContext.Provider value={this.renderDebugOutput}><ChatView input={this.input} initialSession={this.initialSession} initialWorkspaces={this.initialWorkspaces} presentation={this.presentation} editors={this.editors} groupId={this.groupId} commands={this.commands} onPickModel={this.onPickModel} active={this.active} onUpdate={this.onUpdate} onFileOpenMenu={this.onFileOpenMenu} onError={this.onError} onChooseThread={this.onChooseThread} navigation={this.location?.kind === 'viewport' ? undefined : this.location} onViewportReady={this.onViewportReady} onDraftReady={this.onDraftReady} onPositionChange={this.onPositionChange} onCloseNavigation={this.onCloseNavigation} onLocateSystemNotice={this.onLocateSystemNotice} /></DebugOutputContext.Provider></WorkspaceCodePreviewContext.Provider></ComposerDiagnosticsContext.Provider></OpenChatItemContentContext.Provider></ChatItemMenuContext.Provider></ChatHoverContext.Provider></TranscriptVisibilityContext.Provider></OpenForkSourceContext.Provider>
+    </ComposerUserPreferencesContext.Provider>);
+  }
 }

@@ -97,6 +97,20 @@ def pre_archive_session(tmp_path: Path) -> tuple[Path, Path, Path, str, str]:
         source.execute("ALTER TABLE nodes DROP COLUMN archived_at")
         source.execute("PRAGMA user_version=14")
     with closing(sqlite3.connect(control)) as source, source:
+        # 归档的 v24 来源没有后来 v26 增加的通信结构。
+        source.executescript("""
+            DROP TABLE communication_withdrawal_results;
+            DROP TABLE communication_withdrawals;
+            DROP TRIGGER communication_inbox_assign_sequence;
+            DROP INDEX communication_inbox_acceptance_sequence;
+            DROP INDEX communication_inbox_pending_scope;
+            DROP INDEX communication_inbox_bound_job;
+            DROP INDEX communication_inbox_bound_admission;
+            DROP INDEX collaboration_fanouts_pending_target;
+            ALTER TABLE communication_inbox DROP COLUMN acceptance_sequence;
+            ALTER TABLE communication_inbox DROP COLUMN collaboration_json;
+            ALTER TABLE communication_outbox DROP COLUMN collaboration_json;
+        """)
         source.execute("DROP TRIGGER thread_catalog_revision_archive")
         source.execute("DROP TRIGGER thread_catalog_revision_insert")
         source.execute("DROP INDEX idx_thread_catalog_archived")
@@ -183,8 +197,8 @@ def test_initialize_rejects_unrecognized_session_control_before_writing(
     assert not startup_home.exists()
 
 
-def test_initialize_recovers_v37_fork_index_publication(
-    tmp_path: Path, startup_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+def test_initialize_refuses_v37_before_writing_but_recovers_frozen_fork_journal(
+    tmp_path: Path, startup_home: Path, monkeypatch: pytest.MonkeyPatch,
     rollout_v37_schema: Callable[[sqlite3.Connection], None],
 ) -> None:
     workspace = tmp_path / "workspace"
@@ -208,8 +222,8 @@ def test_initialize_recovers_v37_fork_index_publication(
     arguments = ["boxteam", "initialize", "--workspace", str(workspace)]
 
     monkeypatch.setattr("sys.argv", [*arguments, "--preview"])
-    main()
-    assert json.loads(capsys.readouterr().out)["upgrades"]["fork_indexes"]["state"] == "migration_required"
+    with pytest.raises(ValueError, match="v37 无到当前 v40"):
+        main()
     assert not journal.exists() and not startup_home.exists()
     assert index.read_bytes() == sqlite_before
 
@@ -224,28 +238,44 @@ def test_initialize_recovers_v37_fork_index_publication(
 
         patch.setattr(publisher, "atomic_write", fail_on_index)
         with pytest.raises(OSError, match="发布中断"):
-            main()
+            migrate_session_history(workspace, fork_indexes=True)
     frozen = json.loads(journal.read_bytes())
     assert frozen["state"] == "applying" and index.read_bytes() == sqlite_before
 
-    main()
-    upgrades = json.loads(capsys.readouterr().out)["upgrades"]
-    assert upgrades["fork_indexes"]["state"] == upgrades["replay_header_index"]["state"] == "completed"
+    with pytest.raises(ValueError, match="v37 无到当前 v40"):
+        main()
     finished = json.loads(journal.read_bytes())
     assert finished["backup_root"] == frozen["backup_root"]
     original, = finished["assets"]
     assert Path(original["before"]).read_bytes() == sqlite_before
-    with storage.open_read_snapshot(session_id, thread_id) as snapshot:
-        assert snapshot.connection.execute("SELECT * FROM context_view_block_bounds").fetchall() == []
-        assert snapshot.connection.execute(
+    with closing(sqlite3.connect(index)) as connection:
+        assert connection.execute("SELECT * FROM context_view_block_bounds").fetchall() == []
+        assert connection.execute(
             "SELECT 1 FROM sqlite_schema WHERE name='checkpoint_view_namespace_commit'"
         ).fetchone() == (1,)
     assert jsonl.read_bytes() == jsonl_before and jsonl.stat().st_mtime_ns == jsonl_time
 
     upgraded = index.read_bytes()
+    with pytest.raises(ValueError, match="v37 无到当前 v40"):
+        main()
+    assert index.read_bytes() == upgraded
+
+
+def test_initialize_accepts_current_rollout_without_migration(
+    tmp_path: Path, startup_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    workspace = tmp_path / "workspace"
+    sessions = workspace / ".boxteam/sessions"
+    session = session_id_at(datetime(2026, 11, 29, tzinfo=UTC))
+    thread = seed_catalog_session_bundle(sessions, session).main_thread_id
+    storage = RolloutContextStore(sessions).storage
+    storage.initialize(session, thread_id=thread)
+    index = storage.index_path(session, thread_id=thread)
+    before = index.read_bytes()
+    monkeypatch.setattr("sys.argv", ["boxteam", "initialize", "--workspace", str(workspace)])
     main()
     assert json.loads(capsys.readouterr().out)["upgrades"] == {}
-    assert index.read_bytes() == upgraded
+    assert index.read_bytes() == before and startup_home.is_dir()
 
 
 def test_explicit_request_budget_index_upgrade_preserves_original(
@@ -284,7 +314,7 @@ def test_explicit_request_budget_index_upgrade_preserves_original(
 
 @pytest.mark.parametrize("interrupted_step", ["replay_header_index", "turnless_execution_index"])
 def test_startup_rollout_index_upgrade_resumes_and_restores(
-    tmp_path: Path, startup_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    tmp_path: Path, startup_home: Path, monkeypatch: pytest.MonkeyPatch,
     rollout_v37_schema: Callable[[sqlite3.Connection], None], interrupted_step: str,
 ) -> None:
     workspace = tmp_path / "workspace"
@@ -298,7 +328,7 @@ def test_startup_rollout_index_upgrade_resumes_and_restores(
     with closing(sqlite3.connect(index)) as connection, connection:
         rollout_v37_schema(connection)
     if interrupted_step == "turnless_execution_index":
-        # 验证已有 v37→v38 完成 journal 的实例能自动进入下一阶。
+        # 构造已明确选择旧维护阶段的来源，当前启动不得再开启新阶段。
         migrate_session_history(workspace, replay_header_index=True)
     before, body = index.read_bytes(), jsonl.read_bytes()
     body_mtime = jsonl.stat().st_mtime_ns
@@ -308,8 +338,9 @@ def test_startup_rollout_index_upgrade_resumes_and_restores(
     )
     arguments = ["boxteam", "initialize", "--workspace", str(workspace)]
     monkeypatch.setattr("sys.argv", [*arguments, "--preview"])
-    main()
-    assert json.loads(capsys.readouterr().out)["upgrades"][interrupted_step]["state"] == "migration_required"
+    old_version = 37 if interrupted_step == "replay_header_index" else 38
+    with pytest.raises(ValueError, match=f"v{old_version} 无到当前 v40"):
+        main()
     assert not journal.exists() and not startup_home.exists() and index.read_bytes() == before
 
     monkeypatch.setattr("sys.argv", arguments)
@@ -323,31 +354,30 @@ def test_startup_rollout_index_upgrade_resumes_and_restores(
 
         patch.setattr(publisher, "atomic_write", fail_on_index)
         with pytest.raises(OSError, match="发布中断"):
-            main()
+            migrate_session_history(workspace, **{interrupted_step: True})
     frozen = json.loads(journal.read_bytes())
     assert frozen["state"] == "applying" and index.read_bytes() == before
 
-    main()
-    assert json.loads(capsys.readouterr().out)["upgrades"][interrupted_step]["state"] == "completed"
+    new_version = old_version + 1
+    with pytest.raises(ValueError, match=f"v{new_version} 无到当前 v40"):
+        main()
     completed = json.loads(journal.read_bytes())
     assert completed["backup_root"] == frozen["backup_root"]
     original, = completed["assets"]
     assert Path(original["before"]).read_bytes() == before
-    with storage.open_read_snapshot(session_id, thread_id) as snapshot:
-        assert snapshot.connection.execute(
+    with closing(sqlite3.connect(index)) as connection:
+        assert connection.execute(
             "SELECT schema_version,rollout_format_version FROM database_meta",
-        ).fetchone() == (39, 4)
-        assert snapshot.connection.execute(
+        ).fetchone() == (new_version, 4)
+        assert connection.execute(
             "SELECT partial FROM pragma_index_list('item_catalog') WHERE name='item_catalog_turnless_execution_index'",
-        ).fetchone() == (1,)
+        ).fetchone() == ((1,) if new_version == 39 else None)
     upgraded = index.read_bytes()
-    main()
-    assert json.loads(capsys.readouterr().out)["upgrades"] == {}
+    with pytest.raises(ValueError, match=f"v{new_version} 无到当前 v40"):
+        main()
     assert index.read_bytes() == upgraded
 
-    restored = migrate_session_history(workspace, turnless_execution_index=True, restore=True)
-    if interrupted_step == "replay_header_index":
-        restored = migrate_session_history(workspace, replay_header_index=True, restore=True)
+    restored = migrate_session_history(workspace, restore=True, **{interrupted_step: True})
     assert restored is not None and restored["state"] == "restored" and index.read_bytes() == before
     assert jsonl.read_bytes() == body and jsonl.stat().st_mtime_ns == body_mtime
     with pytest.raises(RuntimeError, match="已显式回退"):

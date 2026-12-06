@@ -65,6 +65,7 @@ class ControlOutcome(StrEnum):
 
 
 class CommitKind(StrEnum):
+    COMPOSER_RECEIVED = "composer_received"
     ACCEPTANCE = "acceptance"
     EXECUTION_ADMISSION = "execution_admission"
     ASSEMBLY_SEALED = "assembly_sealed"

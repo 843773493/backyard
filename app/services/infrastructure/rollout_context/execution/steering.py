@@ -38,9 +38,10 @@ _STEER_RECEIPT_SELECT = (
 
 def _has_queued_user_input(connection: sqlite3.Connection, checkpoint_ns: str) -> bool:
     return connection.execute(
-        "SELECT 1 FROM execution_queue q JOIN executions e ON e.execution_id=q.execution_id "
+        "SELECT 1 FROM execution_queue q LEFT JOIN executions e ON e.execution_id=q.execution_id "
         "WHERE q.checkpoint_ns=? AND q.phase='queued' AND q.priority=0 "
-        "AND e.accepted_ingress_id IS NOT NULL AND e.resumed_from_execution_id IS NULL LIMIT 1",
+        "AND (q.composer_operation_id IS NOT NULL OR "
+        "(e.accepted_ingress_id IS NOT NULL AND e.resumed_from_execution_id IS NULL)) LIMIT 1",
         (checkpoint_ns,),
     ).fetchone() is not None
 
@@ -89,8 +90,9 @@ class RolloutExecutionSteeringMixin:
         if row is not None:
             return ExecutionSteerReceipt(*row)
         if connection.execute(
-            "SELECT 1 FROM executions WHERE admission_idempotency_key=? AND session_id=? AND thread_id=?",
-            (operation_id, session_id, thread_id),
+            "SELECT 1 FROM executions WHERE admission_idempotency_key=? AND session_id=? AND thread_id=? "
+            "UNION ALL SELECT 1 FROM execution_queue WHERE checkpoint_ns=? AND composer_operation_id=? LIMIT 1",
+            (operation_id, session_id, thread_id, checkpoint_ns, operation_id),
         ).fetchone() is not None:
             raise SteerConflictError("operation_id 已用于普通执行输入")
         return None
@@ -125,8 +127,9 @@ class RolloutExecutionSteeringMixin:
         )[0]
 
     def steer_request_inputs(self, session_id: str, thread_id: str, execution_id: str, *,
-                             known_message_ids: frozenset[str], checkpoint_ns: str = ""
-                             ) -> tuple[tuple[ExecutionSteerReceipt, ...], tuple[CanonicalItemRecord, ...], str | None]:
+                             known_message_ids: frozenset[str], checkpoint_ns: str = "",
+                             previous_candidate_id: str | None = None,
+                             ) -> tuple[tuple[ExecutionSteerReceipt, ...], tuple[CanonicalItemRecord, ...], str | None, bool]:
         """补齐本次 Graph 缺少的已应用输入和一个候选，正文沿原快照定点读取。"""
         with self._storage.open_read_snapshot(session_id, thread_id, checkpoint_ns=checkpoint_ns) as snapshot:
             receipts = tuple(ExecutionSteerReceipt(*row) for row in snapshot.connection.execute(
@@ -140,7 +143,10 @@ class RolloutExecutionSteeringMixin:
             missing = tuple(receipt.item_id for receipt in selected if receipt.message_id not in known_message_ids)
             items = self._storage.read_items(session_id, thread_id, checkpoint_ns=checkpoint_ns,
                                              item_ids=missing, snapshot=snapshot) if missing else ()
-            return pending, tuple(items), selected[-1].operation_id if selected else None
+            discard = previous_candidate_id is not None and all(
+                receipt.message_id != previous_candidate_id for receipt in selected
+            )
+            return pending, tuple(items), selected[-1].operation_id if selected else None, discard
 
     @staticmethod
     def _next_input_revision(connection: sqlite3.Connection) -> int:
@@ -153,6 +159,7 @@ class RolloutExecutionSteeringMixin:
                                payload: object, payload_kind: str,
                                extensions: Mapping[str, object] | None = None,
                                source_execution_id: str | None = None,
+                               source_kind: str | None = None,
                                checkpoint_ns: str = "") -> ExecutionSteerReceipt:
         for name, value in (("operation_id", operation_id), ("message_id", message_id),
                             ("execution_id", execution_id), ("submission_hash", submission_hash)):
@@ -200,7 +207,8 @@ class RolloutExecutionSteeringMixin:
                 payload_kind=payload_kind, status="completed", payload=payload,
                 producer_ref={"producer_kind": "user", "producer_id": message_id, "invocation_id": execution_id}
                 if source_execution_id is None else {
-                    "producer_kind": "runtime", "producer_id": "team_task_steer", "invocation_id": source_execution_id,
+                    "producer_kind": "runtime", "producer_id": strict_text(source_kind, field="steer source_kind"),
+                    "invocation_id": source_execution_id,
                 },
                 projection_identity=ItemProjectionIdentity(projection_message_id=message_id),
                 turn_id=turn_id, turn_scope=TurnScope.TURN_MEMBER, wire_role="user", extensions=extensions,
@@ -265,6 +273,12 @@ class RolloutExecutionSteeringMixin:
             (snapshot.assembly_id,),
         ).fetchall()
         if selected and selected != [(item_id, snapshot.thread_id)]:
+            if len(selected) == 1 and selected[0][1] == snapshot.thread_id and connection.execute(
+                "SELECT 1 FROM execution_steers WHERE checkpoint_ns=? AND item_id=? "
+                "AND execution_id=? AND status='not_applied' AND reason='withdrawn'",
+                (checkpoint_ns, selected[0][0], snapshot.execution_id),
+            ).fetchone() is not None:
+                raise SteerPendingError("准备期间原协作补充已撤回，须重取候选")
             raise SteerConflictError("请求包含其它 pending 或未应用的 steer 输入")
         if item_id is None:
             return
@@ -289,6 +303,22 @@ class RolloutExecutionSteeringMixin:
             "WHERE item_id=?",
             (snapshot.assembly_id, snapshot.model_call_id, self._next_input_revision(connection), item_id),
         )
+
+    def withdraw_execution_steer(self, session_id: str, thread_id: str, operation_id: str) -> bool:
+        with self._storage.write_connection(session_id, thread_id, "") as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            receipt = self._steer_receipt(connection, session_id, thread_id, operation_id, "")
+            if receipt is None:
+                return False
+            if receipt.status != "pending":
+                return receipt.status == "not_applied" and receipt.reason == "withdrawn"
+            connection.execute(
+                "UPDATE execution_steers SET status='not_applied',reason='withdrawn',revision=? "
+                "WHERE checkpoint_ns='' AND operation_id=? AND status='pending'",
+                (self._next_input_revision(connection), operation_id),
+            )
+            self._storage._commit_connection(connection)
+            return True
 
     def settle_pending_steers(self, connection: sqlite3.Connection, execution_id: str, *,
                               reason: str, checkpoint_ns: str = "") -> None:

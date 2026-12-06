@@ -126,6 +126,7 @@ PROXY_ONLY_DROPPED_HEADERS = GATEWAY_PROXY_DROPPED_HEADERS | {
     "x-boxteam-service-plugin-runtime-manage",
     HISTORY_LOADING_HEADER,
     "x-boxteam-backend-workspace-id",
+    "x-boxteam-communication-origin",
     "cookie",
     COPY_PARTY_URL_HEADER,
     COPY_PARTY_PASSWORD_HEADER,

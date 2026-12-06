@@ -72,7 +72,7 @@ try {
     await composer.locator("input.composer-file-input").setInputFiles({ name, mimeType, buffer });
     if (observeProgress) {
       await expect(composer.locator('[role="progressbar"]:not([aria-valuenow="0"], [aria-valuenow="100"])')).toBeVisible();
-      await expect(composer.locator(".composer-attachment-file-icon")).toHaveCount(0);
+      await expect(composer.locator(".composer-attachments .attachment-file-icon")).toHaveCount(0);
       await composer.screenshot({ path: join(screenshotDir, "composer-attachment-upload-progress.png") });
     }
     const response = await uploaded;

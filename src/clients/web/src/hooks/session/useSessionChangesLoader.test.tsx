@@ -1,3 +1,4 @@
+import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import { afterEach, describe, expect, test } from "bun:test";
 import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
@@ -27,6 +28,7 @@ function session(): Session {
     title: "变更加载器测试",
     title_source: "user",
     parent_session_id: null,
+    archived_at: undefined,
     created_at: "2026-09-02T00:00:00Z",
     updated_at: "2026-09-02T00:00:00Z",
   };
@@ -52,7 +54,7 @@ async function mountChangesLoader(currentSession: Session, apiPort: number) {
     loader = useSessionChangesLoader({
       apiPort,
       currentSession,
-      workspaceId: currentSession.workspace_id,
+      workspaceId: gatewayWorkspaceKey({ gateway_id: "gateway-test", workspace_id: currentSession.workspace_id }),
       setState: (update) => {
         currentState = typeof update === "function" ? update(currentState) : update;
       },
@@ -213,7 +215,7 @@ describe("会话文件变更请求协调", () => {
       loader = useSessionChangesLoader({
         apiPort: 49_405,
         currentSession: activeSession,
-        workspaceId: activeSession.workspace_id,
+        workspaceId: gatewayWorkspaceKey({ gateway_id: "gateway-test", workspace_id: activeSession.workspace_id }),
         setState: (update) => {
           currentState = typeof update === "function" ? update(currentState) : update;
         },
@@ -269,7 +271,7 @@ describe("后台连接控制请求协调", () => {
       loader = useSessionResourceLoader({
         apiPort,
         currentSession: activeSession,
-        workspaceId: activeSession.workspace_id,
+        workspaceId: gatewayWorkspaceKey({ gateway_id: "gateway-test", workspace_id: activeSession.workspace_id }),
         setState: (update) => {
           currentState = typeof update === "function" ? update(currentState) : update;
         },

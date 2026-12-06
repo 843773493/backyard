@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from contextlib import closing
+from dataclasses import asdict
 from typing import cast
 
 from boxteam_plugin_sdk.request_context import (
@@ -35,7 +36,7 @@ from app.domain.itemized.execution_admission import (
     InternalExecutionIntent,
     TaskTrigger,
 )
-from app.domain.itemized.execution_queue import ExecutionQueuePause
+from app.domain.itemized.execution_queue import ExecutionQueuePause, InterruptDependency
 from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
 from app.domain.itemized.runtime_wakeup import RuntimeExecutionWakeup
 from app.prompting import PromptSection, internal_message_factory
@@ -235,6 +236,7 @@ class RuntimeSourceDispatcher:
         expected_agent_id: str | None = None,
         continuation_selection: ThreadSelection | None = None,
         task_trigger: TaskTrigger,
+        interrupt_dependency: InterruptDependency | None = None,
     ) -> MessageRunAccepted:
         validate_internal_message(message.content, message.metadata)
         state_message = message if context_mode == "state" else None
@@ -297,6 +299,7 @@ class RuntimeSourceDispatcher:
                         "background": background, "context_mode": context_mode,
                         "expected_agent_id": expected_agent_id,
                         "task_trigger": task_trigger,
+                        **({"interrupt_dependency": asdict(interrupt_dependency)} if interrupt_dependency is not None else {}),
                     }).rsplit(":", 1)[1],
                     recovery_ref=_WAKEUP_RECOVERY_REF + canonical_json_bytes([execution_id, agent_id, model]).decode(),
                 )
@@ -326,6 +329,7 @@ class RuntimeSourceDispatcher:
                         },
                     ),
                     state_message=state_message, background=background, task_trigger=task_trigger,
+                    interrupt_dependency=interrupt_dependency,
                 )
                 if lease.state == "settling":
                     control.settle_lease(

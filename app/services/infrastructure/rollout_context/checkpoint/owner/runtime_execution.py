@@ -26,12 +26,17 @@ from app.domain.itemized.execution_admission import (
     TurnExecutionIdentity,
 )
 from app.domain.itemized.execution_queue import (
+    ComposerDelivery,
+    ComposerPendingRecord,
+    ComposerQueueInput,
+    ComposerQueueReceipt,
     ExecutionCompletionPage,
     ExecutionQueueDispatch,
     ExecutionQueueInput,
     ExecutionQueuePause,
     ExecutionQueueRecord,
     ExecutionQueueSnapshot,
+    InterruptDependency,
     TurnExecutionState,
 )
 from app.domain.itemized.execution_steering import (
@@ -87,30 +92,68 @@ if TYPE_CHECKING:
 
 
 class RuntimeExecutionOwnerMixin:
+    def enqueue_composer_input(
+        self, session_id: str, thread_id: str, *, operation_id: str, message_id: str,
+        submission_hash: str, delivery: ComposerDelivery, frozen: ComposerQueueInput,
+    ) -> ComposerQueueReceipt:
+        return self._storage.executions.enqueue_composer_input(
+            session_id, thread_id, operation_id=operation_id, message_id=message_id,
+            submission_hash=submission_hash, delivery=delivery, frozen=frozen,
+        )
+
+    def composer_queue_receipt(self, session_id: str, thread_id: str, operation_id: str) -> ComposerQueueReceipt | None:
+        return self._storage.executions.composer_queue_receipt(session_id, thread_id, operation_id)
+
+    def composer_queue_head(self, session_id: str, thread_id: str) -> ComposerPendingRecord | None:
+        return self._storage.executions.composer_queue_head(session_id, thread_id)
+
+    def update_composer_delivery(
+        self, session_id: str, thread_id: str, *, message_id: str, delivery: ComposerDelivery, expected_revision: int,
+    ) -> None:
+        self._storage.executions.update_composer_delivery(
+            session_id, thread_id, message_id=message_id, delivery=delivery, expected_revision=expected_revision,
+        )
+
+    def withdraw_composer_input(self, session_id: str, thread_id: str, *, message_id: str) -> bool:
+        return self._storage.executions.withdraw_composer_input(session_id, thread_id, message_id=message_id)
+
+    def claim_composer_root(
+        self, session_id: str, thread_id: str, *, operation_id: str, claim_owner: str, completed_execution_id: str | None,
+    ) -> ExecutionQueueRecord:
+        return self._storage.executions.claim_composer_root(
+            session_id, thread_id, operation_id=operation_id, claim_owner=claim_owner,
+            completed_execution_id=completed_execution_id,
+        )
+
     def execution_steer_snapshot(self, session_id: str, thread_id: str) -> ExecutionSteerSnapshot:
         return self._storage.executions.execution_steer_snapshot(session_id, thread_id)
 
-    def steer_request_messages(self, admission: ExecutionAdmission, *, known_message_ids: frozenset[str]
-                               ) -> tuple[tuple[ExecutionSteerReceipt, ...], tuple[HumanMessage, ...], str | None]:
-        pending, items, operation = self._storage.executions.steer_request_inputs(
+    def steer_request_messages(
+        self, admission: ExecutionAdmission, *, known_message_ids: frozenset[str], previous_candidate_id: str | None = None,
+    ) -> tuple[tuple[ExecutionSteerReceipt, ...], tuple[HumanMessage, ...], str | None, bool]:
+        pending, items, operation, discard = self._storage.executions.steer_request_inputs(
             admission.session_id, admission.thread_id, admission.execution_id, known_message_ids=known_message_ids,
+            previous_candidate_id=previous_candidate_id,
         )
         codec = LangChainMessageCodec()
         messages = tuple(codec.from_dict(codec.project_message((item,))) for item in items)
         if any(not isinstance(message, HumanMessage) for message in messages):
             raise TypeError("steer 请求输入必须投影为原 canonical user 消息")
-        return pending, messages, operation
+        return pending, messages, operation, discard
 
     def accept_execution_steer(self, session_id: str, thread_id: str, *, execution_id: str,
                                operation_id: str, message_id: str, submission_hash: str,
                                payload: object, payload_kind: str,
                                extensions: Mapping[str, object] | None = None,
-                               source_execution_id: str | None = None) -> ExecutionSteerReceipt:
+                               source_execution_id: str | None = None, source_kind: str | None = None) -> ExecutionSteerReceipt:
         return self._storage.executions.accept_execution_steer(
             session_id, thread_id, execution_id=execution_id, operation_id=operation_id,
             message_id=message_id, submission_hash=submission_hash, payload=payload,
-            payload_kind=payload_kind, extensions=extensions, source_execution_id=source_execution_id,
+            payload_kind=payload_kind, extensions=extensions, source_execution_id=source_execution_id, source_kind=source_kind,
         )
+
+    def withdraw_execution_steer(self, session_id: str, thread_id: str, operation_id: str) -> bool:
+        return self._storage.executions.withdraw_execution_steer(session_id, thread_id, operation_id)
 
     def execution_steer(self, session_id: str, thread_id: str, operation_id: str) -> ExecutionSteerReceipt | None:
         return self._storage.executions.execution_steer(session_id, thread_id, operation_id)
@@ -129,9 +172,6 @@ class RuntimeExecutionOwnerMixin:
 
     def resume_execution_queue(self, session_id: str, thread_id: str, *, pause_id: str, continuation_job_id: str | None = None) -> None:
         self._storage.executions.resume_execution_queue(session_id, thread_id, pause_id=pause_id, continuation_job_id=continuation_job_id)
-
-    def message_submission(self, session_id: str, thread_id: str, operation_id: str) -> ExecutionQueueRecord | None:
-        return self._storage.executions.message_submission(session_id, thread_id, operation_id)
 
     def runtime_input_consumption(
         self, session_id: str, thread_id: str, *, item_id: str, source_id: str,
@@ -173,8 +213,18 @@ class RuntimeExecutionOwnerMixin:
     def execution_queue_owners(self, *, session_id: str | None) -> tuple[MutationIntentOwner, ...]:
         return self._storage.checkpoints.list_checkpoint_owners(session_id=session_id)
 
-    def execution_queue_snapshot(self, session_id: str, thread_id: str, *, validate_inputs: bool = False) -> ExecutionQueueSnapshot:
-        return self._storage.executions.execution_queue_snapshot(session_id, thread_id, validate_inputs=validate_inputs)
+    def execution_queue_snapshot(
+        self, session_id: str, thread_id: str, *, validate_inputs: bool = False, include_composer_payloads: bool = False,
+    ) -> ExecutionQueueSnapshot:
+        return self._storage.executions.execution_queue_snapshot(
+            session_id, thread_id, validate_inputs=validate_inputs, include_composer_payloads=include_composer_payloads,
+        )
+
+    def execution_queue_activity(self, session_id: str, thread_id: str, *, limit: int) -> dict[str, object]:
+        return self._storage.executions.execution_queue_activity(session_id, thread_id, limit=limit)
+
+    def execution_queue_phase(self, session_id: str, thread_id: str, job_id: str) -> str:
+        return self._storage.executions.execution_queue_phase(session_id, thread_id, job_id)
 
     def execution_queue_revision(self, session_id: str, thread_id: str) -> int:
         return self._storage.executions.execution_queue_revision(session_id, thread_id)
@@ -227,41 +277,55 @@ class RuntimeExecutionOwnerMixin:
                     "SELECT execution_id FROM item_catalog WHERE item_id=?", (item_id,),
                 ).fetchone()
                 if row is None:
-                    return None
-                item = storage._read_canonical_item_from_catalog(
-                    connection, session_id=session_id, thread_id=thread_id, checkpoint_ns="", item_id=item_id,
-                )
-                if item.semantic_kind not in {SemanticKind.USER_INPUT, SemanticKind.RUNTIME_NOTICE, SemanticKind.TASK_INPUT} or item.producer_ref["producer_id"] != message_id:
-                    raise RuntimeError("附件消息身份与 canonical 输入不一致")
-                admission = self._storage.executions._read_execution_admission_connection(
-                    connection, session_id=session_id, thread_id=thread_id, execution_id=row[0], checkpoint_ns="",
-                )
-                cursor = self._storage.executions.execution_admission_cursor(admission, connection=connection)
-                if admission.execution_origin == "turn":
-                    if item.turn_scope == TurnScope.TURN_MEMBER:
-                        accepted = connection.execute(
-                            "SELECT item_id FROM execution_steers WHERE item_id=? AND execution_id=?",
-                            (item_id, admission.execution_id),
-                        ).fetchone()
-                    else:
-                        accepted = connection.execute(
-                            "SELECT root_input_item_id FROM turn_records WHERE turn_id=?", (admission.turn_id,),
-                        ).fetchone()
-                else:
-                    accepted = connection.execute(
-                        "SELECT json_extract(metadata_json, '$.notice_item_id') FROM storage_commits WHERE commit_id=?",
-                        (cursor.commit_id,),
+                    pending = connection.execute(
+                        "SELECT composer_received_commit_id FROM execution_queue "
+                        "WHERE checkpoint_ns='' AND composer_message_id=? AND composer_result IS NULL",
+                        (message_id,),
                     ).fetchone()
-                if accepted != (item_id,):
-                    raise RuntimeError("附件消息未绑定原始 canonical 接受提交")
-                references = tuple(uri for (uri,) in connection.execute(
-                    "SELECT resource_uri FROM item_resource_references WHERE item_id=? "
-                    "AND resource_kind='attachment' ORDER BY reference_ordinal", (item_id,),
-                ))
-                payload = task_input_notice(item.payload) if item.semantic_kind == SemanticKind.TASK_INPUT else item.payload
+                    if pending is None:
+                        return None
+                    payload = self._storage.executions._composer_input(connection, pending[0]).payload
+                else:
+                    item = storage._read_canonical_item_from_catalog(
+                        connection, session_id=session_id, thread_id=thread_id, checkpoint_ns="", item_id=item_id,
+                    )
+                    if item.semantic_kind not in {SemanticKind.USER_INPUT, SemanticKind.RUNTIME_NOTICE, SemanticKind.TASK_INPUT} or item.producer_ref["producer_id"] != message_id:
+                        raise RuntimeError("附件消息身份与 canonical 输入不一致")
+                    admission = self._storage.executions._read_execution_admission_connection(
+                        connection, session_id=session_id, thread_id=thread_id, execution_id=row[0], checkpoint_ns="",
+                    )
+                    composer_supplement = connection.execute(
+                        "SELECT 1 FROM execution_queue WHERE checkpoint_ns='' AND composer_message_id=? "
+                        "AND composer_result='applied' AND composer_target_execution_id=?",
+                        (message_id, admission.execution_id),
+                    ).fetchone()
+                    if composer_supplement is None:
+                        if admission.execution_origin != "turn":
+                            cursor = self._storage.executions.execution_admission_cursor(admission, connection=connection)
+                            accepted = connection.execute(
+                                "SELECT json_extract(metadata_json, '$.notice_item_id') FROM storage_commits WHERE commit_id=?",
+                                (cursor.commit_id,),
+                            ).fetchone()
+                        elif item.turn_scope == TurnScope.TURN_MEMBER:
+                            accepted = connection.execute(
+                                "SELECT item_id FROM execution_steers WHERE item_id=? AND execution_id=?",
+                                (item_id, admission.execution_id),
+                            ).fetchone()
+                        else:
+                            accepted = connection.execute(
+                                "SELECT root_input_item_id FROM turn_records WHERE turn_id=?", (admission.turn_id,),
+                            ).fetchone()
+                        if accepted != (item_id,):
+                            raise RuntimeError("附件消息未绑定原始 canonical 接受提交")
+                    payload = task_input_notice(item.payload) if item.semantic_kind == SemanticKind.TASK_INPUT else item.payload
+                    references = tuple(uri for (uri,) in connection.execute(
+                        "SELECT resource_uri FROM item_resource_references WHERE item_id=? "
+                        "AND resource_kind='attachment' ORDER BY reference_ordinal", (item_id,),
+                    ))
+                    attachments = payload.get("attachments", []) if isinstance(payload, Mapping) else []
+                    if references != tuple(entry["file_id"] for entry in attachments):
+                        raise RuntimeError("canonical 附件正文与使用索引不一致")
                 attachments = payload.get("attachments", []) if isinstance(payload, Mapping) else []
-                if references != tuple(entry["file_id"] for entry in attachments):
-                    raise RuntimeError("canonical 附件正文与使用索引不一致")
                 projected = self._storage.attachment_projection.project_attachment_payload(session_id, thread_id, {"attachments": list(attachments)})
                 return tuple(entry["file_id"] for entry in projected["attachments"]
                              if parse_message_attachment_uri(entry["file_id"]).attachment_id is not None)
@@ -281,7 +345,11 @@ class RuntimeExecutionOwnerMixin:
             try:
                 with storage.read_connection(session_id, candidate) as connection:
                     references = tuple(uri for (uri,) in connection.execute(
-                        "SELECT DISTINCT resource_uri FROM item_resource_references WHERE resource_kind='attachment'",
+                        "SELECT resource_uri FROM item_resource_references WHERE resource_kind='attachment' "
+                        "UNION SELECT json_extract(a.value,'$.file_id') FROM composer_input_payloads p "
+                        "JOIN execution_queue q ON q.composer_received_commit_id=p.received_commit_id "
+                        "JOIN json_each(p.payload_json,'$.payload.attachments') a "
+                        "WHERE q.checkpoint_ns='' AND q.composer_result IS NULL",
                     ))
                     projected = self._storage.attachment_projection.project_attachment_payload(session_id, candidate, {
                         "attachments": [{"file_id": uri} for uri in references],
@@ -464,6 +532,7 @@ class RuntimeExecutionOwnerMixin:
         state_message: PreparedInternalMessage | None = None,
         background: bool = False,
         task_trigger: TaskTrigger,
+        interrupt_dependency: InterruptDependency | None = None,
     ) -> RuntimeExecutionWakeup:
         if wakeup.execution_id != intent.execution_id:
             raise ValueError("runtime wakeup 与原执行身份不一致")
@@ -475,7 +544,7 @@ class RuntimeExecutionOwnerMixin:
             model_plan_id=message.response_metadata["boxteam_model_plan_id"],
             queue_dispatch_policy=wakeup.queue_dispatch_policy, gateway_id=wakeup.gateway_id,
             request_id=wakeup.request_id, created_at=wakeup.message_created_at,
-            background=background,
+            background=background, interrupt_dependency=interrupt_dependency,
         )
         state = None if state_message is None else runtime_context_decision(
             wakeup.session_id, wakeup.thread_id, state_message, source_id=wakeup.source_id,

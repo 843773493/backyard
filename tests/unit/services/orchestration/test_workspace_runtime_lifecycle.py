@@ -400,7 +400,7 @@ async def test_startup_restores_only_the_matching_created_and_started_owner(
         terminal_status_writer=writer, session_lifecycle_guard=session_lifecycle_guard,
     )
     # 此用例只登记合成队列身份，真实消息流恢复另由持久队列集成用例验证。
-    monkeypatch.setattr(runtime._message_stream_store, "has_requested_interrupt", AsyncMock(return_value=False))
+    monkeypatch.setattr(runtime._message_stream_store, "requested_interrupt_id", AsyncMock(return_value=None))
     request = _created_request(session_id, thread_id, "job-owner-match")
     # 同 owner 的重复 created/started 保持原恢复身份，不造成第二个 Job。
     for _ in range(2):

@@ -141,20 +141,17 @@ try {
   expect(phaseWrites('open-agent-form')).toEqual([]);
   result.enteredAgentFormAndEditedDraft = true;
 
-  await checkpoint('cancel-save');
-  const cancelledPreflight = page.waitForResponse(response => response.request().method() === 'POST'
-    && new URL(response.url()).pathname === `${sourcePath}/preflight`);
-  await form.getByRole('button', { name: '保存来源', exact: true }).click();
-  await expect(modal).toContainText('保存目标配置来源');
-  await modal.getByRole('button', { name: '取消', exact: true }).click();
-  expect((await cancelledPreflight).status()).toBe(200);
-  expect(phaseWrites('cancel-save').map(item => item.method)).toEqual(['POST']);
-  result.cancelledSourceSaveWithoutPut = true;
-
   await checkpoint('set');
   let unknownSave, blockedQueries = 0, allowReceiptQuery = false;
+  const preflightReady = Promise.withResolvers(), resumeSave = Promise.withResolvers();
   const sourceRoute = async route => {
     const request = route.request(), url = new URL(request.url());
+    if (url.pathname === `${sourcePath}/preflight` && request.method() === 'POST') {
+      const response = await route.fetch();
+      preflightReady.resolve(response.status());
+      await resumeSave.promise;
+      return route.fulfill({ response });
+    }
     if (url.pathname !== sourcePath) return route.continue();
     if (request.method() === 'PUT') {
       const response = await route.fetch(), envelope = await response.json();
@@ -169,15 +166,15 @@ try {
     return route.continue();
   };
   await page.route('**/api/v1/config/sources/**', sourceRoute);
-  const preflightResponse = page.waitForResponse(response => response.request().method() === 'POST'
-    && new URL(response.url()).pathname === `${sourcePath}/preflight`);
   const putRequest = page.waitForRequest(request => request.method() === 'PUT' && new URL(request.url()).pathname === sourcePath);
   await form.getByRole('button', { name: '保存来源', exact: true }).click();
-  await expect(modal).toContainText('保存目标配置来源');
-  await api(`/api/gateway/workspaces/${ownerB.workspace_id}/activate`, ownerB, 'POST', {});
-  await modal.getByRole('button', { name: '保存来源', exact: true }).click();
-  expect((await preflightResponse).status()).toBe(200);
+  try {
+    expect(await preflightReady.promise).toBe(200);
+    expect(phaseWrites('set').map(item => item.method)).toEqual(['POST']);
+    await api(`/api/gateway/workspaces/${ownerB.workspace_id}/activate`, ownerB, 'POST', {});
+  } finally { resumeSave.resolve(); }
   await putRequest;
+  await expect(modal).toBeHidden();
   await expect.poll(() => blockedQueries).toBeGreaterThan(0);
   await expect(form.getByRole('button', { name: '查询原提交', exact: true })).toBeVisible();
   expect(unknownSave?.edit.source_saved).toBe(true);

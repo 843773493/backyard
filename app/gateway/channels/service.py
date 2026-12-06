@@ -700,8 +700,6 @@ class ChannelService(ChannelRegistrationMixin):
                 self._signal()
 
     async def _apply_submission(self, item, result: WorkspaceSubmissionResult) -> None:
-        if result.status == "accepted" and result.turn_id is None:
-            raise ValueError("Workspace 已接收回执缺少 turn_id")
         _, transitioned, _ = self.state.mark_submission(
             chat=item.delivery.chat,
             source_message_id=item.delivery.source_message_id,

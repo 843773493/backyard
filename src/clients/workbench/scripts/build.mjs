@@ -263,7 +263,16 @@ await writeFile(join(dist, 'index.html'), await injectStartupFailure(root, await
 // 私有回调与 Web 共用唯一源文件，不加载 Workbench 或第三方资源。
 await cp(join(root, '../web/mcp-oauth-callback.html'), join(dist, 'mcp-oauth-callback.html'));
 await cp(join(repository, 'LICENSE'), join(dist, 'LICENSE'));
-for (const name of ['LICENSE.txt', 'ThirdPartyNotices.txt']) await cp(join(upstream, name), join(dist, name));
+await cp(join(upstream, 'LICENSE.txt'), join(dist, 'LICENSE.txt'));
+const notices = await Promise.all([
+  readFile(join(upstream, 'ThirdPartyNotices.txt'), 'utf8'),
+  ...['webwallgl', 'mediabunny'].map(async packageName => {
+    const licenseRoot = join(root, 'node_modules', packageName);
+    const { version } = JSON.parse(await readFile(join(licenseRoot, 'package.json'), 'utf8'));
+    return `${packageName}@${version}\n${await readFile(join(licenseRoot, 'LICENSE'), 'utf8')}`;
+  }),
+]);
+await writeFile(join(dist, 'ThirdPartyNotices.txt'), notices.join('\n\n'));
 for (const name of ['LICENSE', 'LICENSE-CODE']) {
   await cp(join(root, 'node_modules/@vscode/codicons', name), join(dist, `CODICONS-${name}.txt`));
 }

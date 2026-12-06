@@ -60,6 +60,8 @@ export type {
   MessageReplayAccepted,
   MessageReplayRequest,
   MessageRunAccepted,
+  ComposerDelivery,
+  ComposerInputAccepted,
   MessageRunRequest,
   PendingRequest,
   PendingRequestList,

@@ -219,12 +219,12 @@ def build_detail(
     )
     projected_users = [user_message(session_id, turn_id, item, index)
                        for index, item in enumerate(user_messages)]
-    receipts = projection.get("steer_receipts", {}) if projection is not None else {}
+    supplements = projection.get("user_supplements", {}) if projection is not None else {}
     for item in projected_users:
-        position = receipts.get(item.message_id)
-        if position is not None:
-            receipt, item.logical_item_ordinal = position
-            item.steer = ExecutionSteerReceiptDTO.model_validate(receipt)
+        if position := supplements.get(item.message_id):
+            item.supplement_item_id, item.logical_item_ordinal, receipt = position
+            if receipt is not None:
+                item.steer = ExecutionSteerReceiptDTO.model_validate(receipt)
     last_model_request = projection.get("last_model_request") if projection is not None else None
     detail = TurnDetailDTO(
         failure=projection.get("failure") if projection is not None else None,

@@ -152,6 +152,50 @@ class ChildThreadRow:
     created_at: str
 
 
+def read_published_child_thread_locator(connection: sqlite3.Connection, thread_id: str) -> str:
+    """共享已发布 child 的精确读取；维护预检不打开运行期控制库。"""
+    validate_thread_id(thread_id)
+    row = connection.execute(
+        "SELECT tc.kind, tc.created_at, "
+        "tcr.state, tcr.final_relative_locator, tcr.child_created_at "
+        "FROM thread_catalog AS tc "
+        "LEFT JOIN thread_creation_records AS tcr "
+        "ON tcr.child_thread_id = tc.thread_id "
+        "WHERE tc.thread_id = ?",
+        (thread_id,),
+    ).fetchone()
+    if row is None:
+        raise KeyError(
+            "thread catalog 不存在目标 child thread: "
+            f"thread_id={thread_id!r}"
+        )
+    if str(row["kind"]) != "child":
+        raise RuntimeError(
+            "目标 thread catalog 行不是 child（fail closed）: "
+            f"thread_id={thread_id!r}, kind={row['kind']!r}"
+        )
+    if row["state"] is None:
+        raise RuntimeError(
+            "child thread 缺少 thread creation record（库被外部改动，"
+            f"fail closed）: thread_id={thread_id!r}"
+        )
+    if str(row["state"]) != "published":
+        raise RuntimeError(
+            "child thread creation record 尚未 published（fail closed）: "
+            f"thread_id={thread_id!r}, state={row['state']!r}"
+        )
+    locator = str(row["final_relative_locator"])
+    validate_thread_relative_locator(locator)
+    if str(row["created_at"]) != str(
+        row["child_created_at"]
+    ) or not locator.endswith(f"/{thread_id}"):
+        raise RuntimeError(
+            "child thread catalog 与 creation record 不一致（fail closed）: "
+            f"thread_id={thread_id!r}, locator={locator!r}"
+        )
+    return locator
+
+
 class ThreadCatalogMixin:
     """SessionControlStore 的 thread catalog 与 lifecycle fence 方法族。
 
@@ -483,47 +527,8 @@ class ThreadCatalogMixin:
         record 未发布或两者的创建时间不一致，都表示控制库被外部改动，
         解析器必须 fail closed。
         """
-        validate_thread_id(thread_id)
         self._ensure_open()
-        row = self._connection.execute(
-            "SELECT tc.kind, tc.created_at, "
-            "tcr.state, tcr.final_relative_locator, tcr.child_created_at "
-            "FROM thread_catalog AS tc "
-            "LEFT JOIN thread_creation_records AS tcr "
-            "ON tcr.child_thread_id = tc.thread_id "
-            "WHERE tc.thread_id = ?",
-            (thread_id,),
-        ).fetchone()
-        if row is None:
-            raise KeyError(
-                "thread catalog 不存在目标 child thread: "
-                f"thread_id={thread_id!r}"
-            )
-        if str(row["kind"]) != "child":
-            raise RuntimeError(
-                "目标 thread catalog 行不是 child（fail closed）: "
-                f"thread_id={thread_id!r}, kind={row['kind']!r}"
-            )
-        if row["state"] is None:
-            raise RuntimeError(
-                "child thread 缺少 thread creation record（库被外部改动，"
-                f"fail closed）: thread_id={thread_id!r}"
-            )
-        if str(row["state"]) != "published":
-            raise RuntimeError(
-                "child thread creation record 尚未 published（fail closed）: "
-                f"thread_id={thread_id!r}, state={row['state']!r}"
-            )
-        locator = str(row["final_relative_locator"])
-        validate_thread_relative_locator(locator)
-        if str(row["created_at"]) != str(
-            row["child_created_at"]
-        ) or not locator.endswith(f"/{thread_id}"):
-            raise RuntimeError(
-                "child thread catalog 与 creation record 不一致（fail closed）: "
-                f"thread_id={thread_id!r}, locator={locator!r}"
-            )
-        return locator
+        return read_published_child_thread_locator(self._connection, thread_id)
 
     def get_fence(self) -> tuple[str, int]:
         """返回 (state, generation)；缺失抛 KeyError。"""

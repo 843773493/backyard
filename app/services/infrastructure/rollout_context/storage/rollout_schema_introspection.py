@@ -336,6 +336,11 @@ class RolloutSchemaIntrospectionMixin:
             "SELECT 1 FROM sqlite_schema WHERE type='index' AND name='item_catalog_turnless_execution_index'",
         ).fetchone() is None:
             raise RuntimeError("schema-incompatible: rollout 缺少无 Turn Item 的执行索引")
+        if schema_version >= 40 and connection.execute(
+            "SELECT 1 FROM pragma_table_info('execution_queue') WHERE name='composer_received_commit_id' "
+            "AND EXISTS (SELECT 1 FROM sqlite_schema WHERE type='table' AND name='composer_input_payloads')",
+        ).fetchone() is None:
+            raise RuntimeError("schema-incompatible: rollout 缺少 Composer 队列接收结构")
         validate_schema_journal(connection, schema_version)
 
     @staticmethod

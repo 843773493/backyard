@@ -122,6 +122,7 @@ export function ChatTurnUserSection({
   }, !actions.editing, () => itemTarget);
 
   if (!userMessage) return null;
+  const userNode = turnUserNode(conversation);
   const userAttachments = userMessage.attachments ?? [];
 
   return (
@@ -129,7 +130,7 @@ export function ChatTurnUserSection({
       <div
         className={actions.editing ? "chat-user-editor"
           : `chat-user-bubble${actions.isInternalDisplayMessage ? " is-internal" : ""}${canInspectRawMessage ? " is-inspectable" : ""}`}
-        {...nodeAttributes(turnUserNode(conversation))}
+        {...nodeAttributes(userNode)}
         role="group"
         aria-label={canInspectRawMessage ? rawMessageAriaLabel : t("chat.itemMenu.user")}
         data-chat-item-id={messageItemId}
@@ -157,7 +158,7 @@ export function ChatTurnUserSection({
                   : undefined}
               />
             ) : null}
-            <MessageSkillSnapshots metadata={userMessage.metadata} target={itemTarget} />
+            <MessageSkillSnapshots metadata={userMessage.metadata} target={itemTarget} userNode={userNode} />
           </>
         )}
         {canInspectRawMessage && rawMessageLoading ? (

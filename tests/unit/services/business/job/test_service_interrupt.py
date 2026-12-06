@@ -127,7 +127,9 @@ async def test_thread_idle_operation_is_atomic_with_job_admission(job_service_fa
     await operation_started.wait()
     admission_task = asyncio.create_task(service.start_job(
         session_id, "与摘要竞争的输入", thread_id=thread_id,
-        message_id="msg_after_compaction", message_created_at=datetime.now(UTC).isoformat(),
+        message_id="msg_after_compaction",
+        message_metadata={"boxteam_model_plan_id": "default"},
+        message_created_at=datetime.now(UTC).isoformat(),
     ))
     try:
         sibling = await asyncio.wait_for(service.run_thread_idle_operation(
@@ -189,7 +191,9 @@ async def test_pause_resume_preserves_current_job_and_execution(
     thread_id = job_fixture_thread_id(session_id)
     dispatch = await service.start_job(
         session_id, "暂停后继续同一执行", thread_id=thread_id,
-        message_id="msg_pause_resume", message_created_at=datetime.now(UTC).isoformat(),
+        message_id="msg_pause_resume",
+        message_metadata={"boxteam_model_plan_id": "default"},
+        message_created_at=datetime.now(UTC).isoformat(),
     )
     job = service._jobs[dispatch.job_id]
     await boundary_executor.started.wait()
@@ -249,7 +253,9 @@ async def test_idle_thread_pause_blocks_new_job_dispatch_until_resume(
     assert snapshot.state == "paused" and snapshot.job_id is None
     dispatch = await service.start_job(
         session_id, "暂停时入队", thread_id=thread_id,
-        message_id="msg_idle_pause", message_created_at=datetime.now(UTC).isoformat(),
+        message_id="msg_idle_pause",
+        message_metadata={"boxteam_model_plan_id": "default"},
+        message_created_at=datetime.now(UTC).isoformat(),
     )
     job = service._jobs[dispatch.job_id]
     assert job.status == JobStatus.queued and job.task is None
@@ -288,6 +294,7 @@ async def test_job_task_starts_in_fresh_context(job_service_factory, session_lif
             "session_context_isolation",
             "run independently", thread_id=job_fixture_thread_id("session_context_isolation"),
             message_id="msg_context_isolation",
+            message_metadata={"boxteam_model_plan_id": "default"},
             message_created_at="2026-07-17T00:00:00+00:00",
         )
         job_id = dispatch.job_id
@@ -333,6 +340,7 @@ async def test_cross_session_job_does_not_leak_langchain_events_to_sender(job_se
             "session_target",
             "target message", thread_id=job_fixture_thread_id("session_target"),
             message_id="msg_target",
+            message_metadata={"boxteam_model_plan_id": "default"},
             message_created_at="2026-07-17T00:00:00+00:00",
         )
         job_id = dispatch.job_id
@@ -525,6 +533,7 @@ async def test_job_control_cancel_queued_job_removes_it_from_queue(job_service_f
             queue_input=ExecutionQueueInput(execution_binding=binding, message_id=message_id, agent_id="default", model_plan_id="default",
                 queue_dispatch_policy="after_execution", gateway_id=None, request_id=None, created_at=now.isoformat()))
         return await service.start_job(session_id, content, thread_id=thread_id, message_id=message_id,
+                                       message_metadata={"boxteam_model_plan_id": "default"},
                                        message_created_at=now.isoformat(), execution_binding=binding)
     await accepted("active", "msg_active")
     queued = await accepted("queued", "msg_queued")
@@ -572,18 +581,21 @@ async def test_start_job_queues_same_session_until_previous_finishes(job_service
         session_id,
         "first", thread_id=job_fixture_thread_id(session_id),
         message_id="msg_first",
+        message_metadata={"boxteam_model_plan_id": "default"},
         message_created_at="2026-07-14T00:00:00+00:00",
     )
     second_dispatch = await service.start_job(
         session_id,
         "second", thread_id=job_fixture_thread_id(session_id),
         message_id="msg_second",
+        message_metadata={"boxteam_model_plan_id": "default"},
         message_created_at="2026-07-14T00:00:01+00:00",
     )
     third_dispatch = await service.start_job(
         session_id,
         "third", thread_id=job_fixture_thread_id(session_id),
         message_id="msg_third",
+        message_metadata={"boxteam_model_plan_id": "default"},
         message_created_at="2026-07-14T00:00:02+00:00",
     )
     first_job_id = first_dispatch.job_id
@@ -643,12 +655,14 @@ async def test_execution_notification_does_not_manufacture_terminal_boundary(job
         session_id,
         "active", thread_id=job_fixture_thread_id(session_id),
         message_id="msg_active",
+        message_metadata={"boxteam_model_plan_id": "default"},
         message_created_at="2026-07-27T00:00:00+00:00",
     )
     queued = await service.start_job(
         session_id,
         "等待中断", thread_id=job_fixture_thread_id(session_id),
         message_id="msg_queued",
+        message_metadata={"boxteam_model_plan_id": "default"},
         message_created_at="2026-07-27T00:00:01+00:00",
         queue_dispatch_policy="after_execution_interrupt",
     )
@@ -686,12 +700,14 @@ async def test_interrupt_releases_after_execution_head_instead_of_stalling_fifo(
         session_id,
         "active", thread_id=job_fixture_thread_id(session_id),
         message_id="msg_active",
+        message_metadata={"boxteam_model_plan_id": "default"},
         message_created_at="2026-07-28T00:00:00+00:00",
     )
     queued = await service.start_job(
         session_id,
         "queued", thread_id=job_fixture_thread_id(session_id),
         message_id="msg_queued",
+        message_metadata={"boxteam_model_plan_id": "default"},
         message_created_at="2026-07-28T00:00:01+00:00",
         queue_dispatch_policy="after_execution",
     )
@@ -744,12 +760,14 @@ async def test_direct_cancel_releases_after_execution_head_without_interrupt_bou
         session_id,
         "active", thread_id=job_fixture_thread_id(session_id),
         message_id="msg_active",
+        message_metadata={"boxteam_model_plan_id": "default"},
         message_created_at="2026-07-28T00:00:00+00:00",
     )
     queued = await service.start_job(
         session_id,
         "queued", thread_id=job_fixture_thread_id(session_id),
         message_id="msg_queued",
+        message_metadata={"boxteam_model_plan_id": "default"},
         message_created_at="2026-07-28T00:00:01+00:00",
         queue_dispatch_policy="after_execution",
     )

@@ -180,6 +180,7 @@ def _write_facts(
         "INSERT OR IGNORE INTO fork_copy_commits SELECT item.commit_id FROM fork_selected_items chosen "
         "JOIN item_catalog item USING(item_id) WHERE item.commit_id IS NOT NULL "
         "UNION SELECT cp.commit_id FROM fork_selected_checkpoints chosen JOIN checkpoints cp USING(checkpoint_id) "
+        "JOIN storage_commits bound USING(commit_id) WHERE bound.commit_mode='metadata_only' "
         "UNION SELECT transition.notice_consumption_acceptance_id FROM fork_selected_transitions chosen "
         "JOIN context_epoch_transitions transition USING(transition_id) "
         "WHERE transition.notice_consumption_acceptance_id IS NOT NULL "
@@ -231,6 +232,13 @@ def _write_facts(
         relation = f"({selection})" if selection.startswith("SELECT ") else selection
         _copy_facts(connection, table, f"{relation} chosen CROSS JOIN main.{table} src "
                     f"ON src.{key}=chosen.{key} WHERE chosen.{key} IS NOT NULL")
+    # 无新 Item 的 checkpoint 只引用源库当时的提交水位，可能碰巧落在未入选的补充正文上。
+    # 前缀库将这个物理水位投影到最近的保留提交；不读入正文，也不制造空的 item-bearing 提交。
+    connection.execute(
+        "UPDATE frozen.checkpoints SET commit_id=(SELECT MAX(bound.commit_id) FROM frozen.storage_commits bound "
+        "WHERE bound.commit_id<=checkpoints.commit_id) WHERE NOT EXISTS "
+        "(SELECT 1 FROM frozen.storage_commits bound WHERE bound.commit_id=checkpoints.commit_id)",
+    )
     # 封存 contribution 与可继续组装的 registry 是不同记录。
     # 从真实封存引用定位 registry 及 overlay，避免导入源 Thread 后续注册的规则。
     _copy_facts(connection, "source_overlays",

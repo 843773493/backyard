@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_THEME_BACKGROUND_OVERLAY, applyBackground, preloadThemeImage,
-  DEFAULT_BACKGROUND, readAppearanceBackground, type AppearanceBackground } from "./theme";
+  DEFAULT_BACKGROUND, readAppearanceBackground, type AppearanceBackground } from "./backgroundImage";
 
 function rootStub() {
   const values = new Map<string, string>();

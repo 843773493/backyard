@@ -70,6 +70,7 @@ class TurnUserMessageDTO(BaseModel):
 
     message_id: str
     steer: ExecutionSteerReceiptDTO | None = None
+    supplement_item_id: str | None = None
     logical_item_ordinal: int | None = Field(default=None, ge=0)
     content: str
     content_truncated: bool = False
@@ -81,6 +82,7 @@ class TurnUserMessageDTO(BaseModel):
 class TurnUserMessageSummaryDTO(BaseModel):
     message_id: str
     steer: ExecutionSteerReceiptDTO | None = None
+    supplement_item_id: str | None = None
     logical_item_ordinal: int | None = Field(default=None, ge=0)
     preview: str = Field(default="", max_length=500)
     content_truncated: bool = False

@@ -201,7 +201,7 @@ export class SourceSettings extends Disposable {
   }
   async querySubmission(): Promise<void> {
     const version = this.model.textEditorModel!.getVersionId();
-    await configSourceFiles(this.files).query(this.resource);
+    await configSourceFiles(this.files).query(this.resource, { acknowledge: true });
     if (this.pendingSubmission) throw new Error(t('settings.editor.originalSaveUnknown', this.pendingSubmission));
     if (!this.model.isDirty() && this.model.textEditorModel!.getVersionId() === version) await this.model.revert();
     this.changed.fire(false);
@@ -330,12 +330,13 @@ export class SourceSettings extends Disposable {
 
 export async function prepareSettingsPane(parent: IInstantiationService, location: TargetSettingsLocation,
   document: SourceDocument | undefined, lifetime: DisposableStore, token: CancellationToken): Promise<IInstantiationService> {
+  if (token.isCancellationRequested) throw new CancellationError();
+  const { gatewayId: entry } = await workspaceContext.ensureReady();
+  if (token.isCancellationRequested) throw new CancellationError();
   const controller = new AbortController(), cancel = token.onCancellationRequested(() => controller.abort(new CancellationError()));
-  const entry = workspaceContext.getSnapshot().gatewayId;
   const invalidate = () => controller.abort(new CancellationError());
-  const auth = onGatewayTokenInvalidated(0, invalidate), context = workspaceContext.subscribe(() => { if (entry && workspaceContext.getSnapshot().gatewayId !== entry) invalidate(); });
+  const auth = onGatewayTokenInvalidated(0, invalidate), context = workspaceContext.subscribe(() => { if (workspaceContext.getSnapshot().gatewayId !== entry) invalidate(); });
   try {
-    if (token.isCancellationRequested) throw new CancellationError();
     const files = parent.invokeFunction(accessor => accessor.get(IFileService));
     const owner = new ConfigurationSourceOwner(location);
     const loaded = document ?? await owner.read(location.source_key, undefined, controller.signal);

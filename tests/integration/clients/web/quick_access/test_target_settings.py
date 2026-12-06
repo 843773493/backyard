@@ -66,7 +66,7 @@ async def test_default_agent_source_command_preserves_owner_and_source(
     result = json.loads(result_path.read_text())
     assert result["phase"] == "complete" and result["pageErrors"] == []
     assert result["cancelledTargetWithoutWrite"] and result["cancelledSourceWithoutWrite"]
-    assert result["cancelledSourceSaveWithoutPut"] and result["readonlyWithoutWrite"]
+    assert result["readonlyWithoutWrite"]
     assert result["enteredAgentFormAndEditedDraft"] and result["savedToFrozenOwner"]
     assert result["unknownSaveResolvedByOriginalKey"]
     assert result["savedPendingShown"] and result["pendingDiscarded"]

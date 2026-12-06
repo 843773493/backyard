@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 
+from app.abstractions.communication import SessionCommunicationProtocol
 from app.abstractions.job_service import JobServiceProtocol
 from app.abstractions.session_read import SessionReaderProtocol
 from app.abstractions.session_subagent import (
@@ -23,7 +24,7 @@ from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.execution_queue import TurnExecutionState
 from app.domain.itemized.runtime_wakeup import RuntimeExecutionWakeup
 from app.schemas.internal_v2.execution_control import ThreadExecutionControlRequest
-from app.schemas.internal_v2.message import ExecutionSteerReceiptDTO, MessageRunAccepted
+from app.schemas.internal_v2.message import MessageRunAccepted
 from app.schemas.internal_v2.team import (
     TeamBoardDTO,
     TeamBoardSummaryDTO,
@@ -39,9 +40,10 @@ from app.schemas.internal_v2.team import (
     TeamTaskStatus,
     TeamWorkMode,
 )
+from app.services.business.communication.admission import DirectedDelivery
 
 from .board_manager import TeamBoardManager
-from .messages import task_steer_message, trusted_team_context
+from .messages import trusted_team_context
 from .rules import (
     TASK_TRANSITIONS,
     find_task,
@@ -54,7 +56,6 @@ if TYPE_CHECKING:
     from app.services.infrastructure.rollout_context.checkpoint.saver import (
         RolloutCheckpointSaver,
     )
-    from app.services.orchestration.session_messages import SessionMessageOrchestrator
     from app.services.orchestration.session_stop import SessionStopService
 
 logger = logging.getLogger(__name__)
@@ -68,14 +69,14 @@ class TeamCoordinationService:
                  session_subagent_service: SessionSubagentProtocol,
                  thread_creation_factory: OwnerThreadCreationFactoryProtocol,
                  saver: RolloutCheckpointSaver, jobs: JobServiceProtocol,
-                 controls: SessionStopService, messages: SessionMessageOrchestrator) -> None:
+                 controls: SessionStopService, communication: SessionCommunicationProtocol) -> None:
         self._store = store
         self._boards = TeamBoardManager(store=store, factory=thread_creation_factory)
         self._sessions = session_service
         self._fanout = fanout
         self._subagents = session_subagent_service
         self._factory = thread_creation_factory
-        self._saver, self._jobs, self._controls, self._messages = saver, jobs, controls, messages
+        self._saver, self._jobs, self._controls, self._communication = saver, jobs, controls, communication
 
     async def create_team(self, *, requester_session_id: str, requester_thread_id: str, name: str) -> TeamBoardDTO:
         session = await self._sessions.get(requester_session_id)
@@ -187,20 +188,12 @@ class TeamCoordinationService:
     async def steer_task(
         self, *, source: ExecutionAdmission, tool_call_id: str, team_id: str, task_id: str,
         expected_execution_id: str, text: str,
-    ) -> ExecutionSteerReceiptDTO:
-        board = self._boards.get_for_coordinator(session_id=source.session_id, thread_id=source.thread_id, team_id=team_id)
-        task = find_task(board, task_id)
-        require_active_member(board, task.assignee_thread_id)
-        self._boards.require_assignment_membership(board, task)
-        if not TASK_TRANSITIONS[task.status] or task.assigned_turn_id is None:
-            raise ClientStateConflictError("团队任务没有可补充的执行")
-        state = await self._task_execution(source.session_id, task, task.assigned_turn_id)
-        if state.execution_id != expected_execution_id:
-            raise ClientStateConflictError("团队任务执行已变化，请刷新后重试")
-        return await self._messages.submit_collaboration_steer(
-            source.session_id, task.assignee_thread_id, expected_execution_id,
-            operation_id=f"team-steer:{source.execution_id}:{tool_call_id}", source_execution_id=source.execution_id,
-            message=task_steer_message(board, task, source, required_text(text, "text")),
+    ) -> dict[str, object]:
+        return await self._communication.steer_team_task(
+            session_id=source.session_id, thread_id=source.thread_id, team_id=team_id, task_id=task_id,
+            operation_id=f"team-steer:{source.execution_id}:{tool_call_id}",
+            directed=DirectedDelivery("steer", expected_execution_id, source.execution_id),
+            text=required_text(text, "text"),
         )
 
     async def _cancel_task(self, session_id: str, thread_id: str, team_id: str,

@@ -15,6 +15,7 @@ function session(
     title: sessionId,
     title_source: "user",
     parent_session_id: parentSessionId,
+    archived_at: undefined,
     created_at: updatedAt,
     updated_at: updatedAt,
   };

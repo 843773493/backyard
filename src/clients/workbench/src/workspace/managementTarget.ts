@@ -7,11 +7,10 @@ import { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/co
 import { t } from '../../../shared/core/i18n/index.js';
 import actionTitles from '../../../shared/core/i18n/actionTitles.en.json';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
-import type { GatewayManagementTargetDTO } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/public.js';
+import type { GatewayManagementDirectoryDTO, GatewayManagementTargetDTO } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/public.js';
 import { listGatewayManagementTargets } from '../../../web/src/gatewayApi.js';
 import { workspaceContext } from './workspaceContext.js';
 import type { GatewayWorkspace } from '../../../web/src/types/backend.js';
-import './managementTarget.css';
 
 type ManagementScope = 'extensions' | 'settings' | 'panel';
 export type ManagementTarget = GatewayManagementTargetDTO;
@@ -106,7 +105,14 @@ export function selectManagementTarget(scope: ManagementScope, target: Managemen
 export async function listManagementTargets(signal?: AbortSignal): Promise<ManagementTarget[]> {
   const entry = workspaceContext.getSnapshot().gatewayId;
   const directory = await listGatewayManagementTargets(0, signal);
-  if (directory.local_gateway_id !== entry || workspaceContext.getSnapshot().gatewayId !== entry) {
+  if (workspaceContext.getSnapshot().gatewayId !== entry) {
+    throw new Error(t('workbench.managementTarget.directoryOwnerMismatch'));
+  }
+  return managementDirectoryTargets(directory);
+}
+
+export function managementDirectoryTargets(directory: GatewayManagementDirectoryDTO): ManagementTarget[] {
+  if (directory.local_gateway_id !== workspaceContext.getSnapshot().gatewayId) {
     throw new Error(t('workbench.managementTarget.directoryOwnerMismatch'));
   }
   // HTTP 的空路由只在目录入口归一，避免本地目标与冻结输入出现两项身份。
@@ -118,7 +124,7 @@ export function managementTargetDisplayName(target: ManagementTarget | undefined
   return target.name;
 }
 
-export async function pickManagementTarget(quickInput: IQuickInputService, scope: Exclude<ManagementScope, 'panel'>,
+async function pickManagementTarget(quickInput: IQuickInputService, scope: Exclude<ManagementScope, 'panel'>,
   targets: readonly ManagementTarget[], current: ManagementTarget, token: CancellationToken): Promise<ManagementTarget | undefined> {
   const picked = await quickInput.pick(targets.map(target => ({
     label: managementTargetDisplayName(target), tooltip: managementTargetDisplayName(target),

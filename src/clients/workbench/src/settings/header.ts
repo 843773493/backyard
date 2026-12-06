@@ -66,6 +66,7 @@ export class SettingsContextHeader extends Disposable {
         chevron.className = status.open ? 'codicon codicon-chevron-down' : 'codicon codicon-chevron-right';
         this.layout();
       });
+      this.statusDetail.style.whiteSpace = 'pre-line';
       status.append(summary, controls, this.statusDetail);
       const inheritance = document.createElement('div');
       status.append(inheritance);
@@ -107,7 +108,7 @@ export class SettingsContextHeader extends Disposable {
     this.sourceSelector?.setOptions(source.document.layers.map(layer => ({ text: labels[layer.layer] ?? layer.source_key,
       description: layer.source_key })), source.document.layers.findIndex(layer => layer.source_key === source.location.source_key));
     this.statusDetail.textContent = t('settings.editor.header', source.location.gateway_id, source.location.workspace_id ?? 'Gateway',
-      sourceStatus(source.document), source.document.writable ? '' : t('settings.editor.readOnlySuffix'), '');
+      sourceStatus(source.document), source.document.writable ? '' : t('settings.editor.readOnlySuffix'));
     const unbound = source.unboundPluginParameters()?.map(plugin => {
       const identity = `${plugin.packageId}/${plugin.pluginId}`;
       return t(plugin.installation === 'declared' ? 'settings.editor.installedUnbound'

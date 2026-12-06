@@ -26,7 +26,7 @@ import type { TaskViewIntent } from '../../../web/src/components/workspace/persi
 import NodeDebugWorkbench from '../../../web/src/components/nodeDebug/NodeDebugWorkbench.js';
 import { useNodeDebugController } from '../../../web/src/hooks/nodeDebug/useNodeDebugController.js';
 import { revealWorkspaceFileEntry } from '../../../web/src/api/workspaceFilesystem.js';
-import { sendExecutionSteer } from '../../../web/src/api/session/sessionMessages.js';
+import { sendTeamExecutionSteer } from '../../../web/src/api/session/sessionMessages.js';
 import { useArchiveFilter, useArchivePage } from './navigation/useArchivePage.js';
 import ChildThreadPanel, { ChildThreadRowButton } from '../../../web/src/components/panels/sessionPanels/ChildThreadPanel.js';
 import type { useChildThreadLoader } from '../../../web/src/hooks/session/useChildThreadLoader.js';
@@ -241,7 +241,7 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
         }}
         onTaskSteer={async (teamId, threadId, executionId, text) => {
           try {
-            await sendExecutionSteer(0, { workspaceKey: owner.workspaceKey, sessionId: owner.sessionId, threadId }, executionId, text, [], teamId);
+            await sendTeamExecutionSteer(0, { workspaceKey: owner.workspaceKey, sessionId: owner.sessionId, threadId }, executionId, text, [], teamId);
           } catch (error: unknown) {
             await children.refresh({ silent: true });
             throw error;

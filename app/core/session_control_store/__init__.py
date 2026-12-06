@@ -160,7 +160,7 @@ class SessionControlStore(
         "boxteam.contract-files:_schema.py",
         "boxteam.contract-files:migrations/*.sql",
         "boxteam.contract-files:/app/core/session_control_*/migrations/*.sql",
-    ] = 25
+    ] = 26
 
     def __init__(self, database_path: Path, *, read_only: bool = False) -> None:
         if not isinstance(database_path, Path):

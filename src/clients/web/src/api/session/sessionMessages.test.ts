@@ -199,8 +199,22 @@ describe("请求日志读取必须带上限，不能无限等待", () => {
   });
 });
 
-describe("发送与重放统一消费真实准入身份", () => {
-  const accepted = {
+describe("发送按原操作对账，重放保留原执行准入", () => {
+  const queued = {
+    operation_id: MESSAGE_OPERATION_ID,
+    message_id: "message-accepted",
+    session_id: "session-accepted",
+    thread_id: "thread-accepted",
+    disposition: "queued",
+    delivery: "after_execution",
+    received_commit_id: 2,
+    revision: 11,
+    job_id: null,
+    turn_id: null,
+    execution_id: null,
+    assembly_id: null,
+  } as const;
+  const replayAccepted = {
     operation_id: MESSAGE_OPERATION_ID,
     message_id: "message-accepted",
     job_id: "job-accepted",
@@ -241,12 +255,12 @@ describe("发送与重放统一消费真实准入身份", () => {
       expect(businessRequests.filter(path => path.includes("/message-submissions/"))).toEqual([]);
     } finally {
       finish(outcome === "accepted"
-        ? Response.json({ data: accepted, request_id: "req-active-send" })
+        ? Response.json({ data: queued, request_id: "req-active-send" })
         : Response.json({ detail: "响应丢失" }, { status: 503 }));
     }
     const result = await sending;
     if (outcome === "accepted") {
-      expect(result.value).toEqual(accepted);
+      expect(result.value).toEqual(queued);
       expect(await loadMessageSubmissions(owner)).toEqual([]);
       expect(businessRequests).toHaveLength(1);
     } else {
@@ -300,7 +314,7 @@ describe("发送与重放统一消费真实准入身份", () => {
       expect(String(init?.body)).not.toContain("data:");
       const [pending] = await loadMessageSubmissions({ workspaceKey: WORKSPACE_KEY, sessionId: "session-accepted", threadId: "thread-accepted" });
       expect(pending.request.message.attachments).toEqual([attachment]);
-      return Response.json({ data: accepted, request_id: "req-send" });
+      return Response.json({ data: queued, request_id: "req-send" });
     });
     const storage = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
     Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: { getItem: () => "test-transfer-client" } });
@@ -315,46 +329,40 @@ describe("发送与重放统一消费真实准入身份", () => {
     await discardSessionAttachment(48_311, "session-accepted", "thread-accepted", WORKSPACE_KEY, uploaded.file_id);
     expect(requests.map(request => request.split(" ")[0])).toEqual(["POST", "POST", "POST", "POST", "POST", "GET", "POST", "DELETE"]);
   });
-  const actions = [
-    { name: "发送消息", run: () => sendUserMessage(48_311, "session-accepted", "实际用户输入", undefined, [],
-      WORKSPACE_KEY, "after_execution", "thread-accepted", MESSAGE_OPERATION_ID) },
-    { name: "重放消息", run: () => replayMessageTurn(48_311, "session-accepted", "message-original", { action: "regenerate" }, WORKSPACE_KEY) },
-  ];
-  for (const action of actions) {
-    test(`${action.name}保留后端独立的 message/Job/Turn/thread`, async () => {
-      installFetchMock(() => Response.json({ data: accepted, request_id: "req-admission-valid" }));
-      await expect(action.run()).resolves.toEqual(accepted);
-    });
-    for (const field of ["message_id", "job_id", "turn_id", "thread_id"] as const) {
-      test(`${action.name}拒绝缺失 ${field}`, async () => {
-        const data: Record<string, unknown> = { ...accepted };
-        delete data[field];
-        installFetchMock(() => Response.json({ data, request_id: "req-admission-missing" }));
-        await expect(action.run()).rejects.toThrow(`${action.name}响应缺少${field === "turn_id" ? "独立的 turn_id" : ` ${field}`}`);
-      });
-    }
-    for (const [field, value] of [
-      ["job_id", "job_other"],
-      ["thread_id", "thread_other"],
-      ["job_status", "running"],
-      ["session_id", ""],
-      ["queue_snapshot_version", -1],
-      ["queue_snapshot_version", 1.5],
-    ] as const) {
-      test(`${action.name}拒绝 dispatch 的无效 ${field}`, async () => {
-        const data = {
-          ...accepted,
-          dispatch: { ...accepted.dispatch, [field]: value },
-        };
-        installFetchMock(() => Response.json({ data, request_id: "req-admission-dispatch-owner" }));
-        await expect(action.run()).rejects.toThrow(`${action.name}响应缺少对应 Job／Thread 的权威队列水位`);
-      });
-    }
-    test(`${action.name}拒绝以 Job 代替 Turn`, async () => {
-      installFetchMock(() => Response.json({ data: { ...accepted, turn_id: accepted.job_id }, request_id: "req-admission-alias" }));
-      await expect(action.run()).rejects.toThrow(`${action.name}响应缺少独立的 turn_id`);
+  const replay = () => replayMessageTurn(48_311, "session-accepted", "message-original", { action: "regenerate" }, WORKSPACE_KEY);
+  test(`重放消息保留后端独立的 message/Job/Turn/thread`, async () => {
+    installFetchMock(() => Response.json({ data: replayAccepted, request_id: "req-admission-valid" }));
+    await expect(replay()).resolves.toEqual(replayAccepted);
+  });
+  for (const field of ["message_id", "job_id", "turn_id", "thread_id"] as const) {
+    test(`重放消息拒绝缺失 ${field}`, async () => {
+      const data: Record<string, unknown> = { ...replayAccepted };
+      delete data[field];
+      installFetchMock(() => Response.json({ data, request_id: "req-admission-missing" }));
+      await expect(replay()).rejects.toThrow(`重放消息响应缺少${field === "turn_id" ? "独立的 turn_id" : ` ${field}`}`);
     });
   }
+  for (const [field, value] of [
+    ["job_id", "job_other"],
+    ["thread_id", "thread_other"],
+    ["job_status", "running"],
+    ["session_id", ""],
+    ["queue_snapshot_version", -1],
+    ["queue_snapshot_version", 1.5],
+  ] as const) {
+    test(`重放消息拒绝 dispatch 的无效 ${field}`, async () => {
+      const data = {
+        ...replayAccepted,
+        dispatch: { ...replayAccepted.dispatch, [field]: value },
+      };
+      installFetchMock(() => Response.json({ data, request_id: "req-admission-dispatch-owner" }));
+      await expect(replay()).rejects.toThrow(`重放消息响应缺少对应 Job／Thread 的权威队列水位`);
+    });
+  }
+  test(`重放消息拒绝以 Job 代替 Turn`, async () => {
+    installFetchMock(() => Response.json({ data: { ...replayAccepted, turn_id: replayAccepted.job_id }, request_id: "req-admission-alias" }));
+    await expect(replay()).rejects.toThrow(`重放消息响应缺少独立的 turn_id`);
+  });
 
   test("发送请求与接受回执保留同一个 operation_id 及精确 owner", async () => {
     let submittedOperationId: string | undefined;
@@ -364,7 +372,7 @@ describe("发送与重放统一消费真实准入身份", () => {
       const request = JSON.parse(String(init?.body)) as { operation_id: string };
       submittedOperationId = request.operation_id;
       return Response.json({
-        data: { ...accepted, operation_id: submittedOperationId },
+        data: { ...queued, operation_id: submittedOperationId },
         request_id: "req-message-operation-id",
       });
     }, { credentialToken: "messages-token" });
@@ -372,6 +380,6 @@ describe("发送与重放统一消费真实准入身份", () => {
     const result = await sendUserMessage(48_311, "session-accepted", "实际用户输入", undefined, [],
       WORKSPACE_KEY, "after_execution", "thread-accepted", MESSAGE_OPERATION_ID);
     expect(submittedOperationId).toBe(MESSAGE_OPERATION_ID);
-    expect(result.operation_id).toBe(submittedOperationId);
+    expect(result).toEqual(queued);
   });
 });

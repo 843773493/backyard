@@ -13,6 +13,17 @@ describe('单一外观设置', () => {
     const appearance = readAppearanceSettings({ overrides: { background: { image: 'https://example.com/lake.webp' } } });
     expect(appearance.overrides.background).toEqual({ image: 'https://example.com/lake.webp' });
   });
+  test('独立场景与配色分别保存；拒绝双来源与无效播放偏好', () => {
+    const scene = { ...selection, theme_id: 'scene' };
+    const background = { scene, playback: { mode: 'still', fit: 'contain' } as const };
+    expect(readAppearanceSettings({ theme: selection, overrides: { background } }))
+      .toEqual({ theme: selection, overrides: { background } });
+    for (const invalid of [
+      { ...background, image: '' }, { scene: { ...scene, version: '1.0.0' } }, { playback: { fit: 'stretch' } },
+    ]) {
+      expect(() => readAppearanceSettings({ overrides: { background: invalid } })).toThrow();
+    }
+  });
   test('角落遮罩只作用于材质，用户可明确关闭', () => {
     const masked = resolveSurfaceMaterial({ fade: 'outer-corners' });
     expect(masked.mask).toContain('luminance');

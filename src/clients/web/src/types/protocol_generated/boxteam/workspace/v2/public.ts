@@ -1257,12 +1257,28 @@ export interface MessageRunRequest {
   selection_revision?: number | undefined;
 }
 
+/** 最初只确认 Thread 内待发身份；Job、Turn 和补充封存在真实消费时产生。 */
+export interface ComposerInputAccepted {
+  operation_id: string;
+  session_id: string;
+  thread_id: string;
+  message_id: string;
+  delivery: string;
+  disposition: string;
+  received_commit_id: number;
+  revision: number;
+  job_id?: string | undefined;
+  execution_id?: string | undefined;
+  turn_id?: string | undefined;
+  assembly_id?: string | undefined;
+}
+
 export interface MessageSubmissionResultDTO {
   session_id: string;
   thread_id: string;
   operation_id: string;
   status: string;
-  accepted?: MessageRunAccepted | undefined;
+  accepted?: ComposerInputAccepted | undefined;
 }
 
 export interface ExecutionSteerRequest {
@@ -1617,7 +1633,7 @@ export interface NodeDebugVariableDTO {
 }
 
 export interface PendingRequestDTO {
-  job_id: string;
+  job_id?: string | undefined;
   message_id: string;
   session_id: string;
   content: string;
@@ -1637,11 +1653,12 @@ export interface PendingRequestDTO {
   gateway_id?: string | undefined;
   thread_id: string;
   turn_id?: string | undefined;
-  execution_binding: { [key: string]: any } | undefined;
+  execution_binding?: { [key: string]: any } | undefined;
   reorderable: boolean;
   request_id?: string | undefined;
   execution_id?: string | undefined;
   task_trigger?: string | undefined;
+  operation_id?: string | undefined;
 }
 
 export interface PendingRequestListDTO {
@@ -1692,7 +1709,7 @@ export interface PendingRequestPolicyUpdateRequest {
 }
 
 export interface PendingRequestSummaryDTO {
-  job_id: string;
+  job_id?: string | undefined;
   message_id: string;
   enqueue_sequence: number;
   queue_dispatch_policy: string;
@@ -3711,9 +3728,13 @@ export interface TurnUserMessageDTO {
   created_at:
     | string
     | undefined;
-  /** 非根输入沿原执行的补充操作回执，缺省表示 canonical Turn 根输入。 */
+  /** 精确协作控制的回执；Composer 补充不是该控制操作。 */
   steer?: ExecutionSteerReceiptDTO | undefined;
-  logical_item_ordinal?: number | undefined;
+  logical_item_ordinal?:
+    | number
+    | undefined;
+  /** 非根用户输入的 canonical Item 坐标；根输入不填。 */
+  supplement_item_id?: string | undefined;
 }
 
 export interface TurnUserMessageSummaryDTO {
@@ -3727,6 +3748,7 @@ export interface TurnUserMessageSummaryDTO {
   created_at: string | undefined;
   steer?: ExecutionSteerReceiptDTO | undefined;
   logical_item_ordinal?: number | undefined;
+  supplement_item_id?: string | undefined;
 }
 
 export interface UiSnapshotResultDTO {
@@ -12825,6 +12847,103 @@ export const MessageRunRequest: MessageFns<MessageRunRequest> = {
   },
 };
 
+function createBaseComposerInputAccepted(): ComposerInputAccepted {
+  return {
+    operation_id: "",
+    session_id: "",
+    thread_id: "",
+    message_id: "",
+    delivery: "",
+    disposition: "",
+    received_commit_id: 0,
+    revision: 0,
+    job_id: undefined,
+    execution_id: undefined,
+    turn_id: undefined,
+    assembly_id: undefined,
+  };
+}
+
+export const ComposerInputAccepted: MessageFns<ComposerInputAccepted> = {
+  fromJSON(object: any): ComposerInputAccepted {
+    return {
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      message_id: isSet(object.message_id) ? globalThis.String(object.message_id) : "",
+      delivery: isSet(object.delivery) ? globalThis.String(object.delivery) : "",
+      disposition: isSet(object.disposition) ? globalThis.String(object.disposition) : "",
+      received_commit_id: isSet(object.received_commit_id) ? globalThis.Number(object.received_commit_id) : 0,
+      revision: isSet(object.revision) ? globalThis.Number(object.revision) : 0,
+      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : undefined,
+      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
+      turn_id: isSet(object.turn_id) ? globalThis.String(object.turn_id) : undefined,
+      assembly_id: isSet(object.assembly_id) ? globalThis.String(object.assembly_id) : undefined,
+    };
+  },
+
+  toJSON(message: ComposerInputAccepted): unknown {
+    const obj: any = {};
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
+    }
+    if (message.session_id !== "") {
+      obj.session_id = message.session_id;
+    }
+    if (message.thread_id !== "") {
+      obj.thread_id = message.thread_id;
+    }
+    if (message.message_id !== "") {
+      obj.message_id = message.message_id;
+    }
+    if (message.delivery !== "") {
+      obj.delivery = message.delivery;
+    }
+    if (message.disposition !== "") {
+      obj.disposition = message.disposition;
+    }
+    if (message.received_commit_id !== 0) {
+      obj.received_commit_id = Math.round(message.received_commit_id);
+    }
+    if (message.revision !== 0) {
+      obj.revision = Math.round(message.revision);
+    }
+    if (message.job_id !== undefined) {
+      obj.job_id = message.job_id;
+    }
+    if (message.execution_id !== undefined) {
+      obj.execution_id = message.execution_id;
+    }
+    if (message.turn_id !== undefined) {
+      obj.turn_id = message.turn_id;
+    }
+    if (message.assembly_id !== undefined) {
+      obj.assembly_id = message.assembly_id;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ComposerInputAccepted>, I>>(base?: I): ComposerInputAccepted {
+    return ComposerInputAccepted.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ComposerInputAccepted>, I>>(object: I): ComposerInputAccepted {
+    const message = createBaseComposerInputAccepted();
+    message.operation_id = object.operation_id ?? "";
+    message.session_id = object.session_id ?? "";
+    message.thread_id = object.thread_id ?? "";
+    message.message_id = object.message_id ?? "";
+    message.delivery = object.delivery ?? "";
+    message.disposition = object.disposition ?? "";
+    message.received_commit_id = object.received_commit_id ?? 0;
+    message.revision = object.revision ?? 0;
+    message.job_id = object.job_id ?? undefined;
+    message.execution_id = object.execution_id ?? undefined;
+    message.turn_id = object.turn_id ?? undefined;
+    message.assembly_id = object.assembly_id ?? undefined;
+    return message;
+  },
+};
+
 function createBaseMessageSubmissionResultDTO(): MessageSubmissionResultDTO {
   return { session_id: "", thread_id: "", operation_id: "", status: "", accepted: undefined };
 }
@@ -12836,7 +12955,7 @@ export const MessageSubmissionResultDTO: MessageFns<MessageSubmissionResultDTO> 
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
       operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
       status: isSet(object.status) ? globalThis.String(object.status) : "",
-      accepted: isSet(object.accepted) ? MessageRunAccepted.fromJSON(object.accepted) : undefined,
+      accepted: isSet(object.accepted) ? ComposerInputAccepted.fromJSON(object.accepted) : undefined,
     };
   },
 
@@ -12855,7 +12974,7 @@ export const MessageSubmissionResultDTO: MessageFns<MessageSubmissionResultDTO> 
       obj.status = message.status;
     }
     if (message.accepted !== undefined) {
-      obj.accepted = MessageRunAccepted.toJSON(message.accepted);
+      obj.accepted = ComposerInputAccepted.toJSON(message.accepted);
     }
     return obj;
   },
@@ -12870,7 +12989,7 @@ export const MessageSubmissionResultDTO: MessageFns<MessageSubmissionResultDTO> 
     message.operation_id = object.operation_id ?? "";
     message.status = object.status ?? "";
     message.accepted = (object.accepted !== undefined && object.accepted !== null)
-      ? MessageRunAccepted.fromPartial(object.accepted)
+      ? ComposerInputAccepted.fromPartial(object.accepted)
       : undefined;
     return message;
   },
@@ -15321,7 +15440,7 @@ export const NodeDebugVariableDTO: MessageFns<NodeDebugVariableDTO> = {
 
 function createBasePendingRequestDTO(): PendingRequestDTO {
   return {
-    job_id: "",
+    job_id: undefined,
     message_id: "",
     session_id: "",
     content: "",
@@ -15346,13 +15465,14 @@ function createBasePendingRequestDTO(): PendingRequestDTO {
     request_id: undefined,
     execution_id: undefined,
     task_trigger: undefined,
+    operation_id: undefined,
   };
 }
 
 export const PendingRequestDTO: MessageFns<PendingRequestDTO> = {
   fromJSON(object: any): PendingRequestDTO {
     return {
-      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : "",
+      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : undefined,
       message_id: isSet(object.message_id) ? globalThis.String(object.message_id) : "",
       session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
       content: isSet(object.content) ? globalThis.String(object.content) : "",
@@ -15381,12 +15501,13 @@ export const PendingRequestDTO: MessageFns<PendingRequestDTO> = {
       request_id: isSet(object.request_id) ? globalThis.String(object.request_id) : undefined,
       execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
       task_trigger: isSet(object.task_trigger) ? globalThis.String(object.task_trigger) : undefined,
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : undefined,
     };
   },
 
   toJSON(message: PendingRequestDTO): unknown {
     const obj: any = {};
-    if (message.job_id !== "") {
+    if (message.job_id !== undefined) {
       obj.job_id = message.job_id;
     }
     if (message.message_id !== "") {
@@ -15461,6 +15582,9 @@ export const PendingRequestDTO: MessageFns<PendingRequestDTO> = {
     if (message.task_trigger !== undefined) {
       obj.task_trigger = message.task_trigger;
     }
+    if (message.operation_id !== undefined) {
+      obj.operation_id = message.operation_id;
+    }
     return obj;
   },
 
@@ -15469,7 +15593,7 @@ export const PendingRequestDTO: MessageFns<PendingRequestDTO> = {
   },
   fromPartial<I extends Exact<DeepPartial<PendingRequestDTO>, I>>(object: I): PendingRequestDTO {
     const message = createBasePendingRequestDTO();
-    message.job_id = object.job_id ?? "";
+    message.job_id = object.job_id ?? undefined;
     message.message_id = object.message_id ?? "";
     message.session_id = object.session_id ?? "";
     message.content = object.content ?? "";
@@ -15494,6 +15618,7 @@ export const PendingRequestDTO: MessageFns<PendingRequestDTO> = {
     message.request_id = object.request_id ?? undefined;
     message.execution_id = object.execution_id ?? undefined;
     message.task_trigger = object.task_trigger ?? undefined;
+    message.operation_id = object.operation_id ?? undefined;
     return message;
   },
 };
@@ -15793,7 +15918,7 @@ export const PendingRequestPolicyUpdateRequest: MessageFns<PendingRequestPolicyU
 
 function createBasePendingRequestSummaryDTO(): PendingRequestSummaryDTO {
   return {
-    job_id: "",
+    job_id: undefined,
     message_id: "",
     enqueue_sequence: 0,
     queue_dispatch_policy: "",
@@ -15806,7 +15931,7 @@ function createBasePendingRequestSummaryDTO(): PendingRequestSummaryDTO {
 export const PendingRequestSummaryDTO: MessageFns<PendingRequestSummaryDTO> = {
   fromJSON(object: any): PendingRequestSummaryDTO {
     return {
-      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : "",
+      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : undefined,
       message_id: isSet(object.message_id) ? globalThis.String(object.message_id) : "",
       enqueue_sequence: isSet(object.enqueue_sequence) ? globalThis.Number(object.enqueue_sequence) : 0,
       queue_dispatch_policy: isSet(object.queue_dispatch_policy) ? globalThis.String(object.queue_dispatch_policy) : "",
@@ -15818,7 +15943,7 @@ export const PendingRequestSummaryDTO: MessageFns<PendingRequestSummaryDTO> = {
 
   toJSON(message: PendingRequestSummaryDTO): unknown {
     const obj: any = {};
-    if (message.job_id !== "") {
+    if (message.job_id !== undefined) {
       obj.job_id = message.job_id;
     }
     if (message.message_id !== "") {
@@ -15847,7 +15972,7 @@ export const PendingRequestSummaryDTO: MessageFns<PendingRequestSummaryDTO> = {
   },
   fromPartial<I extends Exact<DeepPartial<PendingRequestSummaryDTO>, I>>(object: I): PendingRequestSummaryDTO {
     const message = createBasePendingRequestSummaryDTO();
-    message.job_id = object.job_id ?? "";
+    message.job_id = object.job_id ?? undefined;
     message.message_id = object.message_id ?? "";
     message.enqueue_sequence = object.enqueue_sequence ?? 0;
     message.queue_dispatch_policy = object.queue_dispatch_policy ?? "";
@@ -27895,6 +28020,7 @@ function createBaseTurnUserMessageDTO(): TurnUserMessageDTO {
     created_at: undefined,
     steer: undefined,
     logical_item_ordinal: undefined,
+    supplement_item_id: undefined,
   };
 }
 
@@ -27913,6 +28039,7 @@ export const TurnUserMessageDTO: MessageFns<TurnUserMessageDTO> = {
       logical_item_ordinal: isSet(object.logical_item_ordinal)
         ? globalThis.Number(object.logical_item_ordinal)
         : undefined,
+      supplement_item_id: isSet(object.supplement_item_id) ? globalThis.String(object.supplement_item_id) : undefined,
     };
   },
 
@@ -27942,6 +28069,9 @@ export const TurnUserMessageDTO: MessageFns<TurnUserMessageDTO> = {
     if (message.logical_item_ordinal !== undefined) {
       obj.logical_item_ordinal = Math.round(message.logical_item_ordinal);
     }
+    if (message.supplement_item_id !== undefined) {
+      obj.supplement_item_id = message.supplement_item_id;
+    }
     return obj;
   },
 
@@ -27960,6 +28090,7 @@ export const TurnUserMessageDTO: MessageFns<TurnUserMessageDTO> = {
       ? ExecutionSteerReceiptDTO.fromPartial(object.steer)
       : undefined;
     message.logical_item_ordinal = object.logical_item_ordinal ?? undefined;
+    message.supplement_item_id = object.supplement_item_id ?? undefined;
     return message;
   },
 };
@@ -27973,6 +28104,7 @@ function createBaseTurnUserMessageSummaryDTO(): TurnUserMessageSummaryDTO {
     created_at: undefined,
     steer: undefined,
     logical_item_ordinal: undefined,
+    supplement_item_id: undefined,
   };
 }
 
@@ -27988,6 +28120,7 @@ export const TurnUserMessageSummaryDTO: MessageFns<TurnUserMessageSummaryDTO> = 
       logical_item_ordinal: isSet(object.logical_item_ordinal)
         ? globalThis.Number(object.logical_item_ordinal)
         : undefined,
+      supplement_item_id: isSet(object.supplement_item_id) ? globalThis.String(object.supplement_item_id) : undefined,
     };
   },
 
@@ -28014,6 +28147,9 @@ export const TurnUserMessageSummaryDTO: MessageFns<TurnUserMessageSummaryDTO> = 
     if (message.logical_item_ordinal !== undefined) {
       obj.logical_item_ordinal = Math.round(message.logical_item_ordinal);
     }
+    if (message.supplement_item_id !== undefined) {
+      obj.supplement_item_id = message.supplement_item_id;
+    }
     return obj;
   },
 
@@ -28031,6 +28167,7 @@ export const TurnUserMessageSummaryDTO: MessageFns<TurnUserMessageSummaryDTO> = 
       ? ExecutionSteerReceiptDTO.fromPartial(object.steer)
       : undefined;
     message.logical_item_ordinal = object.logical_item_ordinal ?? undefined;
+    message.supplement_item_id = object.supplement_item_id ?? undefined;
     return message;
   },
 };

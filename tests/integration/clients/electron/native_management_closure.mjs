@@ -90,12 +90,11 @@ try {
   const tab = page.locator('.tabs-container .tab.active');
   await expect(tab).toHaveClass(/dirty/);
   assert.equal(result.writes.length, 0, '编辑来源不能自动保存');
-  await form.getByRole('button', { name: '保存来源', exact: true }).click();
-  await expect(confirmation).toContainText('保存目标配置来源');
   const savedResponse = page.waitForResponse(response => response.request().method() === 'PUT' && new URL(response.url()).pathname === sourceUrl);
-  await confirmation.getByRole('button', { name: '保存来源', exact: true }).click();
+  await form.getByRole('button', { name: '保存来源', exact: true }).click();
   const saved = await savedResponse, envelope = await saved.json();
   assert.equal(saved.status(), 200);
+  await expect(confirmation).toBeHidden();
   assert.equal(envelope.data.edit.source_saved, true);
   assert.equal(envelope.request_id, saved.headers()['x-request-id']);
   await expect(tab).not.toHaveClass(/dirty/);

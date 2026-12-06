@@ -111,7 +111,7 @@ try {
       return turn.dataset.turnId === ids.second && before(previous, element) && before(element, user) && before(user, answer);
     }, { first: firstTurnId, second: secondTurnId })).toBe(true);
   };
-  const viewSource = async (part, all) => {
+  const viewSource = async (part, all, directName) => {
     const marker = markerElement(part), before = result.reads.length;
     await marker.locator('.chat-context-marker').hover();
     await marker.locator('.chat-context-marker').click({ button: 'right' });
@@ -123,15 +123,24 @@ try {
     await marker.locator('.chat-context-marker').focus();
     await page.keyboard.press('Shift+F10');
     const contentStarted = performance.now();
-    // 原版菜单在显示 100ms 后才接受 mouseup；键盘接受沿真实 ActionBar，不靠固定 sleep。
-    await acceptMenu('查看上下文内容');
-    const group = all.filter(value => value.context_model_call_id === part.context_model_call_id
-      && value.context_anchor === part.context_anchor && value.context_before_item_id === part.context_before_item_id);
-    if (group.length > 1) {
-      const quick = page.locator('.quick-input-widget');
-      await expect(quick).toBeVisible();
+    if (directName) {
+      await page.keyboard.press('Escape');
+      await marker.locator('.chat-context-marker').click();
+      const source = marker.getByRole('button', { name: directName });
+      await expect(source).toBeVisible();
       expect(result.reads).toHaveLength(before);
-      await quick.locator('.monaco-list-row').nth(group.findIndex(value => value.id === part.id)).click();
+      await source.click();
+    } else {
+      // 键盘接受沿真实 ActionBar，不靠固定 sleep。
+      await acceptMenu('查看上下文内容');
+      const group = all.filter(value => value.context_model_call_id === part.context_model_call_id
+        && value.context_anchor === part.context_anchor && value.context_before_item_id === part.context_before_item_id);
+      if (group.length > 1) {
+        const quick = page.locator('.quick-input-widget');
+        await expect(quick).toBeVisible();
+        expect(result.reads).toHaveLength(before);
+        await quick.locator('.monaco-list-row').nth(group.findIndex(value => value.id === part.id)).click();
+      }
     }
     const editor = page.locator('.editor-group-container.active .editor-instance .monaco-editor').filter({ visible: true });
     await expect(editor).toBeVisible({ timeout: 3000 });
@@ -170,18 +179,21 @@ try {
   await verifyOrder(initial[0]);
   expect(result.reads).toHaveLength(0);
   await page.screenshot({ path: join(artifacts, '01-first-running.png') });
-  await viewSource(initial.find(part => part.context_source_id === 'instruction:agent-instructions'), initial);
+  await viewSource(initial.find(part => part.context_source_id === 'instruction:agent-instructions'), initial, /^Agent 指令/);
   // 复制与查看复用原动作 owner；选择来源、取消均不读正文，接受后只读所选一份。
   const copiedSource = initial.find(part => part.context_source_id === 'instruction:agent-instructions');
   const beforeCopy = result.reads.length;
   await markerElement(copiedSource).locator('.chat-context-marker').click({ button: 'right' });
-  await acceptMenu('复制此项');
-  await expect(page.locator('.quick-input-widget')).toBeVisible();
+  await acceptMenu('复制原文');
+  const sourcePicker = page.locator('.quick-input-widget');
+  await expect(sourcePicker).toBeVisible();
+  await expect(sourcePicker.locator('.monaco-list-row').nth(initial.indexOf(copiedSource))).toContainText('Agent 指令');
+  await expect(sourcePicker).not.toContainText(/sha256|source-full:|instruction:/);
   expect(result.reads).toHaveLength(beforeCopy);
   await page.keyboard.press('Escape');
   expect(result.reads).toHaveLength(beforeCopy);
   await markerElement(copiedSource).locator('.chat-context-marker').click({ button: 'right' });
-  await acceptMenu('复制此项');
+  await acceptMenu('复制原文');
   await expect(page.locator('.quick-input-widget')).toBeVisible();
   expect(result.reads).toHaveLength(beforeCopy);
   await page.evaluate(() => navigator.clipboard.writeText('等待上下文复制'));
@@ -202,7 +214,7 @@ try {
       return response.request().method() === 'POST' && url.pathname === '/api/v1/jobs/control'
         && url.searchParams.get('thread_id') === session.thread_id && response.request().postDataJSON()?.action === 'interrupt';
     }),
-    page.getByRole('menuitem', { name: /^(打断当前执行|Interrupt current execution)$/ }).click(),
+    page.getByRole('menuitem', { name: /^(打断|Interrupt)$/ }).click(),
   ]);
   expect(interrupted.ok()).toBe(true);
   await expect.poll(async () => (await api(`/api/v1/jobs/${first.job_id}`, { headers })).status,
@@ -311,6 +323,12 @@ try {
   await page.keyboard.press('Shift+F10');
   await expect(page.getByRole('menuitem', { name: '查看上下文内容', exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
+  if (await narrowMarker.getAttribute('aria-expanded') === 'false') await narrowMarker.click();
+  await expect(page.getByRole('tooltip').filter({ hasText: /上下文来源/ })).toBeHidden();
+  const narrowSources = markerElement(cancelledSource).getByRole('region', { name: '上下文来源', exact: true });
+  await expect(narrowSources.getByRole('button', { name: /^Agent 指令/ })).toBeVisible();
+  await expect(narrowSources).not.toContainText(/sha256|source-full:|instruction:/);
+  expect(await narrowSources.evaluate(element => element.scrollWidth === element.clientWidth)).toBe(true);
   expect(result.reads).toHaveLength(readsBeforeTheme);
   await page.screenshot({ path: join(artifacts, '05-narrow-themed.png') });
   result.narrowThemeMenu = { width: 720, dark: await dark(), extraContentReads: 0 };

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { act } from "react-test-renderer";
-import type { AttachmentRef, MessageRunRequest, Session } from "../../types/backend";
+import type { AttachmentRef, ComposerInputAccepted, MessageRunRequest, Session } from "../../types/backend";
 import type { AppState } from "../../types/frontend";
 import {
   apiSuccessResponse,
@@ -80,6 +80,7 @@ function session(): Session {
     title: "发送回归",
     title_source: "user",
     parent_session_id: null,
+    archived_at: undefined,
     created_at: "2026-07-20T00:00:00Z",
     updated_at: "2026-07-20T00:00:00Z",
   };
@@ -87,6 +88,7 @@ function session(): Session {
 
 const selection = (sessionId: string, threadId: string) => ({
   session_id: sessionId, thread_id: threadId, revision: 1, agent_id: "default", model_plan_id: "default",
+  session_archived_at: undefined, archived_at: undefined, session_archive_operation: undefined, thread_archive_operation: undefined,
 });
 
 /** 会话级镜像：只保留本文件断言涉及的字段，其余沿用生产初始状态。 */
@@ -190,6 +192,11 @@ function replayResponse(): Response {
   });
 }
 
+function composerReceipt(messageId: string, overrides: Partial<ComposerInputAccepted> = {}) {
+  return { session_id: SESSION_ID, thread_id: "thr_run_actions", message_id: messageId,
+    delivery: "after_execution", disposition: "queued", received_commit_id: 1, revision: 2, ...overrides };
+}
+
 const PENDING_PATH = `/api/v1/sessions/${SESSION_ID}/main-thread/pending-requests`;
 const MESSAGES_PATH = `/api/v1/sessions/${SESSION_ID}/threads/thr_run_actions/messages`;
 const SUBMISSION_QUERY_PREFIX = `/api/v1/sessions/${SESSION_ID}/threads/thr_run_actions/message-submissions/`;
@@ -260,18 +267,14 @@ describe("发送消息状态更新", () => {
       expect(mounted.state().pendingConversations.get(CACHE_KEY)?.[0]?.userMessage?.thread_id).toBe("thr_run_actions");
       expect(mounted.state().sessionAttachmentSummaries.get(CACHE_KEY)?.names).toEqual([attachment.name!]);
       expect(mounted.state().sessionAttachmentSummaries.get(otherScope)?.names).toEqual(["其它工作区.txt"]);
-      resolveSend(apiSuccessResponse({ session_id: SESSION_ID, message_id: "msg_owner_accepted", job_id: "job_owner_accepted",
-        turn_id: "turn_owner_accepted", thread_id: "thr_run_actions", status: "running",
-        dispatch: dispatchFacts({ job_id: "job_owner_accepted", active_job_id: "job_owner_accepted" }) }));
+      resolveSend(apiSuccessResponse(composerReceipt("msg_owner_accepted")));
       await sending;
     } finally {
       if (storage) Object.defineProperty(globalThis, "sessionStorage", storage);
       else Reflect.deleteProperty(globalThis, "sessionStorage");
     }
     expect(uploads).toBe(1);
-    const accepted = mounted.state().pendingConversations.get(CACHE_KEY)?.[0];
-    expect(accepted?.threadId).toBe("thr_run_actions");
-    expect(accepted?.userMessage?.thread_id).toBe("thr_run_actions");
+    expect(mounted.state().pendingConversations.get(CACHE_KEY)).toEqual([]);
     expect(mounted.state().sessionAttachmentSummaries.has(SESSION_ID)).toBe(false);
   });
 
@@ -299,9 +302,7 @@ describe("发送消息状态更新", () => {
       if (path === "/api/v1/sessions" && method === "POST") return creating;
       if (path === "/api/v1/sessions/ses_created_late/threads/thr_created_late/messages" && method === "POST") {
         sentSessions.push("ses_created_late");
-        return apiSuccessResponse({ session_id: "ses_created_late", thread_id: "thr_created_late",
-          message_id: "msg_created_late", job_id: "job_created_late", turn_id: "turn_created_late", status: "running",
-          dispatch: dispatchFacts({ session_id: "ses_created_late", thread_id: "thr_created_late", job_id: "job_created_late", active_job_id: "job_created_late" }) });
+        return apiSuccessResponse(composerReceipt("msg_created_late", { session_id: "ses_created_late", thread_id: "thr_created_late" }));
       }
       return undefined;
     });
@@ -316,7 +317,7 @@ describe("发送消息状态更新", () => {
     expect(mounted.state().currentSession?.session_id).toBe(selected.session_id);
     expect(mounted.state().status).toBe(selectedStatus);
     expect(sentSessions).toEqual(["ses_created_late"]);
-    expect(mounted.state().pendingConversations.get(sessionScopeKey(WORKSPACE_A, "ses_created_late"))?.[0]?.threadId).toBe("thr_created_late");
+    expect(mounted.state().pendingConversations.get(sessionScopeKey(WORKSPACE_A, "ses_created_late"))).toEqual([]);
     expect(mounted.state().pendingConversations.has(CACHE_KEY)).toBe(false);
   });
 
@@ -354,9 +355,7 @@ describe("发送消息状态更新", () => {
     expect(conversations[0]?.pending).toBe(true);
     expect(conversations[1]?.pending).toBe(true);
     expect(queryCalls).toBe(1);
-    secondResponse.release(apiSuccessResponse({ session_id: SESSION_ID, message_id: "msg_second", job_id: "job_second",
-      turn_id: "turn_second", thread_id: "thr_run_actions", status: "running",
-      dispatch: dispatchFacts({ job_id: "job_second", active_job_id: "job_second" }) }));
+    secondResponse.release(apiSuccessResponse(composerReceipt("msg_second")));
     await second;
     nowSpy.mockRestore();
   });
@@ -395,18 +394,8 @@ describe("发送消息状态更新", () => {
     const currentSession = session();
     installGatewayFetch(({ path }) => {
       if (path === MESSAGES_PATH) {
-        return apiSuccessResponse({
-          message_id: "msg_send_regression",
-          job_id: "job_send_regression",
-          turn_id: "turn_send_regression",
-          thread_id: "thr_run_actions",
-          initial_thread_selection: selection("ses_created_on_send", "thr_run_actions"),
-          status: "running",
-          dispatch: dispatchFacts({
-            job_id: "job_send_regression",
-            active_job_id: "job_send_regression",
-          }),
-        });
+        return apiSuccessResponse(composerReceipt("msg_send_regression", { disposition: "opened",
+          execution_id: "exec_regression", turn_id: "turn_regression", job_id: "job_regression" }));
       }
       return undefined;
     }, { token: "test-local-token" });
@@ -414,14 +403,10 @@ describe("发送消息状态更新", () => {
     const mounted = runActions(currentSession);
     await mounted.actions.sendMessage("请只回复：收到");
 
-    expect(mounted.state().status).toBe("已发送，等待生成");
+    expect(mounted.state().status).toBe("消息已接收");
     expect(mounted.state().sessionHistoryReloadNonce).toBe(0);
-    expect(mounted.state().activeJobIdsBySession.get(CACHE_KEY)).toBe(
-      "job_send_regression",
-    );
-    expect(
-      mounted.state().pendingConversations.get(CACHE_KEY)?.[0]?.conversationId,
-    ).toBe("msg_send_regression");
+    expect(mounted.state().activeJobIdsBySession.has(CACHE_KEY)).toBe(false);
+    expect(mounted.state().pendingConversations.get(CACHE_KEY)).toEqual([]);
   });
 
   test("重新生成成功后保留可见的乐观运行回合", async () => {
@@ -444,77 +429,16 @@ describe("发送消息状态更新", () => {
     expect(mounted.state().sessionHistoryReloadNonce).toBe(1);
   });
 
-  test("W10-发送成功分支整体投影后端 dispatch 的全部队列事实", async () => {
-    const currentSession = session();
-    installGatewayFetch(({ path }) => {
-      if (path === MESSAGES_PATH) {
-        return apiSuccessResponse({
-          message_id: "msg_w10_projection",
-          job_id: "job_w10_projection",
-          turn_id: "turn_w10_projection",
-          thread_id: "thr_run_actions",
-          status: "queued",
-          dispatch: dispatchFacts({
-            job_id: "job_w10_projection",
-            job_status: "queued",
-            active_job_id: "job_w10_active",
-            blocked_by_job_id: "job_w10_active",
-            queued_jobs_ahead: 2,
-            queued_job_count: 3,
-            pending_job_count: 4,
-            queue_dispatch_policy: "after_execution_interrupt",
-            enqueue_sequence: 7,
-            queue_snapshot_version: 11,
-          }),
-        });
-      }
-      return undefined;
-    }, { token: "test-w10-token" });
-
-    const mounted = runActions(currentSession);
-    await mounted.actions.sendMessage("投递投影");
-
-    const conversation = mounted.state().pendingConversations.get(CACHE_KEY)?.[0];
-    expect(conversation?.queueDispatchPolicy).toBe("after_execution_interrupt");
-    expect(conversation?.enqueueSequence).toBe(7);
-    expect(conversation?.pendingPosition).toBe(2);
-    expect(conversation?.queueSnapshotVersion).toBe(11);
-    // 此前被逐字段手挑丢掉的队列计数与阻塞来源必须进入前端状态。
-    expect(conversation?.queuedJobCount).toBe(3);
-    expect(conversation?.pendingJobCount).toBe(4);
-    expect(conversation?.blockedByJobId).toBe("job_w10_active");
-  });
-
-  test("W10-后端未提供 queue_dispatch_policy 时不伪造本地默认值", async () => {
-    const currentSession = session();
-    installGatewayFetch(({ path }) => {
-      if (path === MESSAGES_PATH) {
-        return apiSuccessResponse({
-          message_id: "msg_w10_null",
-          job_id: "job_w10_null",
-          turn_id: "turn_w10_null",
-          thread_id: "thr_run_actions",
-          status: "running",
-          dispatch: dispatchFacts({
-            job_id: "job_w10_null",
-            active_job_id: "job_w10_null",
-            pending_job_count: 1,
-          }),
-        });
-      }
-      return undefined;
-    }, { token: "test-w10-token" });
-
-    const mounted = runActions(currentSession);
-    // 请求参数带 after_execution，但后端拒绝提供 queue_dispatch_policy。
-    await mounted.actions.sendMessage("无投递策略", [], "after_execution");
-
-    const conversation = mounted.state().pendingConversations.get(CACHE_KEY)?.[0];
-    expect(conversation?.queueDispatchPolicy).toBeUndefined();
-    expect(conversation?.enqueueSequence).toBeUndefined();
-    expect(conversation?.blockedByJobId).toBeUndefined();
-    expect(conversation?.queuedJobCount).toBe(0);
-    expect(conversation?.pendingJobCount).toBe(1);
+  test("普通接受回执清掉当前冻结项，不覆盖权威队列和已有 Job 镜像", async () => {
+    const current = session();
+    installGatewayFetch(({ path }) => path === MESSAGES_PATH
+      ? apiSuccessResponse(composerReceipt("msg_queued", { delivery: "after_execution_interrupt" }))
+      : undefined);
+    const mounted = runActions(current, stateWithActiveJob(current, "job_observed"));
+    await mounted.actions.sendMessage("已进入队列");
+    expect(mounted.state().status).toBe("已加入待发队列");
+    expect(mounted.state().pendingConversations.get(CACHE_KEY)).toEqual([]);
+    expect(mounted.state().activeJobIdsBySession.get(CACHE_KEY)).toBe("job_observed");
   });
 
   test("发送结果未知时显示原始原因并保留冻结操作，不发起队列猜测", async () => {
@@ -630,18 +554,7 @@ describe("发送消息状态更新", () => {
       if (path === "/api/v1/sessions/ses_created_on_send/threads/thr_run_actions/messages" && method === "POST") {
         expect(JSON.parse(String(init?.body)).selection_revision).toBe(createdSelection.revision);
         observed.sentSessionId = "ses_created_on_send";
-        return apiSuccessResponse({
-          message_id: "msg_created_on_send",
-          job_id: "job_created_on_send",
-          turn_id: "turn_created_on_send",
-          thread_id: "thr_run_actions",
-          status: "running",
-          dispatch: dispatchFacts({
-            session_id: "ses_created_on_send",
-            job_id: "job_created_on_send",
-            active_job_id: "job_created_on_send",
-          }),
-        });
+        return apiSuccessResponse(composerReceipt("msg_created_on_send", { session_id: "ses_created_on_send" }));
       }
       return undefined;
     }, { token: "test-create-on-send-token" });
@@ -704,7 +617,6 @@ describe("在途运行动作的迟到回写不得污染已切到的会话", () =
     let actions: ReturnType<typeof useSessionRunActions> | null = null;
     function Harness(): React.ReactNode {
       actions = useSessionRunActions({
-        receiveExecutionSteer: () => undefined,
         apiPort: 8014,
         currentSession: options.startedSession,
         threadSelection: mirror.current().threadSelection,
@@ -799,7 +711,7 @@ describe("在途运行动作的迟到回写不得污染已切到的会话", () =
     expect(await loadMessageSubmissions({ workspaceKey: WORKSPACE_B, sessionId: SESSION_ID, threadId: "thr_run_actions" })).toEqual([]);
   });
 
-  test("同 Session ID 切到另一工作区后，发送成功保留来源运行态但不改新 owner 状态", async () => {
+  test("同 Session ID 切到另一工作区后，只结清来源冻结输入，不改新 owner 状态", async () => {
     const started = session();
     const { promise: sendResponse, release: releaseSend } =
       createDeferredResult<Response>();
@@ -814,27 +726,12 @@ describe("在途运行动作的迟到回写不得污染已切到的会话", () =
     expect(mirror.current().currentSession?.session_id).toBe(started.session_id);
     expect(mirror.current().currentSessionWorkspaceId).toBe(WORKSPACE_B);
 
-    releaseSend(apiSuccessResponse({
-      message_id: "msg_send_source_owner",
-      job_id: "job_send_source_owner",
-      turn_id: "turn_send_source_owner",
-      thread_id: "thr_run_actions",
-      session_id: started.session_id,
-      status: "running",
-      dispatch: dispatchFacts({
-        job_id: "job_send_source_owner",
-        active_job_id: "job_send_source_owner",
-      }),
-    }));
+    releaseSend(apiSuccessResponse(composerReceipt("msg_send_source_owner")));
     await sending;
 
     expect(mirror.current().status).toBe("新 owner 状态");
-    expect(
-      mirror.current().pendingConversations.get(CACHE_KEY)?.[0]?.conversationId,
-    ).toBe("msg_send_source_owner");
-    expect(mirror.current().activeJobIdsBySession.get(CACHE_KEY)).toBe(
-      "job_send_source_owner",
-    );
+    expect(mirror.current().pendingConversations.get(CACHE_KEY)).toEqual([]);
+    expect(mirror.current().activeJobIdsBySession.has(CACHE_KEY)).toBe(false);
     expect(mirror.current().activeJobIdsBySession.has(
       sessionScopeKey(WORKSPACE_B, started.session_id),
     )).toBe(false);
@@ -1006,7 +903,6 @@ test("子 Thread 手动压缩传递精确目标，回执保留 scheduled 与原�
   let actions!: ReturnType<typeof useSessionRunActions>;
   function Harness() {
     actions = useSessionRunActions({
-        receiveExecutionSteer: () => undefined,
       apiPort: 0, currentSession: session(), currentThreadId: child,
       threadSelection: selection(SESSION_ID, child),
       activeGatewayWorkspaceId: WORKSPACE_A, currentSessionGatewayWorkspaceId: WORKSPACE_A,
@@ -1046,7 +942,6 @@ test("显式子 Thread 发送始终冻结目标，不改写主线程 metadata", 
   let actions!: ReturnType<typeof useSessionRunActions>;
   function Harness() {
     actions = useSessionRunActions({
-        receiveExecutionSteer: () => undefined,
       apiPort: 0, currentSession: session(), currentThreadId: child,
       threadSelection: selection(SESSION_ID, child),
       activeGatewayWorkspaceId: WORKSPACE_A, currentSessionGatewayWorkspaceId: WORKSPACE_A,
@@ -1059,19 +954,17 @@ test("显式子 Thread 发送始终冻结目标，不改写主线程 metadata", 
   const requests: string[] = [];
   installGatewayFetch(({ path, url, method }) => {
     requests.push(`${method} ${new URL(url, "http://localhost").pathname}${new URL(url, "http://localhost").search}`);
-    if (method === "POST" && path === `/api/v1/sessions/${SESSION_ID}/threads/${child}/messages`) return apiSuccessResponse({
-      session_id: SESSION_ID, thread_id: child, message_id: "msg_child", job_id: "job_child", turn_id: "turn_child", status: "running",
-      dispatch: { ...dispatchFacts({ job_id: "job_child", active_job_id: "job_child" }), thread_id: child },
-    });
+    if (method === "POST" && path === `/api/v1/sessions/${SESSION_ID}/threads/${child}/messages`)
+      return apiSuccessResponse(composerReceipt("msg_child", { thread_id: child }));
   });
   renderToStaticMarkup(<Harness />);
   await actions.sendMessage("只发送给子线程");
-  expect(mirror.current().pendingConversations.get(cacheKey)?.[0]?.threadId).toBe(child);
+  expect(mirror.current().pendingConversations.get(cacheKey)).toEqual([]);
   expect(mirror.current().currentSession?.thread_id).toBe("thr_run_actions");
   expect(requests).toEqual([
     `POST /api/v1/sessions/${SESSION_ID}/threads/${child}/messages`,
   ]);
-  expect(mirror.current().activeJobIdsBySession.get(cacheKey)).toBe("job_child");
+  expect(mirror.current().activeJobIdsBySession.has(cacheKey)).toBe(false);
   expect(mirror.current().currentSession?.thread_id).toBe("thr_run_actions");
 });
 
@@ -1087,11 +980,8 @@ test("隐藏时撤销消息对账，迟到回执不发布；重新可见立即�
   const pending = createDeferredResult<Response>();
   const started = createDeferredResult<AbortSignal | null | undefined>();
   const accepted = apiSuccessResponse({ session_id: SESSION_ID, thread_id: owner.threadId,
-    operation_id: record.request.operation_id, status: "accepted", accepted: {
-      operation_id: record.request.operation_id, message_id: "msg_visibility", job_id: "job_visibility",
-      turn_id: "turn_visibility", thread_id: owner.threadId, status: "running",
-      dispatch: dispatchFacts({ job_id: "job_visibility", active_job_id: "job_visibility", queue_snapshot_version: 5 }),
-    } });
+    operation_id: record.request.operation_id, status: "accepted",
+    accepted: composerReceipt("msg_visibility", { operation_id: record.request.operation_id, revision: 5 }) });
   let reads = 0;
   installGatewayFetch(({ path, init }) => {
     if (!path.startsWith(SUBMISSION_QUERY_PREFIX)) return undefined;
@@ -1101,7 +991,6 @@ test("隐藏时撤销消息对账，迟到回执不发布；重新可见立即�
   });
   function Harness() {
     useSessionRunActions({
-        receiveExecutionSteer: () => undefined,
       apiPort: 8014, currentSession: session(), activeGatewayWorkspaceId: WORKSPACE_A,
       currentSessionGatewayWorkspaceId: WORKSPACE_A, currentSessionCacheKey: CACHE_KEY,
       defaultGatewayWorkspaceId: WORKSPACE_A, contentView: "default", setState: mirror.setState,
@@ -1129,28 +1018,22 @@ test("隐藏时撤销消息对账，迟到回执不发布；重新可见立即�
     });
     expect(reads).toBe(2);
     expect(await loadMessageSubmissions(owner)).toEqual([]);
-    expect(mirror.current().activeJobIdsBySession.get(CACHE_KEY)).toBe("job_visibility");
+    expect(mirror.current().activeJobIdsBySession.has(CACHE_KEY)).toBe(false);
   } finally { unmount(); }
 });
 
 
-test("补充提交的权威回执直接交接，不创建普通排队回合", async () => {
-  const current = session();
-  const received: unknown[] = [];
-  const mounted = mountSessionRunActions({ currentSession: current, state: state(current), cacheKey: CACHE_KEY,
-    receiveExecutionSteer: receipt => { received.push(receipt); } });
-  let expected: unknown;
+test("补充提交与普通输入使用同一路径，不猜目标执行", async () => {
+  const mounted = runActions();
   installGatewayFetch(({ path, method, init }) => {
     expect(method).toBe("POST");
-    expect(path).toBe(`/api/v1/sessions/${SESSION_ID}/threads/${current.thread_id}/executions/original-execution/steer`);
+    expect(path).toBe(MESSAGES_PATH);
     const body = JSON.parse(String(init?.body));
     expect(body.message.content).toBe("补充本次执行");
-    expected = { session_id: SESSION_ID, thread_id: current.thread_id, execution_id: "original-execution",
-      operation_id: body.operation_id, job_id: "original-job", turn_id: "original-turn", message_id: "supplement",
-      item_id: "supplement-item", status: "applied", revision: 12, created_at: "2026-11-26T00:00:00Z" };
-    return apiSuccessResponse(expected);
+    expect(body.run.queue_dispatch_policy).toBe("supplement");
+    return apiSuccessResponse(composerReceipt("msg_supplement", { delivery: "supplement" }));
   });
-  await mounted.actions.sendMessage("补充本次执行", [], "after_execution", "original-execution");
-  expect(received).toEqual([expected]);
-  expect(mounted.state().pendingConversations.get(CACHE_KEY) ?? []).toEqual([]);
+  await mounted.actions.sendMessage("补充本次执行", [], "supplement");
+  expect(mounted.state().pendingConversations.get(CACHE_KEY)).toEqual([]);
+  expect(mounted.state().activeJobIdsBySession.has(CACHE_KEY)).toBe(false);
 });

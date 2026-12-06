@@ -12,7 +12,7 @@ export interface MessageSubmissionOwner {
 interface SubmissionRecord {
   owner: MessageSubmissionOwner;
   createdAt: string;
-  state: "unconfirmed" | "rejected" | "steer_pending" | "steer_forwardable";
+  state: "unconfirmed" | "rejected" | "steer_pending" | "steer_not_applied";
   error?: string;
   steerExpiry?: "ended" | "replaced";
   teamId?: string;
@@ -71,33 +71,10 @@ export async function retainSteerInput(
       const remaining = current.filter(item => item !== original);
       return remaining.length ? remaining : undefined;
     }
-    const state = status === "pending" ? "steer_pending" : "steer_forwardable";
-    if (original.state === state || original.state === "steer_forwardable") return current;
+    const state = status === "pending" ? "steer_pending" : "steer_not_applied";
+    if (original.state === state || original.state === "steer_not_applied") return current;
     return current.map(item => item === original ? { ...item, state, error, steerExpiry } : item);
   });
-}
-
-/** 转发沿现有普通消息 outbox，转换提交后使用同一个操作身份对账。 */
-export async function forwardUnappliedSteer(record: FrozenSteerSubmission): Promise<FrozenQueuedMessageSubmission> {
-  const operationId = `forward-steer:${record.request.operation_id}`;
-  const next: FrozenQueuedMessageSubmission = {
-    owner: record.owner, teamId: record.teamId, createdAt: new Date().toISOString(), state: "unconfirmed",
-    request: {
-      operation_id: operationId, message: record.request.message,
-      run: { mode: "single_agent", response_mode: "stream", async: true, queue_dispatch_policy: "after_execution" },
-    },
-  };
-  const updated = await updateBrowserView<FrozenMessageSubmission[]>(messageSubmissionKey(record.owner), current => {
-    if (current?.some(item => item.request.operation_id === operationId)) return current;
-    const original = current?.find(item => item.request.operation_id === record.request.operation_id);
-    if (!current || original?.executionId !== record.executionId || original.state !== "steer_forwardable") {
-      throw new Error("补充输入已在其它窗口处理，请刷新状态");
-    }
-    return current.map(item => item === original ? next : item);
-  });
-  const frozen = updated?.find(item => item.request.operation_id === operationId);
-  if (!frozen || frozen.executionId !== undefined) throw new Error("无法确认发送为新一轮的冻结操作");
-  return frozen;
 }
 
 export async function releaseMessageSubmission(record: FrozenMessageSubmission): Promise<void> {

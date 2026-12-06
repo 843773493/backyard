@@ -315,6 +315,7 @@ def summary(detail: TurnDetailDTO) -> TurnSummaryDTO:
             TurnUserMessageSummaryDTO(
                 message_id=item.message_id,
                 steer=item.steer,
+                supplement_item_id=item.supplement_item_id,
                 logical_item_ordinal=item.logical_item_ordinal,
                 preview=item.content[:500],
                 content_truncated=len(item.content) > 500,

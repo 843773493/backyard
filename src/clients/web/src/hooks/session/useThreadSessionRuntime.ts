@@ -215,7 +215,6 @@ export function useThreadSessionRuntime({ owner, seed, active, onSessionCreated,
     currentSessionCacheKey: scopeKey, defaultGatewayWorkspaceId: owner.workspaceKey,
     contentView: state.contentView, setState, refreshAgentStateSnapshot: content.refreshAgentStateSnapshot,
     createSession: lifecycle.createSession,
-    receiveExecutionSteer: execution.receiveExecutionSteer,
   });
   const applySettings = useCallback(async (uiSettings: WebUiSettings) => {
     setState(previous => ({ ...previous, uiSettings, uiSettingsLoaded: true }));

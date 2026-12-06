@@ -395,7 +395,7 @@ describe("useSessionMessageStream 有界重连", () => {
       expect([OWNER, REMOTE_OWNER]).toContainEqual(owner);
       requests.push(owner);
       const result: ChildThreadList = { parent_session_id: sessionId, teams: [], total: 1,
-        items: [{ thread_id: "thr_child_a", created_at: "2026-10-14T00:00:00Z", status: "idle" }] };
+        items: [{ thread_id: "thr_child_a", archive_operation: undefined, created_at: "2026-10-14T00:00:00Z", status: "idle" }] };
       return owner.gatewayId === OWNER.gatewayId ? Response.json({ data: result, request_id: "req_child_a" })
         : new Promise((resolve) => { resolveSecond = resolve; });
     });

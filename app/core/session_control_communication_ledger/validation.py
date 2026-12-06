@@ -51,13 +51,13 @@ _OUTBOX_PREIMAGE_FIELDS = (
     "session_id", "source_gateway_id", "source_workspace_id", "source_thread_id",
     "target_gateway_id", "target_workspace_id", "target_session_id",
     "target_thread_id", "kind", "reply_to_communication_id", "payload_hash",
-    "content", "queue_dispatch_policy", "target_ref",
+    "content", "queue_dispatch_policy", "target_ref", "collaboration_json",
 )
 
 _INBOX_PREIMAGE_FIELDS = (
     "session_id", "source_gateway_id", "source_workspace_id", "source_session_id",
     "source_thread_id", "target_gateway_id", "target_workspace_id", "target_thread_id", "kind", "reply_to_communication_id",
-    "payload_hash", "content", "queue_dispatch_policy", "admission_id", "wakeup_key",
+    "payload_hash", "content", "queue_dispatch_policy", "admission_id", "wakeup_key", "collaboration_json",
 )
 
 

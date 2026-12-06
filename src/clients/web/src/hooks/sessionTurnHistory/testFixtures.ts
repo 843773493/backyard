@@ -38,6 +38,7 @@ export function session(): Session {
     uri: `boxteam://workspace/${WORKSPACE_ID}/resources/session/${SESSION_ID}`,
     scope: "workspace",
     title: "渐进 Turn 历史",
+    archived_at: undefined,
     created_at: "2026-07-28T00:00:00Z",
     updated_at: "2026-07-28T00:00:00Z",
   };
@@ -102,6 +103,7 @@ export function bootstrap(
   return {
     session: session(),
     thread_id: THREAD_ID,
+    thread_selection: undefined,
     latest_turn: latestTurn(),
     active_job_id: null,
     active_jobs: [],

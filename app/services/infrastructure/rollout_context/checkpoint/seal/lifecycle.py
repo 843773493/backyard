@@ -16,6 +16,7 @@ from app.domain.context_compaction import ModelCapacity
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.epoch.seal_binding import ContextSealPreparation
 from app.domain.itemized.plans.request import ContextRequestPlan
+from app.domain.itemized.records import CanonicalItemRecord
 from app.domain.itemized.resource_activation import ResourceActivationSnapshotRef
 from app.domain.itemized.serialization import normalize_wire_request
 from app.services.infrastructure.rollout_context.assembly.plans.registry import (
@@ -69,6 +70,7 @@ def seal_registered_plan(
     validated_predecessors: _ValidatedPredecessors | None = None,
     model_capacity: ModelCapacity | None = None,
     prepared_request: ProviderContextRequest | None = None,
+    composer_supplements: tuple[CanonicalItemRecord, ...] = (),
 ) -> ContextPlanSealResult:
     require_key(seal_idempotency_key, field="seal_idempotency_key")
     if (wire_profile is None) != (wire_params is None):
@@ -214,7 +216,7 @@ def seal_registered_plan(
             checkpoint_ns=checkpoint_ns,
             wire=wire_projection,
             model_capacity=model_capacity,
-            prepared_request=prepared_request,
+            prepared_request=prepared_request, composer_supplements=composer_supplements,
             detail=None, required_detail=False, sensitive_detail=False,
             activation_binding=activation_binding,
             prepared_details=prepared_details,

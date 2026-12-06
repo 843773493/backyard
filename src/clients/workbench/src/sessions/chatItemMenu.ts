@@ -1,12 +1,13 @@
 import { addDisposableListener } from '../../upstream/src/vs/base/browser/dom.js';
 import { HoverPosition } from '../../upstream/src/vs/base/browser/ui/hover/hoverWidget.js';
-import { ActionRunner, toAction } from '../../upstream/src/vs/base/common/actions.js';
+import { ActionRunner, Separator, SubmenuAction, toAction } from '../../upstream/src/vs/base/common/actions.js';
 import { isCancellationError } from '../../upstream/src/vs/base/common/errors.js';
 import { Disposable, DisposableStore } from '../../upstream/src/vs/base/common/lifecycle.js';
+import { ThemeIcon } from '../../upstream/src/vs/base/common/themables.js';
 import { IContextMenuService, IContextViewService } from '../../upstream/src/vs/platform/contextview/browser/contextView.js';
 import { IHoverService } from '../../upstream/src/vs/platform/hover/browser/hover.js';
 import { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
-import type { ChatItemMenuRequest, ChatHoverRow } from '../../../web/src/components/chat/itemContextMenu.js';
+import type { ChatItemMenuAction, ChatItemMenuRequest, ChatHoverRow } from '../../../web/src/components/chat/itemContextMenu.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import { errorSummary, isErrorReported } from '../../../web/src/utils/errorMessage.js';
 
@@ -48,20 +49,23 @@ export class ChatItemMenu extends Disposable {
     }));
   }
 
-  readonly show = ({ source, anchor, actions, onVisibilityChange }: ChatItemMenuRequest): void => {
+  readonly show = ({ source, anchor, actions, label, compact, submenus, onVisibilityChange }: ChatItemMenuRequest): void => {
     this.hide();
     source.focus({ preventScroll: true });
+    const menuActions = (items: readonly ChatItemMenuAction[]) => items.flatMap((action, index) => [
+      ...(index && action.separatorBefore ? [new Separator()] : []),
+      toAction({ ...action, id: `boxteam.chat.${action.id}`, run: async () => {
+        if (this._store.isDisposed) throw new Error(t('chat.itemMenu.sourceGone'));
+        await action.run();
+      } }),
+    ]);
     this.menus.showContextMenu({
       actionRunner: this.runner,
       getAnchor: () => anchor,
       autoSelectItem: anchor === source,
-      getMenuClassName: () => 'boxteam-chat-item-menu',
-      getActions: () => actions.map(action => toAction({ ...action, id: `boxteam.chat.${action.id}`,
-        run: async () => {
-          if (this._store.isDisposed) throw new Error(t('chat.itemMenu.sourceGone'));
-          await action.run();
-        },
-      })),
+      getMenuClassName: () => compact ? 'boxteam-chat-item-menu boxteam-chat-item-menu-compact' : 'boxteam-chat-item-menu',
+      getActions: () => Separator.join(menuActions(actions), submenus?.map(submenu =>
+        new SubmenuAction(`boxteam.chat.${submenu.id}`, submenu.label, menuActions(submenu.actions))) ?? []),
       onHide: () => {
         this.opened = false;
         this.bindings.clear();
@@ -73,13 +77,30 @@ export class ChatItemMenu extends Disposable {
     onVisibilityChange?.(true);
     // 原菜单刻意不展示 tooltip；仅为本次菜单的现有行接入原 Hover，不修改全局菜单。
     const container = this.views.getContextViewElement();
-    container.querySelectorAll<HTMLElement>('[role="menuitem"]').forEach((row, index) => {
-      const content = actions[index].tooltip;
+    const menu = container.querySelector('[role="menu"]');
+    if (label) menu?.setAttribute('aria-label', label);
+    const rows = menu?.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemcheckbox"]');
+    const bindTooltip = (row: HTMLElement, content: string, hoverPosition: HoverPosition) => {
       row.setAttribute('aria-description', content);
-      const options = { content, position: { hoverPosition: HoverPosition.RIGHT },
-        persistence: { hideOnHover: true, hideOnKeyDown: true } };
+      const options = { content, position: { hoverPosition }, persistence: { hideOnHover: true, hideOnKeyDown: true } };
       this.bindings.add(this.hover.setupDelayedHover(row, options, { setupKeyboardEvents: false }));
       this.bindings.add(addDisposableListener(row, 'focus', () => this.hover.showDelayedHover({ ...options, target: row }, {})));
+    };
+    actions.forEach(({ tooltip: content, decoration }, index) => {
+      const row = rows?.[index];
+      if (!row) return;
+      if (decoration) {
+        const icon = row.ownerDocument.createElement('span');
+        icon.classList.add('boxteam-chat-menu-icon', ...ThemeIcon.asClassNameArray({ id: decoration.icon }));
+        icon.setAttribute('aria-hidden', 'true');
+        if (decoration.tone) row.dataset.boxteamMenuTone = decoration.tone;
+        row.prepend(icon);
+      }
+      if (content) bindTooltip(row, content, HoverPosition.RIGHT);
+    });
+    submenus?.forEach(({ tooltip }, index) => {
+      const row = rows?.[actions.length + index];
+      if (tooltip && row) bindTooltip(row, tooltip, HoverPosition.BELOW);
     });
   };
 

@@ -5,7 +5,7 @@ import { loadSessionHistory, StaleTurnCursorHttpError } from "../../api/session/
 import type { LoadTurnDetails } from "../../components/chat/turn/types";
 import { MessageSubmissionRejectedError, MessageSubmissionUnknownError, reconcileMessageSubmissions, sendUserMessage } from "../../api/session/sessionMessages";
 import type { ResourceThreadRef } from "../../api/workspaceResources";
-import type { ChildThreadSummary, MessageRunAccepted, TurnHistoryPage } from "../../types/backend";
+import type { ChildThreadSummary, ComposerInputAccepted, TurnHistoryPage } from "../../types/backend";
 import { compactInternalExecutionBodies } from "../../state/session/turnBodyRetention";
 import type { ExecutionItemReference } from "../../state/session/internalExecutionHistory";
 import type { ChildThreadHistoryPage } from "../../state/childThreadDisplay";
@@ -21,7 +21,7 @@ export interface ChildThreadConversationSnapshot {
   loading: boolean;
   sending: boolean;
   error: string | null;
-  accepted: MessageRunAccepted | null;
+  accepted: ComposerInputAccepted | null;
   paged: boolean;
 }
 

@@ -214,7 +214,7 @@ class InternalExecutionInterrupt:
     admission: ExecutionAdmission
     interrupt_request_id: str
     reminder_item_id: str
-    reason: Literal["user_requested"] = "user_requested"
+    reason: Literal["user_requested", "collaboration_requested"] = "user_requested"
 
     def __post_init__(self) -> None:
         if not isinstance(self.admission, ExecutionAdmission) or self.admission.execution_origin != "internal":
@@ -222,8 +222,8 @@ class InternalExecutionInterrupt:
         for name in ("interrupt_request_id", "reminder_item_id"):
             if not isinstance(getattr(self, name), str) or not getattr(self, name).strip():
                 raise ValueError(f"InternalExecutionInterrupt.{name} 必须是非空身份")
-        if self.reason != "user_requested":
-            raise ValueError("内部 execution 中断必须保留明确的用户请求原因")
+        if self.reason not in {"user_requested", "collaboration_requested"}:
+            raise ValueError("内部 execution 中断必须保留明确的请求原因")
 
 
 __all__ = [
@@ -248,3 +248,4 @@ class ExecutionTerminalResult:
     outcome: str
     failure: dict[str, object] | None = None
     after_interrupt_requested: bool = False
+    interrupt_request_id: str | None = None

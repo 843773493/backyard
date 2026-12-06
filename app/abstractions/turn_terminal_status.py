@@ -7,6 +7,7 @@ from typing import Literal, Protocol
 from app.domain.itemized.execution_admission import (
     ExecutionAdmission,
     ExecutionTerminalResult,
+    InternalExecutionInterrupt,
 )
 from app.domain.itemized.hashing import canonical_json_bytes
 from app.domain.itemized.identity.item_projection import ToolExecutionEvidence
@@ -65,6 +66,8 @@ class TurnTerminalStatusWriter(Protocol):
     """把已准入 execution 的控制终态交给唯一 convergence owner。"""
 
     def execution_terminal_result(self, admission: ExecutionAdmission, *, checkpoint_ns: str = "") -> ExecutionTerminalResult | None: ...
+
+    def internal_execution_interrupt(self, admission: ExecutionAdmission) -> InternalExecutionInterrupt | None: ...
 
     def execution_admission_for_job(self, session_id: str, *, thread_id: str, job_id: str, checkpoint_ns: str = "") -> ExecutionAdmission | None: ...
 

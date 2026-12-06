@@ -5,8 +5,7 @@ import { responseItemsToTimelineItems } from "./responseItems";
 
 export type ToolTimelineItem = Extract<TimelineItem, { kind: "aggregated_tool" }>;
 export type WorkItem = Extract<TimelineItem, { kind: "aggregated_text" }> | Extract<TimelineItem, { kind: "aggregated_tool" }>;
-type UserInput = NonNullable<ConversationView["supplementalInputs"]>[number];
-export type SupplementalInput = UserInput & { steer: NonNullable<UserInput["steer"]> };
+export type SupplementalInput = NonNullable<ConversationView["supplementalInputs"]>[number];
 export type RenderGroup = { kind: "work"; id: string; items: WorkItem[] }
   | { kind: "response"; id: string; item: TimelineItem }
   | { kind: "supplemental"; id: string; input: SupplementalInput };
@@ -40,10 +39,9 @@ export function buildRenderGroups(items: TimelineItem[], conversation?: Conversa
   const calls = conversation?.messageStream?.modelCalls;
   const inputs = [...(conversation?.supplementalInputs ?? [])].sort((a, b) =>
     (a.logical_item_ordinal ?? Infinity) - (b.logical_item_ordinal ?? Infinity)
-      || (a.steer?.created_at ?? "").localeCompare(b.steer?.created_at ?? ""));
+      || a.created_at.localeCompare(b.created_at));
   for (const input of inputs) {
-    if (!input.steer) continue;
-    const { after_model_call_id: after, model_call_id: appliedCall, execution_id: executionId } = input.steer;
+    const { after_model_call_id: after, model_call_id: appliedCall, execution_id: executionId } = input.steer ?? {};
     const afterAttempt = after ? calls?.[after]?.attempt : 0;
     let position = 0;
     for (const [index, item] of items.entries()) {
@@ -60,14 +58,14 @@ export function buildRenderGroups(items: TimelineItem[], conversation?: Conversa
       if (beforeInput) position = index + 1;
     }
     const here = insertions.get(position) ?? [];
-    here.push({ ...input, steer: input.steer });
+    here.push(input);
     insertions.set(position, here);
   }
   const groups: RenderGroup[] = [];
   const startedWorkGroups = new Set<string>();
   for (let index = 0; index <= items.length; index += 1) {
     for (const input of insertions.get(index) ?? []) {
-      groups.push({ kind: "supplemental", id: input.steer.item_id, input });
+      groups.push({ kind: "supplemental", id: input.supplement_item_id, input });
     }
     const item = items[index];
     if (!item) break;

@@ -347,6 +347,7 @@ class ContextDispatchOwnerMixin:
     def seal_context_for_provider(
         self, context: PreparedProviderContext | dict[str, object], *,
         callback_model_call_id: str | None = None, checkpoint_ns: str = "",
+        replacing_revision: int | None = None,
     ) -> ContextDispatchPayload:
         """封存同一次冻结值并登记唯一 dispatch；重试沿原 sealed receipt。"""
         # freeze 与 seal 拆开后，仍沿原同步操作复用 locator 和正文校验。
@@ -355,7 +356,7 @@ class ContextDispatchOwnerMixin:
             self._storage.storage._path_resolver.thread_resolution_scope(),
             self._storage.storage.catalog_body_validation_scope(),
         ):
-            prepared = seal_prepared_context(self, context) if isinstance(context, PreparedProviderContext) else context
+            prepared = seal_prepared_context(self, context, replacing_revision=replacing_revision) if isinstance(context, PreparedProviderContext) else context
             snapshot = prepared["snapshot"]
             if not isinstance(snapshot, ContextAssemblySnapshot):
                 raise TypeError("sealed-assembly binding violation: Saver prepare 缺少 snapshot")

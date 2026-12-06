@@ -60,6 +60,7 @@ class CommunicationOutboxRecord:
     abort_reason: str | None
     created_at: str
     updated_at: str
+    collaboration_json: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +103,7 @@ class CommunicationInboxRecord:
     terminal_outcome: str | None
     created_at: str
     updated_at: str
+    collaboration_json: str | None = None
 
 
 # 行投影字段表：列名与 dataclass 字段名同名，故只列「需要非 str 还原」的列；

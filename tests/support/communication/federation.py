@@ -113,6 +113,7 @@ async def open_communication_triad(
     backend_asgi_app: str = "app.main:app",
     backend_environment: dict[str, str] | None = None,
     gateway_environment: dict[str, str] | None = None,
+    gateway_asgi_apps: dict[str, str] | None = None,
     gateway_runtime_root: Path | None = None,
     on_sshd_started: Callable[[subprocess.Popen[str], Path], None] | None = None,
     same_backend_routes: bool = False,
@@ -246,6 +247,7 @@ async def open_communication_triad(
                 extra_env=(gateway_environment or {}) | {"BOXTEAM_GATEWAY_SSH_KNOWN_HOSTS_FILE": str(known_hosts)},
                 boxteam_home=gateway_homes[name],
                 artifacts_dir=context.artifacts_dir / ("gateway-" + name),
+                asgi_app=(gateway_asgi_apps or {}).get(name, "app.gateway.main:app"),
             )
             resources.push_async_callback(asyncio.to_thread, close_gateway_process, gateway)
             client = await resources.enter_async_context(httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS, timeout=90))

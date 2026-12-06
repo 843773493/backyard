@@ -39,7 +39,7 @@ export function MessageSearchLocation({ turnId, itemId, role = "tool", supplemen
   }, [onMount, message]);
   if (!message || (itemId ? message.role !== role || message.reference?.item_id !== itemId
     : message.role === "tool" || message.turn_id !== turnId || supplementalInputs?.some(
-      input => input.steer?.item_id === message.reference?.item_id))) return children ?? null;
+      input => input.supplement_item_id === message.reference?.item_id))) return children ?? null;
   const { reference, content } = message;
   if (!reference) throw new Error("消息原文缺少已核验的位置引用");
   const [start, end] = messageRangeOffsets(content, reference.start_codepoint, reference.end_codepoint);

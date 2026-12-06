@@ -33,6 +33,7 @@ import { MODIFIED_SETTING_TAG, POLICY_SETTING_TAG, AGENTS_WINDOW_SETTING_TAG, EN
 import { IAiSettingsSearchService, AiSettingsSearchResultKind } from '../../../../src/clients/workbench/upstream/src/vs/workbench/services/aiSettingsSearch/common/aiSettingsSearch.js';
 import { AiSettingsSearchService } from '../../../../src/clients/workbench/upstream/src/vs/workbench/services/aiSettingsSearch/common/aiSettingsSearchService.js';
 import { EditorModel } from '../../../../src/clients/workbench/upstream/src/vs/workbench/common/editor/editorModel.js';
+import { SaveReason } from '../../../../src/clients/workbench/upstream/src/vs/workbench/common/editor.js';
 import { pinnedUpstreamCommit, sourceTransform } from '../../../../src/clients/workbench/scripts/sourceTransform.mjs';
 import { TestRunContext } from '../../../harness/js/run-context.mjs';
 
@@ -186,7 +187,7 @@ const prepareSettingsPane = (...args) => prepareSettingsPaneImplementation(...ar
 const { SettingsEditor2Input } = evaluate(await source('workbench/services/preferences/common/preferencesEditorInput.ts'), ['SettingsEditor2Input'], {
   EditorInput, Emitter, DisposableStore, ServiceCollection, URI, Schemas, isEqual, IPreferencesService,
   parseSettingsLocation, settingsEditorIdentity, ITargetSettingsContext, prepareSettingsPane: (...args) => prepareSettingsPane(...args),
-  toDisposable, MutableDisposable, IInstantiationService, configSourceEditorUri, CancellationError,
+  toDisposable, MutableDisposable, IInstantiationService, configSourceEditorUri, CancellationError, SaveReason,
   SettingsEditorIcon: { id: 'settings-editor-test' }, nls: { localize: (_key, text) => text },
 });
 const { SettingsEditor2InputSerializer } = evaluate(await source('workbench/contrib/preferences/browser/preferences.contribution.ts'),
@@ -608,13 +609,16 @@ scenario('功能导航先选分类，独立范围保存到原 owner；Gateway �
   const alternate = { ...remote, gateway_connection_id: 'ssh-alternate', name: '远端备用连接' };
   const { SettingsCategoryNavigation } = evaluate(await source('src/settings/navigation.ts', true), ['targetKey', 'SettingsCategoryNavigation'], {
     Disposable, MutableDisposable, toDisposable, CancellationTokenSource, isCancellationError, CancellationError, ITargetSettingsContext, agentSharedGroups, settingsCategories, settingsCategory, settingsGroupLabel, settingsSourceScope,
-    IInstantiationService: serviceIdentifier(), IEditorService: serviceIdentifier(), IEditorGroupsService: serviceIdentifier(),
-    IContextViewService: serviceIdentifier(), IContextMenuService: serviceIdentifier(), INotificationService: serviceIdentifier(), IEditorProgressService: serviceIdentifier(),
-    SettingsEditor2Input: class { constructor(location) { this.location = location; } }, EditorsOrder: { MOST_RECENTLY_ACTIVE: 0 },
+    IInstantiationService: serviceIdentifier(), IContextViewService: serviceIdentifier(),
+    INotificationService: serviceIdentifier(), IEditorProgressService: serviceIdentifier(),
     SettingsTreeGroupElement: class { constructor(id, count, label) { Object.assign(this, { id, count, label, children: [] }); } dispose() {} },
     SelectBox: class { render() {} onDidSelect() { return { dispose() {} }; } setOptions(options, selected) { this.options = options; this.selected = selected; } select(index) { this.selected = index; } setEnabled() {} dispose() {} },
-    ButtonWithIcon: class { element = new HeaderElement(); onDidClick() { return toDisposable(() => {}); } setAriaLabel() {} dispose() {} },
-    defaultButtonStyles: {}, defaultSelectBoxStyles: {}, Codicon: {}, document: { createElement: () => new HeaderElement() },
+    ManagementTargetSelect: class {
+      start(receive) { receive([local, remote, alternate]); }
+      setCurrent(target) { this.current = target; }
+      dispose() {}
+    },
+    defaultSelectBoxStyles: {}, document: { createElement: () => new HeaderElement() },
     createManagementTargetLifecycle: () => {
       if (!initialized) throw new Error('Gateway 尚未初始化');
       return { signal: new AbortController().signal, token: CancellationToken.None, check() {}, dispose() {} };
@@ -623,7 +627,7 @@ scenario('功能导航先选分类，独立范围保存到原 owner；Gateway �
       { gateway_id: local.gateway_id, workspace_id: 'local-workspace', name: '本地工作区' },
       { gateway_id: remote.gateway_id, workspace_id: 'remote-workspace', name: '远端工作区' },
     ] }) },
-    listManagementTargets: async () => [local, remote, alternate], managementTargetDisplayName: target => target.name,
+    managementTargetDisplayName: target => target.name,
     managementGateway: (_scope, id) => id === remote.gateway_id ? remote : local,
     managementWorkspace: (_scope, target) => ({ workspace_id: target.gateway_id === local.gateway_id ? 'local-workspace' : 'remote-workspace' }),
     selectManagementTarget: (...args) => selections.push(args),
@@ -631,13 +635,13 @@ scenario('功能导航先选分类，独立范围保存到原 owner；Gateway �
       captures.push({ target, scope }); return { location: { ...target, ...scope }, document: {} };
     },
   });
-  let exists = true, changed = 0;
+  let changed = 0;
   const createPane = target => {
     const context = { target };
     return new SettingsCategoryNavigation(new HeaderElement(), async () => {}, () => { changed++; },
       async (location, document, token) => { token.throwIfCancellationRequested?.(); opens.push({ location }); context.target = location ? { location,
         document: { layer: location.source_scope === 'workspace' ? 'workspace' : 'user', layers: [{ layer: 'user', writable: true }, { layer: 'workspace', writable: true }] }, groups: [] } : undefined; },
-      context, {}, {}, {}, { error: error => errors.push(error) }, { show: () => ({ done() {} }) });
+      context, {}, {}, { error: error => errors.push(error) }, { show: () => ({ done() {} }) });
   };
   const pane = createPane(undefined);
   try {
@@ -697,7 +701,7 @@ scenario('功能导航先选分类，独立范围保存到原 owner；Gateway �
     try {
       await restored.ready;
       expect(restored.currentTarget()).toEqual(alternate);
-      expect(restored.targetButton.label).toBe(alternate.name);
+      expect(restored.targetSelector.current).toEqual(alternate);
       restored.setCategory('providers');
       expect(restored.scopeSelector.options.map(item => item.text)).toEqual(['远端工作区']);
     } finally { restored.dispose(); }
@@ -1244,7 +1248,9 @@ scenario('source Input 通过原文本模型报告 dirty、显式 save 与 rever
     expect(await input.resolve(paneServices)).toBe(model);
     expect(textModel.getValue()).toContain('"level": "debug"');
 
-    expect(await input.save()).toBe(input);
+    expect(await input.save(1, { reason: SaveReason.AUTO })).toBeUndefined();
+    expect(f.model.saveCalls).toBe(0);
+    expect(await input.save(1, { reason: SaveReason.EXPLICIT })).toBe(input);
     expect(f.model.saveCalls).toBe(1);
     expect(f.model.isDirty()).toBe(false);
     expect(input.isDirty()).toBe(false);

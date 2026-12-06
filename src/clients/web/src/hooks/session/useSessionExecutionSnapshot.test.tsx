@@ -23,6 +23,7 @@ const refreshTurnInputs = async () => undefined;
 function Probe({ active = true, timeline, onRefresh = refreshTurnInputs }: { active?: boolean; timeline?: SessionTurnTimeline; onRefresh?: (turnId: string) => Promise<void> }) {
   const [view, setState] = useState<AppState>(() => ({ ...cloneMaps(INITIAL_APP_STATE), turnTimelinesBySession: new Map(timeline ? [[key, timeline]] : []), currentSessionWorkspaceId: workspace,
     currentSession: { session_id: "session", thread_id: "main", workspace_id: "workspace-one", resource_identity: "session:one", uri: "boxteam://workspace/workspace-one/resources/session/session-one", scope: "workspace", title: "会话",
+      archived_at: undefined,
       created_at: "2026-11-15T00:00:00Z", updated_at: "2026-11-15T00:00:00Z" } }));
   state = view;
   controller = useSessionExecutionSnapshot({ active, apiPort: 8111, currentSessionId: "session", currentThreadId: "child",
@@ -94,9 +95,9 @@ test("未曾观察 pending 的输入仍触发有界发现；单条回执乱序�
   const onRefresh = async (turnId: string) => { refreshes.push(turnId); };
   await act(async () => { renderer = create(<Probe timeline={timeline} onRefresh={onRefresh} />); });
   await act(async () => {
-    controller.receiveExecutionSteer({ ...second, status: "applied", revision: 10 });
-    controller.receiveExecutionSteer({ ...first, status: "pending", revision: 7 });
-    controller.receiveExecutionSteer(second);
+    publish("steer", { ...second, status: "applied", revision: 10 });
+    publish("steer", { ...first, status: "pending", revision: 7 });
+    publish("steer", second);
   });
   expect(state.turnTimelinesBySession.get(key)?.turnsById.turn.user_messages?.map(input => input.steer?.status))
     .toEqual(["applied", "applied"]);

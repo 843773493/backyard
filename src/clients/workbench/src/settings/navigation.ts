@@ -1,12 +1,9 @@
 import { CancellationTokenSource, type CancellationToken } from '../../upstream/src/vs/base/common/cancellation.js';
-import { toAction } from '../../upstream/src/vs/base/common/actions.js';
 import { CancellationError, isCancellationError } from '../../upstream/src/vs/base/common/errors.js';
 import { Disposable, MutableDisposable, toDisposable } from '../../upstream/src/vs/base/common/lifecycle.js';
-import { ButtonWithIcon } from '../../upstream/src/vs/base/browser/ui/button/button.js';
 import { SelectBox, type ISelectOptionItem } from '../../upstream/src/vs/base/browser/ui/selectBox/selectBox.js';
-import { Codicon } from '../../upstream/src/vs/base/common/codicons.js';
-import { defaultButtonStyles, defaultSelectBoxStyles } from '../../upstream/src/vs/platform/theme/browser/defaultStyles.js';
-import { IContextMenuService, IContextViewService } from '../../upstream/src/vs/platform/contextview/browser/contextView.js';
+import { defaultSelectBoxStyles } from '../../upstream/src/vs/platform/theme/browser/defaultStyles.js';
+import { IContextViewService } from '../../upstream/src/vs/platform/contextview/browser/contextView.js';
 import { IInstantiationService } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { IEditorProgressService } from '../../upstream/src/vs/platform/progress/common/progress.js';
 import { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
@@ -18,8 +15,9 @@ import { captureSettingsLocation } from './sources/editor.js';
 import type { TargetSettingsLocation } from './scope.js';
 import { settingsSourceScope, type SourceDocument } from './sources/sourceOwner.js';
 import { agentSharedGroups, settingsCategories, settingsGroupLabel, type AgentSharedGroup, type SettingsCategory, type SettingsScope } from './categories.js';
-import { createManagementTargetLifecycle, listManagementTargets, managementGateway, managementWorkspace,
+import { createManagementTargetLifecycle, managementGateway, managementWorkspace,
   selectManagementTarget, managementTargetDisplayName, type ManagementTarget } from '../workspace/managementTarget.js';
+import { ManagementTargetSelect } from '../workspace/managementTargetSelect.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import type { GatewayRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
 import './navigation.css';
@@ -36,7 +34,7 @@ export class SettingsCategoryNavigation extends Disposable {
   private currentRoot: SettingsTreeGroupElement | undefined;
   private readonly categoryControl = document.createElement('div');
   private readonly categorySelector: SelectBox;
-  private readonly targetButton: ButtonWithIcon;
+  private readonly targetSelector: ManagementTargetSelect;
   private readonly scopeSelector: SelectBox;
   private scopeChoices: ScopeChoice[] = [];
   private readonly ready: Promise<ReturnType<typeof createManagementTargetLifecycle>>;
@@ -52,8 +50,7 @@ export class SettingsCategoryNavigation extends Disposable {
     private readonly bindSource: (location: TargetSettingsLocation | undefined, document: SourceDocument | undefined, token: CancellationToken, category: SettingsCategory) => Promise<void>,
     @ITargetSettingsContext private readonly context: ITargetSettingsContext,
     @IInstantiationService private readonly parent: IInstantiationService,
-    @IContextViewService private readonly contextView: IContextViewService,
-    @IContextMenuService private readonly menus: IContextMenuService,
+    @IContextViewService contextView: IContextViewService,
     @INotificationService private readonly notifications: INotificationService,
     @IEditorProgressService private readonly progress: IEditorProgressService) {
     super();
@@ -70,14 +67,10 @@ export class SettingsCategoryNavigation extends Disposable {
     };
     this.categorySelector = select(this.categoryControl, t('settings.category.select'));
     const targetControl = document.createElement('div');
-    targetControl.className = 'settings-config-selection management-target-control';
+    targetControl.className = 'settings-config-selection';
     element.append(targetControl);
-    this.targetButton = this._register(new ButtonWithIcon(targetControl, { ...defaultButtonStyles, secondary: true, title: true }));
-    this.targetButton.label = t('settings.category.loadingTarget');
-    this.targetButton.icon = Codicon.chevronDown;
-    this.targetButton.element.setAttribute('aria-haspopup', 'menu');
-    this.targetButton.element.setAttribute('aria-expanded', 'false');
-    this.targetButton.enabled = false;
+    this.targetSelector = this._register(new ManagementTargetSelect(targetControl, contextView,
+      target => this.run(() => this.selectTarget(target)), error => this.notifications.error(error)));
     const scopeControl = document.createElement('div');
     scopeControl.className = 'settings-config-selection';
     this.scopeSelector = select(scopeControl, t('settings.category.scope'));
@@ -94,7 +87,6 @@ export class SettingsCategoryNavigation extends Disposable {
         this.changed();
       }
     })));
-    this._register(this.targetButton.onDidClick(() => this.run(() => this.openTarget())));
     this._register(this.scopeSelector.onDidSelect(({ index }) => {
       const choice = this.scopeChoices[index];
       if (!choice || choice.isDisabled) return;
@@ -102,14 +94,17 @@ export class SettingsCategoryNavigation extends Disposable {
       if (location && choice.scope === this.currentScope() && (choice.scope !== 'workspace' || choice.workspaceId === location.workspace_id)) return;
       this.run(() => this.open(this.category, this.currentTarget(), choice.scope, choice.workspaceId));
     }));
-    // 设置可以先于导航恢复。初始化及用户打开选择器时读取目标目录。
-    this.ready = workspaceContext.ensureReady().then(async () => {
+    // 设置可以先于导航恢复。原 Gateway 目录快照填充两个选择器。
+    this.ready = workspaceContext.ensureReady().then(() => {
       if (this._store.isDisposed) throw new CancellationError();
       const lifetime = this._register(createManagementTargetLifecycle(t('workbench.settings.reopenSource')));
-      this.targets = await listManagementTargets(lifetime.signal);
-      lifetime.check();
-      this.targetButton.enabled = true; this.scopeSelector.setEnabled(true);
-      this.update(); this.changed();
+      this.targetSelector.start(targets => {
+        const first = this.targets.length === 0 && targets.length > 0;
+        this.targets = targets;
+        this.scopeSelector.setEnabled(targets.length > 0);
+        if (first) { this.update(); this.changed(); }
+        else if (targets.length && this.category !== 'client') this.targetSelector.setCurrent(this.currentTarget());
+      });
       return lifetime;
     });
     this._register(toDisposable(workspaceContext.subscribe(() => this.update())));
@@ -203,8 +198,7 @@ export class SettingsCategoryNavigation extends Disposable {
       this.rememberedWorkspaces.set(targetKey(target), location.workspace_id);
     }
     const name = managementTargetDisplayName(target);
-    this.targetButton.label = name;
-    this.targetButton.setAriaLabel(`${t('workbench.managementTarget.label')} · ${name}`);
+    this.targetSelector.setCurrent(target);
     const workspaces = this.workspaces(target);
     const choices: ScopeChoice[] = [];
     const availableScopes = this.availableScopes;
@@ -251,47 +245,12 @@ export class SettingsCategoryNavigation extends Disposable {
     }
     return this.open(category, this.currentTarget(), undefined, undefined, undefined, request);
   }
-  private async openTarget(): Promise<void> {
-    const lifetime = await this.ready;
-    lifetime.check();
-    const category = this.category;
-    this.opening.value?.cancel();
-    const request = this.opening.value = new CancellationTokenSource(lifetime.token);
-    const targets = await listManagementTargets(lifetime.signal);
-    if (request.token.isCancellationRequested) return;
-    this.targets = targets;
-    const current = targetKey(this.currentTarget());
+  private selectTarget(target: ManagementTarget): Promise<void> {
     const scope = this.currentScope();
-    const actions = targets.map(target => {
-      const key = targetKey(target);
-      const label = managementTargetDisplayName(target);
-      return toAction({
-        id: 'boxteam.settings.chooseTarget',
-        label: label.replaceAll('&', '&&'),
-        tooltip: [label, target.connection_error ?? target.gateway_connection_id].filter(Boolean).join('\n'),
-        checked: key === current,
-        run: () => {
-          if (request.token.isCancellationRequested || key === current) return;
-          const remembered = this.rememberedWorkspaces.get(key);
-          const workspace = scope === 'workspace' ? this.workspaces(target).find(item => item.workspace_id === remembered) : undefined;
-          return this.open(category, target, scope, workspace?.workspace_id, undefined, request);
-        },
-      });
-    });
-    const anchor = this.targetButton.element;
-    const selected = actions.findIndex(action => action.checked);
-    const closeOnCancel = request.token.onCancellationRequested(() => this.contextView.hideContextView(true));
-    anchor.setAttribute('aria-expanded', 'true');
-    this.menus.showContextMenu({
-      getAnchor: () => anchor,
-      getActions: () => actions,
-      autoSelectItem: selected < 0 ? true : selected,
-      getCheckedActionsRepresentation: () => 'radio',
-      onHide: () => {
-        closeOnCancel.dispose();
-        anchor.setAttribute('aria-expanded', 'false');
-      },
-    });
+    const key = targetKey(target);
+    const remembered = this.rememberedWorkspaces.get(key);
+    const workspace = scope === 'workspace' ? this.workspaces(target).find(item => item.workspace_id === remembered) : undefined;
+    return this.open(this.category, target, scope, workspace?.workspace_id);
   }
   async openSource(sourceKey: string): Promise<void> {
     return this.open(this.category, this.currentTarget(), this.currentScope(), this.context.target?.location.workspace_id, sourceKey);

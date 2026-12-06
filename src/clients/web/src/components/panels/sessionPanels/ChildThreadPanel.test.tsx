@@ -51,6 +51,7 @@ function thread(
   overrides: Partial<ChildThreadSummary> = {},
 ): ChildThreadSummary {
   return {
+    archive_operation: undefined,
     thread_id: `thr_child_${index}`,
     delegation_id: `del_child_${index}`,
     title: `委派：子任务 ${index}`,
@@ -135,7 +136,7 @@ describe("子会话线程面板", () => {
   test("列表已确认缺少所选报告来源时明确提示，不回退主线程", () => {
     const props = panelProps();
     const html = renderToStaticMarkup(<ChildThreadPanel {...props} conversation={{ ...props.conversation,
-      selectionIntent: { workspaceId: "workspace", sessionId: "ses_parent", threadId: "missing-child", view: "report", reportExecutionId: "old-execution" },
+      selectionIntent: { workspaceId: "workspace", sessionId: "ses_parent", threadId: "missing-child", view: "report" },
     }} />);
     expect(html).toContain("所选子线程已不可用");
     expect(html).toContain('role="alert"');
@@ -422,7 +423,7 @@ describe("子会话线程面板", () => {
       );
     });
 
-    const rows = renderer!.root.findAllByType("button").filter(node => node.props.className === "child-thread-main").slice(1);
+    const rows = renderer!.root.findAllByType("button").filter(node => node.props.className?.split(" ").includes("child-thread-main")).slice(1);
     expect(rows).toHaveLength(2);
     expect(renderer!.root.findAllByProps({ className: "codicon codicon-debug" })).toHaveLength(0);
     expect(renderer!.root.findAllByType("button").filter(node => String(node.props["aria-label"]).startsWith("调试子线程："))).toHaveLength(0);

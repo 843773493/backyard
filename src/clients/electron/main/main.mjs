@@ -195,6 +195,17 @@ async function start() {
       });
       window.on('focus', updateOverlay);
       window.on('blur', updateOverlay);
+      /** @type {ReturnType<typeof setTimeout> | undefined} */
+      let restoreVisibilityTimer;
+      window.on('restore', () => {
+        clearTimeout(restoreVisibilityTimer);
+        // TODO: Electron 升级后若 Win32 恢复能正常同步文档可见性，移除此处。
+        // 45.1.0 同步或立即重申显示会被原生窗口恢复过程覆盖；不抢占焦点。
+        restoreVisibilityTimer = setTimeout(() => {
+          if (!window.isDestroyed() && !window.isMinimized() && window.isVisible()) window.showInactive();
+        }, 250);
+      });
+      window.on('closed', () => clearTimeout(restoreVisibilityTimer));
     }
     /** @param {Electron.Event} event @param {string} url */
     const restrictNavigation = (event, url) => { if (new URL(url).origin !== navigationOrigin) event.preventDefault(); };

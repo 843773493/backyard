@@ -472,6 +472,22 @@ export declare type PluginChannelDescriptor = Message<"boxteam.gateway.v2.Plugin
 export declare const PluginChannelDescriptorSchema: GenMessage<PluginChannelDescriptor>;
 
 /**
+ * @generated from message boxteam.gateway.v2.PluginThemeScene
+ */
+export declare type PluginThemeScene = Message<"boxteam.gateway.v2.PluginThemeScene"> & {
+  /**
+   * @generated from field: string path = 1;
+   */
+  path: string;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PluginThemeScene.
+ * Use `create(PluginThemeSceneSchema)` to create a new message.
+ */
+export declare const PluginThemeSceneSchema: GenMessage<PluginThemeScene>;
+
+/**
  * @generated from message boxteam.gateway.v2.PluginThemeBackground
  */
 export declare type PluginThemeBackground = Message<"boxteam.gateway.v2.PluginThemeBackground"> & {
@@ -494,6 +510,11 @@ export declare type PluginThemeBackground = Message<"boxteam.gateway.v2.PluginTh
    * @generated from field: optional string overlay = 4;
    */
   overlay?: string | undefined;
+
+  /**
+   * @generated from field: boxteam.gateway.v2.PluginThemeScene scene = 5;
+   */
+  scene?: PluginThemeScene | undefined;
 };
 
 /**

@@ -4,7 +4,8 @@ import { afterEach, expect, test } from "bun:test";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { installSessionApiFetchMock, unwrapSessionApiFetch } from "../../api/session/sessionApiFetchMock";
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
-import type { MessageRunAccepted, MessageRunRequest } from "../../types/backend";
+import type { ComposerInputAccepted, MessageRunRequest } from "../../types/backend";
+import { TooltipText } from "../overlays/TooltipButton";
 import { installComposerTestGlobals } from "./composerTestFixtures";
 import MessageSubmissionRecovery from "./MessageSubmissionRecovery";
 import { ComposerDiagnosticsContext } from "./ComposerDiagnosticsContext";
@@ -39,24 +40,17 @@ function input(content: string, operationId: string): MessageRunRequest {
   };
 }
 
-function receipt(owner: MessageSubmissionOwner, operationId: string): MessageRunAccepted {
+function receipt(owner: MessageSubmissionOwner, operationId: string): ComposerInputAccepted {
   return {
     operation_id: operationId,
+    session_id: owner.sessionId,
     thread_id: owner.threadId,
     message_id: "msg_recovery",
-    job_id: "job_recovery",
-    turn_id: "turn_recovery",
-    status: "queued",
-    dispatch: {
-      session_id: owner.sessionId,
-      thread_id: owner.threadId,
-      job_id: "job_recovery",
-      job_status: "queued",
-      queued_jobs_ahead: 0,
-      queued_job_count: 1,
-      pending_job_count: 1,
-      queue_snapshot_version: 2,
-    },
+    disposition: "queued",
+    delivery: "after_execution",
+    received_commit_id: 1,
+    revision: 2,
+    job_id: null, turn_id: null, execution_id: null, assembly_id: null,
   };
 }
 
@@ -128,9 +122,10 @@ test("恢复控件按 workspace/session/thread 隔离，并以原 operation_id �
     expect(requests[0]?.body?.operation_id).toBe(originalOperationId);
     expect(requests[0]?.body?.message.content).toBe("A 的冻结输入");
     expect(await loadMessageSubmissions(OWNER_A)).toEqual([frozen]);
-    expect(JSON.stringify(renderer.toJSON())).toContain("消息接收结果待确认，原输入已保存");
+    expect(renderer.root.findAllByType(TooltipText).find(node => node.props.role === "alert")?.props.tooltip)
+      .toContain("消息接收结果待确认，原输入已保存");
     expect(renderer.root.findAllByProps({ role: "listitem" })).toHaveLength(1);
-    expect(renderer.root.findByProps({ role: "alert" }).children).toEqual(["待确认"]);
+    expect(renderer.root.findAllByType("span").find(node => node.props.role === "alert")?.children).toEqual(["待确认"]);
     expect(JSON.stringify(renderer.toJSON())).not.toContain("发送响应未收到");
     expect(diagnostics.some(message => message.includes("发送响应未收到"))).toBe(true);
 

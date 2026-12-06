@@ -2,6 +2,7 @@ import { failureSummary } from "../../../../../shared/core/failurePresentation";
 import { t } from "../../../../../shared/core/i18n/index.js";
 import React from "react";
 import type { AttachmentRef } from "../../../types/backend";
+import AttachmentFileIcon from "../../cards/AttachmentFileIcon";
 import TooltipButton from "../../overlays/TooltipButton";
 import { TranscriptEditorContext, useChatItemMenu, type ChatItemMenuAction } from "../itemContextMenu";
 import { TranscriptMediaViewer } from "../TranscriptMedia";
@@ -13,19 +14,6 @@ import {
   type MessageMediaKind,
   type MessageAttachment,
 } from "../../../utils/media/messageMedia";
-
-function fallbackLabel(kind: MessageMediaKind): string {
-  if (kind === "image") {
-    return "IMG";
-  }
-  if (kind === "audio") {
-    return "AUDIO";
-  }
-  if (kind === "video") {
-    return "VIDEO";
-  }
-  return "FILE";
-}
 
 function AttachmentViewer({ item, kind, images, apiPort, sessionId, workspaceId, onMove, onClose }: {
   item: MessageMediaItem;
@@ -86,7 +74,7 @@ function AttachmentCard({ item, source, error, reload, onPreview, onOpenAttachme
         <span className="message-attachment-open-hint" aria-hidden="true">
           <span className="codicon codicon-screen-full" />
         </span>
-      </> : <span className="message-attachment-icon" aria-hidden="true">{fallbackLabel(item.kind)}</span>}
+      </> : <span className="message-attachment-icon"><AttachmentFileIcon name={item.name} kind={item.kind} /></span>}
     </TooltipButton>
     <TooltipButton type="button" className="message-attachment-name-button" {...menu}
       onClick={action} disabled={disabled} tooltip={item.name}>

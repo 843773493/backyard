@@ -85,9 +85,6 @@ const composerActions: Omit<ComposerContextType, "state"> = {
   clearGoal: async () => undefined,
   switchAgent: async () => undefined,
   switchModelPlan: async () => undefined,
-  refreshAgents: async () => [],
-  setWorkspaceDefaultAgent: async () => undefined,
-  setWorkspaceDefaultModelPlan: async () => undefined,
   switchContentView: () => undefined,
   createSession: async () => {
     throw new Error("测试不调用 createSession");

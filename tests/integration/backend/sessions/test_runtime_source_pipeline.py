@@ -25,6 +25,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 
 from app import main
 from app.abstractions.job_executor import JobRuntimeStateProtocol
+from app.abstractions.state_conflict import ClientStateConflictError
 from app.agents.graph_binding import compute_capability_profile_hash
 from app.container import AppContainer
 from app.core import identifier, phase_observer
@@ -34,7 +35,11 @@ from app.core.path_utils import get_session_path_resolver
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore, ThreadExecutionIntent
 from app.core.session_thread_context import session_thread_owner_scope
-from app.core.trace_middleware import TraceMiddleware
+from app.core.trace_middleware import (
+    TraceMiddleware,
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.hashing import (
@@ -591,8 +596,12 @@ async def test_execution_steer_replaces_only_unfinished_model_response(
             release.set()
         completed = await _job(case, accepted["job_id"], "failed" if stage in {"provider_failure", "selection_omitted"} else "completed")
         if queued is not None:
-            waiting = await case.client.get(f"/api/v1/jobs/{queued['job_id']}")
-            assert waiting.json()["data"]["status"] == "queued"
+            waiting = await case.client.get(
+                f"/api/v1/sessions/{session_id}/threads/{thread_id}/message-submissions/{queued['operation_id']}",
+            )
+            received = waiting.raise_for_status().json()["data"]["accepted"]
+            assert received["message_id"] == queued["message_id"]
+            assert (received["disposition"], received["job_id"]) == ("queued", None)
         if stage == "provider_failure":
             assert "400" in completed["error_message"]
         final = await case.client.get(f"{path}/{payload['operation_id']}")
@@ -835,6 +844,227 @@ async def _team_child(case: RuntimeSourceCase) -> tuple[dict[str, object], dict[
             "WHERE a.task_trigger='follow_up' AND e.outcome='completed'",
         )[0][0] == 1)
         return parent_job, child_job, intent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
+async def test_team_messages_use_exact_backend_inbox_for_both_directions(
+    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = source_case
+    # 装具 Gateway 只有 Skill 等启动依赖，没有联邦 relay；团队消息必须由 Backend 直接投递。
+    assert case.gateway_id is not None
+    case.client.headers["X-BoxTeam-Gateway-Id"] = case.gateway_id
+    parent, member, intent = await _team_child(case)
+    session, main, child = intent.session_id, parent["thread_id"], member["thread_id"]
+    with case.container.thread_initial_execution_service._factory.for_owner_session(session) as owner:
+        team, = owner.control_store.collaboration_boards()
+        team_id = json.loads(team)["team_id"]
+    send, _parent_response, parent_receives = await case.plan(session, [
+        _tool_reply("send_message_to_team", {"team_id": team_id, "target_thread_id": child,
+                    "content": "团队协调者发给成员"}, "parent-team-send"),
+        {"content": "父执行结束后消费回信"}, {"content": "父执行已收到成员回信"},
+    ])
+    tool_call = send + ":tool-call:parent-team-send"
+    child_send, _member_response = await case.plan(session, [
+        _tool_reply("send_message_to_team", {"team_id": team_id, "target_thread_id": main,
+                    "content": "团队成员发给协调者"}, "child-team-send"),
+        {"content": "成员回信已交付"},
+    ], thread_id=child)
+    accepted = await _send(case, session, "验证同 Session 团队双向通信")
+    await _job(case, accepted["job_id"])
+    parent_receipt = case.tool_result(tool_call)
+    child_action = child_send + ":tool-call:child-team-send"
+    await _wait_until(lambda: any(event["operation_id"] == child_action and event["phase"] == "test.tool_result.committed"
+                                  for event in case.control.events))
+    child_receipt = case.tool_result(child_action)
+    with case.container.thread_initial_execution_service._factory.for_owner_session(session) as owner:
+        control = owner.control_store
+        child_inbox = control.get_communication_inbox(parent_receipt["communication_id"])
+        await _wait_until(lambda: control.get_communication_inbox(child_receipt["communication_id"]).state == "execution_bound")
+        parent_inbox = control.get_communication_inbox(child_receipt["communication_id"])
+        assert (child_inbox.source_thread_id, child_inbox.target_thread_id) == (main, child)
+        assert (parent_inbox.source_thread_id, parent_inbox.target_thread_id) == (child, main)
+        assert not control.list_pending_communication_outboxes()
+    await _job(case, parent_inbox.job_id)
+    assert "团队协调者发给成员" in _wire_text(case.request(child_send)["messages"])
+    assert "团队成员发给协调者" in _wire_text(case.request(parent_receives)["messages"])
+    communication = case.container.session_communication_service
+    original_accept = communication.accept
+    frozen = asyncio.get_running_loop().create_future()
+    release = asyncio.Event()
+    late_content = "旧登记身份的迟到消息"
+
+    async def wait_before_accept(request, **kwargs):
+        if request.payload.content == late_content:
+            frozen.set_result((request.communication_id, kwargs["team"].target_revision))
+            await release.wait()
+        return await original_accept(request, **kwargs)
+
+    monkeypatch.setattr(communication, "accept", wait_before_accept)
+    late_call, completed_call = await case.plan(session, [
+        _tool_reply("send_message_to_team", {"team_id": team_id, "target_thread_id": child,
+                    "content": late_content}, "late-after-rejoin"),
+        {"content": "旧成员登记不能用于投递"},
+    ])
+    late_job = await _send(case, session, "发送后切换成员登记")
+    try:
+        stale_id, old_revision = await asyncio.wait_for(frozen, 15)
+        for action in ("leave", "join"):
+            changed = await case.client.post(f"/api/v1/sessions/{session}/teams/{team_id}/members/{child}/{action}")
+            assert changed.status_code == 200, changed.text
+    finally:
+        release.set()
+    await _job(case, late_job["job_id"])
+    matching, = [event["details"]["item"]["payload"] for event in case.control.events
+                 if event["phase"] == "test.tool_result.committed"
+                 and event["operation_id"] == late_call + ":tool-call:late-after-rejoin"]
+    refused, = [part for part in case.request(completed_call)["messages"]
+                if part["role"] == "tool" and part["tool_call_id"] == "late-after-rejoin"]
+    assert "团队登记身份已改变" in _wire_text(matching), matching
+    assert "团队登记身份已改变" in _wire_text(refused), refused
+    with case.container.thread_initial_execution_service._factory.for_owner_session(session) as owner:
+        assert owner.control_store.team_member_revision(team_id, child) > old_revision
+        with pytest.raises(KeyError):
+            owner.control_store.get_communication_inbox(stale_id)
+    case.write_actual("team-direct-inbox", {"coordinator": parent_receipt, "member": child_receipt, "stale": refused})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
+async def test_team_controls_share_steer_and_check_membership_at_interrupt_commit(
+    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = source_case
+    assert case.gateway_id is not None
+    case.client.headers["X-BoxTeam-Gateway-Id"] = case.gateway_id
+    parent, member, intent = await _team_child(case)
+    session, main_thread, child = intent.session_id, parent["thread_id"], member["thread_id"]
+    with case.container.thread_initial_execution_service._factory.for_owner_session(session) as owner:
+        board, = owner.control_store.collaboration_boards()
+        team_id = json.loads(board)["team_id"]
+
+    child_call, = await case.plan(session, [
+        _tool_reply("read_file", {"path": "README.md"}, "assigned-read"),
+    ], thread_id=child)
+    held_tool = child_call + ":tool-call:assigned-read"
+    tool_phase = "canonical.tool_result.before_commit"
+    model_phase = "model.response_ready"
+    case.control.arm(held_tool, tool_phase)
+    final_child_call = None
+    release_interrupt = asyncio.Event()
+    interrupt_reached = asyncio.get_running_loop().create_future()
+    communication = case.container.session_communication_service
+    interrupt = communication._interrupt
+    original_interrupt = interrupt.interrupt
+
+    async def wait_before_interrupt(*args, **kwargs):
+        if kwargs.get("collaboration_source") is not None:
+            interrupt_reached.set_result(kwargs["collaboration_source"]["communication_id"])
+            await release_interrupt.wait()
+        return await original_interrupt(*args, **kwargs)
+
+    monkeypatch.setattr(interrupt, "interrupt", wait_before_interrupt)
+    assign_call, _ = await case.plan(session, [
+        _tool_reply("assign_team_task", {"team_id": team_id, "assignee_thread_id": child, "phase": "test",
+                    "title": "团队控制验收", "description": "检查真实的任务绑定和控制资格"}, "assign-control"),
+        {"content": "已分派"},
+    ])
+    try:
+        assigned_job = await _send(case, session, "分派测试工作")
+        await _job(case, assigned_job["job_id"])
+        assigned = case.tool_result(assign_call + ":tool-call:assign-control")
+        task_id = assigned["task"]["task_id"]
+        child_job_id = assigned["dispatched_job_id"]
+        await asyncio.to_thread(case.control.acknowledged, held_tool, tool_phase, 30)
+        execution_id, = case.sql(session, child, "SELECT execution_id FROM executions WHERE job_id=?", (child_job_id,))[0]
+        target = {"team_id": team_id, "task_id": task_id}
+        inspect_call, steer_call, queue_call, _ = await case.plan(session, [
+            _tool_reply("inspect_thread_activity", target, "inspect-assignment"),
+            _tool_reply("steer_team_task", {**target, "expected_execution_id": execution_id,
+                        "text": "团队补充沿当前工具批次交付"}, "steer-assignment"),
+            _tool_reply("send_message_to_team", {"team_id": team_id, "target_thread_id": child,
+                        "content": "用于验证撤回资格的排队输入"}, "queue-team-message"),
+            {"content": "已交付补充"},
+        ])
+        steering_job = await _send(case, session, "读取后向原团队执行补充")
+        await _job(case, steering_job["job_id"])
+        activity = case.tool_result(inspect_call + ":tool-call:inspect-assignment")
+        steer = case.tool_result(steer_call + ":tool-call:steer-assignment")
+        assert activity["can_steer"] and activity["execution"]["execution_id"] == execution_id
+        assert steer["status"] == "pending" and steer["execution_id"] == execution_id
+        queued_id = case.tool_result(queue_call + ":tool-call:queue-team-message")["communication_id"]
+        with case.container.thread_initial_execution_service._factory.for_owner_session(session) as owner:
+            await _wait_until(lambda: owner.control_store.get_communication_inbox(queued_id).state == "execution_bound")
+        final_child_call, = await case.plan(session, [{"content": "原任务正常结束"}], thread_id=child)
+        case.control.arm(final_child_call, model_phase)
+        case.control.release(held_tool, tool_phase)
+        await asyncio.to_thread(case.control.acknowledged, final_child_call, model_phase, 25)
+        wire = _wire_text(case.request(final_child_call)["messages"])
+        assert "团队补充沿当前工具批次交付" in wire and "assigned-read" in wire
+
+        command_call, settle_call, _ = await case.plan(session, [
+            _tool_reply("send_message_to_team", {**target, "execution_id": execution_id,
+                        "content": "已撤权，不可进入目标"}, "interrupt-assignment"),
+            _tool_reply("update_team_task", {**target, "status": "failed",
+                        "summary": "等待打断提交期间，协调者提前结清原任务"}, "settle-assignment"),
+            {"content": "原团队任务已结算"},
+        ])
+        command = await _send(case, session, "受理后撤销原登记")
+        communication_id = await asyncio.wait_for(interrupt_reached, 20)
+        settlement = settle_call + ":tool-call:settle-assignment"
+        # 只等撤权的提交事实；原打断仍被本用例挂起，不要求整轮先结束。
+        await _wait_until(lambda: any(event["phase"] == "test.tool_result.committed"
+                                     and event["operation_id"] == settlement for event in case.control.events))
+        result = case.tool_result(settlement)
+        assert result["task"]["status"] == "failed"
+        withdraw_ready, release_withdraw = asyncio.Event(), asyncio.Event()
+        original_withdraw = communication._withdraw_one
+
+        async def wait_before_withdraw(*args, **kwargs):
+            withdraw_ready.set()
+            await release_withdraw.wait()
+            return await original_withdraw(*args, **kwargs)
+
+        monkeypatch.setattr(communication, "_withdraw_one", wait_before_withdraw)
+        gateway_token = set_current_gateway_id(case.gateway_id)
+        try:
+            withdraw_args = {"session_id": session, "thread_id": main_thread, "target_session_id": session,
+                             "target_workspace_id": None, "communication_id": queued_id, "team_id": team_id, "target_thread_id": child}
+            pending_withdrawal = asyncio.create_task(communication.withdraw(**withdraw_args))
+            try:
+                await asyncio.wait_for(withdraw_ready.wait(), 15)
+                for action in ("leave", "join"):
+                    changed = await case.client.post(f"/api/v1/sessions/{session}/teams/{team_id}/members/{child}/{action}")
+                    assert changed.status_code == 200, changed.text
+            finally:
+                release_withdraw.set()
+            with pytest.raises(ClientStateConflictError, match="团队登记身份已改变"):
+                await asyncio.wait_for(pending_withdrawal, 30)
+            with case.container.thread_initial_execution_service._factory.for_owner_session(session) as owner:
+                assert owner.control_store.get_communication_inbox(queued_id).terminal_outcome is None
+            withdrawal = await communication.withdraw(**withdraw_args)
+            assert withdrawal["outcome"] == "withdrawn", withdrawal
+        finally:
+            reset_current_gateway_id(gateway_token)
+        release_interrupt.set()
+        with case.container.thread_initial_execution_service._factory.for_owner_session(session) as owner:
+            store = owner.control_store
+            await _wait_until(lambda: store.get_communication_inbox(communication_id).terminal_outcome is not None)
+            settled = store.get_communication_inbox(communication_id)
+            assert settled.terminal_outcome == "interrupt-target-expired"
+        case.control.release(final_child_call, model_phase)
+        await _job(case, command["job_id"])
+        await _job(case, child_job_id)
+        sent = case.tool_result(command_call + ":tool-call:interrupt-assignment")
+        assert sent["communication_id"] == communication_id
+        case.write_actual("team-exact-control", {"activity": activity, "steer": steer, "withdrawal": withdrawal,
+                                                "interrupt": sent, "outcome": settled.terminal_outcome})
+    finally:
+        release_interrupt.set()
+        case.control.release(held_tool, tool_phase)
+        if final_child_call is not None:
+            case.control.release(final_child_call, model_phase)
 
 
 def _assert_generated_notice(

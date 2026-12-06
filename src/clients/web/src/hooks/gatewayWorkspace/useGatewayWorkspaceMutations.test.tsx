@@ -78,6 +78,7 @@ function session(sessionId: string): Session {
     title: "测试会话",
     title_source: "user",
     parent_session_id: null,
+    archived_at: undefined,
     created_at: "2026-09-01T00:00:00Z",
     updated_at: "2026-09-01T00:00:00Z",
   };

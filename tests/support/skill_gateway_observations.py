@@ -36,7 +36,7 @@ def _request_values(request: httpx.Request) -> dict[str, object]:
         "if_none_match": request.headers.get("If-None-Match"),
         "context_request_id": get_current_request_id(),
         "task": task.get_name() if task is not None else None,
-        "uri": json.loads(request.content)["uri"] if request.method == "POST" else None,
+        "uri": json.loads(request.content)["uri"] if request.url.path.endswith("/navigation") else None,
     }
 
 
@@ -50,14 +50,14 @@ async def _response(response: httpx.Response) -> None:
 
 
 def _record_response(response: httpx.Response) -> None:
-    envelope_id = None
-    if response.content and "application/json" in response.headers.get("Content-Type", ""):
-        envelope_id = response.json().get("request_id")
+    envelope = (response.json() if response.content and "application/json" in response.headers.get("Content-Type", "")
+                else {})
     _record("workspace_response", {
         **_request_values(response.request), "status": response.status_code,
         "response_request_id": response.headers.get("X-Request-ID"),
-        "envelope_request_id": envelope_id, "has_body": bool(response.content),
+        "envelope_request_id": envelope.get("request_id"), "has_body": bool(response.content),
         "etag": response.headers.get("ETag"),
+        "publication": envelope.get("data") if response.request.url.path.endswith("/publications/wait") else None,
     })
 
 

@@ -69,16 +69,13 @@ try {
   const lines = page.locator('.editor-group-container.active .editor-instance:visible .monaco-editor .view-lines').last();
   await lines.click(); await page.keyboard.press('Control+A');
   await page.evaluate(text => navigator.clipboard.writeText(text), jsonc); await page.keyboard.press('Control+V');
-  const saved = command('workbench.action.files.save');
-  const modal = page.locator('.monaco-dialog-box[role="dialog"]');
-  await expect(modal).toContainText('保存目标配置来源');
-  await expect(modal).toContainText(fixture.gatewayId);
   const received = page.waitForResponse(response => response.request().method() === 'PUT' && new URL(response.url()).pathname === sourceUrl);
-  await modal.getByRole('button', { name: '保存来源', exact: true }).click();
+  const saved = command('workbench.action.files.save');
   const response = await received, body = await response.json();
   assert.equal(response.status(), 200, JSON.stringify(body));
   assert.equal(body.request_id, response.headers()['x-request-id']);
   assert(body.data.edit.source_saved);
+  assert.equal(body.data.gateway_id, fixture.gatewayId);
   await saved;
   result.appliedSettings = ['telemetry', 'statistics'].every(field => body.data.effective[field].runtime.enabled);
   assert(result.appliedSettings);

@@ -8,7 +8,8 @@ communication/
 ├── cases.py          跨测试模块复用的单端及联邦 pytest 场景装具
 ├── federation.py     Gateway、Workspace 和 localhost SSH 的组合装具
 ├── workspace.py      通信及联邦用例共用的工作区与模型回放配置
-└── fault_backend.py  由隔离进程加载的通信崩溃屏障与诊断观测
+├── fault_backend.py  由隔离进程加载的通信崩溃屏障与诊断观测
+└── legacy_gateway_app.py  隔离 Gateway 握手装配；只省略新操作声明
 ```
 
 # 可修改内容

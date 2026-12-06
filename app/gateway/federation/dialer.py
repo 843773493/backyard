@@ -20,8 +20,10 @@ from app.gateway.federation.channel import (
     ChannelHandshake,
     FederationChannelSession,
     FederationRequestHandler,
+    build_hello_payload,
     new_channel_instance_id,
     parse_hello_payload,
+    parse_peer_capabilities,
 )
 from app.gateway.federation.errors import (
     FEDERATION_CHANNEL_CLOSED,
@@ -84,11 +86,8 @@ async def dial_spoke_channel(
         await connection.send(
             FederationFrame(
                 frame_type=FRAME_HELLO,
-                payload={
-                    "gateway_id": local_gateway_id,
-                    "public_key_pem": public_key_pem(private_key),
-                    "channel_epoch": channel_epoch,
-                },
+                payload=build_hello_payload(local_gateway_id=local_gateway_id,
+                    public_key_pem=public_key_pem(private_key), channel_epoch=channel_epoch),
             ).encode()
         )
         raw = await connection.recv()
@@ -118,6 +117,7 @@ async def dial_spoke_channel(
                 peer=peer,
                 credential_digest=hashlib.sha256(request.credential_token.encode()).hexdigest(),
                 local_role="hub",
+                capabilities=parse_peer_capabilities(welcome.payload),
             ),
             handler=handler,
         )

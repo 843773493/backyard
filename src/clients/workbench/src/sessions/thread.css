@@ -1,4 +1,57 @@
 .boxteam-thread{display:flex;flex-direction:column;box-sizing:border-box;color:var(--bt-text-body);background:var(--bt-page-background);overflow:hidden}
 
+/* Composer 的菜单不为没有绑定的快捷键留空列，保留勾选与子菜单箭头的空间。 */
+.boxteam-chat-item-menu-compact {
+	--boxteam-menu-leading-width: 22px;
+}
+.boxteam-chat-item-menu-compact .monaco-menu {
+	min-width: 0;
+}
+.boxteam-chat-item-menu-compact .monaco-menu .monaco-action-bar.vertical .keybinding[hidden] {
+	display: none;
+}
+.boxteam-chat-item-menu-compact .monaco-menu .monaco-action-bar.vertical .action-label:not(.separator) {
+	padding-inline: var(--boxteam-menu-leading-width) 10px;
+}
+.boxteam-chat-item-menu-compact .monaco-menu .monaco-action-bar.vertical .submenu-indicator {
+	flex: none;
+	padding-inline: 0 8px;
+}
+.boxteam-chat-item-menu-compact .monaco-menu .monaco-action-bar.vertical .submenu-indicator.codicon::before {
+	margin-inline: 0;
+}
+
+/* 原生菜单仍负责选中底色和键盘焦点；风险提示不改变行尺寸。 */
+.boxteam-chat-item-menu-compact .monaco-menu .monaco-action-bar.vertical :is(.boxteam-chat-menu-icon, .menu-item-check) {
+	position: absolute;
+	inset-block: 0;
+	inset-inline-start: 0;
+	width: var(--boxteam-menu-leading-width);
+	block-size: auto; /* 覆盖原生工具栏固定的 16px 高度，让图标按整行居中。 */
+	display: grid;
+	place-items: center;
+}
+.boxteam-chat-item-menu-compact [data-boxteam-menu-tone="control"] {
+	--boxteam-menu-control-accent: var(--bt-icon-foreground);
+}
+.boxteam-chat-item-menu-compact [data-boxteam-menu-tone="warning"] {
+	--boxteam-menu-control-accent: var(--bt-status-warning);
+}
+.boxteam-chat-item-menu-compact [data-boxteam-menu-tone="danger"] {
+	--boxteam-menu-control-accent: var(--bt-status-danger);
+}
+.boxteam-chat-item-menu-compact [data-boxteam-menu-tone]:not(.disabled) {
+	background-color: color-mix(in srgb, var(--boxteam-menu-control-accent) 9%, transparent);
+}
+.boxteam-chat-item-menu-compact :is([data-boxteam-menu-tone="warning"], [data-boxteam-menu-tone="danger"]):not(.disabled) {
+	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--boxteam-menu-control-accent) 55%, transparent);
+}
+.boxteam-chat-item-menu-compact .action-item:not(.focused) > [data-boxteam-menu-tone]:not(.disabled) > .boxteam-chat-menu-icon {
+	color: var(--boxteam-menu-control-accent);
+}
+.boxteam-chat-item-menu-compact .action-menu-item.disabled > .boxteam-chat-menu-icon {
+	color: var(--bt-text-disabled);
+}
+
 /* 为目标、工作区和会话保留各自空间，完整名称仍由原生悬停展示。 */
 .monaco-workbench .part.statusbar > .items-container > [id^="boxteam.status."] { max-width: 25vw; }

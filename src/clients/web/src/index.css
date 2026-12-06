@@ -776,10 +776,12 @@ body > #root {
   grid-template-rows: minmax(0, 1fr) auto;
   padding: 5px;
 }
-.composer-attachment-file-icon.codicon {
+.attachment-file-icon.codicon {
+  color: var(--bt-icon-foreground);
+}
+.composer-attachment-file .attachment-file-icon.codicon {
   place-self: center;
   font-size: 22px;
-  color: var(--bt-icon-foreground);
 }
 .composer-attachment-name {
   min-inline-size: 0;
@@ -1087,11 +1089,6 @@ body > #root {
   color: var(--bt-button-foreground) !important;
   background: var(--bt-button-background) !important;
   border-color: transparent !important;
-}
-.interrupt-button {
-  background: var(--bt-status-danger) !important;
-  color: var(--bt-text-on-strong) !important;
-  border-color: var(--bt-status-danger) !important;
 }
 .empty-state {
   padding: 24px;
@@ -1639,10 +1636,6 @@ body {
   color: var(--bt-text-on-strong) !important;
 }
 
-.interrupt-button {
-  height: 26px !important;
-  background: var(--bt-status-danger) !important;
-}
 .composer-view-menu,
 .composer-slash-menu,
 .agent-sessions-session-menu {

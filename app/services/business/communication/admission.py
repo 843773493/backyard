@@ -14,13 +14,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Literal
 
 from app.domain.itemized.execution_queue import QueueDispatchPolicy
 from app.services.business.communication.addresses import (
     GlobalThreadAddress,
     ResolvedMainTargetBinding,
+    TeamCommunicationScope,
 )
 from app.services.business.communication.errors import CommunicationContractError
 
@@ -56,6 +57,19 @@ class CommunicationPayload:
 
 
 @dataclass(frozen=True, slots=True)
+class DirectedDelivery:
+    mode: Literal["steer", "interrupt_then_send"]
+    execution_id: str
+    source_execution_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class CollaborationDelivery:
+    directed: DirectedDelivery | None = None
+    team: TeamCommunicationScope | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class CommunicationSendRequest:
     """source 侧一次逻辑 send 的完整请求；preimage 由其派生。"""
 
@@ -63,6 +77,7 @@ class CommunicationSendRequest:
     target_binding: ResolvedMainTargetBinding
     send_operation_id: str
     payload: CommunicationPayload
+    delivery: CollaborationDelivery | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.send_operation_id, str) or not self.send_operation_id.strip():
@@ -115,14 +130,14 @@ def resolve_request_preimage_hash(request: CommunicationSendRequest) -> str:
     """冻结 (target, payload) 的稳定 preimage hash；同 preimage 才允许幂等复用。"""
     return communication_preimage_hash(
         target=request.target_binding.target,
-        payload=request.payload,
+        payload=request.payload, collaboration=request.delivery,
     )
 
 
 def communication_preimage_hash(
     *,
     target: GlobalThreadAddress,
-    payload: CommunicationPayload,
+    payload: CommunicationPayload, collaboration: CollaborationDelivery | None = None,
 ) -> str:
     """send/receive 双端共用的 preimage hash（sha256: 前缀形式）。
 
@@ -141,6 +156,7 @@ def communication_preimage_hash(
             "kind": payload.kind,
             "reply_to_communication_id": payload.reply_to_communication_id,
             "queue_dispatch_policy": payload.queue_dispatch_policy,
+            **({"collaboration": asdict(collaboration)} if collaboration is not None else {}),
         },
         sort_keys=True,
         ensure_ascii=False,

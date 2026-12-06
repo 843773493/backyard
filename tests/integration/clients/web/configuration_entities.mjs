@@ -80,10 +80,8 @@ try {
   };
   const save = async kind => {
     await command('notifications.hideToasts');
-    await form(kind).getByRole('button', { name: '保存来源', exact: true }).click();
-    await expect(modal).toContainText('保存目标配置来源');
     const response = page.waitForResponse(response => response.request().method() === 'PUT' && new URL(response.url()).pathname === sourceUrl);
-    await modal.getByRole('button', { name: '保存来源', exact: true }).click();
+    await form(kind).getByRole('button', { name: '保存来源', exact: true }).click();
     const saved = await response;
     assert.equal(saved.status(), 200, await saved.text());
     const receipt = await saved.json(); assert(receipt.data.edit.source_saved); assert.equal(receipt.request_id, saved.headers()['x-request-id']);
@@ -200,37 +198,6 @@ try {
   await save('providers');
   const connectionSaved = parse((await api(sourceUrl, fixture)).data.jsonc).settings.workspace.llm.providers[providerId];
   assert.deepEqual(connectionSaved.models, {}, '连接应可在没有模型时保存');
-  result.phase = 'model-plan-create-and-delete';
-  await page.locator('.settings-toc-container').getByText('模型方案', { exact: true }).click();
-  const plansForm = form('modelPlans');
-  const planName = '仅输入显示名的方案';
-  await plansForm.getByRole('button', { name: '新建方案', exact: true }).click();
-  await input(planName);
-  await expect(quick).toBeHidden();
-  await expect(plansForm.getByRole('heading', { name: planName, exact: true })).toBeVisible();
-  const primary = plansForm.getByRole('button', { name: '主模型', exact: true });
-  await expect(primary).toHaveText('选择主模型');
-  await plansForm.screenshot({ path: path.join(artifacts, 'model-plan-name-only.png') });
-  await primary.click();
-  await options.getByText('big-pickle', { exact: true }).first().click();
-  await save('modelPlans');
-  const savedPlans = (await api(sourceUrl, fixture)).data.source_effective.llm.model_plans;
-  const createdPlan = Object.entries(savedPlans).find(([, plan]) => plan.name === planName);
-  assert(createdPlan);
-  assert.deepEqual(createdPlan[1].primary, { provider_id: 'primary', model_id: 'default' });
-  const deletePlan = plansForm.getByRole('button', { name: '删除方案…', exact: true });
-  await deletePlan.click();
-  await expect(modal).toContainText(planName);
-  await modal.getByRole('button', { name: '取消', exact: true }).click();
-  await expect(deletePlan).toBeVisible();
-  await deletePlan.click();
-  await modal.getByRole('button', { name: '删除方案…', exact: true }).click();
-  await expect(plansForm.getByText(planName, { exact: true })).toHaveCount(0);
-  await save('modelPlans');
-  const remainingPlans = (await api(sourceUrl, fixture)).data.source_effective.llm.model_plans;
-  assert.equal(remainingPlans[createdPlan[0]], undefined);
-  result.modelPlanCreatedAndDeleted = true;
-
   result.phase = 'provider-reload';
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.getByTestId(`workspace-node-${JSON.stringify([fixture.gatewayId, fixture.workspaceId])}`)).toBeVisible({ timeout: 30000 });
@@ -294,6 +261,54 @@ try {
   await page.screenshot({ path: path.join(artifacts, 'provider-simple-form.png') });
   assert.equal(localModelOptions(parse(result.writes.at(-1).jsonc), providerId).api_key, '${ENTITIES_MISSING_KEY}');
   assert.equal(localModelOptions(parse(providerSaved.jsonc), providerId).api_key, '${ENTITIES_MISSING_KEY}', '公开来源保留引用，不能展开凭据');
+  result.phase = 'model-plan-create-replace-fallback-and-delete';
+  await command('boxteam.settings.modelPlans', location);
+  const plansForm = form('modelPlans');
+  const planName = '仅输入显示名的方案';
+  await plansForm.getByRole('button', { name: '新建方案', exact: true }).click();
+  await input(planName);
+  await expect(quick).toBeHidden();
+  await expect(plansForm.getByRole('heading', { name: planName, exact: true })).toBeVisible();
+  const primary = plansForm.getByRole('button', { name: '主模型', exact: true });
+  await expect(primary).toHaveText('选择主模型');
+  await plansForm.screenshot({ path: path.join(artifacts, 'model-plan-name-only.png') });
+  await primary.click();
+  await options.getByText('big-pickle', { exact: true }).first().click();
+  const pickModel = async (label, modelId) => {
+    await plansForm.getByRole('button', { name: label, exact: true }).click();
+    const reference = `${providerId} / ${modelId}`;
+    const filter = options.getByPlaceholder('筛选', { exact: true });
+    if (await filter.isVisible()) await filter.fill(reference);
+    await options.getByText(reference, { exact: true }).click();
+  };
+  await pickModel('添加备用模型', 'entities-model');
+  await pickModel('添加备用模型', 'entities-backup');
+  await pickModel('entities-backup', 'gpt-6-luna');
+  await expect(plansForm.locator('ol li').getByRole('button', { name: 'entities-model-edited', exact: true })).toBeVisible();
+  await expect(plansForm.locator('ol li').getByRole('button', { name: /^gpt-6-luna(?: · |$)/ })).toBeVisible();
+  await save('modelPlans');
+  const savedPlans = (await api(sourceUrl, fixture)).data.source_effective.llm.model_plans;
+  const createdPlan = Object.entries(savedPlans).find(([, plan]) => plan.name === planName);
+  assert(createdPlan);
+  assert.deepEqual(createdPlan[1].primary, { provider_id: 'primary', model_id: 'default' });
+  assert.deepEqual(createdPlan[1].fallbacks, [
+    { provider_id: providerId, model_id: 'entities-model' },
+    { provider_id: providerId, model_id: 'gpt-6-luna' },
+  ]);
+  const deletePlan = plansForm.getByRole('button', { name: '删除方案…', exact: true });
+  await deletePlan.click();
+  await expect(modal).toContainText(planName);
+  await modal.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(deletePlan).toBeVisible();
+  await deletePlan.click();
+  await modal.getByRole('button', { name: '删除方案…', exact: true }).click();
+  await expect(plansForm.getByText(planName, { exact: true })).toHaveCount(0);
+  await save('modelPlans');
+  const remainingPlans = (await api(sourceUrl, fixture)).data.source_effective.llm.model_plans;
+  assert.equal(remainingPlans[createdPlan[0]], undefined);
+  result.modelPlanCreatedAndDeleted = true;
+
+  await command('boxteam.settings.modelsProviders', location, providerId);
   result.phase = 'secret-cancel';
   const setSecret = () => form('providers').getByRole('button', { name: '设置 API 密钥', exact: true }).first().click();
   let writeCount = result.writes.length;
@@ -320,12 +335,6 @@ try {
     await quick.getByText(createdKey.data.item.name, { exact: true }).click();
   };
   assert.equal(result.writes.length, writeCount, '新建密钥只编辑引用，不保存来源');
-  await form('providers').getByRole('button', { name: '保存来源', exact: true }).click();
-  await expect(modal).toContainText('保存目标配置来源');
-  assert(!(await modal.innerText()).includes(secret), '确认不能显示密码');
-  await modal.getByRole('button', { name: '取消', exact: true }).click();
-  await expect(modal).not.toBeVisible();
-  assert.equal(result.writes.length, writeCount, '预检后取消仍零PUT');
 
   result.phase = 'secret-external-conflict';
   const externalSource = (await api(sourceUrl, fixture)).data;
@@ -371,8 +380,6 @@ try {
   await page.route('**/api/v1/config/sources/**', sourceRoute);
   await setSecret(); await chooseSavedKey();
   await form('providers').getByRole('button', { name: '保存来源', exact: true }).click();
-  await expect(modal).toContainText('保存目标配置来源');
-  await modal.getByRole('button', { name: '保存来源', exact: true }).click();
   await expect.poll(() => failedQueries).toBeGreaterThan(0);
   await expect(form('providers').getByRole('button', { name: '查询原提交', exact: true })).toBeVisible();
   assert(savedSecret?.idempotency_key);
@@ -590,6 +597,8 @@ try {
   await removeDefinition('agents', '修改后的显示名', agentId, '移除 Agent…');
   const removed = (await api(sourceUrl, fixture)).data;
   assert.equal(removed.source_effective.agents[agentId], undefined);
+  await command('boxteam.settings.agents', location, agentId);
+  await expect(agent.locator('article h2')).toHaveCount(0);
   result.phase = 'session-selection-links';
   const session = (await api('/api/v1/sessions', fixture, { method: 'POST', body: JSON.stringify({ title: '定义管理返回会话', agent_id: 'default' }) })).data;
   const mainThread = (await api(`/api/v1/sessions/${session.session_id}/main-thread`, fixture)).data;
@@ -755,7 +764,9 @@ try {
   await expect(agentName).toHaveValue('下层 Agent');
   await agentName.fill('本层覆盖 Agent');
   await openDetails(agent.locator('details').filter({ has: page.getByText('指令', { exact: true }) }));
-  await agent.getByRole('textbox', { name: '系统提示词', exact: true }).fill('提示词来自本层覆盖');
+  const systemPrompt = agent.getByRole('textbox', { name: '系统提示词', exact: true });
+  await expect(systemPrompt).toHaveValue('提示词来自下层来源');
+  await systemPrompt.fill('提示词来自本层覆盖');
   await save('agents');
   const agentOverride = (await api(sourceUrl, fixture)).data;
   assert.equal(parse(agentOverride.jsonc).settings.workspace.agents['inherited-agent'].name, '本层覆盖 Agent');
@@ -765,6 +776,8 @@ try {
   assert.equal(parse(agentRestored.jsonc).settings.workspace.agents?.['inherited-agent'], undefined);
   assert.equal(agentRestored.source_effective.agents['inherited-agent'].name, '下层 Agent');
   assert.equal(agentRestored.source_effective.agents['inherited-agent'].instructions.system_prompt, '提示词来自下层来源');
+  await command('boxteam.settings.agents', location, 'inherited-agent');
+  await expect(agentName).toHaveValue('下层 Agent');
 
   result.phase = 'provider-remove-and-restore-inheritance';
   await page.locator('.settings-toc-container').getByText('模型与 Provider', { exact: true }).click();
@@ -790,6 +803,7 @@ try {
   result.phase = 'completed';
 } catch (error) {
   result.error = safe(String(error?.stack ?? error)); process.exitCode = 1;
+  console.error(result.error);
   if (page) { await page.screenshot({ path: path.join(artifacts, 'failure.png') }); result.body = safe(await page.locator('body').innerText()); }
 } finally {
   await writeFile(path.join(artifacts, 'result.json'), JSON.stringify(result, null, 2));

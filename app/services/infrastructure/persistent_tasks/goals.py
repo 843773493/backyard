@@ -12,6 +12,8 @@ from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.core.session_catalog_store import SessionCreationRecord
 from app.domain.itemized.hashing import sha256_jcs
 from app.schemas.internal_v2.goal import (
+    GoalControlOrigin,
+    GoalModelState,
     GoalStatus,
     SessionGoalSnapshotDTO,
     SessionGoalStateDTO,
@@ -147,6 +149,27 @@ class TaskGoals:
                 sync_version=self._slot_sync_version(connection, self.workspace_id, session_id),
             )
 
+    def goal_model_state(self, session_id: str) -> GoalModelState | None:
+        """只读槽位最新控制事实，不加载定义历史或逐 Job 账户。"""
+        with closing(self._store.connection()) as connection:
+            row = connection.execute(
+                "SELECT t.task_id,json_extract(t.application_json,'$.control_revision'),"
+                "COALESCE(json_extract(t.application_json,'$.control_origin'),'unknown'),"
+                "CASE WHEN t.retired_at IS NULL THEN json_extract(t.application_json,'$.status') ELSE 'cleared' END,"
+                "CASE WHEN t.retired_at IS NULL THEN json_extract(d.configuration_json,'$.objective') END,"
+                "CASE WHEN t.retired_at IS NULL THEN json_extract(d.configuration_json,'$.token_budget') END "
+                "FROM persistent_tasks t JOIN persistent_task_definitions d "
+                "ON d.task_id=t.task_id AND d.definition_revision=t.definition_revision "
+                "WHERE t.workspace_id=? AND t.owner_session_id=? AND t.application_type='goal' "
+                "ORDER BY t.retired_at IS NOT NULL, CAST(json_extract(t.application_json,'$.control_revision') AS INTEGER) DESC LIMIT 1",
+                (self.workspace_id, session_id),
+            ).fetchone()
+        if row is None:
+            return None
+        goal_id, revision, origin, status, objective, budget = row
+        return GoalModelState(goal_id=goal_id, control_revision=revision, control_origin=origin,
+                              status=status, objective=objective, token_budget=budget)
+
     def _write_goal(self, connection: sqlite3.Connection, goal: SessionGoalStateDTO) -> None:
         definition = {"type_id": "builtin.goal", "version": "1", "objective": goal.objective, "token_budget": goal.token_budget}
         definition_json = json.dumps(definition, ensure_ascii=False, sort_keys=True)
@@ -233,6 +256,7 @@ class TaskGoals:
         self, session_id: str, expected_control_revision: int,
         operation: tuple[str, str, dict[str, object]] | None = None,
         settled_goal: SessionGoalStateDTO | None = None,
+        origin: GoalControlOrigin = "unknown",
     ) -> tuple[bool, int, int]:
         with self._transaction() as connection:
             if operation is not None:
@@ -274,6 +298,7 @@ class TaskGoals:
             state = (settled_goal.model_dump(mode="json", exclude=_COMMON_FIELDS)
                      if settled_goal is not None else json.loads(row["application_json"]))
             state["control_revision"] = actual + 1
+            state["control_origin"] = origin
             state["sync_version"] = self._slot_sync_version(connection, self.workspace_id, session_id) + 1
             connection.execute(
                 "UPDATE persistent_tasks SET retired_at=?,application_json=?,updated_at=? WHERE task_id=?",

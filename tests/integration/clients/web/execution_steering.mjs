@@ -17,12 +17,16 @@ try {
   run.addCleanup('steer-browser', () => browser.close());
   const contexts = await Promise.all([browser.newContext(), browser.newContext()]);
   const pages = await Promise.all(contexts.map(context => context.newPage()));
-  const controlEvents = [];
+  const controlEvents = [], goalEvents = [];
   page = pages[0];
   function observeControl(target, index) {
     const monitor = observeRealtime(target, { data(request, frame) {
       if (new URL(request.url).pathname.endsWith('/jobs/control/events') && frame.type === 'event' && frame.event === 'control') {
         controlEvents.push({ client: index, thread: frame.data.thread_id, state: frame.data.state });
+      }
+      if (frame.type === 'event' && ['goal_updated', 'goal_cleared'].includes(frame.data?.type)) {
+        goalEvents.push({ client: index, type: frame.data.type, sessionId: frame.data.session_id,
+          goal: frame.data.raw?.payload?.goal });
       }
     } });
     run.addCleanup(`steer-control-observer-${index}`, monitor.dispose);
@@ -54,16 +58,35 @@ try {
     result.receipts.push({ ...response.receipt, elapsedMs: performance.now() - started });
     return response.data;
   };
+  const measureWarmReceipts = async (path, operationId) => {
+    const samples = [];
+    for (let index = 0; index < 20; index++) {
+      const receipt = await api(path);
+      expect(receipt.operation_id).toBe(operationId);
+      expect(receipt.status).toBe('applied');
+      samples.push(result.receipts.at(-1));
+    }
+    const times = samples.map(item => item.elapsedMs).sort((a, b) => a - b);
+    result.warmReceipts = { samples, p50: times[9], p95: times[18], max: times[19] };
+    expect(Math.max(...samples.map(item => item.bytes))).toBeLessThanOrEqual(512 * 1024);
+    expect(result.warmReceipts.p95).toBeLessThanOrEqual(500);
+    expect(result.warmReceipts.max).toBeLessThanOrEqual(1500);
+  };
   await api('/api/gateway/health');
   result.owner = (await api('/api/gateway/workspaces')).active_workspace;
   await api('/api/v1/workspace');
   const session = await api('/api/v1/sessions', { title: '双端补充原执行' });
   const thread = session.thread_id;
+  const goalControl = process.env.BOXTEAM_STEERING_SCENARIO === 'goal-control';
   const uri = `boxteam://${result.owner.gateway_id}/workspace/${result.owner.workspace_id}/resources/session/${session.session_id}/threads/${thread}`;
   for (const target of pages) {
-    await expect(target.getByTestId(`workspace-node-${JSON.stringify([result.owner.gateway_id, result.owner.workspace_id])}`))
-      .toBeVisible({ timeout: 30_000 });
-    await target.evaluate(uri => globalThis.workbench.commands.executeCommand('_workbench.open', uri), uri);
+    const workspace = target.getByTestId(`workspace-node-${JSON.stringify([result.owner.gateway_id, result.owner.workspace_id])}`);
+    await expect(workspace).toBeVisible({ timeout: 30_000 });
+    if (goalControl) {
+      await workspace.locator('..').locator(`button[data-session-id="${session.session_id}"]`).dblclick({ timeout: 30_000 });
+    } else {
+      await target.evaluate(uri => globalThis.workbench.commands.executeCommand('_workbench.open', uri), uri);
+    }
   }
   const section = target => target.locator(`section.boxteam-thread[data-session-id="${session.session_id}"][data-thread-id="${thread}"]`);
   const composer = target => section(target).locator('[data-testid="composer-input"]');
@@ -79,6 +102,89 @@ try {
     await expect(steerBubble(target, receipt)).toBeVisible({ timeout: 30_000 });
   };
   for (const target of pages) await expect(composer(target)).toBeEnabled({ timeout: 30_000 });
+  if (goalControl) {
+    await (async () => {
+      const goalPath = `/api/v1/sessions/${session.session_id}/goal`;
+      const control = `/api/v1/jobs/control?session_id=${session.session_id}&thread_id=${thread}`;
+      const [original, followup] = await planChatCalls(session.session_id, thread,
+        [{ label: 'goal-before-steer', text: '等待用户的补充' },
+          { label: 'goal-controlled', text: '显式控制不会中断这一轮' }],
+        'big-pickle', required('BOXTEAM_STEER_MODEL_ENDPOINT') + '/chat/completions');
+      for (const operation_id of [original, followup]) {
+        await testControl({ action: 'arm', operation_id, phase: 'model.response_frame/1' });
+        run.addCleanup(`release-${operation_id}`, () => testControl({ action: 'release', operation_id, phase: 'model.response_frame/1' }));
+      }
+      result.phase = 'goal-explicit-control';
+      const beforeControl = await api(goalPath);
+      const explicit = await api(goalPath, { objective: '由用户显式暂停和清除的目标', replace: true,
+        operation_id: 'goal-explicit-control', expected_control_revision: beforeControl.control_revision }, 'PUT');
+      await testControl({ action: 'acknowledged', operation_id: original, phase: 'model.response_frame/1' });
+      const active = await api(control);
+      expect(active.execution_id).toBeTruthy();
+      const send = section(page).getByTestId('composer-send');
+      const queuedResponse = page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/messages'));
+      await composer(page).fill('这条普通消息应排队');
+      const queueStarted = performance.now();
+      await send.click();
+      const queued = (await (await queuedResponse).json()).data;
+      result.handoffs.push({ scenario: 'queue-admission', elapsedMs: performance.now() - queueStarted });
+      expect(queued.status).toBe('queued');
+      expect(queued.job_id).not.toBe(active.job_id);
+      const queuedRow = section(page).locator('.chat-pending-composer-item').filter({ hasText: '这条普通消息应排队' });
+      await queuedRow.getByRole('button', { name: /^投递时机：/ }).click();
+      await page.getByRole('menuitem', { name: '撤回排队消息', exact: true }).click();
+      await expect(queuedRow).toHaveCount(0);
+
+      const supplement = '把检查范围缩到本工作区';
+      await composer(page).fill(supplement);
+      await send.click({ button: 'right' });
+      const steerResponse = page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/steer'));
+      const steerStarted = performance.now();
+      await page.getByRole('menuitem', { name: '补充当前执行', exact: true }).click();
+      const steerHttp = await steerResponse;
+      expect(steerHttp.status()).toBe(200);
+      const steer = (await steerHttp.json()).data;
+      expect(steer.execution_id).toBe(active.execution_id);
+      expect(steer.job_id).toBe(active.job_id);
+      const receiptPath = new URL(steerHttp.url()).pathname + '/' + steer.operation_id;
+      await testControl({ action: 'acknowledged', operation_id: followup, phase: 'model.response_frame/1' });
+      expect((await api(receiptPath)).status).toBe('applied');
+      result.handoffs.push({ scenario: 'steer-to-applied-and-next-model-frame', elapsedMs: performance.now() - steerStarted });
+
+      result.phase = 'goal-explicit-write';
+      const writeGoalInComposer = async (command, method) => {
+        await composer(page).fill(command);
+        const accepted = page.waitForResponse(response => response.request().method() === method
+          && new URL(response.url()).pathname === goalPath);
+        const started = performance.now();
+        await section(page).locator('[data-testid="composer-send"]').click();
+        const response = await accepted;
+        const envelope = await response.json();
+        result.handoffs.push({ scenario: command, requestId: envelope.request_id, elapsedMs: performance.now() - started });
+        expect(response.status()).toBe(200);
+        expect(response.headers()['x-request-id']).toBe(envelope.request_id);
+        return envelope.data;
+      };
+      const paused = await writeGoalInComposer('/goal pause', 'PUT');
+      expect(paused.goal).toMatchObject({ goal_id: explicit.goal.goal_id, status: 'paused' });
+      await expect.poll(() => goalEvents.some(event => event.client === 1 && event.goal?.goal_id === explicit.goal.goal_id
+        && event.goal?.status === 'paused')).toBe(true);
+      const cleared = await writeGoalInComposer('/goal clear', 'DELETE');
+      expect(cleared.status).toBe('applied');
+      await expect.poll(() => goalEvents.some(event => event.client === 1 && event.type === 'goal_cleared'
+        && event.sessionId === session.session_id)).toBe(true);
+      expect((await api(goalPath)).goal).toBeNull();
+      expect((await api(control)).execution_id).toBe(active.execution_id);
+      expect(result.httpRequests.filter(request => request.phase === result.phase && request.method === 'POST'
+        && request.path.endsWith('/messages'))).toEqual([]);
+      await testControl({ action: 'release', operation_id: followup, phase: 'model.response_frame/1' });
+      await expect(section(page)).toContainText('显式控制不会中断这一轮', { timeout: 30_000 });
+      await expect.poll(async () => (await api(control)).state).toBe('idle');
+      result.goalExplicitControl = { active, queued, steer, paused, cleared, observed: goalEvents.filter(event => event.client === 1) };
+      result.phase = 'warm-receipts';
+      await measureWarmReceipts(receiptPath, steer.operation_id);
+    })();
+  } else {
   await composer(pages[1]).fill('观察端独立草稿');
   const finalText = '第一补充完成\n' + Array.from({ length: 80 }, (_, index) => `阅读锚点 ${index}\n\n`).join('');
   const calls = await planChatCalls(session.session_id, thread,
@@ -313,18 +419,7 @@ try {
   await new Promise(resolve => setTimeout(resolve, 3_200));
   expect(result.httpRequests.filter(request => request.phase === 'idle')).toEqual([]);
   result.phase = 'warm-receipts';
-  const samples = [];
-  for (let index = 0; index < 20; index++) {
-    const receipt = await api(`${goalSteer.path}/${goalSteer.data.operation_id}`);
-    expect(receipt.operation_id).toBe(goalSteer.data.operation_id);
-    expect(receipt.status).toBe('applied');
-    samples.push(result.receipts.at(-1));
-  }
-  const times = samples.map(item => item.elapsedMs).sort((a, b) => a - b);
-  result.warmReceipts = { samples, p50: times[9], p95: times[18], max: times[19] };
-  expect(Math.max(...samples.map(item => item.bytes))).toBeLessThanOrEqual(512 * 1024);
-  expect(result.warmReceipts.p95).toBeLessThanOrEqual(500);
-  expect(result.warmReceipts.max).toBeLessThanOrEqual(1500);
+  await measureWarmReceipts(`${goalSteer.path}/${goalSteer.data.operation_id}`, goalSteer.data.operation_id);
 
   result.phase = 'thread-scope';
   const control = `/api/v1/jobs/control?session_id=${session.session_id}&thread_id=${thread}`;
@@ -355,6 +450,8 @@ try {
   await expect.poll(() => controlEvents.slice(start).some(item => item.client === 1 && item.thread === thread && item.state === 'idle')).toBe(true);
   expect(controlEvents.slice(start).filter(item => item.thread === child.thread_id)).toEqual([]);
   result.threadScope = { main: thread, child: child.thread_id, events: controlEvents.slice(start) };
+
+  }
   result.phase = 'complete';
 } catch (error) {
   failure = error;

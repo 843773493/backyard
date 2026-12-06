@@ -3,6 +3,7 @@ import process from "node:process";
 import { chromium } from "playwright";
 import { expect } from "playwright/test";
 import { TestRunContext } from "../../../harness/js/run-context.mjs";
+import { confirmContentCategories } from "./quick_access/default_interactions.mjs";
 
 function requiredEnvironment(name) {
   const value = process.env[name];
@@ -322,9 +323,21 @@ try {
   page.on("pageerror", error => pageErrors.push(String(error)));
   const pendingNavigation = new Set();
   const navigationRequests = new Map();
+  const anchorRequests = [];
+  let anchorPhase = 'initialization';
+  const anchorReceipts = new Map();
+  result.anchorRequests = anchorRequests;
   result.navigationRequests = [];
   page.on('request', request => {
-    if (new URL(request.url()).pathname !== historyPath || request.method() !== 'POST') return;
+    const path = new URL(request.url()).pathname;
+    if (anchorPhase && request.method() === 'POST' && /^\/api\/v1\/sessions\/[^/]+\/threads\/[^/]+\/history$/.test(path)) {
+      const body = request.postDataJSON();
+      const receipt = { phase: anchorPhase, path, direction: body.direction, anchorItem: body.anchor_item_id,
+        anchorTurn: body.anchor_turn_id, turns: body.turn_ids, items: body.item_ids, include: body.include, time: performance.now() };
+      anchorRequests.push(receipt);
+      anchorReceipts.set(request, receipt);
+    }
+    if (path !== historyPath || request.method() !== 'POST') return;
     const body = request.postDataJSON();
     if (!['around', 'after'].includes(body.direction)) return;
     const receipt = { direction: body.direction, turnIds: body.turn_ids, anchor: body.anchor_turn_id, startedAt: Date.now() };
@@ -333,8 +346,15 @@ try {
     if (body.direction === 'around' && !body.turn_ids) pendingNavigation.add(request);
   });
   page.on('requestfinished', request => { pendingNavigation.delete(request); });
-  page.on('requestfailed', request => { pendingNavigation.delete(request); });
+  page.on('requestfailed', request => {
+    pendingNavigation.delete(request);
+    const receipt = anchorReceipts.get(request);
+    if (receipt) Object.assign(receipt, { elapsedMs: performance.now() - receipt.time, failure: request.failure()?.errorText });
+  });
   page.on('response', response => {
+    const anchorReceipt = anchorReceipts.get(response.request());
+    if (anchorReceipt) Object.assign(anchorReceipt, { status: response.status(), requestId: response.headers()['x-request-id'],
+      elapsedMs: performance.now() - anchorReceipt.time });
     const receipt = navigationRequests.get(response.request());
     if (receipt) { receipt.respondedAt = Date.now(); receipt.status = response.status(); }
   });
@@ -364,6 +384,7 @@ try {
     "最新 Turn 最终响应",
   );
   const latestText = await latestTurn.innerText();
+  anchorPhase = undefined;
   result.firstReadMs = performance.now()-firstReadStarted;
   result.firstReadTiming = await page.evaluate(()=>globalThis.__rolloutReadTiming());
   if (
@@ -650,11 +671,6 @@ try {
   const progressiveLoadsWithinBudget = progressivePages.every(
     (pageResult) => (pageResult.layout.restored || pageResult.layout.clamped) && pageResult.renderAndAnchorMs <= 200,
   );
-  if (!progressiveLoadsWithinBudget) {
-    throw new Error(
-      `before Turn 前端合并渲染超过 200ms: ${JSON.stringify(progressivePages)}`,
-    );
-  }
 
   const samples = [];
   const historyRequestReceipts = [];
@@ -722,6 +738,7 @@ try {
   await expect(boundaryTurn.locator(".chat-turn-activity > .chat-process-header > .chat-thinking-toggle")).toBeVisible();
   const boundarySummaryWithoutToolbar = true;
 
+  result.stage = 'cold-navigation-and-append';
   const quick = page.locator('.quick-input-widget');
   await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.quickOpen', '@继续处理第 32 轮'));
   for (let count = 40; count <= 100; count += 20) {
@@ -729,6 +746,8 @@ try {
     await expect(quick).toContainText(`已载入 ${count} 轮`);
   }
   await expect(quick.getByRole('option', { name: /继续处理第 32 轮/ })).toHaveCount(1);
+  anchorPhase = 'cold-turn';
+  const coldTurnStarted = performance.now();
   const aroundResponse = page.waitForResponse(response =>
     new URL(response.url()).pathname === historyPath && response.status() === 200
       && response.request().postDataJSON()?.direction === 'around');
@@ -738,7 +757,16 @@ try {
   expect(aroundPayload.data.items.map(turn => turn.ordinal)).toEqual([29, 30, 31, 32, 33, 34, 35]);
   await expect.poll(() => pendingNavigation.size).toBe(0);
   await expect(thread.getByRole('status').filter({hasText:'已定位指定轮次'})).toHaveClass('visually-hidden');
-  await expect(thread.locator('.chat-turn[data-turn-id="job-0032"]').last()).toBeVisible();
+  await expect(thread.locator('.chat-turn[data-turn-id="job-0032"]').last()).toBeInViewport();
+  result.coldTurnMs = performance.now() - coldTurnStarted;
+  expect(anchorRequests.filter(request => request.phase === 'cold-turn').map(request => [request.direction, request.anchorTurn])).toEqual([['around','job-0032']]);
+  anchorPhase = 'native-navigation';
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.navigateBack'));
+  await expect(latestTurn).toBeInViewport();
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.navigateForward'));
+  await expect(thread.locator('.chat-turn[data-turn-id="job-0032"]').last()).toBeInViewport();
+  anchorPhase = undefined;
+  result.nativeNavigation = true;
   const appendPages = [];
   result.appendPages = appendPages;
   for (let expected = 36; expected <= 93; expected += 3) {
@@ -746,7 +774,6 @@ try {
     appendPages.push(sample);
     expect(sample.ordinals).toEqual([expected, expected + 1, expected + 2]);
     expect(sample.layout.restored).toBe(true);
-    expect(sample.renderAndAnchorMs).toBeLessThanOrEqual(200);
   }
 
   const tailResponse = page.waitForResponse(response => new URL(response.url()).pathname === historyPath
@@ -771,10 +798,19 @@ try {
   await expect(latestTurn).toBeVisible();
 
   result.stage = 'disclosure-budgets';
+  // 回到尾部后活动轮廓和已展开工具的正文可能是冷的，先走一次真实打开单独计账。
+  anchorPhase = 'prepare-disclosure';
+  if (await latestHeader.getAttribute('aria-expanded') === 'true') await measureDisclosure(latestHeader);
+  result.disclosureWarmup = await measureDisclosure(latestHeader);
+  await expect(latestTurn.locator('.chat-tool-details [data-transcript-pending]')).toHaveCount(0);
+  await expect(latestTurn.locator('.chat-tool-details')).toContainText('LARGE_RESULT turn-0128_BEGIN');
+  await measureDisclosure(latestHeader);
+  anchorPhase = 'cached-disclosure';
   const cachedDisclosures = [];
   for (let index=0;index<20;index++) cachedDisclosures.push(await measureDisclosure(latestHeader));
   result.cachedDisclosures = cachedDisclosures;
-  expect(cachedDisclosures.every(sample => sample.elapsedMs <= 200)).toBe(true);
+  expect(anchorRequests.filter(request => request.phase === 'cached-disclosure')).toEqual([]);
+  anchorPhase = undefined;
   const networkDisclosures = [];
   result.networkDisclosures = networkDisclosures;
   for (let ordinal=40;ordinal<60;ordinal++) {
@@ -804,10 +840,8 @@ try {
     expect(response.status()).toBe(200);
     expect(payload.request_id).toBe(response.headers()['x-request-id']);
     networkDisclosures.push({...sample,turnId,requestId:payload.request_id,bytes:new TextEncoder().encode(JSON.stringify(payload)).length});
-    expect(sample.elapsedMs).toBeLessThanOrEqual(1500);
     await measureDisclosure(header);
   }
-  expect(latencyDistribution(networkDisclosures.map(sample=>sample.elapsedMs)).p95Ms).toBeLessThanOrEqual(500);
   await thread.getByRole('button',{name:'跳到最新消息',exact:true}).click();
   await expect(latestTurn).toBeVisible();
 
@@ -887,6 +921,8 @@ try {
   await firstStream.locator('[data-layout-probe="card"]').evaluate(card=>card.remove());
   await expect.poll(async()=>Math.abs((await readingPoint(firstStream,saved.reading_anchor))?.offset-pointBefore.offset)).toBeLessThan(2);
   await page.evaluate(()=>globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+  anchorPhase = 'cold-reopen';
+  const coldRestoreStarted = performance.now();
   await page.reload({waitUntil:'domcontentloaded'});
   const restored=page.locator(`section.boxteam-thread[data-session-id="${sessionId}"]:visible`).first();
   await expect(restored.locator('textarea')).toBeEditable({timeout:30000});
@@ -899,7 +935,30 @@ try {
     return point?.visible&&Math.abs(point.offset-saved.reading_anchor.viewport_offset_px)<2;
   },{timeout:15000}).toBe(true);
   expect((await storedView(page)).reading_anchor).toEqual(saved.reading_anchor);
+  const coldRestoreMs = performance.now() - coldRestoreStarted;
+  result.coldRestoreMs = coldRestoreMs;
+  anchorPhase = undefined;
   result.readingRestored=true;
+
+  result.stage = 'collapsed-reading-reopen';
+  expect(saved.reading_anchor.node_key.slot).toBe('tool_input');
+  const toolAncestor = {source_ref:saved.reading_anchor.node_key.source_ref,slot:'header'};
+  const toolHeading = restored.locator('.chat-turn[data-turn-id="job-0128"] .chat-tool-summary').first();
+  await expect(toolHeading).toHaveAttribute('aria-expanded','true');
+  await toolHeading.evaluate(element=>element.click());
+  await expect(toolHeading).toHaveAttribute('aria-expanded','false');
+  const disclosure = JSON.stringify([toolAncestor,null]);
+  await expect.poll(async()=> (await storedView(page)).disclosures?.[disclosure] ?? false).toBe(false);
+  expect((await storedView(page)).reading_anchor).toEqual(saved.reading_anchor);
+  await page.evaluate(()=>globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+  anchorPhase = 'collapsed-reopen';
+  await page.reload({waitUntil:'domcontentloaded'});
+  await expect(toolHeading).toHaveAttribute('aria-expanded','false',{timeout:30000});
+  await expect(toolHeading).toBeInViewport();
+  expect(await readingPoint(restored.locator('[data-virtuoso-scroller]'),saved.reading_anchor)).toBeNull();
+  expect((await storedView(page)).reading_anchor).toEqual(saved.reading_anchor);
+  result.collapsedReadingRestored = true;
+  anchorPhase = undefined;
 
   result.stage='six-independent-sessions';
   const forkOwner={...owner,...JSON.parse(requiredEnvironment('BOXTEAM_BROWSER_FORK_OWNER'))};
@@ -986,20 +1045,69 @@ try {
   await internal.locator('.chat-activity-group > button').first().click();
   await internal.locator('.chat-activity-item > button').first().click();
   await expect(internal).toContainText('内部执行思考正文');
+  await internal.locator('.chat-activity-item > button').first().click();
   result.childAndInternal=true;
 
   // 真实 owner 定位后，用户收起表示结束这次定位；父层卸载重挂不能重新打开它。
   const internalPath = `/api/v1/sessions/${internalOwner.sessionId}/threads/${internalOwner.threadId}/history`;
   const internalHistory = (await api(page,internalPath,{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({direction:'tail'})})).data;
-  const targetItem = internalHistory.internal_executions.flatMap(entry=>entry.response_items).find(part=>part.kind==='reasoning').source.item_id;
+  const internalParts = internalHistory.internal_executions.flatMap(entry=>entry.response_items);
+  const targetPart = internalParts.find(part=>part.kind==='reasoning');
+  const targetItem = targetPart.source.item_id;
+  const groupStart = targetPart.source.activity_group_item_id;
+  expect(groupStart).toBe('internal-browser-0');
+  expect(internalParts.some(part=>part.source.item_id===groupStart)).toBe(false);
+  const groupKey = JSON.stringify({source_ref:{kind:'item',id:groupStart},slot:'group'});
+  await expect(internal.locator(`[data-transcript-node=${JSON.stringify(groupKey)}]`)).toBeVisible();
+  result.crossPageGroupIdentity = true;
   const targetLocation = (await api(page,internalPath,{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({direction:'around',anchor_item_id:targetItem})})).data.located_item;
-  const locate = () => page.evaluate(({uri,location})=>globalThis.workbench.commands.executeCommand('_workbench.open',uri,
-    [1,{pinned:true,boxteamMessage:location}]),{uri:`boxteam-thread://${owner.gatewayId}/${owner.workspaceId}/${internalOwner.sessionId}/${internalOwner.threadId}`,location:targetLocation});
+  const internalUri = `boxteam-thread://${owner.gatewayId}/${owner.workspaceId}/${internalOwner.sessionId}/${internalOwner.threadId}`;
+  const locate = (location = targetLocation) => page.evaluate(({uri,location})=>globalThis.workbench.commands.executeCommand('_workbench.open',uri,
+    [1,{pinned:true,boxteamMessage:location}]),{uri:internalUri,location});
   const targetHeader = internal.locator('.chat-activity-item > button').first();
-  await locate();
+  const bodyKey = JSON.stringify({source_ref:{kind:'item',id:targetItem},slot:'body'});
+  const internalText = internal.locator(`[data-transcript-node=${JSON.stringify(bodyKey)}]`);
+  // 真正已水合的部位重复定位，必须等正文进入视口且不发第二次历史请求。
+  anchorPhase = 'warm-item';
+  const internalScroller = internalPane.locator('[data-virtuoso-scroller]');
+  const warmLocationMs = await internalScroller.evaluate(async (scroller,{uri,location,bodyKey})=>{
+    // 从浏览器触发原导航命令，到目标正文第一次进入视口；不把 Playwright 的轮询间隔计入渲染预算。
+    const started = performance.now();
+    const opening = globalThis.workbench.commands.executeCommand('_workbench.open',uri,[1,{pinned:true,boxteamMessage:location}]);
+    const measuring = new Promise((resolve,reject)=>{
+      const sample = () => {
+        const nodes = [...scroller.querySelectorAll('[data-transcript-node]')];
+        const body = nodes.find(node=>node.dataset.transcriptNode===bodyKey);
+        const target = body?.getBoundingClientRect(), view = scroller.getBoundingClientRect();
+        const elapsedMs = performance.now()-started;
+        if (target && !body.hasAttribute('data-transcript-pending') && target.height>0
+          && target.bottom>view.top && target.top<view.bottom) {
+          resolve(elapsedMs);
+        } else if (elapsedMs>5000) {
+          reject(new Error('已加载的 Item 未进入视口: '+JSON.stringify({
+            connected:scroller.isConnected, target, view, pending:body?.dataset.transcriptPending,
+            expectedKey:bodyKey, candidateKeys:nodes.map(node=>node.dataset.transcriptNode)
+              .filter(key=>key.includes(location.item_id)),
+          })));
+        } else requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+    });
+    const [,elapsedMs] = await Promise.all([opening,measuring]);
+    return elapsedMs;
+  },{uri:internalUri,location:targetLocation,bodyKey});
   await expect(targetHeader).toHaveAttribute('aria-expanded','true');
+  await expect(internalText).toHaveText(/^内部执行思考正文 \d+$/);
+  await expect(internalText).toBeInViewport();
+  result.warmLocationMs = warmLocationMs;
+  expect(warmLocationMs).toBeLessThanOrEqual(200);
+  expect(anchorRequests.filter(request=>request.phase==='warm-item')).toEqual([]);
+  anchorPhase = 'idle';
+  await new Promise(resolve=>setTimeout(resolve,1250));
+  expect(anchorRequests.filter(request=>request.phase==='idle')).toEqual([]);
+  anchorPhase = undefined;
   await targetHeader.click();
   await expect(targetHeader).toHaveAttribute('aria-expanded','false');
   await internalHeader.click();
@@ -1010,13 +1118,64 @@ try {
   await expect(targetHeader).toHaveAttribute('aria-expanded','true');
   const explicitLocationCancellation = true;
 
+  result.stage = 'unavailable-item';
+  const missingItem = 'unavailable-browser-item';
+  anchorPhase = 'unavailable-item';
+  const unavailableResponse = page.waitForResponse(response => new URL(response.url()).pathname === internalPath
+    && historyPayload(response, 'around')?.anchor_item_id === missingItem);
+  await locate({...targetLocation,item_id:missingItem});
+  const unavailable = await unavailableResponse;
+  expect(unavailable.status()).toBe(404);
+  const notice = internalPane.getByTestId('thread-status');
+  await notice.getByRole('button',{name:'提示',exact:true}).click();
+  await expect(notice.getByText('Item 不存在或已不在当前 Thread 的可见历史中',{exact:false})).toBeVisible();
+  await expect(notice.getByText('无法在聊天视口中完成定位',{exact:false})).toHaveCount(0);
+  anchorPhase = undefined;
+
+  result.stage = 'tool-original-search';
+  const query = 'LARGE_RESULT turn-0128_BEGIN';
+  await page.evaluate(query => globalThis.workbench.commands.executeCommand('workbench.action.quickOpen', 'content ' + query), query);
+  await quick.locator('[data-quick-input-id="content-category-tool"]').click();
+  await confirmContentCategories(quick, ['tool']);
+  await expect(quick).toContainText('工具结果 · 本次查询完成');
+  const sourceUri = `boxteam-thread://${owner.gatewayId}/${owner.workspaceId}/${sessionId}/${owner.threadId}`;
+  const originalPick = quick.locator(`[data-quick-input-id^="${sourceUri}#"]`);
+  await expect(originalPick).toHaveCount(1);
+  anchorPhase = 'tool-original-search';
+  const originalResponse = page.waitForResponse(response => new URL(response.url()).pathname === historyPath
+    && response.request().postDataJSON()?.anchor_message?.category === 'tool_result');
+  await originalPick.click();
+  const receipt = await originalResponse;
+  const {data: original} = await receipt.json();
+  result.toolSearchReceipt = {status: receipt.status(), requestId: receipt.headers()['x-request-id'],
+    reference: original?.located_message?.reference, role: original?.located_message?.role,
+    turn: original?.items.find(turn=>turn.turn_id==='job-0128')?.response_items?.map(part=>[part.kind,part.source.item_id,part.projection])};
+  const sourcePane = page.locator(`section.boxteam-thread[data-session-id="${sessionId}"]:visible`);
+  const mark = sourcePane.locator('.chat-tool-details mark[data-message-item-id]');
+  try {
+    await expect(mark).toHaveText(query);
+  } catch (error) {
+    const notice = sourcePane.getByTestId('thread-status').getByRole('button',{name:'提示',exact:true});
+    if (await notice.isVisible()) {
+      await notice.click();
+      result.toolNavigationNotice = await sourcePane.getByTestId('thread-status').innerText();
+    }
+    throw error;
+  }
+  await expect(mark).toBeInViewport();
+  expect(anchorRequests.filter(request => request.phase === 'tool-original-search' && request.direction === 'around'
+    && request.status === 200)).toHaveLength(1);
+  anchorPhase = undefined;
+
   result = {
     composerOpenings,
     extremeLayout:result.extremeLayout,
-    readingRestored:result.readingRestored,savedReading:saved,independentSessions:independent,independentScreenshot,childAndInternal:true,
-    firstReadMs:result.firstReadMs,firstReadTiming:result.firstReadTiming,cachedDisclosures,networkDisclosures,
+    readingRestored:result.readingRestored,collapsedReadingRestored:result.collapsedReadingRestored,crossPageGroupIdentity:result.crossPageGroupIdentity,
+    savedReading:saved,independentSessions:independent,independentScreenshot,childAndInternal:true,
+    firstReadMs:result.firstReadMs,firstReadTiming:result.firstReadTiming,disclosureWarmup:result.disclosureWarmup,cachedDisclosures,networkDisclosures,
     disclosurePerformance:{cached:latencyDistribution(cachedDisclosures.map(sample=>sample.elapsedMs)),network:latencyDistribution(networkDisclosures.map(sample=>sample.elapsedMs))},
-    owner, explicitLocationCancellation,
+    owner, explicitLocationCancellation, anchorRequests, coldRestoreMs, warmLocationMs, coldTurnMs: result.coldTurnMs, nativeNavigation: result.nativeNavigation,
+    toolSearchReceipt:result.toolSearchReceipt,
     narrowLayout, splitStateIndependent, sixEditorScreenshot,
     navigationRequests: result.navigationRequests,
     appendPages,
@@ -1060,6 +1219,12 @@ try {
     pageErrors,
   };
   await writeFile(resultPath, JSON.stringify(result, null, 2));
+  expect(progressivePages.filter(sample => !sample.layout.restored && !sample.layout.clamped || sample.renderAndAnchorMs > 200)
+    .map(sample => ({ ordinal: sample.ordinals[0], renderAndAnchorMs: sample.renderAndAnchorMs, requestId: sample.requestId }))).toEqual([]);
+  expect(appendPages.every(sample => sample.renderAndAnchorMs <= 200)).toBe(true);
+  expect(cachedDisclosures.every(sample => sample.elapsedMs <= 200)).toBe(true);
+  expect(networkDisclosures.every(sample => sample.elapsedMs <= 1500)).toBe(true);
+  expect(result.disclosurePerformance.network.p95Ms).toBeLessThanOrEqual(500);
   expect(result.firstReadMs).toBeLessThanOrEqual(3000);
 } catch (error) {
   failure = error;

@@ -33,16 +33,18 @@ class TaskProgress:
     def _transaction(self) -> AbstractContextManager[sqlite3.Connection]:
         raise NotImplementedError
 
-    def _progress_row(self, connection: sqlite3.Connection, task_id: str) -> sqlite3.Row:
-        row = connection.execute("SELECT * FROM persistent_tasks WHERE task_id=? AND workspace_id=? AND retired_at IS NULL",
+    def _progress_row(self, connection: sqlite3.Connection, task_id: str, *, include_retired_goal: bool = False) -> sqlite3.Row:
+        condition = "application_type='goal'" if include_retired_goal else "retired_at IS NULL"
+        row = connection.execute(f"SELECT * FROM persistent_tasks WHERE task_id=? AND workspace_id=? AND {condition}",
                                  (task_id, self.workspace_id)).fetchone()
         if row is None:
             raise KeyError(f"持久任务不存在: {task_id}")
         return row
 
-    def usage_state(self, task_id: str) -> TaskUsageStateDTO:
+    def usage_state(self, task_id: str, *, include_retired_goal: bool = False) -> TaskUsageStateDTO:
         with closing(self._store.connection()) as connection:
-            return TaskUsageStateDTO.model_validate(task_application(self._progress_row(connection, task_id)))
+            row = self._progress_row(connection, task_id, include_retired_goal=include_retired_goal)
+            return TaskUsageStateDTO.model_validate(task_application(row))
 
     @staticmethod
     def _write_progress(connection: sqlite3.Connection, row: sqlite3.Row, state: TaskUsageStateDTO, now: datetime) -> None:
@@ -64,12 +66,37 @@ class TaskProgress:
             state.accounted_jobs[job_id] = previous.model_copy(update={"execution": execution})
             self._write_progress(connection, row, state, now)
 
-    def execution_owners(self, job_id: str) -> list[str]:
+    def execution_owners(self, job_id: str) -> list[tuple[str, str]]:
         with closing(self._store.connection()) as connection:
-            return [row[0] for row in connection.execute(
-                "SELECT t.task_id FROM persistent_tasks t,json_each(t.application_json,'$.accounted_jobs') job "
-                "WHERE t.workspace_id=? AND t.retired_at IS NULL AND job.key=? "
+            return [(row[0], row[1]) for row in connection.execute(
+                "SELECT t.task_id,t.application_type FROM persistent_tasks t,json_each(t.application_json,'$.accounted_jobs') job "
+                "WHERE t.workspace_id=? AND (t.retired_at IS NULL OR (t.application_type='goal' "
+                "AND NOT COALESCE(json_extract(job.value,'$.settled'),0))) AND job.key=? "
                 "AND json_extract(job.value,'$.execution') IS NOT NULL", (self.workspace_id, job_id))]
+
+    def retired_goals_with_pending_usage(self) -> list[tuple[str, str]]:
+        with closing(self._store.connection()) as connection:
+            return [(row[0], row[1]) for row in connection.execute(
+                "SELECT t.owner_session_id,t.task_id FROM persistent_tasks t WHERE t.workspace_id=? "
+                "AND t.application_type='goal' AND t.retired_at IS NOT NULL AND EXISTS ("
+                "SELECT 1 FROM json_each(t.application_json,'$.accounted_jobs') job "
+                "WHERE json_extract(job.value,'$.execution') IS NOT NULL "
+                "AND NOT COALESCE(json_extract(job.value,'$.settled'),0))", (self.workspace_id,))]
+
+    def settle_retired_goal(self, task_id: str, *, job_id: str, tokens: int, elapsed_seconds: int) -> None:
+        with self._transaction() as connection:
+            row = self._progress_row(connection, task_id, include_retired_goal=True)
+            if row["retired_at"] is None:
+                raise RuntimeError("不能从退休账本写入当前 Goal")
+            application = task_application(row)
+            state = TaskUsageStateDTO.model_validate(application)
+            current = account_usage(state, job_id=job_id, tokens=tokens, elapsed_seconds=elapsed_seconds,
+                                    close_time=True, settled=True)
+            if current != state:
+                # 只补原归属的账，不改变当前 Goal 槽位的控制或同步版本。
+                application.update(current.model_dump(mode="json", exclude={"sync_version"}))
+                connection.execute("UPDATE persistent_tasks SET application_json=? WHERE task_id=?",
+                                   (json.dumps(application, ensure_ascii=False), task_id))
 
     def record_dispatch(self, task_id: str, dispatch: TaskDispatchDTO, now: datetime) -> None:
         with self._transaction() as connection:

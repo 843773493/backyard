@@ -45,7 +45,10 @@ from app.agents.middleware_assembly import (
     build_deep_agent_middleware,
     build_deep_agent_tool_middleware,
 )
-from app.agents.middleware_prompts import TEAM_COORDINATION_SYSTEM_PROMPT
+from app.agents.middleware_prompts import (
+    GOAL_CONTROL_PROMPT,
+    TEAM_COORDINATION_SYSTEM_PROMPT,
+)
 from app.agents.model_call_execution import ModelCallExecution
 from app.agents.model_call_graph import create_model_call_agent
 from app.agents.model_capability_routing import (
@@ -826,12 +829,29 @@ def assemble_deep_agent(
         },
     )
     # routing 和所有 request producer 的真实 attempt 直接调用唯一执行 owner。
+    prepare_task_context = None
+    if persistent_task_service is not None and session_service.path_resolver.main_thread_id(session_id) == thread_id:
+        from app.services.orchestration.persistent_tasks.goal import (
+            prepare_goal_context,
+        )
+
+        revision = sha256_jcs({"content": GOAL_CONTROL_PROMPT})
+        register_instruction_producer(context_source_manager, InstructionProducerSpec(
+            producer_id="R12", source_id="instruction:goal-control", source_kind="goal_control_policy",
+            name="Goal 控制规则", root_placement="tail_only", content=GOAL_CONTROL_PROMPT, revision=revision,
+            update_binding=InstructionUpdateBinding("software_release", revision, "epoch"),
+        ))
+
+        async def prepare_task_context(admission) -> bool:
+            return await prepare_goal_context(persistent_task_service.runtime, admission)
+
     execution = ModelCallExecution(
         checkpointer=checkpointer, session_id=session_id, thread_id=thread_id,
         context_source_manager=context_source_manager,
         source_message_grouping_supplier=config_service.get_source_message_grouping,
         tool_set_producer=tool_set_producer,
         compaction_runtime=compaction_runtime,
+        prepare_task_context=prepare_task_context,
         agent_id=agent_id,
         extension_policy_resolver=resolve_extension_capabilities,
         extension_call_scope=extension_call_scope,

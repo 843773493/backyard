@@ -357,6 +357,7 @@ async function runPageCase({
   reactState = false,
   timeline,
   historyRequests,
+  beforeApply,
 }: {
   port: number;
   response: () => Response;
@@ -364,10 +365,11 @@ async function runPageCase({
   reactState?: boolean;
   timeline?: ReturnType<typeof createSessionTurnTimeline>;
   historyRequests?: { count: number };
+  beforeApply?: (state: AppState) => void;
 }): Promise<AppState> {
   installWindow(port);
   let currentState = state(timeline);
-  let loadOlder: (() => Promise<void>) | null = null;
+  let loadOlder: ReturnType<typeof useOlderTurnLoader> | null = null;
   let abortRequest: (() => void) | null = null;
   globalThis.fetch = Object.assign(
     async (...args: Parameters<typeof fetch>) => {
@@ -418,7 +420,7 @@ async function runPageCase({
     renderer = create(<Harness />);
   });
   await act(async () => {
-    await loadOlder!();
+    await loadOlder!(beforeApply && (() => beforeApply(currentState)));
   });
   renderer!.unmount();
   return currentState;
@@ -753,9 +755,13 @@ describe("Turn 历史分页 epoch 协调", () => {
   });
 
   test("React 异步批处理 setState 时仍使用当前游标发起请求", async () => {
+    const historyRequests = { count: 0 };
+    const captured: Array<[number, boolean | undefined]> = [];
     const result = await runPageCase({
       port: 9114,
       reactState: true,
+      historyRequests,
+      beforeApply: state => captured.push([historyRequests.count, state.turnTimelinesBySession.get(SCOPE_KEY)?.hasBefore]),
       response: () => Response.json({
         code: 0,
         message: "ok",
@@ -771,6 +777,7 @@ describe("Turn 历史分页 epoch 协调", () => {
       }),
     });
 
+    expect(captured).toEqual([[1, true]]);
     expect(result.turnTimelinesBySession.get(SCOPE_KEY)?.hasBefore).toBe(false);
     expect(result.turnTimelinesBySession.get(SCOPE_KEY)?.loadingBefore).toBe(false);
   });

@@ -14,6 +14,7 @@ React 产品共享的确认 Provider、错误边界、启动骨架和内容槽�
 # 规范
 
 - 内容槽的懒加载与隐藏保留沿用既有行为。
+- 缓存 Transcript 可先渲染；等本次 history reader 接管后才交付定位意图，不能用缓存代次启动读取。
 - ReactSurface／双根与主题隔离由正式组件浏览器场景验证；完整失败恢复由真实 Gateway 页面验证。
 - 修改后完成相关测试、真实类型检查及 `bun run --cwd src/clients/web build`。
 

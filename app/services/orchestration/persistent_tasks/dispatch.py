@@ -11,9 +11,9 @@ def pending_task_dispatch_reason(job: PendingJob, *, store: PersistentTaskStore)
     metadata = job.message_metadata
     if metadata.get("goal_continuation") is True:
         goal = store.goal_read(job.session_id)
-        status = GoalStatus.budget_limited if metadata.get("goal_budget_limited") else GoalStatus.active
         if (goal is None or goal.goal_id != metadata["goal_id"] or goal.thread_id != job.thread_id
-                or goal.status != status or goal.control_revision != metadata["goal_control_revision"]):
+                or goal.status != GoalStatus.active or goal.control_revision != metadata["goal_control_revision"]
+                or metadata.get("goal_budget_limited") or metadata.get("goal_objective_updated")):
             return "持续目标已变化或停止，取消尚未执行的续跑"
         return None
 

@@ -1,5 +1,6 @@
 import { failureSummary } from "../../../../../shared/core/failurePresentation";
-import { nodeKey, nodeAttributes } from "../../../state/timeline/transcriptNodes";
+import { nodeAttributes } from "../../../state/timeline/transcriptNodes";
+import { turnUserNode } from "../transcriptItems";
 import { t } from "../../../../../shared/core/i18n/index.js";
 import React from "react";
 import type { AttachmentRef } from "../../../types/backend";
@@ -125,7 +126,7 @@ export function ChatTurnUserSection({
       <div
         className={actions.editing ? "chat-user-editor"
           : `chat-user-bubble${actions.isInternalDisplayMessage ? " is-internal" : ""}${canInspectRawMessage ? " is-inspectable" : ""}`}
-        {...nodeAttributes(nodeKey({kind:"turn",id:conversation.turnId ?? conversation.conversationId},"user"))}
+        {...nodeAttributes(turnUserNode(conversation))}
         role="group"
         aria-label={canInspectRawMessage ? rawMessageAriaLabel : t("chat.itemMenu.user")}
         data-chat-item-id={typeof userMessage.metadata?.last_item_message_id === "string" ? userMessage.metadata.last_item_message_id : userMessageId}

@@ -340,7 +340,7 @@ def seed_long_rollout_history(workspace_root: Path) -> None:
         payload_kind=PayloadKind.TEXT,status=CanonicalItemStatus.COMPLETED,payload=f"内部执行思考正文 {index}",
         producer_ref={"producer_kind":"runtime","producer_id":"browser-fixture","invocation_id":execution_id},
         projection_identity=ItemProjectionIdentity(projection_message_id=f"internal-browser-message-{index}",model_call_id="internal-browser-model",block_id=f"internal-browser-block-{index}",block_index=index))
-        for index in range(3))
+        for index in range(260))
     saver.converge_execution(INTERNAL_SESSION_ID,thread_id=internal_owner.thread_id,turn_id=None,execution_id=execution_id,
         outcome="completed",turn_status=None,items=items)
     # 复现正式 canonical sink：终态提交和可见历史发布是两个 owner 操作。
@@ -572,7 +572,10 @@ async def test_rollout_history_around_loading_real_web_chain(
             )
             assert internal_page.status_code == 200, internal_page.text
             internal_parts = internal_page.json()["data"]["internal_executions"][0]["response_items"]
-            assert len([part for part in internal_parts if part["kind"] == "reasoning"]) == 3, internal_page.text
+            reasoning = [part for part in internal_parts if part["kind"] == "reasoning"]
+            assert len(reasoning) == 256
+            assert reasoning[0]["source"]["activity_group_item_id"] == "internal-browser-0"
+            assert all(part["source"]["item_id"] != "internal-browser-0" for part in reasoning)
 
         environment = os.environ.copy()
         environment.update(
@@ -649,6 +652,8 @@ async def test_rollout_history_around_loading_real_web_chain(
         # 热路径 API p95 仍由上面的 200ms 断言约束。
         assert result["browserPrependMs"] < 500
         assert result["readingRestored"] is True
+        assert result["collapsedReadingRestored"] is True
+        assert result["crossPageGroupIdentity"] is True
         assert len(result["independentSessions"]) == 6
         assert result["childAndInternal"] is True
         assert result["explicitLocationCancellation"] is True

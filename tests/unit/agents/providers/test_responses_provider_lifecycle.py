@@ -20,12 +20,14 @@ from app.agents.providers.openai_responses import (
     ResponsesPayloadBuildTimeoutError,
     ResponsesStreamOpenTimeoutError,
 )
-from app.runtime.network_proxy import ProxyRoutes
 from app.core.failures import is_provider_failure
 from app.core.model_delta_context import (
+    AgentRunLifecycleCallbackHandler,
+    clear_model_run_id_queue,
     reset_current_model_delta_sink,
     set_current_model_delta_sink,
 )
+from app.runtime.network_proxy import ProxyRoutes
 
 DIRECT_PROXY_ROUTES = ProxyRoutes(())
 
@@ -537,3 +539,47 @@ async def test_responses_semantic_delta_reaches_hook_before_langchain_yield(
 
     assert observed == ["hook:unbound", "yield"]
     assert len(chunks) == 1
+
+
+@pytest.mark.asyncio
+async def test_failed_responses_stream_open_cannot_rebind_successor_tool_deltas(
+    monkeypatch: pytest.MonkeyPatch, responses_function_events,
+) -> None:
+    class Sink:
+        def __init__(self) -> None:
+            self.tool_runs: set[str | None] = set()
+
+        async def accept_message_chunk(self, message, *, model_call_id=None):
+            if message.tool_call_chunks:
+                self.tool_runs.add(model_call_id)
+
+    async def open_stream(**payload):
+        if payload["model"] == "failed-first":
+            raise RuntimeError("无法建立上游流")
+
+        async def events():
+            for event in responses_function_events("done_only"):
+                yield event
+
+        return events()
+
+    monkeypatch.setattr("app.agents.providers.openai_responses.litellm.aresponses", open_stream)
+    options = {
+        "api_key": "test-key", "custom_llm_provider": "openai",
+        "invocation_purpose": "tool_test", "proxy_routes": DIRECT_PROXY_ROUTES,
+    }
+    failed = BoxteamOpenAIResponsesModel(model="failed-first", **options)
+    successor = BoxteamOpenAIResponsesModel(model="successor", **options)
+    sink = Sink()
+    lifecycle = AgentRunLifecycleCallbackHandler(sink)
+    token = set_current_model_delta_sink(sink)
+    try:
+        lifecycle.on_chat_model_start(run_id="failed-run")
+        with pytest.raises(RuntimeError, match="无法建立上游流"):
+            await anext(failed._astream([HumanMessage(content="调用工具")]))
+        lifecycle.on_chat_model_start(run_id="new-run")
+        _ = [chunk async for chunk in successor._astream([HumanMessage(content="调用工具")])]
+        assert sink.tool_runs == {"new-run"}
+    finally:
+        clear_model_run_id_queue(sink)
+        reset_current_model_delta_sink(token)

@@ -290,10 +290,9 @@ export default function ContentViewSlots({
           loadingOlderMessages={activeTurnTimeline?.loadingBefore ?? false}
           hasNewerMessages={activeTurnTimeline?.hasAfter ?? false}
           loadingNewerMessages={activeTurnTimeline?.loadingAfter ?? false}
+          // 缓存可以先画，但只有本次历史 reader 校验并接管后才能消费定位意图。
           historyLoading={hasActiveSession && (
-            !activeTurnTimeline || activeTurnTimeline.phase === "bootstrapping"
-              && activeTurnTimeline.orderedTurnIds.length === 0
-              && activeTurnTimeline.internalExecutions.length === 0
+            !activeTurnTimeline || activeTurnTimeline.generation === 0 || activeTurnTimeline.phase === "bootstrapping"
           )}
           projectionState={activeTurnTimeline?.projectionState ?? "ready"}
           historyError={activeTurnTimeline?.error ?? null}

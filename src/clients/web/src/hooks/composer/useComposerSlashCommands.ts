@@ -3,6 +3,7 @@ import { useCallback, useMemo, type Dispatch, type SetStateAction } from "react"
 import {
   COMPOSER_SLASH_COMMANDS,
   matchingSlashCommands,
+  resolveSlashInput,
   slashQueryFromInput,
   type SlashCommandOption,
 } from "../../state/slashCommands";
@@ -58,7 +59,7 @@ export function useComposerSlashCommands({
     () => matchingSlashCommands(slashCommands, slashQuery),
     [slashCommands, slashQuery],
   );
-  const slashCommandMode = input.startsWith("/");
+  const slashInput = useMemo(() => resolveSlashInput(input, slashCommands), [input, slashCommands]);
 
   const runSlashCommand = useCallback(
     (command: SlashCommandOption, args = "") => {
@@ -191,30 +192,20 @@ export function useComposerSlashCommands({
 
   const submitSlashInput = useCallback(
     () => {
-      if (!slashCommandMode) {
-        return false;
-      }
-
-      const [token] = input.split(/\s/, 1);
-      const command = slashCommands.find(option => option.command === token.toLowerCase());
+      if (!slashInput) return false;
+      const { token, command, args } = slashInput;
       if (!command) setAttachmentError(t("slash.unknown", token.slice(1)));
       else if (command.disabled) setAttachmentError(t("slash.unavailable", command.command));
-      else runSlashCommand(command, input.slice(token.length).trim());
+      else runSlashCommand(command, args);
       return true;
     },
-    [
-      input,
-      runSlashCommand,
-      setAttachmentError,
-      slashCommandMode,
-      slashCommands,
-    ],
+    [runSlashCommand, setAttachmentError, slashInput],
   );
 
   return {
     slashQuery,
     matchingSlashCommands: matchedSlashCommands,
-    slashCommandMode,
+    slashInput,
     runSlashCommand,
     submitSlashInput,
   };

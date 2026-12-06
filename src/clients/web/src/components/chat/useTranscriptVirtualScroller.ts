@@ -1,5 +1,5 @@
-import { captureReadingAnchor, persistentReadingAnchor } from "./transcriptGeometry";
-import type { LoadAroundTurn, TurnNavigationTarget } from "../../api/session/sessionTurnHistory";
+import { captureReadingAnchor, transcriptNodeAncestors } from "./transcriptGeometry";
+import type { LoadAroundTurn, LoadDirectionalTurnPage, TurnNavigationTarget } from "../../api/session/sessionTurnHistory";
 import React from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
 import type { VirtuosoHandle } from "react-virtuoso";
@@ -7,7 +7,7 @@ import {
   advanceTranscriptVirtualIndex,
   type TranscriptVirtualIndexState,
 } from "../../state/session/turnVirtualization";
-import type { ChatTranscriptItem } from "./transcriptItems";
+import { persistentTranscriptAnchor, type ChatTranscriptItem } from "./transcriptItems";
 import { errorMessage } from "../../utils/errorMessage";
 import { useTranscriptNavigation, type TranscriptViewportPosition, type TranscriptViewportChangeReason } from "./useTranscriptNavigation";
 
@@ -78,9 +78,9 @@ export function useTranscriptVirtualScroller({
 }: {
   items: readonly ChatTranscriptItem[];
   scopeKey: string;
-  onLoadNewerMessages: () => Promise<void>;
+  onLoadNewerMessages: LoadDirectionalTurnPage;
   onLoadLatestMessages: () => Promise<void>;
-  onLoadOlderMessages: () => Promise<void>;
+  onLoadOlderMessages: LoadDirectionalTurnPage;
   onLoadAroundTurn: LoadAroundTurn;
   hasNewerMessages: boolean;
   hasOlderMessages: boolean;
@@ -112,17 +112,21 @@ export function useTranscriptVirtualScroller({
   const olderRequestActiveRef = React.useRef(false);
   const newerRequestActiveRef = React.useRef(false);
   const userRequestedOlderRef = React.useRef(false);
+  const userRequestedNewerRef = React.useRef(false);
   const loadOlderMessagesRef = React.useRef<() => Promise<void>>(
     async () => undefined,
   );
   const loadNewerMessagesRef = React.useRef<() => Promise<void>>(async () => undefined);
   const viewStateTimerRef = React.useRef<number | null>(null);
   const previewRef = React.useRef(false);
+  const viewportState = React.useRef({items, hasNewerMessages});
+  viewportState.current = {items, hasNewerMessages};
   const userScrollingRef = React.useRef(false);
   if (virtualIndexRef.current?.scopeKey !== scopeKey) {
     previewRef.current = false;
     followsLatestRef.current = true;
     userRequestedOlderRef.current = false;
+    userRequestedNewerRef.current = false;
     nativeScrollbarReleaseRef.current = null;
   }
   const itemKeys = React.useMemo(() => items.map((item) => item.key), [items]);
@@ -152,8 +156,8 @@ export function useTranscriptVirtualScroller({
     : item.kind === "internal_execution" ? `${item.key}:${item.displayPart.bodyEvicted === true}` : item.key).join("|"), [items]);
 
   const {
-    anchorRef, viewportAnchored, cancelAnchor, closeMessageNavigation, navigateToTurn, navigateToAnchor, navigation, locatedMessage, locatedTool, locatedItem,
-    preserveViewport, scheduleAnchorAlignment, handleAnchorHeightChanged, scrollToLatest,
+    anchorRef, retainedPosition, viewportAnchored, cancelAnchor, closeMessageNavigation, navigateToTurn, navigateToAnchor, navigation, locatedMessage, locatedTool, locatedItem,
+    preserveViewport, scheduleAnchorAlignment, handleAnchorHeightChanged, scrollToLatest, watchDetailFailure,
   } = useTranscriptNavigation({
     items, scopeKey, streamRef, scrollerRef, followsLatestRef,
     onLoadAroundTurn, onLoadLatestMessages, hasNewerMessages, historyLoading,
@@ -165,28 +169,43 @@ export function useTranscriptVirtualScroller({
   React.useLayoutEffect(() => { setAtBottom(true); }, [scopeKey]);
   React.useEffect(() => { previewRef.current = false; }, [messageNavigation]);
   const navigateFromUser = React.useCallback((...args: Parameters<typeof navigateToTurn>) => {
+    userRequestedOlderRef.current = false;
+    userRequestedNewerRef.current = false;
     previewRef.current = false;
     navigateToTurn(...args);
   }, [navigateToTurn]);
   const scrollFromUser = React.useCallback((...args: Parameters<typeof scrollToLatest>) => {
+    userRequestedOlderRef.current = false;
+    userRequestedNewerRef.current = false;
     previewRef.current = false;
     scrollToLatest(...args);
   }, [scrollToLatest]);
   const captureViewport = React.useCallback((): TranscriptViewportPosition | undefined => {
+    if (retainedPosition.current) return retainedPosition.current;
+    const task = anchorRef.current;
+    if (task && !task.located) return;
+    if (followsLatestRef.current) return {reading_anchor:null,follow_latest:true};
     const scroller = scrollerRef.current;
     if (!scroller) return undefined;
-    return { reading_anchor: persistentReadingAnchor(scroller, captureReadingAnchor(scroller)), follow_latest: followsLatestRef.current };
-  }, []);
+    const anchor = captureReadingAnchor(scroller);
+    const saved = anchor && persistentTranscriptAnchor(viewportState.current.items, anchor, transcriptNodeAncestors(scroller, anchor.node_key));
+    if (saved) return {reading_anchor:saved,follow_latest:false};
+  }, [anchorRef, retainedPosition]);
   React.useLayoutEffect(() => {
     if (historyLoading) return;
     onViewportReady?.({ capture: captureViewport,
       navigate(position, preview) {
+        userRequestedOlderRef.current = false;
+        userRequestedNewerRef.current = false;
         previewRef.current = preview;
-        if (position.follow_latest) scrollToLatest("auto", true, preview);
+        if (position.follow_latest) {
+          if (preview) retainedPosition.current = position;
+          scrollToLatest("auto", true, preview);
+        }
         else if (position.reading_anchor) navigateToAnchor(position.reading_anchor, preview);
       }, cancel: () => cancelAnchor(true) });
     return () => onViewportReady?.(undefined);
-  }, [cancelAnchor, captureViewport, historyLoading, navigateToAnchor, onViewportReady, scrollToLatest]);
+  }, [cancelAnchor, captureViewport, historyLoading, navigateToAnchor, onViewportReady, retainedPosition, scrollToLatest]);
   const followOutput = React.useCallback(
     (isAtBottom: boolean) => turnFollowOutput(
       followsLatestRef.current,
@@ -199,6 +218,8 @@ export function useTranscriptVirtualScroller({
     const target = event.target instanceof HTMLElement
       ? event.target.closest<HTMLElement>("button[aria-expanded], summary") : null;
     if (!target?.closest("[data-transcript-node]")) return;
+    userRequestedNewerRef.current = false;
+    userRequestedOlderRef.current = false;
     previewRef.current = false;
     cancelAnchor();
     preserveViewport();
@@ -220,24 +241,32 @@ export function useTranscriptVirtualScroller({
     scrollerRef.current = scroller;
     if (!scroller) return;
     scheduleAnchorAlignment();
+    let previousTop = scroller.scrollTop;
+    const atPageEnd = () => scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 2;
+    // Virtuoso 的 endReached 表示尾行已渲染（可能仍在 overscan），不是用户实际读到本页末尾。
+    const pageForwardAtEdge = () => {
+      if (!userRequestedNewerRef.current || anchorRef.current || !atPageEnd()) return;
+      void loadNewerMessagesRef.current().catch((error: unknown) => {
+        onViewStateRestoreStatus?.(t("chat.history.loadNewerFailed", errorMessage(error)));
+      });
+    };
+    const pageBackwardAtEdge = () => {
+      if (!userRequestedOlderRef.current || anchorRef.current || scroller.scrollTop > 2) return;
+      void loadOlderMessagesRef.current().catch((error: unknown) => {
+        onViewStateRestoreStatus?.(t("chat.history.loadOlderFailed", errorMessage(error)));
+      });
+    };
     const handleUserWheel = (event: WheelEvent) => {
+      if (!event.deltaY) return;
       userScrollingRef.current = true;
       previewRef.current = false;
       cancelAnchor();
-      if (event.deltaY >= 0) {
-        if (event.deltaY > 0 && scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 2) {
-          void loadNewerMessagesRef.current().catch((error: unknown) => {
-            onViewStateRestoreStatus?.(t("chat.history.loadNewerFailed", errorMessage(error)));
-          });
-        }
-        return;
-      }
-      userRequestedOlderRef.current = true;
-      followsLatestRef.current = false;
-      if (scroller.scrollTop <= 2) {
-        void loadOlderMessagesRef.current().catch((error: unknown) => {
-          onViewStateRestoreStatus?.(t("chat.history.loadOlderFailed", errorMessage(error)));
-        });
+      userRequestedOlderRef.current = event.deltaY < 0;
+      userRequestedNewerRef.current = event.deltaY > 0;
+      if (event.deltaY > 0) pageForwardAtEdge();
+      else {
+        followsLatestRef.current = false;
+        pageBackwardAtEdge();
       }
     };
     scroller.addEventListener("wheel", handleUserWheel, { passive: true });
@@ -254,6 +283,16 @@ export function useTranscriptVirtualScroller({
       scroller.removeEventListener("scrollend", handleScrollEnd);
     };
     scroller.onscroll = () => {
+      const top = scroller.scrollTop;
+      if (userScrollingRef.current && !anchorRef.current && top !== previousTop) {
+        // 实际滚动后立刻允许宿主抓取新位置，不等防抖写入 IndexedDB。
+        retainedPosition.current = undefined;
+        if (top > previousTop && userRequestedNewerRef.current && atPageEnd()) {
+          if (!nativeScrollbarDragRef.current && !viewportState.current.hasNewerMessages) followsLatestRef.current = true;
+          pageForwardAtEdge();
+        } else if (top < previousTop) pageBackwardAtEdge();
+      }
+      previousTop = top;
       if (
         nativeScrollbarDragRef.current
         && Math.abs(
@@ -274,11 +313,12 @@ export function useTranscriptVirtualScroller({
         if (virtualIndexRef.current?.scopeKey !== scopeKey || anchorRef.current || previewRef.current) return;
         const position = captureViewport();
         if (position) onViewStateChange(position, "scroll");
-        userScrollingRef.current = false;
-        preserveViewport();
+        if (!olderRequestActiveRef.current && !newerRequestActiveRef.current && !nativeScrollbarDragRef.current) preserveViewport();
       }, 250);
     };
     scroller.ontouchstart = () => {
+      userRequestedOlderRef.current = true;
+      userRequestedNewerRef.current = true;
       userScrollingRef.current = true;
       previewRef.current = false;
       cancelAnchor();
@@ -286,12 +326,16 @@ export function useTranscriptVirtualScroller({
     };
     scroller.onkeydown = event => {
       if (event.defaultPrevented || !["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"].includes(event.key)) return;
+      userRequestedNewerRef.current = ["ArrowDown", "PageDown", "End"].includes(event.key);
+      userRequestedOlderRef.current = !userRequestedNewerRef.current;
       userScrollingRef.current = true;
       previewRef.current = false;
       cancelAnchor();
       followsLatestRef.current = false;
+      if (userRequestedNewerRef.current) pageForwardAtEdge();
+      else pageBackwardAtEdge();
     };
-  }, [anchorRef, cancelAnchor, captureViewport, onViewStateChange, onViewStateRestoreStatus, preserveViewport, scheduleAnchorAlignment, scopeKey]);
+  }, [anchorRef, cancelAnchor, captureViewport, onViewStateChange, onViewStateRestoreStatus, preserveViewport, retainedPosition, scheduleAnchorAlignment, scopeKey]);
 
   React.useEffect(() => {
     if (typeof window === "undefined") {
@@ -307,6 +351,7 @@ export function useTranscriptVirtualScroller({
         return;
       }
       userRequestedOlderRef.current = true;
+      userRequestedNewerRef.current = true;
       previewRef.current = false;
       userScrollingRef.current = true;
       if (nativeScrollbarDragRef.current) return;
@@ -324,7 +369,9 @@ export function useTranscriptVirtualScroller({
       pointerButtonsRef.current = 0;
       const userMovedScrollbar = nativeScrollbarDragMovedRef.current;
       if (userMovedScrollbar && scrollerRef.current) {
-        if (virtualIndexRef.current && renderedFirstItemIndexRef.current !== virtualIndexRef.current.firstItemIndex) {
+        const {scrollHeight, clientHeight, scrollTop} = scrollerRef.current;
+        followsLatestRef.current = !viewportState.current.hasNewerMessages && scrollHeight - clientHeight - scrollTop <= 2;
+        if (!followsLatestRef.current && virtualIndexRef.current && renderedFirstItemIndexRef.current !== virtualIndexRef.current.firstItemIndex) {
           nativeScrollbarReleaseRef.current = {
             scopeKey: virtualIndexRef.current.scopeKey,
             scrollTop: scrollerRef.current.scrollTop,
@@ -422,16 +469,13 @@ export function useTranscriptVirtualScroller({
       || !hasOlderMessages
     ) return;
     olderRequestActiveRef.current = true;
-    let releaseViewport: (() => void) | undefined;
     try {
       // startReached 在 Virtuoso 的滚动提交中触发；等当前 DOM 提交后再取可见行。
       await Promise.resolve();
       if (virtualIndexRef.current?.scopeKey !== scopeKey) return;
-      releaseViewport = preserveViewport();
-      await onLoadOlderMessages();
-    } catch (error) {
-      releaseViewport?.();
-      throw error;
+      await onLoadOlderMessages(() => {
+        if (!nativeScrollbarDragRef.current && virtualIndexRef.current?.scopeKey === scopeKey) preserveViewport();
+      });
     } finally {
       olderRequestActiveRef.current = false;
     }
@@ -439,22 +483,20 @@ export function useTranscriptVirtualScroller({
   loadOlderMessagesRef.current = loadOlderMessages;
 
   const loadNewerMessages = React.useCallback(async () => {
+    userRequestedNewerRef.current = false;
     if (
       newerRequestActiveRef.current
       || loadingNewerMessages
       || !hasNewerMessages
     ) return;
     newerRequestActiveRef.current = true;
-    let releaseViewport: (() => void) | undefined;
     try {
       await Promise.resolve();
       if (virtualIndexRef.current?.scopeKey !== scopeKey) return;
       followsLatestRef.current = false;
-      releaseViewport = preserveViewport();
-      await onLoadNewerMessages();
-    } catch (error) {
-      releaseViewport?.();
-      throw error;
+      await onLoadNewerMessages(() => {
+        if (!nativeScrollbarDragRef.current && virtualIndexRef.current?.scopeKey === scopeKey) preserveViewport();
+      });
     } finally {
       newerRequestActiveRef.current = false;
     }
@@ -462,18 +504,11 @@ export function useTranscriptVirtualScroller({
   loadNewerMessagesRef.current = loadNewerMessages;
 
   const handleStartReached = React.useCallback(() => {
-    if (!userRequestedOlderRef.current || anchorRef.current) return;
+    if (!userRequestedOlderRef.current || !userScrollingRef.current || anchorRef.current || (scrollerRef.current?.scrollTop ?? Infinity) > 2) return;
     void loadOlderMessages().catch((error: unknown) => {
       onViewStateRestoreStatus?.(t("chat.history.loadOlderFailed", errorMessage(error)));
     });
   }, [anchorRef, loadOlderMessages, onViewStateRestoreStatus]);
-
-  const handleEndReached = React.useCallback(() => {
-    if (anchorRef.current) return;
-    void loadNewerMessages().catch((error: unknown) => {
-      onViewStateRestoreStatus?.(t("chat.history.loadNewerFailed", errorMessage(error)));
-    });
-  }, [anchorRef, loadNewerMessages, onViewStateRestoreStatus]);
 
   const handleListHeightChanged = React.useCallback(() => {
     handleAnchorHeightChanged();
@@ -481,30 +516,21 @@ export function useTranscriptVirtualScroller({
     if (followsLatestRef.current) scrollToLatest("auto", false);
   }, [handleAnchorHeightChanged, scrollToLatest]);
 
-  const handleAtBottomChange = React.useCallback((atBottom: boolean) => {
-    // 按钮反映真实可见范围；定位和用户手势只决定跟随意图。
-    setAtBottom(atBottom);
-    if (anchorRef.current || nativeScrollbarDragRef.current) return;
-    if (atBottom && !hasNewerMessages && userScrollingRef.current) {
-      followsLatestRef.current = true;
-    }
-  }, [anchorRef, hasNewerMessages]);
-
   return {
     bindScroller,
     firstItemIndex,
     followOutput,
     viewportAnchored,
     handleTranscriptClickCapture,
-    handleAtBottomChange,
+    handleAtBottomChange: setAtBottom,
     handleListHeightChanged,
-    handleEndReached,
     handleStartReached,
     navigateToTurn: navigateFromUser,
     locatedMessage,
     locatedTool,
     locatedItem,
     cancelMessageNavigation: closeMessageNavigation,
+    watchDetailFailure,
     navigation,
     scheduleAnchorAlignment,
     scrollToLatest: scrollFromUser,

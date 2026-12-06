@@ -51,17 +51,14 @@ def _page_id(value: str) -> str:
 class OpenBrowserPageInput(BaseModel):
     url: str = Field(
         description=(
-            "要在可附加浏览器中打开的 URL，可传完整 URL 或裸域名。"
-            "当前 BoxTeam 工作台使用 http://127.0.0.1:8011/；工作区后端端口是 Gateway 动态代理目标，"
-            "不要把 8010 当作浏览器验收入口。游戏验收应优先使用任务提供的预览地址（例如 8765）。"
+            "要打开的完整 URL 或裸域名，按目标 Gateway 所在机器解析。"
+            "本地预览应使用任务提供的地址，不要猜测端口。"
         )
     )
     forceNew: bool = Field(
         default=False,
         description="为 false 时优先接管当前精确 Thread 已关联且可用的运行中浏览器；为 true 时新建浏览器。",
     )
-
-
     retention_scope: RetentionScope = Field(
         default="thread",
         description="thread 为来源 Thread 的临时浏览器；workspace 为持久浏览器，复用临时浏览器时会提升保留范围。",
@@ -75,8 +72,8 @@ class ListBrowserPageInput(BaseModel):
 class PageIdInput(BaseModel):
     pageId: str = Field(
         description=(
-            "浏览器会话 pageId，由 openBrowserPage 返回，后续始终复用该值。"
-            "不要把 readPage/navigatePage 返回的 activePageId、tabId 或底层 page_id 当作 pageId。"
+            "浏览器实例 ID，使用 openBrowserPage 的 pageId 或 listBrowserPage 的 pages[].pageId。"
+            "改变标签页不改变 pageId；不要填写 activePageId、tabId 或底层 page_id。"
         )
     )
 
@@ -84,16 +81,16 @@ class PageIdInput(BaseModel):
 class NavigatePageInput(PageIdInput):
     type: NavigatePageType = Field(
         default="url",
-        description="导航类型；标签页 ID 可从 readPage 返回的 pages 获取。",
+        description="new_tab 新开标签页；activate_tab 切换已存在的标签页；url 在当前标签页跳转。",
     )
-    url: str | None = Field(default=None, description="type=url 时要打开的 URL，可传完整 URL 或裸域名。")
-    tabId: str | None = Field(default=None, description="activate_tab/close_tab 时的标签页 ID。")
+    url: str | None = Field(default=None, description="type=url 时必填；new_tab 时可选，省略将打开空白页。")
+    tabId: str | None = Field(default=None, description="activate_tab/close_tab 使用 readPage 或 navigatePage 返回的顶层 pages[].tabId。")
 
 
 class ElementInput(PageIdInput):
-    ref: str | None = Field(default=None, description="readPage 返回的元素 ref。")
+    ref: str | None = Field(default=None, description="从当前活动标签页最近一次 readPage 的 summary 复制元素 ref；标签页或页面内容变化后重新读取。")
     selector: str | None = Field(default=None, description="Playwright selector。")
-    element: str | None = Field(default=None, description="人类可读的元素说明。")
+    element: str | None = Field(default=None, description="可选的元素说明，不是定位器；仍需提供 ref 或 selector。")
 
 
 class ClickElementInput(ElementInput):
@@ -344,7 +341,7 @@ def create_read_page_tool(context: CustomToolFactoryContext) -> BaseTool:
         name="readPage",
         metadata={"product_tool_contract": ("readPage", 1),
                   "ui": context.config_service.get_plugin_tool_ui("readPage", plugin_id="browser", service_id="http")},
-        description="读取浏览器页面当前状态，返回文本摘要和可交互元素 ref；导航或页面更新后必须先重新读取再使用旧 ref。",
+        description="读取活动标签页；summary 提供正文和元素 ref，pages[].tabId 用于导航。页面变化后重新读取并使用新的 ref。",
         args_schema=PageIdInput,
     )
 

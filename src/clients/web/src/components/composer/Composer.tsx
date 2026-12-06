@@ -32,6 +32,7 @@ import MessageSubmissionRecovery from "./MessageSubmissionRecovery";
 import ComposerSlashCommandMenu from "./ComposerSlashCommandMenu";
 import ComposerViewControl from "./ComposerViewControl";
 import SessionNameDialog from "../overlays/SessionNameDialog";
+import { TooltipText } from "../overlays/TooltipButton";
 import { useWarmConfirm } from "../shell/WarmConfirmProvider";
 import {
   formatBrowserElementSelections,
@@ -411,7 +412,7 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
   const {
     slashQuery,
     matchingSlashCommands,
-    slashCommandMode,
+    slashInput,
     runSlashCommand,
     submitSlashInput,
   } = useComposerSlashCommands({
@@ -436,7 +437,17 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
     runSkillUntrackCommand,
   });
 
-  const slashMenuQuery = dismissedSlashDraft === input ? null : slashQuery;
+  const slashMenuQuery = readOnly || dismissedSlashDraft === input ? null : slashQuery;
+  const highlightedSlashCommand = slashMenuQuery === null ? undefined : matchingSlashCommands[slashCommandIndex];
+  const slashMenuSelection = highlightedSlashCommand?.disabled ? undefined : highlightedSlashCommand;
+  const hintedSlashCommand = slashMenuSelection ?? slashInput?.command;
+  const slashHint = slashMenuSelection?.acceptsArgs
+    ? t("composer.slash.selectHint", slashMenuSelection.command)
+    : hintedSlashCommand && !hintedSlashCommand.disabled
+      ? t("composer.slash.executeHint", hintedSlashCommand.command)
+      : slashInput?.command?.disabled
+        ? t("slash.unavailable", slashInput.command.command)
+        : t("composer.slash.missing");
   const completeSlashCommand = (command: SlashCommandOption) => {
     const completed = command.acceptsArgs ? `${command.command} ` : command.command;
     setInput(completed);
@@ -569,14 +580,13 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (slashMenuQuery !== null && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      const option = matchingSlashCommands[slashCommandIndex];
       if (e.key === "Escape" || (e.key === "Tab" && e.shiftKey)) {
         e.preventDefault();
         e.stopPropagation();
         setDismissedSlashDraft(input);
         return;
       }
-      if (!e.shiftKey && option && !option.disabled) {
+      if (!e.shiftKey && slashMenuSelection) {
         if (e.key === "ArrowDown" || e.key === "ArrowUp") {
           e.preventDefault();
           const direction = e.key === "ArrowDown" ? 1 : -1;
@@ -588,8 +598,8 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
         if (e.key === "Tab" || e.key === "Enter") {
           e.preventDefault();
           e.stopPropagation();
-          if (e.key === "Tab") completeSlashCommand(option);
-          else selectSlashCommand(option);
+          if (e.key === "Tab") completeSlashCommand(slashMenuSelection);
+          else selectSlashCommand(slashMenuSelection);
           return;
         }
       }
@@ -672,7 +682,7 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
           attachments={{ attachments, error: attachmentError, progress: attachmentUpload.progress,
             onRemove: fileId => { attachmentUpload.remove(fileId); setComposerNotice(""); }, onRetry: attachmentUpload.retry }}
           beforeInput={<ComposerSlashCommandMenu
-            query={readOnly ? null : slashMenuQuery}
+            query={slashMenuQuery}
             commands={matchingSlashCommands}
             activeIndex={slashCommandIndex}
             anchorRef={textareaRef}
@@ -708,11 +718,16 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
               onSelect={handleViewSelect}
               onKeyDown={handleViewMenuKeyDown}
             />
-            <div className="composer-hint">{t("composer.sendHint")}</div>
+            {!readOnly && slashInput
+              ? <TooltipText className="composer-hint composer-slash-status" role="status"
+                  tooltip={hintedSlashCommand?.disabled ? slashHint : hintedSlashCommand?.description}>{slashHint}</TooltipText>
+              : <div className="composer-hint">{t("composer.sendHint")}</div>}
           </>}
           actions={<ComposerActionButtons
             hasContent={hasContent}
-            sendBlocked={!slashCommandMode && (selection.blocked || attachmentUpload.blocksSubmit())}
+            sendBlocked={!slashInput && (selection.blocked || attachmentUpload.blocksSubmit())}
+            slashSubmitLabel={slashInput ? t(slashInput.command && !slashInput.command.disabled
+              ? "composer.slash.execute" : "composer.slash.submit") : undefined}
             showInterrupt={showInterrupt}
             stopPending={executionControls.pending}
             pausing={executionControls.snapshot?.state === "pausing"}
@@ -723,7 +738,7 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
             onControl={action => { void executionControls.control(action); }}
             onRefreshControl={refreshExecutionControls}
             onSend={() => handleSend(defaultQueueDispatchPolicy)}
-            canSteer={!slashCommandMode && Boolean(executionControls.snapshot?.can_steer)}
+            canSteer={!slashInput && Boolean(executionControls.snapshot?.can_steer)}
             steerUnavailableReason={executionControls.snapshot?.steer_unavailable_reason ?? "idle"}
             onSteer={() => {
               const snapshot = executionControls.snapshot;

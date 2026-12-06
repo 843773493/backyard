@@ -44,6 +44,7 @@ export function useTranscriptView(scope: string, viewState?: SessionViewState | 
     // 只水合首次异步读取；其它编辑器随后写入的持久默认值不拉动当前视图。
     if (!viewState || hydratedScope.current === scope || interacted.current) return;
     hydratedScope.current = scope;
+    lastPosition.current = viewState;
     setDisclosureState({scope, values: viewState?.disclosures ?? {}});
   }, [viewState, scope]);
   const publishPosition = React.useCallback((position: TranscriptViewportPosition, reason: TranscriptViewportChangeReason) => {

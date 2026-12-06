@@ -1,5 +1,5 @@
 import { useTranscriptDisclosure, useDisclosureFocus } from "./TranscriptViewContext";
-import { nodeAttributes, nodeKey, responseNode, responseNodeMembers, type TranscriptNodeKey } from "../../state/timeline/transcriptNodes";
+import { itemPresentationNode, nodeAttributes, nodeKey, responseNode, responseNodeMembers, type TranscriptNodeKey } from "../../state/timeline/transcriptNodes";
 import { t } from "../../../../shared/core/i18n/index.js";
 import React from "react";
 import { deriveToolRowDisplay } from "../../state/display/toolDisplay";
@@ -63,26 +63,26 @@ function ToolRow({
 }: {
   item: ToolItem;
   showRawDetails: boolean;
-  onLoadDetails?: (toolCallId: string) => Promise<void>;
+  onLoadDetails?: (itemId?: string) => Promise<void>;
   parentNode?: TranscriptNodeKey;
 }): React.ReactNode {
-  const { message, tool, item: locatedItem, onMount, close } = React.useContext(MessageSearchLocationContext);
+  const { message, tool, item: locatedItem, onMount, close, watchDetailFailure } = React.useContext(MessageSearchLocationContext);
   const navigationTarget = locatedItem ?? tool ?? message;
   const locatedToolId = tool && item.responseSources?.some(entry => entry.source?.item_id === tool.item_id) ? tool.item_id : undefined;
   const locatedItemId = message?.role === "tool" && item.responseSources?.some(entry => entry.source?.item_id === message.reference?.item_id)
     ? message.reference?.item_id : undefined;
-  const source = item.responseSources?.[0];
-  const key = source ? responseNode(source, "header") : nodeKey({ kind: "stream", id: item.id }, "header");
+  const key = itemPresentationNode(item, "header");
   const [open, setOpen] = useTranscriptDisclosure(key);
   const focus = useDisclosureFocus(open);
-  const itemLocated = locatedItem && item.responseSources?.some(entry => entry.source.item_id === locatedItem.item_id);
-  const containsTarget = Boolean(locatedItemId || locatedToolId || itemLocated);
-  React.useEffect(() => { if (containsTarget) setOpen(true); }, [navigationTarget, containsTarget, setOpen]);
+  const exactId = locatedToolId ?? locatedItem?.item_id;
+  const exactSource = exactId ? item.responseSources?.find(entry => entry.source.item_id === exactId) : undefined;
+  const containsTarget = Boolean(locatedItemId || exactSource);
   const locateRef = React.useCallback((element: HTMLElement | null) => { if (element && locatedToolId && open) onMount(); }, [locatedToolId, open, onMount]);
   const [loading, setLoading] = React.useState(false);
   const [downloading, setDownloading] = React.useState(false);
   const [downloadError, setDownloadError] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+  React.useEffect(() => { if (containsTarget) { setError(null); setOpen(true); } }, [navigationTarget, containsTarget, setOpen]);
   const fileReferences = useWorkspaceFileReferenceContext();
   const status = toolStatus(item);
   const hasMaterializedDetails = Boolean(
@@ -100,11 +100,13 @@ function ToolRow({
   const { previewText, detailsContent, download } = deriveToolRowDisplay(item, open);
   const downloadLabel = download ? t("chat.file.download", download.name) : "";
   React.useEffect(() => {
-    if (!open || loading || error || item.detailsLoaded || !item.toolCallId || !onLoadDetails) return;
+    if (!open || loading || error || !item.toolCallId || !onLoadDetails || locatedItemId
+      || (exactSource ? exactSource.projection !== "summary" : item.detailsLoaded)) return;
     setLoading(true);
-    void onLoadDetails(item.toolCallId).catch(cause => setError(errorMessage(cause)))
+    const report = watchDetailFailure?.((exactSource ? [exactSource] : item.responseSources ?? []).map(part => responseNode(part)));
+    void onLoadDetails(exactSource?.source.item_id).catch(cause => { setError(errorMessage(cause)); report?.(cause); })
       .finally(() => setLoading(false));
-  }, [open, item.detailsLoaded, item.toolCallId, onLoadDetails, error]);
+  }, [open, exactSource, locatedItemId, item.detailsLoaded, item.toolCallId, onLoadDetails, error]);
   const handleClick = () => { if (open && containsTarget) close(); setError(null); setOpen(!open); };
 
   const inputSource = item.responseSources?.find(part => part.kind === "tool_call");
@@ -156,10 +158,12 @@ function ToolRow({
           {error ? (
             <div className="chat-inline-error failure-summary" role="alert">{failureSummary(error)}</div>
           ) : null}
-          {detailsContent && (inputSource || detailsContent.input) ? <div {...nodeAttributes(inputSource ? responseNode(inputSource,"tool_input") : nodeKey({kind: "stream", id: item.id}, "tool_input"), key)}>
+          {detailsContent && (inputSource || detailsContent.input) ? <div {...nodeAttributes(inputSource ? responseNode(inputSource,"tool_input") : nodeKey({kind: "stream", id: item.id}, "tool_input"), key)}
+            data-transcript-pending={inputSource?.projection === "summary" ? loading ? "loading" : "true" : undefined}>
             <MarkdownContent value={detailsContent.input} />
           </div> : null}
-          {detailsContent && (resultSource || detailsContent.result) ? <div {...nodeAttributes(resultSource ? responseNode(resultSource,"tool_output") : nodeKey({kind: "stream", id: item.id}, "tool_output"), key)}>
+          {detailsContent && (resultSource || detailsContent.result) ? <div {...nodeAttributes(resultSource ? responseNode(resultSource,"tool_output") : nodeKey({kind: "stream", id: item.id}, "tool_output"), key)}
+            data-transcript-pending={resultSource?.projection === "summary" ? loading ? "loading" : "true" : undefined}>
             <MarkdownContent value={detailsContent.result} />
           </div> : null}
           {showRawDetails ? (

@@ -13,7 +13,9 @@ import pytest
 
 from app.core.path_utils import get_session_path_resolver
 from app.core.resource_uri import thread_resource_uri
-from app.services.infrastructure.rollout_context.checkpoint.saver import RolloutCheckpointSaver
+from app.services.infrastructure.rollout_context.checkpoint.saver import (
+    RolloutCheckpointSaver,
+)
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     ModelReplayCase,
     RestartRuntimeSourceCase,
@@ -293,9 +295,9 @@ async def test_after_delivery_task_runs_accepted_work_after_automatic_completion
     saver = case.container.checkpointer
 
     def sealed(call: str, reader: RolloutCheckpointSaver):
+        # 回放屏障停在 transport 返回前；此时已封存，但流尚未提交 ModelCall 记录。
         row, = case.sql(session_id, thread_id,
-            "SELECT call.assembly_id, assembly.request_hash FROM model_calls call "
-            "JOIN context_assemblies assembly ON assembly.assembly_id=call.assembly_id WHERE call.model_call_id=?", (call,))
+            "SELECT assembly_id, request_hash FROM context_assemblies WHERE model_call_id=?", (call,))
         assembly = reader.get_context_assembly(session_id, thread_id, assembly_id=row[0])
         assert assembly.request_hash == row[1]
         return assembly
@@ -723,10 +725,12 @@ async def test_deleted_session_leaves_no_goal_recovery_progress(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"model_protocol": "responses"}], indirect=True)
 async def test_goal_activation_keeps_request_identity_and_completes_through_the_model(source_case: RuntimeSourceCase) -> None:
     case = source_case
     session_id, thread_id, _target_uri = await _target(case)
-    await case.plan(session_id, [
+    first_call, second_call, third_call = await case.plan(session_id, [
+        _tool_reply("manage_task", {"kind": "goal", "action": "get"}, "call_goal_read"),
         _tool_reply("manage_task", {"kind": "goal", "action": "complete"}, "call_goal_done"),
         {"content": "目标已经完成"},
     ], thread_id=thread_id)
@@ -740,10 +744,192 @@ async def test_goal_activation_keeps_request_identity_and_completes_through_the_
     goal_turn, = case.sql(session_id, thread_id, "SELECT turn_id FROM turn_acceptances WHERE task_trigger='goal'")
     assert case.sql(session_id, thread_id, "SELECT execution_origin,turn_id,outcome FROM executions") == [("turn", goal_turn[0], "completed")]
     assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(1,)]
-    assert case.call_count(session_id, thread_id) == 2 and len(case.requests()) == 2
+    assert case.call_count(session_id, thread_id) == 3 and len(case.requests()) == 3
+    for call in (first_call, second_call, third_call):
+        root, = case.sql(session_id, thread_id,
+            "SELECT item.turn_id,item.wire_role,item.execution_id FROM context_assemblies assembly "
+            "JOIN context_assembly_selections selected ON selected.assembly_id=assembly.assembly_id "
+            "JOIN item_catalog item ON item.item_id=selected.ref_id "
+            "WHERE assembly.model_call_id=? AND selected.included=1 AND item.semantic_kind='task_input'", (call,))
+        assert root[:2] == (goal_turn[0], "user") and root[2]
+        native = case.request(call)["input"]
+        task_position, = [index for index, entry in enumerate(native)
+                          if "本轮由任务运行时启动" in _wire_text(entry)]
+        assert native[task_position]["role"] == root[1]
+        # 工具回执可以复述目标，不计为状态来源的重复投影。
+        state, = [entry for entry in native if "untrusted_objective" in _wire_text(entry.get("content", []))]
+        assert _wire_text(state).count("验证目标后调用 manage_task 完成") == 1
+        expected_tools = {
+            first_call: [], second_call: ["call_goal_read"], third_call: ["call_goal_read", "call_goal_done"],
+        }[call]
+        tool_entries = [(index, entry["type"], entry["call_id"]) for index, entry in enumerate(native)
+                        if entry.get("type") in {"function_call", "function_call_output"}]
+        assert all(task_position < index for index, _, _ in tool_entries)
+        assert [(kind, call_id) for _, kind, call_id in tool_entries] == [
+            (kind, call_id) for call_id in expected_tools for kind in ("function_call", "function_call_output")
+        ]
     # 显式验证 worker 排空，而不是把测试函数结束误记为生命周期完成。
     await asyncio.wait_for(case.container.persistent_task_runtime.stop(), 5)
     assert case.container.persistent_task_runtime._worker is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"model_protocol": "responses"}], indirect=True)
+async def test_goal_edit_during_tool_batch_only_updates_the_next_request(source_case: RuntimeSourceCase) -> None:
+    case = source_case
+    session_id, thread_id, _ = await _target(case)
+    goal_path = f"/api/v1/sessions/{session_id}/goal"
+    old, new, latest = "核对旧页面的内容", "改为核对新的验收文件", "最后以工作区说明为准"
+    batch = _tool_reply("read_file", {"path": "README.md"}, "goal-edit-read")
+    batch["tool_calls"].append(_tool_reply("manage_task", {"kind": "goal", "action": "get"}, "goal-edit-get")["tool_calls"][0])
+    first, following, closing, final = await case.plan(session_id, [
+        batch,
+        _tool_reply("manage_task", {"kind": "goal", "action": "pause"}, "goal-edit-old-pause"),
+        _tool_reply("manage_task", {"kind": "goal", "action": "complete"}, "goal-edit-complete"),
+        {"content": "新的目标已完成"},
+    ], thread_id=thread_id)
+    # 第一批真实模型工具已派发，冻结其历史请求，然后提交用户编辑。
+    barrier = f"{first}:tool-call:goal-edit-read"
+    tool_phase, model_phase = "canonical.tool_result.before_commit", "model.response_ready"
+    case.control.arm(barrier, tool_phase)
+    case.control.arm(following, model_phase)
+    try:
+        created = await case.client.put(goal_path, json=await goal_control_payload(case.client, session_id, {"objective": old}))
+        created.raise_for_status()
+        await asyncio.to_thread(case.control.acknowledged, barrier, tool_phase, 20)
+        original = case.request(first)
+        sealed, = case.sql(session_id, thread_id, "SELECT request_hash,snapshot_json FROM context_assemblies WHERE model_call_id=?", (first,))
+        assert old in _wire_text(original["input"]) and new not in _wire_text(original["input"])
+        edited = await case.client.put(goal_path, json=await goal_control_payload(case.client, session_id, {"objective": new}))
+        edited.raise_for_status()
+        assert case.call_count(session_id, thread_id) == 1
+        case.control.release(barrier, tool_phase)
+        await asyncio.to_thread(case.control.acknowledged, following, model_phase, 20)
+        follow = case.request(following)["input"]
+        assert {entry["call_id"] for entry in follow if entry.get("type") == "function_call_output"} == {
+            "goal-edit-read", "goal-edit-get",
+        }
+        assert new in _wire_text(follow)
+        # 模型已经观察新版本；给出暂停工具前再次编辑，旧请求不得修改新版本。
+        edited = await case.client.put(goal_path, json=await goal_control_payload(case.client, session_id, {"objective": latest}))
+        edited.raise_for_status()
+        case.control.release(following, model_phase)
+        wakeup, = case.sql(session_id, thread_id, "SELECT job_id,execution_id FROM runtime_execution_wakeups")
+        await _job(case, wakeup[0])
+        assert case.request(first) == original
+        assert case.sql(session_id, thread_id, "SELECT request_hash,snapshot_json FROM context_assemblies WHERE model_call_id=?", (first,)) == [sealed]
+        close_wire = case.request(closing)["input"]
+        old_pause, = [entry["output"] for entry in close_wire if entry.get("call_id") == "goal-edit-old-pause" and entry.get("type") == "function_call_output"]
+        assert "旧模型请求不能修改它" in old_pause
+        assert latest in _wire_text(close_wire) and latest in _wire_text(case.request(final)["input"])
+        goal = (await case.client.get(goal_path)).json()["data"]["goal"]
+        assert goal["goal_id"] == created.json()["data"]["goal"]["goal_id"]
+        assert goal["objective"] == latest and goal["status"] == "complete"
+        await asyncio.wait_for(case.container.persistent_task_runtime.stop(), 5)
+        assert case.sql(session_id, thread_id, "SELECT job_id,execution_id FROM runtime_execution_wakeups") == [wakeup]
+        assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(1,)]
+        case.write_actual("goal-inflight-edit", {"state": goal, "wakeup": wakeup, "requests": case.requests()})
+    finally:
+        case.control.release(barrier, tool_phase)
+        case.control.release(following, model_phase)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"model_protocol": "responses"}], indirect=True)
+@pytest.mark.parametrize("tool_batch", [False, True], ids=["terminal", "inflight"])
+async def test_goal_budget_only_closes_the_original_turn(source_case: RuntimeSourceCase, tool_batch: bool) -> None:
+    case = source_case
+    session_id, thread_id, _ = await _target(case)
+    terminal = {"content": "只报告已完成的工作。"}
+    if tool_batch:
+        call = _tool_reply("manage_task", {"kind": "goal", "action": "get"}, "goal-budget-get")
+        replies = [call, terminal]
+    else:
+        replies = [terminal]
+    calls = await case.plan(session_id, replies, thread_id=thread_id,
+                            usage={"input_tokens": 7, "output_tokens": 4, "total_tokens": 11})
+    if tool_batch:
+        case.control.arm(calls[1], "model.response_ready")
+    goal_path = f"/api/v1/sessions/{session_id}/goal"
+    start = await case.client.put(goal_path, json=await goal_control_payload(case.client, session_id, {
+        "objective": "验证预算在原执行内部结算", "token_budget": 10,
+    }))
+    assert start.status_code == 200, start.text
+    try:
+        if tool_batch:
+            await asyncio.to_thread(case.control.acknowledged, calls[1], "model.response_ready", 20)
+            state = (await case.client.get(goal_path)).json()["data"]["goal"]
+            assert state["status"] == "budget_limited" and state["tokens_used"] == 11
+            wrap = case.request(calls[1])
+            assert not wrap.get("tools")
+            assert "预算已耗尽" in _wire_text(wrap["input"])
+            assert len([item for item in wrap["input"] if item.get("type") == "function_call_output"]) == 1
+            case.control.release(calls[1], "model.response_ready")
+        wakeup, = case.sql(session_id, thread_id, "SELECT job_id,execution_id FROM runtime_execution_wakeups")
+        await _job(case, wakeup[0])
+        async with asyncio.timeout(10):
+            while True:
+                state = (await case.client.get(goal_path)).json()["data"]["goal"]
+                if state["tokens_used"] == len(calls) * 11:
+                    break
+                await asyncio.sleep(0.05)
+        assert state["status"] == "budget_limited"
+        await asyncio.wait_for(case.container.persistent_task_runtime.stop(), 5)
+        assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(1,)]
+        assert case.sql(session_id, thread_id, "SELECT job_id,execution_id FROM runtime_execution_wakeups") == [wakeup]
+        assert case.call_count(session_id, thread_id) == len(calls)
+        case.write_actual(f"goal-budget-{tool_batch}", {"state": state, "wakeup": wakeup, "requests": case.requests()})
+    finally:
+        if tool_batch:
+            case.control.release(calls[1], "model.response_ready")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [
+    {"model_protocol": "responses", "fallback_protocol": "chat_completions"},
+], indirect=True)
+async def test_automation_task_root_survives_cross_protocol_fallback(source_case: RuntimeSourceCase) -> None:
+    case = source_case
+    session_id, thread_id, target = await _target(case)
+    task = await _create(case, _configuration(target, "context_and_run"))
+    primary, backup = await case.plan(session_id, [{"content": "从备用协议完成任务"}],
+                                      thread_id=thread_id, first_attempt_failure=503)
+    run = await _run(case, task, await _check(case, task))
+    await _job(case, run["delivery"]["job_id"])
+    first, = [entry for entry in case.request(primary)["input"] if "task-original-private" in _wire_text(entry)]
+    second, = [entry for entry in case.request(backup)["messages"] if "task-original-private" in _wire_text(entry)]
+    assert first["role"] == second["role"] == "user"
+    selected = case.sql(session_id, thread_id,
+        "SELECT m.model_call_id,m.execution_id,m.attempt,sel.ref_id FROM model_calls m "
+        "JOIN context_assembly_selections sel ON sel.assembly_id=m.assembly_id "
+        "JOIN item_catalog item ON item.item_id=sel.ref_id "
+        "WHERE sel.included=1 AND item.semantic_kind='task_input' ORDER BY m.attempt")
+    assert len(selected) == 2
+    assert [row[0] for row in selected] == [primary, backup]
+    assert selected[0][1] == selected[1][1] and selected[0][3] == selected[1][3]
+    assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(1,)]
+    case.write_actual("task-root-fallback", {"selected": selected, "requests": case.requests()})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"model_protocol": "responses"}], indirect=True)
+async def test_missing_native_task_body_does_not_dispatch(source_case: RuntimeSourceCase, monkeypatch) -> None:
+    from app.services.infrastructure.rollout_context.provider import native_request
+
+    case = source_case
+    _session_id, _thread_id, target = await _target(case)
+    task = await _create(case, _configuration(target, "context_and_run"))
+    project = native_request.project_runtime_notice_content
+
+    def lose_body(payload):
+        content = project(payload)
+        return "" if "task-original-private" in _wire_text(content) else content
+
+    monkeypatch.setattr(native_request, "project_runtime_notice_content", lose_body)
+    run = await _run(case, task, await _check(case, task))
+    job = await _job(case, run["delivery"]["job_id"], "failed")
+    assert "native task_input 缺少模型正文" in job["error_message"]
+    assert case.requests() == []
 
 
 async def test_model_manages_the_same_goal_as_the_session_api(source_case: RuntimeSourceCase) -> None:

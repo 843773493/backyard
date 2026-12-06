@@ -27,6 +27,14 @@ from tests.support.workspaces import (
 
 def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
+        "--live-tool-tests", action="store_true",
+        help="显式启用会请求真实上游的 Agent 工具用例",
+    )
+    parser.addoption(
+        "--live-tool-plan", default="default",
+        help="真实工具用例使用的现有测试模型方案 ID",
+    )
+    parser.addoption(
         "--keep-docker-runtime",
         action="store_true",
         default=False,

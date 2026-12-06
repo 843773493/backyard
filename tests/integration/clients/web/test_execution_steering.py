@@ -36,9 +36,11 @@ def steering_web_assets(request: pytest.FixtureRequest, monkeypatch: pytest.Monk
 
 
 @pytest.mark.parametrize("metadata_case", ["tests.support.e2e_control.gateway_app:app"], indirect=True)
+@pytest.mark.parametrize("scenario", ["steering", "goal-control"])
 async def test_two_clients_steer_same_execution_and_reconnect(
     request: pytest.FixtureRequest,
     metadata_case: tuple[httpx.AsyncClient, TestRunContext, Path, ModelStreamReplay],
+    scenario: str,
 ) -> None:
     client, context, workspace, provider = metadata_case
     # 两个浏览器同时进入产品页前，先等本次隔离工作区的冷启动完成。
@@ -55,6 +57,7 @@ async def test_two_clients_steer_same_execution_and_reconnect(
         completed = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
             env={**os.environ, **temporary, **provider.environment, "BOXTEAM_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
                  "BOXTEAM_BROWSER_RESULT_PATH": str(result_path), "BOXTEAM_STEER_MODEL_ENDPOINT": endpoint,
+                 "BOXTEAM_STEERING_SCENARIO": scenario,
                  "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "failure.png"),
                  "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
             capture_output=True, text=True, timeout=165, check=False)
@@ -65,3 +68,5 @@ async def test_two_clients_steer_same_execution_and_reconnect(
     assert completed.returncode == 0, completed.stdout + completed.stderr
     result = json.loads(result_path.read_text())
     assert result["phase"] == "complete" and result["pageErrors"] == []
+    if scenario == "goal-control":
+        assert result["goalExplicitControl"]["cleared"]["status"] == "applied"

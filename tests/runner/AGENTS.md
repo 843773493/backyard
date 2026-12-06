@@ -116,7 +116,7 @@ Quick Access 的 `contracts-search-publication`、`unit-search-federation` 和 `
 
 `integration-web-chat-tool-loop` 在完整 Workbench 静态产物、真实 Gateway/Backend 及 Terminal/Browser 辅助服务上验证工具循环和同 Session main/child 的双 Grid 草稿、并行调用与消息隔离；模型使用显式回放，固定360秒/4GiB，不代表全部旧页面场景已迁移。`e2e-web-session-information` 通过新 Workbench 的真实导航菜单与剪贴板验证有界会话诊断协议，固定300秒/4GiB。
 
-`integration-web-resource-recovery` 验证真实 Gateway 认证恢复、资源可见性轮询、窄布局及 Thread 内浏览器连接，固定480秒/4GiB；显式的网络传输拦截保留原 Gateway 响应。`integration-web-progressive-history` 保留128轮装具、投影及分页性能预算，固定600秒/4GiB；`integration-web-context-inspection` 验证真实封存上下文的检查和刷新，固定300秒/4GiB。三者加载正式 Workbench，不代表完整聊天 E2E、旧外壳删除或 Electron 宿主已经通过。
+`integration-web-resource-recovery` 验证真实 Gateway 认证恢复、资源可见性轮询、窄布局及 Thread 内浏览器连接，固定480秒/4GiB；显式的网络传输拦截保留原 Gateway 响应。`integration-web-progressive-history` 保留128轮装具、投影及分页性能预算，另从实际滚动、重开、大纲和原生编辑器导航验收阅读锚点；历史请求按初始化／暖定位／冷定位／空闲分别记录，完成以目标进入视口为准，固定600秒/4GiB；`integration-web-context-inspection` 验证真实封存上下文的检查和刷新，固定300秒/4GiB。三者加载正式 Workbench，不代表完整聊天 E2E、旧外壳删除或 Electron 宿主已经通过。
 
 `integration-web-child-thread` 使用固定模型回放及真实 Agent/task 委派，验证工作台首次与复用 child 标签的调试导航、SSE 和父子请求日志；固定420秒/4GiB，保留集成独占闸门，不标为真实 Provider E2E。
 

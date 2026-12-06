@@ -305,6 +305,8 @@ def project_canonical_items(
             payload = task_input_notice(item.payload) if item.semantic_kind == SemanticKind.TASK_INPUT else item.payload
             content = project_runtime_notice_content(payload)
             if not content:
+                if item.semantic_kind == SemanticKind.TASK_INPUT:
+                    raise ValueError(f"source-mismatch: task_input 缺少模型正文: {item.item_id}")
                 continue
             notice = project_runtime_notice(item)
             # Provider 正文已包含附件块，不再把媒体正文重复封存到 metadata。

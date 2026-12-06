@@ -256,6 +256,13 @@ INTERNAL_MESSAGE_KIND_SPECS = (
         "channel_message_source", frozenset({"channel_source"}), frozenset({"channel_source"}),
     ),
     InternalMessageKindSpec(
+        "goal_state",
+        frozenset({"control_context", "untrusted_objective"}), frozenset({"control_context"}),
+    ),
+    InternalMessageKindSpec(
+        "goal_advance", frozenset({"control_context"}), frozenset({"control_context"}),
+    ),
+    InternalMessageKindSpec(
         "goal_continuation",
         frozenset({"untrusted_objective"}),
         frozenset({"untrusted_objective"}),

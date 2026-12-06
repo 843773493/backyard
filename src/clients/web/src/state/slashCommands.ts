@@ -141,6 +141,13 @@ export function slashQueryFromInput(inputValue: string): string | null {
   return inputValue.match(/^\/(\S*)$/)?.[1]?.toLowerCase() ?? null;
 }
 
+export function resolveSlashInput(input: string, commands: readonly SlashCommandOption[]) {
+  if (!input.startsWith("/")) return null;
+  const [token] = input.split(/\s/, 1);
+  const command = commands.find(option => option.command === token.toLowerCase());
+  return { token, command, args: input.slice(token.length).trim() };
+}
+
 export function matchingSlashCommands(
   commands: SlashCommandOption[],
   query: string | null,

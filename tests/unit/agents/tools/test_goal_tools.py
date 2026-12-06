@@ -9,6 +9,7 @@ from app.agents.tool_invocation_context import (
     ToolInvocationContext,
 )
 from app.agents.tools.persistent_tasks import create_manage_task_tool
+from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
 from app.schemas.internal_v2.task_usage import TaskJobAccountingDTO
 from app.services.business.session_goal_service import SessionGoalService
 
@@ -67,14 +68,26 @@ class _Bus:
 
 
 @pytest.fixture
-def main_task_tool():
+def main_task_tool(monkeypatch: pytest.MonkeyPatch):
     store = _Store()
     goal_service = SessionGoalService(store=store, session_service=_Sessions(), job_event_bus=_Bus())
+    invocation = ToolInvocationContext(thread_binding=ThreadRuntimeBinding("sess_1", MAIN_THREAD_ID))
+
+    def goal_visible_in_request(_runtime, session_id, thread_id, *, model_call_id):
+        assert (session_id, thread_id, model_call_id) == ("sess_1", MAIN_THREAD_ID, "mc_goal")
+        return store.goal.goal_id, store.goal.control_revision
+
+    # 此处只验证工具绑定和权威状态提交；真实请求的封存归属由集成用例核对。
+    monkeypatch.setattr("app.agents.tools.persistent_tasks.goal_seen_by_model", goal_visible_in_request)
     tool = create_manage_task_tool(
         service=SimpleNamespace(runtime=SimpleNamespace(goals=goal_service)),
-        invocation_context=ToolInvocationContext(thread_binding=ThreadRuntimeBinding("sess_1", MAIN_THREAD_ID)),
+        invocation_context=invocation,
     )
-    return store, tool
+    token = invocation.set_tool_call_id("call_goal", projection_identity=ItemProjectionIdentity(model_call_id="mc_goal"))
+    try:
+        yield store, tool
+    finally:
+        invocation.reset_tool_call_id(token)
 
 
 async def test_goal_actions_and_usage_share_one_tool(main_task_tool):

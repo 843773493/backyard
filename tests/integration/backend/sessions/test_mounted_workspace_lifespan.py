@@ -383,7 +383,7 @@ async def test_shutdown_waits_for_real_goal_terminal_state_before_catalog_close(
                 job = await _start_job(case, "user", session_id, thread_id)
                 jobs.append(job)
                 await asyncio.wait_for(model_entered.wait(), 5)
-                assert (await goals.get(session_id)).goal_id in runtime.store.execution_owners(job.job_id)
+                assert ((await goals.get(session_id)).goal_id, "goal") in runtime.store.execution_owners(job.job_id)
                 await goals.set(session_id, status=user_status)
                 lock = goals.lock_for(session_id)
                 await lock.acquire()

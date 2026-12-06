@@ -36,7 +36,7 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     ContextSourceManager,
 )
 
-InstructionProducerId = Literal["R01", "R02", "R03", "R04", "R05", "R06", "R07", "R10", "R11"]
+InstructionProducerId = Literal["R01", "R02", "R03", "R04", "R05", "R06", "R07", "R10", "R11", "R12"]
 """设计表 4.6 列出的初始 instruction producer 与 CSM 协议身份。"""
 
 
@@ -324,7 +324,7 @@ def freeze_initial_derived_sources(
 
 
 _KNOWN_PRODUCER_IDS: frozenset[str] = frozenset(
-    {"R01", "R02", "R03", "R04", "R05", "R06", "R07", "R10", "R11"}
+    {"R01", "R02", "R03", "R04", "R05", "R06", "R07", "R10", "R11", "R12"}
 )
 _FORBIDDEN_METADATA_KEYS: frozenset[str] = frozenset(
     {

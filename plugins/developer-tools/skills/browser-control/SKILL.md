@@ -12,12 +12,13 @@ allowed-tools: listBrowserPage, openBrowserPage, readPage, screenshotPage, navig
 - 操作始终由目标 Gateway 托管的 Browser 插件执行，本机路径和本机端口均按目标机器解释。
 - 所有工具都必须通过固定入口 `invoke_extension_tool` 调用。
 - `tool_name` 必须使用本 Skill 声明的工具名；`arguments` 必须符合对应的 `arguments_schema`。
-- 工具返回的 `pageId` 是后续调用使用的浏览器实例 ID。`readPage` 返回的 `pages[].page_id` 是标签页 `tabId`。
+- 先用 `openBrowserPage` 的 `pageId`（或 `listBrowserPage` 的 `pages[].pageId`）确定浏览器。后续一直复用该 `pageId`，切换标签页也不变。
+- `readPage` 和 `navigatePage` 的顶层 `pages[].tabId` 才是标签页 ID，只在切换、关闭标签页时作为 `tabId` 传入。顶层 `activePageId` 表示当前标签页，不是调用参数 `pageId`。
+- 点击或输入前读活动标签页的 `summary`，从中复制实际元素 `ref`；不要把按钮文字或 CSS 选择器填进 `ref`。页面更新后用新的 `readPage` 确认结果。
 - 用户和模型可以共享浏览器。遇到“用户锁定了浏览器”时停止重试，告知用户等待解锁。
 - 任意工具返回 `pending_dialog` 或 `pending_file_chooser` 时，下一步必须先调用 `handleDialog`。
 - 临时验证页面优先使用 `data:text/html;charset=utf-8,...`；不要假设浏览器管理器能访问任意本机临时端口。
 - 不要读取 `.boxteam/browser-manager/browsers.json`；浏览器状态必须通过 `listBrowserPage` 获取。
-- `clickElement`、`typeInPage`、`hoverElement` 和 `screenshotPage` 优先使用最近一次 `readPage` 返回的 `ref`。页面变化后，旧 `ref` 和 `document_revision` 不再可靠，应重新读取页面。
 - `runPlaywrightCode` 只有在其它浏览器工具无法完成任务时才使用；代码必须通过 `page` 对象访问页面，不得绕过浏览器锁或读取内部状态文件。
 - 验收本地 HTTP 服务前，先用 `openBrowserPage` 或已有页面探测任务提供的预览地址（例如 `8765`）；地址可用时直接复用，不要再次执行 `python -m http.server`。
 - 若终端返回 `port_in_use`、`EADDRINUSE` 或 `Address already in use`，这是可恢复的环境状态：禁止盲重试同一端口，先复用现有服务；确实不可用时才探测并选择明确空闲端口，然后把新 URL 传给浏览器工具。
@@ -38,7 +39,7 @@ allowed-tools: listBrowserPage, openBrowserPage, readPage, screenshotPage, navig
 }
 ```
 
-只读列出当前 Session 中未删除的浏览器页面，不创建、唤醒或导航页面。
+只读列出当前 Thread 已关联的浏览器，`count: 0` 表示没有浏览器；不会创建、唤醒或导航。
 
 ### openBrowserPage
 
@@ -56,7 +57,7 @@ allowed-tools: listBrowserPage, openBrowserPage, readPage, screenshotPage, navig
       "forceNew": {
         "type": "boolean",
         "default": false,
-        "description": "为 false 时优先接管当前会话的运行中浏览器；为 true 时新建浏览器。"
+        "description": "为 false 时优先接管当前 Thread 关联的运行中浏览器；为 true 时新建浏览器。"
       },
       "retention_scope": {
         "type": "string",
@@ -80,14 +81,14 @@ allowed-tools: listBrowserPage, openBrowserPage, readPage, screenshotPage, navig
     "properties": {
       "pageId": {
         "type": "string",
-        "description": "由 openBrowserPage 或 listBrowserPage 返回的浏览器页面 ID。"
+        "description": "openBrowserPage 的 pageId 或 listBrowserPage 的 pages[].pageId；不是标签页 ID。"
       }
     }
   }
 }
 ```
 
-返回页面文本、可交互元素及其 `ref`。页面变化后必须重新调用 `readPage`。
+`summary` 是活动标签页的文本和交互元素；`pages` 是标签页列表。页面变化后重新读取，再使用新 `ref`。
 
 ### navigatePage
 
@@ -109,12 +110,12 @@ allowed-tools: listBrowserPage, openBrowserPage, readPage, screenshotPage, navig
       "url": {
         "type": ["string", "null"],
         "default": null,
-        "description": "type=url 或 new_tab 时使用。"
+        "description": "type=url 时必填；new_tab 时可选，省略打开空白页。"
       },
       "tabId": {
         "type": ["string", "null"],
         "default": null,
-        "description": "type=activate_tab 或 close_tab 时使用，来源是 readPage 返回的 pages[].page_id。"
+        "description": "type=activate_tab 或 close_tab 时使用，来源是 readPage 或 navigatePage 返回的顶层 pages[].tabId。"
       }
     }
   }
@@ -168,7 +169,7 @@ allowed-tools: listBrowserPage, openBrowserPage, readPage, screenshotPage, navig
 }
 ```
 
-目标元素优先使用 `ref`；`ref`、`selector` 至少提供一个，`text` 和 `key` 至少提供一个。
+目标元素填 `ref` 或 `selector`，`element` 仅是描述。输入用 `text`，按键用 `key`；只填文本且不按 Enter 时，省略 `submit`。
 
 ### hoverElement
 

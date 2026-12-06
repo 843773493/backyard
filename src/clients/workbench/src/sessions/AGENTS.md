@@ -30,6 +30,8 @@ ThreadPane 继承原 `AbstractEditorWithViewState`，在释放 React 前由原 m
 
 原 memento 恢复 viewport 时仅还原阅读位置，不切换聊天／日志展示，也不产生主动定位提示；明确接受阅读位置仍进入聊天并发布导航。控制器尚未就绪时沿同一个待执行导航保留这一区别。
 
+宿主只传阅读恢复、临时预览或明确定位的意图，不重解 Transcript 节点。保存窗口或分屏取原 viewport controller 的阅读记录；预览期间取预览前位置，折叠替代和恢复失败不应把原记录写成当前 DOM 位置。
+
 Thread 当前定位由 ChatSurface 的单个互斥引用持有，Pane 只在原 selection／viewState 合同取快照；消息、请求和 Trace 的关闭都交同一宿主入口，将精确引用替换为当前可见阅读位置，不能在分屏复制时重新打开它。消息及阅读位置接受回到聊天视图，预览取消恢复原展示；viewState 恢复发布 PROGRAMMATIC，明确接受发布 NAVIGATION。
 
 大纲加载临时卸下阅读控制器时，取消仍立即恢复展示，阅读位置沿同一待执行导航在控制器就绪后恢复；后续明确接受替换该待执行导航。阅读控制器的 navigate 只负责位置，展示切换由宿主显式发起，不能在迟到恢复时重新打开已取消的预览。

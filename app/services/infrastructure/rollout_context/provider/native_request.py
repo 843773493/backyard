@@ -17,7 +17,7 @@ from app.domain.itemized.identity.refs import (
 )
 from app.domain.itemized.identity.tool_call_identity import provider_tool_call_id
 from app.domain.itemized.plans.request import ContextRequestPlan
-from app.domain.itemized.records import CanonicalItemRecord
+from app.domain.itemized.records import CanonicalItemRecord, task_input_notice
 from app.services.infrastructure.rollout_context.provider.toolset_request_bridge import (
     project_tool_set_ref,
 )
@@ -301,22 +301,28 @@ def project_native_context(
                 )
             elif kind == "compaction_summary":
                 inputs.append({"role": "user", "content": _text_blocks(item.payload["summary"], role="user")})
-            elif kind == "runtime_notice":
+            elif kind in {"runtime_notice", "task_input"}:
                 if item.wire_role != "user":
                     raise ValueError(
-                        "source-mismatch: native runtime_notice 必须投影为 user: "
-                        f"{item.item_id}"
+                        f"source-mismatch: native {kind} 必须投影为 user: {item.item_id}"
                     )
-                payload = attachment_projector(item.payload) if attachment_projector is not None else item.payload
+                payload = task_input_notice(item.payload) if kind == "task_input" else item.payload
+                if attachment_projector is not None:
+                    payload = attachment_projector(payload)
                 projection = project_user_message_content(
                     project_runtime_notice_content(payload),
                     target_format="responses", image_input=True,
                 )
                 if projection["diagnostics"]:
-                    raise ValueError(f"source-mismatch: native runtime notice content: {item.item_id}")
+                    raise ValueError(f"source-mismatch: native {kind} content: {item.item_id}")
                 content = projection["content"]
                 if isinstance(content, str):
                     content = _text_blocks(content, role="user")
+                if kind == "task_input" and not any(
+                    block.get("type") == "input_text" and str(block.get("text", "")).strip()
+                    for block in content
+                ):
+                    raise ValueError(f"source-mismatch: native task_input 缺少模型正文: {item.item_id}")
                 if content:
                     inputs.append({"role": "user", "content": content})
             else:

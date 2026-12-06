@@ -320,3 +320,50 @@ describe("Composer 提交闸门：同一次提交不得被重复触发", () => {
   });
 });
 
+test("Composer 在发送前区分选择指令、执行指令和未知指令", async () => {
+  installComposerEnvironment();
+  const titles: Array<string | undefined> = [];
+  const sent: string[] = [];
+  const state = appState();
+  const renderer = mountComposer(state, baseActions({
+    createSession: async title => { titles.push(title); return state.currentSession!; },
+    sendMessage: async content => { sent.push(content); },
+  }));
+  const input = () => renderer.root.findByType("textarea");
+  const send = () => renderer.root.findAllByType("button").find(button => button.props.id === "sendButton")!;
+  const hint = () => renderer.root.findAllByType("span")
+    .find(element => element.props.role === "status" && element.props.className?.includes("composer-slash-status"))?.children;
+  const pressEnter = () => act(() => input().props.onKeyDown({
+    key: "Enter", nativeEvent: {}, preventDefault() {}, stopPropagation() {},
+  }));
+  try {
+    typeInput(renderer, "/new");
+    expect(hint()).toEqual(["Enter 选择 · /new"]);
+    pressEnter();
+    expect(input().props.value).toBe("/new ");
+    expect(titles).toEqual([]);
+    expect(hint()).toEqual(["Enter 执行 · /new"]);
+
+    typeInput(renderer, "/NEW 输入的标题");
+    expect(hint()).toEqual(["Enter 执行 · /new"]);
+    expect(send().props["aria-label"]).toBe("执行指令");
+    await act(async () => { send().props.onClick(); });
+    expect(titles).toEqual(["输入的标题"]);
+    expect(sent).toEqual([]);
+
+    typeInput(renderer, "/init");
+    expect(hint()).toEqual(["/init 暂未接入 Web 前端"]);
+    typeInput(renderer, "/unknown-command 参数");
+    expect(hint()).toEqual(["未找到指令"]);
+    pressEnter();
+    expect(input().props.value).toBe("/unknown-command 参数");
+    expect(sent).toEqual([]);
+
+    typeInput(renderer, "普通聊天");
+    expect(hint()).toBeUndefined();
+    expect(send().props["aria-label"]).toBe("发送消息");
+  } finally {
+    act(() => renderer.unmount());
+  }
+});
+

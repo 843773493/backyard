@@ -757,6 +757,9 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
         **kwargs: Any,
     ) -> AsyncIterator[ChatGenerationChunk]:
         """通过 LiteLLM 流式调用 Responses，并补上 done reasoning 密文。"""
+        # 建流失败也要消费本次 run，不让模型方案的后继候选领取已失败的身份。
+        delta_sink = get_current_model_delta_sink()
+        model_call_id = resolve_model_run_id(delta_sink, run_manager)
         # 历史投影和 Responses payload 构造可能遍历很长的会话/附件记录。
         # 不能在 Agent 事件循环中同步执行，否则首个模型事件前会阻塞
         # watchdog、heartbeat 与 SSE；将其放到线程中，但仍由上层有限预算收敛。
@@ -804,8 +807,6 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
         original_schema = kwargs.get("response_format")
         current_index = current_output_index = current_sub_index = -1
         part_state = _StreamPartState()
-        delta_sink = get_current_model_delta_sink()
-        model_call_id = resolve_model_run_id(delta_sink, run_manager)
         scope = get_current_turn_execution_scope()
         signal = scope.effective_cancellation_signal if scope else None
 

@@ -12,6 +12,7 @@ from app.core.key_lock_pool import KeyLockPool
 from app.core.phase_observer import observe_phase
 from app.core.session_catalog_store import SessionCreationRecord
 from app.schemas.internal_v2.goal import (
+    GoalControlOrigin,
     GoalStatus,
     SessionGoalOperationResultDTO,
     SessionGoalSnapshotDTO,
@@ -147,6 +148,8 @@ class SessionGoalService:
         operation_id: str = "",
         progress: tuple[GoalProgressSample, ...] = (),
         existing_only: bool = False,
+        origin: GoalControlOrigin = "unknown",
+        expected_goal_id: str | None = None,
     ) -> SessionGoalStateDTO:
         thread_id = await self._session_service.resolve_main_thread(session_id)
         if (
@@ -164,6 +167,8 @@ class SessionGoalService:
                 if prior is not None:
                     raise GoalOperationReplayError(prior)
             current = self._store.goal_read(session_id)
+            if expected_goal_id is not None and (current is None or current.goal_id != expected_goal_id):
+                raise GoalRequestRejected("当前 Goal 已变化；旧请求未应用")
             control_revision = self._store.goal_control_revision(session_id)
             if expected_control_revision is not None and expected_control_revision != control_revision:
                 from app.abstractions.state_conflict import ClientStateConflictError
@@ -192,6 +197,7 @@ class SessionGoalService:
                     status=status or GoalStatus.active,
                     token_budget=None if token_budget is _UNSET else token_budget,
                     control_revision=control_revision + 1,
+                    control_origin=origin,
                     sync_version=sync_version + 1,
                     created_at=now,
                     updated_at=now,
@@ -201,6 +207,7 @@ class SessionGoalService:
                     "updated_at": now,
                     "revision": current.revision + 1,
                     "control_revision": control_revision + 1,
+                    "control_origin": origin,
                     "sync_version": sync_version + 1,
                 }
                 if objective is not None:
@@ -245,6 +252,7 @@ class SessionGoalService:
                 status=GoalStatus.active,
                 token_budget=token_budget,
                 control_revision=control_revision + 1,
+                control_origin="model",
                 sync_version=self._store.goal_sync_version(session_id) + 1,
                 created_at=now,
                 updated_at=now,
@@ -254,7 +262,7 @@ class SessionGoalService:
             return goal
 
     async def update_for_agent(
-        self, session_id: str, status: GoalStatus
+        self, session_id: str, status: GoalStatus, *, goal_id: str, control_revision: int,
     ) -> SessionGoalStateDTO:
         if status == GoalStatus.paused:
             thread_id = await self._session_service.resolve_main_thread(session_id)
@@ -264,10 +272,13 @@ class SessionGoalService:
                     raise GoalRequestRejected("当前没有进行中的 Goal 可以暂停")
                 if current.thread_id != thread_id:
                     raise GoalRequestRejected("Goal 只能更新权威 main Thread")
-                return await self._pause_locked(current)
+                if (current.goal_id, current.control_revision) != (goal_id, control_revision):
+                    raise GoalRequestRejected("当前 Goal 已变化；旧请求未应用")
+                return await self._pause_locked(current, origin="model")
         if status not in {GoalStatus.complete, GoalStatus.blocked}:
             raise ValueError("Agent 只能将 Goal 更新为 paused、complete 或 blocked")
-        return await self.set(session_id, status=status)
+        return await self.set(session_id, status=status, existing_only=True,
+                              expected_control_revision=control_revision, expected_goal_id=goal_id, origin="model")
 
     async def pause_for_stop(self, session_id: str, thread_id: str | None) -> None:
         """停止调度前冻结已有 Goal，避免取消 Job 后再次派生执行；不创建 Goal。"""
@@ -276,12 +287,13 @@ class SessionGoalService:
             if current is not None and current.status == GoalStatus.active and (
                 thread_id is None or current.thread_id == thread_id
             ):
-                await self._pause_locked(current)
+                await self._pause_locked(current, origin="user")
 
-    async def _pause_locked(self, current: SessionGoalStateDTO) -> SessionGoalStateDTO:
+    async def _pause_locked(self, current: SessionGoalStateDTO, *, origin: GoalControlOrigin) -> SessionGoalStateDTO:
         paused = current.model_copy(update={
             "status": GoalStatus.paused, "revision": current.revision + 1,
             "control_revision": current.control_revision + 1,
+            "control_origin": origin,
             "sync_version": self._store.goal_sync_version(current.session_id) + 1,
             "updated_at": datetime.now(UTC),
         })
@@ -292,6 +304,7 @@ class SessionGoalService:
     async def clear(
         self, session_id: str, *, operation_id: str = "", expected_control_revision: int | None = None,
         progress: tuple[GoalProgressSample, ...] = (),
+        origin: GoalControlOrigin = "unknown",
     ) -> SessionGoalOperationResultDTO:
         thread_id = await self._session_service.resolve_main_thread(session_id)
         async with self.lock_for(session_id):
@@ -315,6 +328,7 @@ class SessionGoalService:
                     session_id, expected,
                     settled_goal=freeze_goal_progress(current, progress, datetime.now(UTC)) if current is not None else None,
                     operation=(operation_id, request_hash, result) if operation_id else None,
+                    origin=origin,
                 )
             except GoalOperationReplayError as replay:
                 return SessionGoalOperationResultDTO.model_validate(replay.result)
@@ -349,6 +363,7 @@ class SessionGoalService:
                 "status": GoalStatus.paused if cancelled else GoalStatus.blocked,
                 "revision": current.revision + 1,
                 "control_revision": current.control_revision + 1,
+                "control_origin": "runtime",
                 "sync_version": self._store.goal_sync_version(session_id) + 1,
                 "updated_at": datetime.now(UTC),
             })
@@ -365,6 +380,7 @@ class SessionGoalService:
         close_time: bool = False,
         settled: bool = False,
         goal_id: str | None = None,
+        expected_control_revision: int | None = None,
     ) -> SessionGoalStateDTO | None:
         async with self.lock_for(session_id):
             goal = self._store.goal_read(session_id)
@@ -375,6 +391,7 @@ class SessionGoalService:
             goal = account_job(
                 goal, job_id=job_id, tokens=tokens, elapsed_seconds=elapsed_seconds,
                 close_time=close_time, now=datetime.now(UTC),
+                apply_budget=expected_control_revision is None or goal.control_revision == expected_control_revision,
             )
             if settled:
                 entry = goal.accounted_jobs[job_id].model_copy(update={"settled": True})
@@ -384,6 +401,7 @@ class SessionGoalService:
             control_revision = goal.control_revision + (goal.status != previous_status)
             goal = goal.model_copy(update={
                 "control_revision": control_revision,
+                "control_origin": "runtime" if goal.status != previous_status else goal.control_origin,
                 "sync_version": self._store.goal_sync_version(session_id) + 1,
             })
             self._store.goal_write(
@@ -398,17 +416,15 @@ class SessionGoalService:
         session_id: str,
         trigger_id: str,
         dispatch: Callable[[SessionGoalStateDTO], Awaitable[None]],
-        *, goal_id: str | None = None, revision: int | None = None,
-        expected_control_revision: int | None = None, status: GoalStatus = GoalStatus.active,
+        *, goal_id: str | None = None, expected_control_revision: int | None = None,
     ) -> bool:
         """同一 Goal 锁内派发并登记已接受标记，避免 pause/clear 与续跑穿插。"""
         async with self.lock_for(session_id):
             goal = self._store.goal_read(session_id)
             if (
                 goal is None
-                or goal.status != status
+                or goal.status != GoalStatus.active
                 or (goal_id is not None and goal.goal_id != goal_id)
-                or (revision is not None and goal.revision != revision)
                 or (expected_control_revision is not None and goal.control_revision != expected_control_revision)
                 or goal.last_continued_job_id == trigger_id
             ):

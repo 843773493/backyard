@@ -173,6 +173,7 @@
 .composer-actions-right { flex: 0 0 auto; }
 .composer-more-control { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; }
 .send-button[aria-disabled="true"] { opacity: 0.45; cursor: default; }
+.composer-hint.composer-slash-status { color: var(--bt-chat-input-foreground); }
 @container composer (width < 600px) {
-  .composer-hint { display: none; }
+  .composer-hint:not(.composer-slash-status) { display: none; }
 }

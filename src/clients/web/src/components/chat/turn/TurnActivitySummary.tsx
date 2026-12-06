@@ -10,7 +10,7 @@ import { responseItemsToTimelineItems } from "../../../state/timeline/responseIt
 import { childExecutionStatusLabel } from "../../../state/childThreadDisplay";
 import type { InternalExecutionRecord } from "../../../state/session/internalExecutionHistory";
 import type { ChatTranscriptItem } from "../transcriptItems";
-import { nodeKey, nodeAttributes, responseNode, responseNodeMembers, contextNode, type ProcessRef, type TranscriptNodeKey } from "../../../state/timeline/transcriptNodes";
+import { nodeKey, nodeAttributes, itemPresentationNode, activityGroupNode, responseNodeMembers, contextNode, processHeading, type ProcessRef, type TranscriptNodeKey } from "../../../state/timeline/transcriptNodes";
 import { useTranscriptDisclosure, useDisclosureFocus } from "../TranscriptViewContext";
 import MarkdownContent from "../MarkdownContent";
 import ToolRow from "../ToolRow";
@@ -74,44 +74,41 @@ function useProcessDuration(settled: boolean, duration: number | null | undefine
   return settled || !Number.isFinite(start) ? duration : Math.max(0, now - start);
 }
 
-function itemNode(item: WorkItem, slot?: string): TranscriptNodeKey {
-  const part = item.responseSources?.[0];
-  return part ? responseNode(part, slot) : nodeKey({ kind: "stream", id: item.id }, slot);
-}
-
 function ActivityItem({ item, load, onForkItem, parent }: {
   item: Extract<WorkItem,{kind:"aggregated_text"}>; load?: (item: WorkItem) => Promise<void>;
   onForkItem?: ForkItem; parent: TranscriptNodeKey;
 }): React.ReactNode {
-  const key = itemNode(item);
-  const [open, setOpen] = useTranscriptDisclosure(itemNode(item, "header"));
+  const key = itemPresentationNode(item);
+  const [open, setOpen] = useTranscriptDisclosure(itemPresentationNode(item, "header"));
   const focus = useDisclosureFocus(open);
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const menu = useChatItemMenu(() => responseItemMenuActions(item, onForkItem), true, () => responseItemTarget(item));
-  const { item: locatedItem, tool, message, close } = React.useContext(MessageSearchLocationContext);
+  const { item: locatedItem, tool, message, close, watchDetailFailure } = React.useContext(MessageSearchLocationContext);
   const navigationTarget = locatedItem ?? tool ?? message;
   const targetId = locatedItem?.item_id ?? tool?.item_id ?? message?.reference?.item_id;
   const containsTarget = Boolean(targetId && item.responseSources?.some(part => part.source.item_id === targetId));
+  const preview = !item.redacted && item.responseSources?.some(part => part.projection === "summary");
   React.useEffect(() => {
-    if (containsTarget) setOpen(true);
+    if (containsTarget) { setError(null); setOpen(true); }
   }, [navigationTarget, containsTarget, setOpen]);
   React.useEffect(() => {
-    if (!open || loading || error || item.redacted || !load
-      || !item.responseSources?.some(part => part.projection === "summary")) return;
+    if (!open || !preview || !load || loading || error) return;
     setLoading(true);
-    void load(item).catch(cause => setError(errorMessage(cause))).finally(() => setLoading(false));
-  }, [open, item, load, error]);
+    const report = watchDetailFailure?.([key]);
+    void load(item).catch(cause => { setError(errorMessage(cause)); report?.(cause); })
+      .finally(() => setLoading(false));
+  }, [open, preview, load, item.id, error]);
   const toggle = () => { if (open && containsTarget) close(); setError(null); setOpen(!open); };
   return <section ref={focus.root} className="chat-activity-item" data-chat-item-id={item.id} {...menu}>
-    <button ref={focus.header} type="button" className="chat-thinking-toggle" {...nodeAttributes(itemNode(item, "header"), parent)}
+    <button ref={focus.header} type="button" className="chat-thinking-toggle" {...nodeAttributes(itemPresentationNode(item, "header"), parent)}
       data-transcript-members={JSON.stringify(item.responseSources?.flatMap(responseNodeMembers) ?? [key])}
       aria-expanded={open} aria-busy={loading} onClick={toggle}>
       <span className={`codicon ${item.redacted ? "codicon-lock" : "codicon-lightbulb"}`} aria-hidden="true" />
       <span className="chat-activity-summary">{t("chat.process.thinking")}</span>
       <span className={`codicon codicon-chevron-${open ? "down" : "right"}`} aria-hidden="true" />
     </button>
-    {open ? <div {...nodeAttributes(key, itemNode(item, "header"))}>
+    {open ? <div {...nodeAttributes(key, itemPresentationNode(item, "header"))} data-transcript-pending={preview ? loading ? "loading" : "true" : undefined}>
       {error ? <div role="alert" className="chat-inline-error">{failureSummary(error)}</div> : item.redacted ? <span>{t("chat.thinking.redacted")}</span>
         : loading ? <span role="status">{t("chat.activity.loading")}</span>
           : <MarkdownContent value={item.text} responseSources={JSON.stringify(item.responseSources)} />}
@@ -121,10 +118,10 @@ function ActivityItem({ item, load, onForkItem, parent }: {
 
 function ToolActivityItem({item, showRawDetails, onForkItem, parent, load}: {
   item: Extract<WorkItem, {kind:"aggregated_tool"}>; showRawDetails:boolean;
-  onForkItem?: ForkItem; parent:TranscriptNodeKey; load?: (item:WorkItem) => Promise<void>;
+  onForkItem?: ForkItem; parent:TranscriptNodeKey; load?: (item:WorkItem, itemId?: string) => Promise<void>;
 }) {
   const menu = useChatItemMenu(() => responseItemMenuActions(item, onForkItem), true, () => responseItemTarget(item));
-  const loadDetails = React.useCallback(async () => { if (load) await load(item); }, [load,item]);
+  const loadDetails = React.useCallback(async (itemId?: string) => { await load?.(item, itemId); }, [load,item]);
   return <div className="chat-activity-item" data-chat-item-id={item.id} {...menu}><ToolRow item={item} showRawDetails={showRawDetails}
     onLoadDetails={load ? loadDetails : undefined} parentNode={parent} /></div>;
 }
@@ -137,13 +134,6 @@ function ActivityDetails({ items, showRawDetails, onForkItem, parent, load }: {
     ? <ToolActivityItem key={item.id} item={item} showRawDetails={showRawDetails}
       load={load} parent={parent} onForkItem={onForkItem} />
     : <ActivityItem key={item.id} item={item} parent={parent} load={load} onForkItem={onForkItem} />)}</>;
-}
-
-function activityGroupNode(group: Extract<RenderGroup, {kind: "work"}>): TranscriptNodeKey {
-  const source = group.items[0].responseSources?.[0];
-  return source?.source.activity_group_item_id && group.id === `group:${source.source.activity_group_item_id}`
-    ? nodeKey({ kind: "item", id: source.source.activity_group_item_id }, "group")
-    : itemNode(group.items[0], "group");
 }
 
 function ActivityGroup({ group, parent, showRawDetails, load, onForkItem, activeItem, itemRunning, itemStatus, baseline }: {
@@ -163,7 +153,7 @@ function ActivityGroup({ group, parent, showRawDetails, load, onForkItem, active
   const thinking = group.items.filter(item => item.kind === "aggregated_text").length;
   const tools = group.items.length - thinking;
   return <section ref={focus.root} className="chat-activity-group">
-    <button ref={focus.header} className="chat-thinking-toggle" type="button" {...nodeAttributes(key, parent)} data-transcript-members={JSON.stringify(group.items.flatMap(item => item.responseSources?.flatMap(responseNodeMembers) ?? [itemNode(item)]))} aria-expanded={open} onClick={() => { if (open && containsTarget) location.close(); setOpen(!open); }}>
+    <button ref={focus.header} className="chat-thinking-toggle" type="button" {...nodeAttributes(key, parent)} data-transcript-members={JSON.stringify(group.items.flatMap(item => item.responseSources?.flatMap(responseNodeMembers) ?? [itemPresentationNode(item)]))} aria-expanded={open} onClick={() => { if (open && containsTarget) location.close(); setOpen(!open); }}>
       <span className="codicon codicon-list-tree" aria-hidden="true" />
       <span className="chat-activity-summary">{t("chat.process.group", formatNumber(thinking), formatNumber(tools))}</span>
       <LiveActivityLabel item={activeItem} running={itemRunning} status={itemStatus} baseline={baseline} />
@@ -187,7 +177,7 @@ export function ProcessActivity({ process, groups, settled, stats, startedAt, so
   defaultOpen?: boolean;
   renderSupplemental?: (input: SupplementalInput, parent: TranscriptNodeKey) => React.ReactNode;
 }): React.ReactNode {
-  const header = nodeKey(process, segment ? `header:${segment}` : "header");
+  const header = processHeading(process, segment);
   const [open, setOpen] = useTranscriptDisclosure(header, defaultOpen, settled ? "settled" : "live");
   // 只交接当前 Item 的基线；时钟仍由当前可见的标题局部维护。
   const itemBaseline = React.useRef<ItemElapsedBaseline>();
@@ -232,9 +222,9 @@ export function ProcessActivity({ process, groups, settled, stats, startedAt, so
     if (open && settled && !outline && !loading && !error && !target
       && (process.kind !== "execution" || showTiming && groups.length > 0)) void fetchOutline();
   }, [open, settled, outline, error, target, binding?.sourceViewId, binding?.sourceViewRevision]);
-  const load = React.useCallback(async (entry: WorkItem) => {
+  const load = React.useCallback(async (entry: WorkItem, itemId?: string) => {
     if (!loadDetails || !binding) return;
-    const ids = [...new Set(entry.responseSources?.flatMap(part => part.source.item_id ? [part.source.item_id] : []) ?? [])];
+    const ids = itemId ? [itemId] : [...new Set(entry.responseSources?.flatMap(part => part.source.item_id ? [part.source.item_id] : []) ?? [])];
     if (!ids.length) return;
     await loadDetails(process.kind === "turn" ? [process.id] : [], `items:${ids.join(",")}`, false,
       ["text", "reasoning_detail", "reasoning_summary", "encrypted_reasoning_meta", "tool_call", "tool_result",
@@ -330,7 +320,7 @@ export function InternalExecutionActivity({ execution, item, loadDetails, showRa
     }))}
     showTiming={first} stats={stats} showRawDetails={showRawDetails} loadDetails={loadDetails}
     systemNotice={first && execution.failure ? { ...execution.failure, id: execution.execution_id, kind: "execution", location:
-      nodeKey({ kind: "execution", id: execution.execution_id }, item.kind === "execution_response" ? `header:${item.itemId}` : "header") } : null}
+      processHeading({ kind: "execution", id: execution.execution_id }, item.kind === "execution_response" ? item.itemId : undefined) } : null}
     outline={first ? execution.activityOutline : undefined}
     status={first ? {
       title: settled ? t("chat.process.backgroundStatus", childExecutionStatusLabel(execution.status)) : t("chat.process.background"),

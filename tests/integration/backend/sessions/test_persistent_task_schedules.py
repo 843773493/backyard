@@ -65,7 +65,18 @@ async def _history(case, task: dict, count: int) -> list[dict]:
             await asyncio.sleep(0.02)
 
 
+def _assert_task_turns(case: RuntimeSourceCase, session_id: str, thread_id: str, count: int) -> None:
+    rows = case.sql(session_id, thread_id,
+                    "SELECT e.execution_origin, e.turn_id, root.semantic_kind FROM executions e "
+                    "JOIN item_catalog root ON root.turn_id=e.turn_id AND root.turn_scope='turn_root'")
+    assert len(rows) == count
+    assert all(origin == "turn" and turn_id and kind == "task_input" for origin, turn_id, kind in rows)
+    assert len({row[1] for row in rows}) == count
+    assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(count,)]
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"model_protocol": "responses"}], indirect=True)
 async def test_each_interval_uses_the_same_execution_chain_and_preserves_cursor_on_edit(
     source_case: RuntimeSourceCase, task_clock,
 ) -> None:
@@ -95,7 +106,16 @@ async def test_each_interval_uses_the_same_execution_chain_and_preserves_cursor_
         assert actual["trigger_type"] == "interval" and not actual["check_only"]
         assert actual["decision"]["decision"] == "proceed"
         await _job(case, actual["delivery"]["job_id"])
-        assert _wire_text(case.request(calls[index])["messages"]).count("task-original-private") == index + 1
+        native = case.request(calls[index])["input"]
+        selected = case.sql(session_id, thread_id,
+            "SELECT item.turn_id,item.wire_role FROM context_assemblies assembly "
+            "JOIN context_assembly_selections sel ON sel.assembly_id=assembly.assembly_id "
+            "JOIN item_catalog item ON item.item_id=sel.ref_id "
+            "WHERE assembly.model_call_id=? AND sel.included=1 AND item.semantic_kind='task_input' "
+            "ORDER BY sel.plan_ordinal", (calls[index],))
+        wire = [entry["role"] for entry in native if "task-original-private" in _wire_text(entry)]
+        assert len({turn_id for turn_id, _ in selected}) == index + 1
+        assert wire == [role for _, role in selected] == ["user"] * (index + 1)
         if index == 0:
             configuration = deepcopy(task["configuration"])
             configuration["name"] = "编辑名称仍沿原计划"
@@ -106,8 +126,7 @@ async def test_each_interval_uses_the_same_execution_chain_and_preserves_cursor_
             assert datetime.fromisoformat(updated["next_run_at"]) == anchor + timedelta(seconds=120)
             task = updated
     assert case.call_count(session_id, thread_id) == 3
-    assert case.sql(session_id, thread_id, "SELECT execution_origin,turn_id FROM executions") == [("internal", None)] * 3
-    assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(0,)]
+    _assert_task_turns(case, session_id, thread_id, 3)
     assert [run["definition_revision"] for run in runs] == [1, 2, 2]
     case.write_actual("interval-execution", {"task": task, "runs": runs, "requests": case.requests()})
 
@@ -198,8 +217,7 @@ print(json.dumps({'decision':'proceed' if ready else 'wait','reason':'scheduled-
     assert _inputs(case.workspace) == actual_inputs
     assert case.call_count(session_id, thread_id) == len(case.requests()) == 4
     assert len((await case.client.get(ROOT)).json()["data"]["items"]) == 1
-    assert case.sql(session_id, thread_id, "SELECT execution_origin,turn_id FROM executions") == [("internal", None)] * 4
-    assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(0,)]
+    _assert_task_turns(case, session_id, thread_id, 4)
     case.write_actual("schedule-condition-edit", {"task": task, "runs": final, "checks": actual_inputs, "requests": case.requests()})
 
 

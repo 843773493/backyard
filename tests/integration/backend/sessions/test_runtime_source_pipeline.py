@@ -95,7 +95,11 @@ from app.services.orchestration.execution_step import runner
 from app.services.orchestration.initial_execution_binding_worker import (
     InitialExecutionBindingWorker,
 )
-from app.testing.model_stream import build_cassette, chat_completion_frames
+from app.testing.model_stream import (
+    build_cassette,
+    chat_completion_frames,
+    responses_frames,
+)
 from tests.harness.python.developer_tools_gateway import (
     developer_tools_gateway_for_workspace,
     install_developer_tools_gateway_components,
@@ -147,22 +151,46 @@ class ModelReplayCase:
     async def plan(
         self, session_id: str, responses: list[dict[str, object]], *, thread_id: str | None = None,
         usage: dict[str, int] | None = None, status: int = 200,
+        first_attempt_failure: int | None = None,
     ) -> list[str]:
         if thread_id is None:
             main_thread = await self.client.get(f"/api/v1/sessions/{session_id}/main-thread")
             assert main_thread.status_code == 200, main_thread.text
             thread_id = main_thread.json()["data"]["thread_id"]
         config = commentjson.loads((self.workspace / ".boxteam/workspace.jsonc").read_text(encoding="utf-8"))
-        endpoint = config["profiles"]["provider.primary"]["settings"]["model_options"]["endpoint"]
-        interactions = [build_cassette(
-            asset_id="runtime-source-restart", model="e2e-stub-model", url=endpoint + "/chat/completions", status=status,
-            frames=chat_completion_frames(
-                response_id=f"chatcmpl-runtime-source-{index}", model="e2e-stub-model",
-                deltas=({"role": "assistant", **response},),
-                finish_reason="tool_calls" if "tool_calls" in response else "stop",
-                usage=usage,
-            ),
-        ).raw["interactions"][0] for index, response in enumerate(responses)]
+        primary = config["profiles"]["provider.primary"]["settings"]["model_options"]
+        planned = [(primary, status, response) for response in responses]
+        if first_attempt_failure is not None:
+            backup = config["profiles"]["provider.backup_1"]["settings"]["model_options"]
+            planned = [(primary, first_attempt_failure, {"content": ""}), *((backup, status, value) for value in responses)]
+        interactions = []
+        for index, (options, attempt_status, response) in enumerate(planned):
+            native = options["api_mode"]["protocol"] == "responses"
+            protocol = "openai_responses_sse" if native else "openai_chat_sse"
+            suffix = "/responses" if native else "/chat/completions"
+            if native:
+                output = [
+                    {"type": "function_call", "id": "fc_" + call["id"], "call_id": call["id"],
+                     "status": "completed", **call["function"]}
+                    for call in response.get("tool_calls", [])
+                ]
+                if "content" in response:
+                    output.insert(0, {"type": "message", "id": f"msg_runtime_{index}", "role": "assistant",
+                                      "status": "completed", "content": [
+                                          {"type": "output_text", "text": response["content"], "annotations": []},
+                                      ]})
+                frames = responses_frames(response_id=f"resp_runtime_{index}", model="e2e-stub-model",
+                                          output=output, usage=usage)
+            else:
+                frames = chat_completion_frames(
+                    response_id=f"chatcmpl-runtime-source-{index}", model="e2e-stub-model",
+                    deltas=({"role": "assistant", **response},),
+                    finish_reason="tool_calls" if "tool_calls" in response else "stop",
+                    usage=usage,
+                )
+            cassette = build_cassette(asset_id="runtime-source-restart", model="e2e-stub-model",
+                                      url=options["endpoint"] + suffix, status=attempt_status, protocol=protocol, frames=frames)
+            interactions.append({**cassette.raw["interactions"][0], "protocol": protocol})
         calls = self.control.plan_model_calls(session_id, thread_id, interactions)
         self.planned_calls.update({call: {"session_id": session_id, "thread_id": thread_id, "model_call_id": call} for call in calls})
         return calls
@@ -301,6 +329,8 @@ async def source_case(
     workspace = prepare_source_workspace(
         context, port, delegated_report=options.get("delegated_report", False),
         workspace_template=options.get("workspace_template", "default_test_workspace"),
+        model_protocol=options.get("model_protocol", "chat_completions"),
+        fallback_protocol=options.get("fallback_protocol"),
     )
     workspace_id = load_or_create_workspace_id(workspace)
     monkeypatch.setenv("WORKSPACE_ROOT", str(workspace))
@@ -920,7 +950,10 @@ async def test_provider_build_failure_is_publicly_safe_and_same_session_recovers
 async def test_task_input_plain_text_containing_display_part_stays_text(
     source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.services.infrastructure.rollout_context.storage.catalog import item_reader, items
+    from app.services.infrastructure.rollout_context.storage.catalog import (
+        item_reader,
+        items,
+    )
 
     case = source_case
     session_id = await create_session(case.client, "普通 runtime notice 文本分类")

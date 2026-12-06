@@ -14,9 +14,9 @@ export function useTurnBodyWindow({ items, scopeKey, retain, onRendered }: {
   const latest = React.useRef({ items, retain, onRendered });
   latest.current = { items, retain, onRendered };
   const frame = React.useRef<number | null>(null);
-  const previousWindow = React.useRef("");
+  const previousWindow = React.useRef<{ identity: string; keys: Set<string> }>();
   React.useEffect(() => {
-    previousWindow.current = "";
+    previousWindow.current = undefined;
     return () => { if (frame.current !== null) cancelAnimationFrame(frame.current); frame.current = null; };
   }, [scopeKey]);
   const itemsRendered = React.useCallback((rendered: ListItem<ChatTranscriptItem>[]) => {
@@ -35,15 +35,20 @@ export function useTurnBodyWindow({ items, scopeKey, retain, onRendered }: {
     if (first < 0) return;
     let last = first;
     for (let index = first; index < all.length; index++) if (keys.has(all[index].key)) last = index;
-    const window = all.slice(Math.max(0, first - 2), last + 3);
+    let start = Math.max(0, first - 2), end = Math.min(all.length, last + 3);
+    const previous = previousWindow.current;
+    // 只在淘汰边缘多留两个已有邻居；开合不应反复释放并读回同一份正文。
+    while (start > Math.max(0, first - 4) && previous?.keys.has(all[start - 1].key)) start--;
+    while (end < Math.min(all.length, last + 5) && previous?.keys.has(all[end].key)) end++;
+    const window = all.slice(start, end);
     const ids = window.flatMap(item =>
       item.kind === "turn" && item.conversation.turnId ? [item.conversation.turnId] : []);
     const executionItems = window.flatMap(item => item.kind === "internal_execution"
       ? [{ executionId: item.executionId, itemId: item.displayPart.item_id }]
       : item.kind === "execution_response" ? item.parts.flatMap(part => part.source.item_id ? [{ executionId: item.executionId, itemId: part.source.item_id }] : []) : []);
     const identity = JSON.stringify([ids, executionItems]);
-    if (identity === previousWindow.current) return;
-    previousWindow.current = identity;
+    if (identity === previous?.identity) return;
+    previousWindow.current = { identity, keys: new Set(window.map(item => item.key)) };
     if (frame.current !== null) cancelAnimationFrame(frame.current);
     frame.current = requestAnimationFrame(() => {
       frame.current = null;

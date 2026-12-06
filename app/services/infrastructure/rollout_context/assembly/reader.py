@@ -18,6 +18,9 @@ from app.services.infrastructure.rollout_context.assembly.detail_identity import
     detail_ref_from_key,
     optional_detail_ref_key,
 )
+from app.services.infrastructure.rollout_context.assembly.manifest import (
+    _frozen_source_refs,
+)
 from app.services.infrastructure.rollout_context.assembly.plans.registry import (
     _ValidatedPredecessors,
     read_registration,
@@ -58,7 +61,7 @@ class ContextAssemblyReaderMixin:
 
     def runtime_input_consumption(
         self, session_id: str, thread_id: str, *, item_id: str,
-        source_id: str, source_revision: str | None = None,
+        source_id: str, source_revision: str | None = None, model_call_id: str | None = None,
     ) -> RuntimeInputConsumption | None:
         """按精确 item 或来源版本查派发证据，候选索引仍须通过原 assembly 校验。"""
         if source_revision is None:
@@ -69,20 +72,26 @@ class ContextAssemblyReaderMixin:
             values = (source_id, source_revision)
         with self._storage.open_read_snapshot(session_id, thread_id, "") as snapshot:
             connection = snapshot.connection
+            call_filter = "AND call.model_call_id=? " if model_call_id is not None else ""
+            call_values = (model_call_id,) if model_call_id is not None else ()
+            selection_scope = (
+                "AND selection.assembly_id=(SELECT assembly_id FROM model_calls WHERE model_call_id=?) "
+                if model_call_id is not None else ""
+            )
             row = connection.execute(
                 "SELECT assembly.assembly_id,call.model_call_id,call.execution_id FROM context_assemblies assembly "
-                "CROSS JOIN model_calls call ON call.assembly_id=assembly.assembly_id "
+                "JOIN model_calls call ON call.assembly_id=assembly.assembly_id "
                 "AND call.session_id=assembly.session_id AND call.thread_id=assembly.thread_id "
                 "AND call.execution_id=assembly.execution_id "
                 "WHERE assembly.session_id=? AND assembly.thread_id=? AND call.dispatch_state IN ('dispatched','completed') "
-                "AND assembly.status IN ('sealed','terminal') "
+                "AND assembly.status IN ('sealed','terminal') " + call_filter +
                 # 先按输入身份定位 selection，再核封存和派发状态；不能逐个历史请求重查同一输入。
                 # 保留 assembly/attempt 原序，失败重试可复用同一 assembly，不能只查其最新 call 指针。
                 "AND json_extract(assembly.snapshot_json,'$.selection_policy')<>'derived_request' AND assembly.assembly_id IN ("
                 "SELECT selection.assembly_id FROM context_assembly_selections selection LEFT JOIN context_assembly_contributions contribution "
                 "ON contribution.assembly_id=selection.assembly_id AND contribution.contribution_id=selection.contribution_id "
-                "WHERE selection.included=1 AND " + predicate + ") "
-                "ORDER BY assembly.rowid,call.attempt LIMIT 1", (session_id, thread_id, *values),
+                "WHERE selection.included=1 " + selection_scope + "AND " + predicate + ") "
+                "ORDER BY assembly.rowid,call.attempt LIMIT 1", (session_id, thread_id, *call_values, *call_values, *values),
             ).fetchone()
             if row is None:
                 return None
@@ -93,10 +102,10 @@ class ContextAssemblyReaderMixin:
                 included = any(entry.included and entry.ref.ref_type == "canonical_item"
                                and entry.ref.ref_id == item_id and entry.ref.thread_id == thread_id for entry in assembly.selection)
             else:
-                included = assembly.seal_binding is not None and any(
-                    source.source_id == source_id and source.revision == source_revision
-                    for source in assembly.seal_binding.source_revisions
-                )
+                # source_revisions 只是本次新增应用回执，续用前缀时没有回执，
+                # 但冻结 wire frame 仍实际携带该版本。与原 source-cut 共用真值。
+                sources, _roots = _frozen_source_refs(assembly)
+                included = (source_id, source_revision) in sources.values()
             if not included:
                 raise RuntimeError("输入消费索引与封存 assembly 不一致")
             return RuntimeInputConsumption(row[2], row[1], row[0], assembly.request_hash)

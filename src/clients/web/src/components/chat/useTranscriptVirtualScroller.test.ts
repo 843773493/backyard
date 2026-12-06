@@ -190,9 +190,9 @@ function navigationHarness(initial: ChatTranscriptItem[], loader: LoadAroundTurn
       scroller.mountedId = id;
       const heading = Object.assign(new Scroller(), {
         isConnected: true,
-        closest: (selector: string) => selector === "button[aria-expanded], summary" ? heading : scroller.querySelectorAll()[0],
+        closest: (selector: string) => selector === "button[aria-expanded], summary" ? heading : scroller.querySelectorAll("[data-transcript-node]")[0],
         getBoundingClientRect: () => {
-          const bounds = scroller.querySelectorAll()[0].getBoundingClientRect();
+          const bounds = scroller.querySelectorAll("[data-transcript-node]")[0].getBoundingClientRect();
           return { ...scroller.getBoundingClientRect(), top: bounds.top + 20, bottom: bounds.top + 44 };
         },
       });
@@ -345,6 +345,57 @@ describe("语义节点导航与虚拟列表", () => {
     expect(h.scroller.scrollTop).toBe(215);
     expect(h.positions).toEqual([]);
   });
+  test("过程状态详情保存实际分段标题，旧无分段记录不误定位当前页首段", async () => {
+    const item: ChatTranscriptItem = {kind:"execution_response",key:"response:segment",executionId:"exec",
+      itemId:"segment",parts:[],bodyEvicted:false,firstSegment:true};
+    const loader = mock<LoadAroundTurn>(async () => {});
+    const h = navigationHarness([turn("one",1), item, turn("three",3)],loader);
+    const source = {kind:"execution",id:"exec"} as const;
+    const status = nodeKey(source,"status"), heading = nodeKey(source,"header:segment");
+    const element = (key: typeof status, top: number, parent?: typeof status) => ({dataset:{
+      transcriptNode:encodeNode(key), ...(parent ? {transcriptParent:encodeNode(parent)} : {}),
+    }, getAttribute:()=>null, querySelectorAll:()=>[],
+    getBoundingClientRect:()=>({top:top-h.scroller.scrollTop,bottom:top+40-h.scroller.scrollTop,height:40})}) as unknown as HTMLElement;
+    h.setNodes([element(heading,100),element(status,160,heading)]);
+    h.userScroll(165,"wheel");
+    const saved = h.viewport().capture()!;
+    expect(saved.reading_anchor?.node_key).toEqual(heading);
+    expect(saved.reading_anchor?.content_position.offset_px).toBe(0);
+    h.setNodes([element(heading,130)]);
+    h.restore(saved); h.settle();
+    expect(h.scroller.scrollTop).toBe(130);
+    expect(h.state().viewportAnchored).toBe(true);
+    expect(h.state().navigation).toBeNull();
+    expect(loader).not.toHaveBeenCalled();
+    expect(h.positions).toEqual([]);
+    act(() => mounted!.unmount());
+    const reopened = navigationHarness([item],loader);
+    const legacy = { ...saved, reading_anchor:{...saved.reading_anchor!,node_key:status} };
+    reopened.restore(legacy);
+    await act(async()=>{}); reopened.settle();
+    expect(reopened.state().navigation?.phase).toBe("unavailable");
+    expect(reopened.viewport().capture()?.reading_anchor).toEqual(legacy.reading_anchor);
+    expect(reopened.positions).toEqual([]);
+  });
+  test("活动组首 Item 不在窗口时仍能用成员的组坐标恢复，不补读相邻历史", () => {
+    const item = turn("two",2);
+    item.conversation.responseItems = [{id:"member",kind:"reasoning",projection:"summary",
+      source:{message_sequence:2,item_id:"member",activity_group_item_id:"group-start"}}];
+    const loader = mock<LoadAroundTurn>(async () => {});
+    const h = navigationHarness([turn("one",1),item,turn("three",3)],loader);
+    const key = nodeKey({kind:"item",id:"group-start"},"group");
+    const heading = nodeKey({kind:"turn",id:"two"},"header");
+    h.restore({reading_anchor:{node_key:key,content_position:{block:0,offset_px:0},viewport_offset_px:0},follow_latest:false});
+    h.flush();
+    expect(h.scroller.mountedId).toBe("two");
+    h.setNodes([{dataset:{transcriptNode:encodeNode(heading),transcriptMembers:JSON.stringify([key])},
+      getAttribute:()=>"false",querySelectorAll:()=>[],
+      getBoundingClientRect:()=>({top:150-h.scroller.scrollTop,bottom:190-h.scroller.scrollTop,height:40})} as unknown as HTMLElement]);
+    h.settle();
+    expect(h.state().navigation).toBeNull();
+    expect(h.scroller.scrollTop).toBe(150);
+    expect(loader).not.toHaveBeenCalled();
+  });
   test("虚拟列表临时高度不足时钳制，真实尺寸提交后仍持有原阅读点", () => {
     const h = navigationHarness([turn("one",1),turn("two",2),turn("three",3)]);
     h.scroller.clientHeight = 400;
@@ -448,27 +499,49 @@ describe("语义节点导航与虚拟列表", () => {
     act(() => h.state().cancelMessageNavigation());
     expect(h.state().navigation).toBeNull();
   }, 10000);
-  test("工具 Item 定位使用参数正文的真实 Part，不能等待不存在的 body", async () => {
-    const part = {id:"tool-part",kind:"tool_call" as const,source:{message_sequence:1,item_id:"tool-item",}};
+  test("暖工具 Item 定位不复读，等待正确部位而不是工具标题、结果或占位", async () => {
+    const part = {id:"tool-part",kind:"tool_call" as const,projection:"detail" as const,source:{message_sequence:1,item_id:"tool-item",}};
     const location: ThreadItemLocationDTO = {item_id:"tool-item",semantic_kind:"tool_call",turn_id:"one",execution_id:"exec",content_hash:"hash",byte_length:20};
-    const h = navigationHarness([turn("one",1)],async () => location);
+    const item = turn("one",1); item.conversation.responseItems = [part];
+    const loader = mock<LoadAroundTurn>(async () => location);
+    const h = navigationHarness([item],loader);
     const animate = mock(() => ({} as Animation));
     const key = responseNode(part,"tool_input");
-    h.setNodes([{dataset:{transcriptNode:encodeNode(key)},getAttribute:()=>null,querySelectorAll:()=>[],animate,
+    h.setNodes([{dataset:{transcriptNode:encodeNode(responseNode(part,"tool_output"))},getAttribute:()=>null,
+      getBoundingClientRect:()=>({top:20,bottom:60,height:40})} as unknown as HTMLElement,
+    {dataset:{transcriptNode:encodeNode(key),transcriptPending:"true"},getAttribute:()=>null,
       getBoundingClientRect:()=>({top:20,bottom:60,height:40})} as unknown as HTMLElement]);
     act(() => h.state().navigateToTurn("one",false,undefined,undefined,location));
     await act(async()=>{});h.settle();
+    expect(h.state().navigation?.phase).toBe("positioning");
+    expect(h.positions).toEqual([]);
+    const previousFailure = h.state().watchDetailFailure([key]);
+    expect(previousFailure).toBeDefined();
+    act(() => h.state().navigateToTurn("one",false,undefined,undefined,location));
+    act(() => previousFailure?.(new Error("上一次工具补读失败")));
+    expect(h.state().navigation?.phase).toBe("positioning");
+    h.setNodes([{dataset:{transcriptNode:encodeNode(key)},getAttribute:()=>null,querySelectorAll:()=>[],animate,
+      getBoundingClientRect:()=>({top:20,bottom:60,height:40})} as unknown as HTMLElement]);
+    h.settle();
     expect(h.state().navigation?.phase).toBe("located");
     expect(h.positions.at(-1)?.reading_anchor?.node_key).toEqual(key);
     expect(animate).toHaveBeenCalledTimes(1);
+    expect(loader).not.toHaveBeenCalled();
   });
   test("无 Turn 的独立回报定位使用真实 notice 部位", async () => {
     const location: ThreadItemLocationDTO = {item_id:"notice-item",semantic_kind:"runtime_notice",execution_id:"exec",content_hash:"hash",byte_length:20};
-    const h = navigationHarness([turn("one",1)],async () => location);
+    const pending = deferred();
+    const loader = mock<LoadAroundTurn>(async () => { await pending.promise; return location; });
+    const h = navigationHarness([turn("one",1)],loader);
     const key = nodeKey({kind:"item",id:"notice-item"},"notice");
     h.setNodes([{dataset:{transcriptNode:encodeNode(key)},getAttribute:()=>null,querySelectorAll:()=>[],
       getBoundingClientRect:()=>({top:20,bottom:60,height:40})} as unknown as HTMLElement]);
     act(() => h.state().navigateToTurn("",false,undefined,undefined,location));
+    h.update([{kind:"internal_execution", key:"notice",executionId:"exec",displayPart:{
+      kind:"generated_session_result",text:"回报",item_id:"notice-item",item_sequence:100,logical_item_ordinal:100,
+      created_at:"2026-11-23T00:00:00Z",provenance:{},
+    }}]);
+    await act(async () => { pending.resolve(); });
     await act(async()=>{}); h.settle();
     expect(h.state().navigation?.phase).toBe("located");
     expect(h.positions.at(-1)?.reading_anchor?.node_key).toEqual(key);
@@ -492,7 +565,7 @@ describe("语义节点导航与虚拟列表", () => {
     h.restore({reading_anchor:{node_key:key,content_position:{block:0,offset_px:0},viewport_offset_px:0},follow_latest:false});
     h.settle();
     expect(loader).toHaveBeenCalledTimes(1);
-    expect(loader.mock.calls[0]).toEqual(["",expect.any(AbortSignal),undefined,undefined,{item_id:"early-item"},undefined,undefined]);
+    expect(loader.mock.calls[0]).toEqual(["",expect.any(AbortSignal),undefined,undefined,{item_id:"early-item",heading:true},undefined,undefined]);
     expect(h.scrolls).toEqual([]);
     h.update([segment("early-item"),tail,notice]);
     await act(async () => { pending.resolve(); });
@@ -610,6 +683,18 @@ describe("语义节点导航与虚拟列表", () => {
     expect(h.state().followOutput(true)).toBe(false);
     expect(h.positions).toEqual([]);
   });
+  test("后台布局滑到本页末尾不读下一页，用户滚到底才读取", async () => {
+    const loadNewerMessages = mock(async () => {});
+    const h = navigationHarness([turn("one",1),turn("two",2)],undefined,true,undefined,{hasNewerMessages:true,loadNewerMessages});
+    h.userScroll(100);
+    expect(loadNewerMessages).not.toHaveBeenCalled();
+    h.userScroll(0);
+    h.userScroll(100,"keydown");
+    await act(async () => {});
+    expect(loadNewerMessages).toHaveBeenCalledTimes(1);
+    h.userScroll(100);
+    expect(loadNewerMessages).toHaveBeenCalledTimes(1);
+  });
   test("主动跳最新更新宿主位置，程序恢复不抢写默认记录", async () => {
     const h=navigationHarness([turn("one",1),turn("two",2)]);
     act(()=>h.state().navigateToTurn("one"));h.settle();
@@ -632,12 +717,14 @@ describe("语义节点导航与虚拟列表", () => {
     h.childInput(type,"button");h.childInput(type,"icon");
     expect(h.state().viewportAnchored).toBe(true);
   });
-  test("原生滚动条按下未移动释放后保持跟随；移动后退出",()=>{
+  test("原生滚动条按下未移动保持跟随，只在拖到真正尾端时恢复跟随",()=>{
     const h=navigationHarness([turn("one",1),turn("two",2),turn("three",3)]);h.settle();
     h.scrollbarDown();expect(h.state().followOutput(true)).toBe(false);
     h.scrollbarUp();expect(h.state().followOutput(true)).toBe("auto");
     h.scrollbarDown();h.userScroll(40);h.scrollbarUp();
     expect(h.state().followOutput(true)).toBe(false);
+    h.scrollbarDown();h.userScroll(h.scroller.scrollHeight - h.scroller.clientHeight);h.scrollbarUp();
+    expect(h.state().followOutput(true)).toBe("auto");
   });
   test("拖动期间前插冻结索引，释放只补偿一次",()=>{
     const h=navigationHarness([turn("two",2),turn("three",3),turn("four",4)]);h.settle();

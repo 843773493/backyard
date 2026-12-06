@@ -135,10 +135,11 @@ class RuntimeExecutionOwnerMixin:
 
     def runtime_input_consumption(
         self, session_id: str, thread_id: str, *, item_id: str, source_id: str,
-        source_revision: str | None = None,
+        source_revision: str | None = None, model_call_id: str | None = None,
     ) -> RuntimeInputConsumption | None:
         return self._storage.assemblies.runtime_input_consumption(
             session_id, thread_id, item_id=item_id, source_id=source_id, source_revision=source_revision,
+            model_call_id=model_call_id,
         )
 
     def accepted_user_input(self, session_id: str, *, thread_id: str, job_id: str) -> CanonicalItemRecord:

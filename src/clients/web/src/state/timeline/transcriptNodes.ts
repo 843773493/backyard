@@ -1,5 +1,7 @@
 import type { TurnResponseItem } from "../../types/backend";
 import type { ContextNoticeAnchorDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
+import type { RenderGroup } from "./chatResponseGroups";
+import type { TimelineItem } from "./timelineTypes";
 
 /** scope 由编辑器固定；坐标不包含展示父链、折叠阶段或可变文案。 */
 export type ProcessRef = { kind: "turn" | "execution"; id: string };
@@ -17,6 +19,12 @@ export type DisclosureOverrides = Record<string, boolean>;
 
 export function nodeKey(source_ref: TranscriptSource, slot = "body"): TranscriptNodeKey {
   return { source_ref, slot };
+}
+export function processHeading(process: ProcessRef | {kind: "stream"; id: string}, segment?: string): TranscriptNodeKey {
+  return nodeKey(process, segment ? `header:${segment}` : "header");
+}
+export function readingAnchorAt(anchor: ReadingAnchor, node_key: TranscriptNodeKey): ReadingAnchor {
+  return { ...anchor, node_key, content_position: {block: 0, offset_px: 0} };
 }
 export function contextNode(part: TurnResponseItem): TranscriptNodeKey {
   return nodeKey({kind: "context", id: JSON.stringify([part.context_model_call_id, part.context_anchor]),
@@ -46,7 +54,21 @@ export function responseNode(part: ResponseSource, slot?: string): TranscriptNod
 
 /** 折叠标题只认领实际展示部位，不因 Item 相同吞并其它 slot。 */
 export function responseNodeMembers(part: ResponseSource): TranscriptNodeKey[] {
-  return [responseNode(part), responseNode(part, "header")];
+  const body = responseNode(part);
+  if (part.kind.startsWith("reasoning") || part.kind === "compaction_summary"
+    || part.kind === "tool_call" || part.kind === "tool_result") return [body, responseNode(part, "header")];
+  return [body];
+}
+export function itemPresentationNode(item: TimelineItem, slot?: string): TranscriptNodeKey {
+  const source = item.responseSources?.[0];
+  return source ? responseNode(source, slot) : nodeKey({ kind: "stream", id: item.id }, slot);
+}
+
+export function activityGroupNode(group: Extract<RenderGroup, { kind: "work" }>): TranscriptNodeKey {
+  const source = group.items[0].responseSources?.[0];
+  return source?.source.activity_group_item_id && group.id === `group:${source.source.activity_group_item_id}`
+    ? nodeKey({ kind: "item", id: source.source.activity_group_item_id }, "group")
+    : itemPresentationNode(group.items[0], "group");
 }
 export function nodeAttributes(key: TranscriptNodeKey, parent?: TranscriptNodeKey) {
   return { "data-transcript-node": encodeNode(key),

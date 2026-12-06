@@ -29,6 +29,7 @@ from app.schemas.internal_v2.persistent_task import (
 )
 from app.services.business.persistent_task_service import PersistentTaskService
 from app.services.business.session_goal_service import GoalRequestRejected
+from app.services.orchestration.persistent_tasks.goal import goal_seen_by_model
 from app.services.orchestration.persistent_tasks.goal_control import (
     clear_goal,
     set_goal,
@@ -43,7 +44,7 @@ class GoalFields(BaseModel):
 
     objective: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_GOAL_OBJECTIVE_CHARS)
-    ] | None = None
+    ] | None = Field(default=None, description="应保留用户要求的完整目标，不要缩写成标题。")
     token_budget: int | None = Field(
         default=None, gt=0,
         description="仅在用户明确指定预算时填写。创建时省略表示无上限，编辑时省略保留原预算。编辑时用 null 取消上限。",
@@ -68,7 +69,13 @@ async def _manage_goal(
 
     # 模型可在续跑中报告终态，保留现有 Goal 的执行结算规则。
     if action in _GoalStatusActions:
-        goal = await goals.update_for_agent(session_id, _GoalStatusActions[action])
+        binding = context.thread_binding
+        assert binding is not None
+        goal_id, revision = await run_sync_shielded(
+            goal_seen_by_model, runtime, session_id, binding.thread_id, model_call_id=context.require_model_call_id(),
+        )
+        goal = await goals.update_for_agent(session_id, _GoalStatusActions[action],
+                                           goal_id=goal_id, control_revision=revision)
         return goal_public_view(goal).model_dump(mode="json")
 
     if expected_revision is None:
@@ -77,7 +84,7 @@ async def _manage_goal(
     if action == "delete":
         result = await clear_goal(runtime, session_id, SessionGoalClearRequest(
             operation_id=operation_id, expected_control_revision=expected_revision,
-        ))
+        ), origin="model")
     else:
         changes = fields.model_dump(exclude_unset=True) if fields is not None else {}
         if action == "edit" and changes.get("objective") is None and "token_budget" not in changes:
@@ -85,7 +92,7 @@ async def _manage_goal(
         result = await set_goal(runtime, session_id, SessionGoalSetRequest(
             operation_id=operation_id, expected_control_revision=expected_revision,
             status=GoalStatus.active if action == "resume" else None, **changes,
-        ), existing_only=True)
+        ), existing_only=True, origin="model")
     return result.model_dump(mode="json")
 
 
@@ -153,34 +160,57 @@ async def _manage_automation(
 def create_manage_task_tool(*, service: PersistentTaskService, invocation_context: ToolInvocationContext) -> BaseTool:
     @tool
     async def manage_task(
-        kind: Literal["goal", "automation"],
+        kind: Annotated[
+            Literal["goal", "automation"],
+            Field(description="goal 是当前会话主 Thread 的单个持续目标；automation 是当前 Thread 的定时或条件任务。"),
+        ],
         action: _TaskAction,
-        task_id: Annotated[str, Field(min_length=1)] | None = None,
-        expected_revision: Annotated[int, Field(ge=1)] | None = None,
-        goal: GoalFields | None = None,
+        task_id: Annotated[
+            str, Field(min_length=1, description="只用于定位已有 automation，使用 list 返回的 task_id。Goal 不传此字段。"),
+        ] | None = None,
+        expected_revision: Annotated[
+            int, Field(ge=1, description=(
+                "Goal 的 edit/resume/delete 使用当前 Goal 状态中的 control_revision；不可见时才先 get。"
+                "pause/complete/block 不需要传版本。"
+                "已有 automation 的变更用 get 返回的 revision。"
+            )),
+        ] | None = None,
+        goal: Annotated[
+            GoalFields | None,
+            Field(description="只用于 Goal 的 create/edit。传 JSON 对象，不是字符串、目标 ID 或查询条件。"),
+        ] = None,
         configuration: Annotated[
             PersistentTaskConfigurationDTO | None,
             Field(description=(
-                "自动化的完整配置，仅用于 create 和 edit。trigger 决定何时触发。"
-                "固定间隔用 builtin.interval 和 interval_seconds，定时用 builtin.cron 和 expression，"
-                "按用户要求填写 timezone。condition 决定触发后是否投递。"
-                "无需判断时用 builtin.always，有条件时用对应的 rule、script 或 model 参数。"
+                "只用于 automation 的 create/edit。传完整 JSON 对象，不要把对象编码成字符串。"
+                "trigger、condition、context、action 是内层对象；各自填写 type_id 和字符串 version=\"1\"，不要把内层字段写在 configuration 顶层。"
+                "间隔用 builtin.interval 和 interval_seconds；定时用 builtin.cron、expression 和 timezone。"
+                "由外部事件触发用 builtin.external。"
+                "无条件用 builtin.always；JSON 字段比较用 builtin.rule，rule 内用 pointer（JSON Pointer）和 expected。"
+                "需要检查当前工作区状态时可用 builtin.script，配置 script.command（程序和参数数组）、"
+                "timeout_seconds、output_limit_bytes、memory_limit_mb。命令在工作区根执行，"
+                "可从 stdin 的 JSON 读取 trigger.scheduled_for（计划时刻，ISO 8601）；时间限制和外部状态须同时满足。"
+                "脚本正常完成时退出码为 0，stdout 只输出一个 JSON 对象，含 decision（wait 或 proceed）和 reason；"
+                "条件不满足应返回 wait，不是以非零退出码报错。"
                 "模型判断使用独立于动作目标和执行结束来源的 Thread。"
-                "context.content 填要送给目标 Thread 的正文。"
-                "向当前 Thread 投递时，用 builtin.runtime_source 并把 list 返回的 thread_uri 填入 target_uri。"
-                "只发布上下文用 context_only，发布后还要执行一轮用 context_and_run。"
+                "正文用 context.type_id=builtin.literal 和 content。"
+                "向当前 Thread 投递用 action.type_id=builtin.runtime_source；先用 kind=automation、action=list，"
+                "将返回的 thread_uri 原样用作 action.target_uri，不要写 current 或自行拼接。"
+                "delivery_mode=context_only 只发布上下文；context_and_run 会再启动一轮。"
+                "只需要首次成功投递时用 policies.completion=after_delivery。"
             )),
         ] = None,
     ) -> object:
         """查看或管理当前 Thread 的持久任务。
 
-        kind=goal 管理主 Thread 的长期目标。用 get 查询状态、预算和用量。只有用户明确要求时，才可 create、edit、pause、resume 或 delete。
-        create 用 goal.objective 填写目标。已有未完成 Goal 时，创建会被拒绝；用户要修改原目标时用 edit。
-        edit、resume、delete 用 get 返回的 control_revision 作为 expected_revision。resume 前先处理已耗尽的预算。delete 清除当前目标并保留历史。
-        pause 只适用于进行中的 Goal。根据工具回执报告状态；确认暂停后结束本轮 Goal 工作。
+        kind=goal 已由当前会话定位，不传任何 ID。查询只需 kind 和 action=get。
+        只有用户明确要求时，才可 create、edit、pause、resume 或 delete。
+        用户要求新建时直接用 create 和 goal.objective 写完整目标，无需先 get；若已有未完成 Goal，工具会明确拒绝，不覆盖。
+        用户要求修改现有 Goal 时用 edit，不要重新创建。
+        pause 只需 kind=goal、action=pause，可直接暂停进行中的目标，返回提交后的状态。
+        edit、resume、delete 需要当前控制版本；resume 前先处理已耗尽的预算。delete 清除当前目标并保留历史。
         目标实际完成且无遗留工作才可 complete。有预算的 Goal 完成后，报告工具返回的最终 token 用量。
-        同一阻塞连续出现至少三轮，且需要用户输入或外部状态变化才能推进时，才可 block。恢复后重新计数。
-        困难、缓慢、需要澄清和预算即将耗尽均不构成完成或阻塞。
+        block 报告符合当前线程规则的阻塞状态。
 
         kind=automation 管理以当前 Thread 为动作目标的任务。list 返回目标 thread_uri 和已有任务；用 task_id 调用 get 查看完整配置和状态。
         只有用户明确要求时，才可 create、edit、pause、resume 或 delete。create 和 edit 提供完整 configuration，动作目标须为当前 Thread。
@@ -193,8 +223,12 @@ def create_manage_task_tool(*, service: PersistentTaskService, invocation_contex
         session_id, thread_id = binding.session_id, binding.thread_id
         try:
             if kind == "goal":
-                if task_id is not None or configuration is not None or (goal is not None and action not in ("create", "edit")):
-                    raise ToolException("Goal 由当前 Thread 定位，只有 create 和 edit 接受 goal 参数")
+                if task_id is not None:
+                    raise ToolException("Goal 由当前会话定位；删除 task_id 后重试")
+                if configuration is not None:
+                    raise ToolException("configuration 仅用于 automation；Goal 的目标与预算使用 goal 对象")
+                if goal is not None and action not in ("create", "edit"):
+                    raise ToolException(f"Goal 的 {action} 不接受 goal 参数；只有 create 和 edit 需要目标字段")
                 await service.runtime.goals.assert_agent_thread(session_id, thread_id)
                 return await _manage_goal(service, invocation_context, session_id, action, expected_revision, goal)
 

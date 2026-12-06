@@ -32,6 +32,7 @@ from app.agents.llm_logging_middleware import LLMLoggingMiddleware, ModelCallLog
 from app.agents.model_capability_routing import (
     MODEL_FAILED_CUSTOM_EVENT,
     ProviderCapabilityError,
+    RejectedModelResponse,
     current_selected_provider,
     require_provider_capabilities,
 )
@@ -330,6 +331,7 @@ class _ProviderPreparation:
     response_format: ResponseFormat[Any] | None
     allow_provider_reprojection: bool
     capacity: ModelCapacity
+    tools_enabled: bool = True
 
 
 class _PreparedModelCall(TypedDict):
@@ -372,6 +374,7 @@ class _GraphRequestState:
     overflow_model: BaseChatModel | None = None
     compaction_applied: bool = False
     steer_operation_id: str | None = None
+    task_wrap_up: bool = False
 
 
 class ModelCallExecution:
@@ -388,6 +391,7 @@ class ModelCallExecution:
         context_control_admission: Callable[[str, Mapping[str, object], str], AbstractAsyncContextManager[None]] | None = None,
         extension_call_scope: Callable[[ResourceActivationSnapshotRef, str, str], AbstractContextManager[CallRetention]] | None = None,
         compaction_runtime: AgentSummarizationCompactor | None = None,
+        prepare_task_context: Callable[[ExecutionAdmission], Awaitable[bool]] | None = None,
         agent_id: str | None = None,
     ) -> None:
         if not session_id or not thread_id:
@@ -405,6 +409,7 @@ class ModelCallExecution:
         self._context_control_admission = context_control_admission
         self._extension_call_scope = extension_call_scope
         self._compaction_runtime = compaction_runtime
+        self._prepare_task_context = prepare_task_context
         self._agent_id = agent_id
         self._graph_request: ContextVar[_GraphRequestState | None] = ContextVar("graph_request", default=None)
         self._graph_model_binding: Callable[[ModelRequest[Any]], tuple[Runnable[Any, AIMessage], ResponseFormat[Any] | None]] | None = None
@@ -951,6 +956,13 @@ class ModelCallExecution:
                 # to_thread 继承本次 ContextVar owner；取消后仍须等真实读取
                 # 结束再退出 read gate，不能让删除提前隔离 worker 的目录。
                 await run_cleanup_shielded(settle_read)
+        if sealed is None and self._prepare_task_context is not None:
+            wrap_up = await self._prepare_task_context(context.admission)
+            if wrap_up and state is not None:
+                state.task_wrap_up = True
+            if wrap_up or (state is not None and state.task_wrap_up):
+                # 同一图节点回退时不能恢复已撤下的工具，否则收尾可能再次执行外部操作。
+                context = replace(context, tools_enabled=False, response_format=None, include_structured_output=False)
         pending = None
         # 沿用 Turn 冻结资源时，直接在 seal 的写准入内核对 canonical 边界。
         # 只有要跨 gate 等待 Registry 才需要提前检查并在登记资源前复核。
@@ -1163,7 +1175,7 @@ class ModelCallExecution:
             request_messages=request.messages,
             context_source_manager=self._context_source_manager,
             tool_set_supplier=lambda: self._tool_set_producer.snapshot(
-                include_structured_output,
+                include_structured_output, tools_enabled=context.tools_enabled,
             ),
             extension_policy_resolver=self._extension_policy_resolver,
             provider_version=context.provider_version,
@@ -1327,6 +1339,9 @@ class ModelCallExecution:
         return prepared, messages, tools
 
     def _response(self, output: AIMessage, prepared: _PreparedModelCall) -> ModelResponse[Any]:
+        # 权限取自这次真实派发的封存工具集；冷恢复不得从当前配置重新取得工具权限。
+        if (output.tool_calls or output.invalid_tool_calls) and not prepared["snapshot"].tool_snapshot:
+            raise RejectedModelResponse("本次封存请求没有可用工具，模型却返回了工具调用")
         if self._model_name:
             output.name = self._model_name
         decode = self._decode_output

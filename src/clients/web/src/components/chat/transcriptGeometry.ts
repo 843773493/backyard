@@ -1,13 +1,14 @@
 import { encodeNode, type ReadingAnchor, type TranscriptNodeKey } from "../../state/timeline/transcriptNodes";
 
 /** DOM 只保存测量坐标；业务成员仍由原投影持有。 */
-export function findTranscriptNode(scroller: HTMLElement, key: TranscriptNodeKey): { element: HTMLElement; ancestor: boolean } | undefined {
+export function findTranscriptNode(scroller: HTMLElement, key: TranscriptNodeKey): { element: HTMLElement; ancestor: boolean; pending?: string } | undefined {
   const encoded = encodeNode(key);
   const elements = [...scroller.querySelectorAll<HTMLElement>("[data-transcript-node]")];
   const exact = elements.find(element => element.dataset.transcriptNode === encoded && element.getBoundingClientRect().height > 0);
-  if (exact) return { element: exact, ancestor: false };
-  const ancestor = elements.reverse().find(element => element.getBoundingClientRect().height > 0 && element.getAttribute("aria-expanded") === "false" && element.dataset.transcriptMembers
-    && (JSON.parse(element.dataset.transcriptMembers) as TranscriptNodeKey[]).some(member => encodeNode(member) === encoded));
+  if (exact) return { element: exact, ancestor: false, ...(exact.dataset.transcriptPending ? {pending:exact.dataset.transcriptPending} : {}) };
+  const ancestor = elements.reverse().find(element => element.getAttribute("aria-expanded") === "false" && element.dataset.transcriptMembers
+    && (JSON.parse(element.dataset.transcriptMembers) as TranscriptNodeKey[]).some(member => encodeNode(member) === encoded)
+    && element.getBoundingClientRect().height > 0);
   return ancestor ? { element: ancestor, ancestor: true } : undefined;
 }
 
@@ -37,12 +38,15 @@ export function revealNestedTranscriptNode(scroller: HTMLElement, element: HTMLE
 
 export function captureReadingAnchor(scroller: HTMLElement): ReadingAnchor | null {
   const viewport = scroller.getBoundingClientRect();
-  const visible = [...scroller.querySelectorAll<HTMLElement>("[data-transcript-node]")].filter(element => {
-    const box = element.getBoundingClientRect();
-    return box.height > 0 && box.bottom > viewport.top && box.top < viewport.bottom;
+  const visible = [...scroller.querySelectorAll<HTMLElement>("[data-transcript-node]")].flatMap(element => {
+    if (element.dataset.transcriptPending) return [];
+    const rect = element.getBoundingClientRect();
+    return rect.height > 0 && rect.top + rect.height > viewport.top && rect.top < viewport.bottom ? [{element,rect}] : [];
   });
-  // 选择穿过基准线的最内层节点；下面第一项只能在它确实可见时使用。
-  const element = visible.filter(element => element.getBoundingClientRect().top <= viewport.top + 1).at(-1) ?? visible[0];
+  // 先选基准线上的最内层节点，仅对候选量嵌套滚动裁剪。
+  const candidates = visible.filter(({rect}) => rect.top <= viewport.top + 1).reverse();
+  candidates.push(...visible.filter(({rect}) => rect.top > viewport.top + 1));
+  const element = candidates.find(({element,rect}) => intersectsTranscriptViewport(scroller,element,rect,viewport))?.element;
   if (!element?.dataset.transcriptNode) return null;
   const blocks = contentBlocks(element);
   const blockIndex = Math.max(0, blocks.findIndex(block => block.getBoundingClientRect().bottom > viewport.top));
@@ -53,15 +57,27 @@ export function captureReadingAnchor(scroller: HTMLElement): ReadingAnchor | nul
     viewport_offset_px: block.getBoundingClientRect().top + offset - viewport.top };
 }
 
-/** 未提交的流节点只在当前编辑器内保位，跨重启只保存真实过程标题。 */
-export function persistentReadingAnchor(scroller: HTMLElement, anchor: ReadingAnchor | null): ReadingAnchor | null {
-  if (!anchor || anchor.node_key.source_ref.kind !== "stream") return anchor;
-  let key = anchor.node_key;
-  const nodes = [...scroller.querySelectorAll<HTMLElement>("[data-transcript-node]")];
-  while (key.source_ref.kind === "stream") {
-    const element = nodes.find(node => node.dataset.transcriptNode === encodeNode(key));
-    if (!element?.dataset.transcriptParent) return null;
-    key = JSON.parse(element.dataset.transcriptParent) as TranscriptNodeKey;
+/** DOM 只交回实际渲染中声明的祖先链，不判断祖先能否持久化。 */
+export function transcriptNodeAncestors(scroller: HTMLElement, key: TranscriptNodeKey): TranscriptNodeKey[] {
+  const parents = new Map([...scroller.querySelectorAll<HTMLElement>("[data-transcript-node]")]
+    .filter(node => node.dataset.transcriptParent).map(node => [node.dataset.transcriptNode, node.dataset.transcriptParent!]));
+  const ancestors: TranscriptNodeKey[] = [];
+  let parent = parents.get(encodeNode(key));
+  while (parent) {
+    ancestors.push(JSON.parse(parent) as TranscriptNodeKey);
+    parent = parents.get(parent);
   }
-  return {node_key: key, content_position: {block: 0, offset_px: 0}, viewport_offset_px: anchor.viewport_offset_px};
+  return ancestors;
+}
+
+export function intersectsTranscriptViewport(scroller: HTMLElement, element: HTMLElement,
+  rect = element.getBoundingClientRect(), viewport = scroller.getBoundingClientRect()): boolean {
+  let top = viewport.top, bottom = viewport.bottom;
+  for (let parent = element.parentElement; parent && parent !== scroller; parent = parent.parentElement) {
+    if (parent.scrollHeight <= parent.clientHeight || !/^(auto|scroll|hidden|clip)$/.test(getComputedStyle(parent).overflowY)) continue;
+    const clip = parent.getBoundingClientRect();
+    top = Math.max(top, clip.top + parent.clientTop);
+    bottom = Math.min(bottom, clip.top + parent.clientTop + parent.clientHeight);
+  }
+  return rect.height > 0 && bottom > top && rect.top + rect.height > top && rect.top < bottom;
 }

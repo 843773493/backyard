@@ -6,6 +6,10 @@ import { conversationTurnKey } from "../../state/session/turnIdentity";
 import { responseItemsToTimelineItems } from "../../state/timeline/responseItems";
 import type { TurnResponseItem } from "../../types/backend";
 import type { InternalExecutionRecord } from "../../state/session/internalExecutionHistory";
+import { activityGroupNode, contextAnchorReference, contextNode, encodeNode, itemPresentationNode,
+  nodeKey, processHeading, readingAnchorAt, responseNode, type ReadingAnchor, type TranscriptNodeKey } from "../../state/timeline/transcriptNodes";
+import { buildRenderGroups, responseItemsForConversation } from "../../state/timeline/chatResponseGroups";
+import type { TurnItemNavigation } from "../../api/session/sessionTurnHistory";
 
 export type ChatTranscriptItem =
   | { kind: "execution_header"; key: string; executionId: string; status: InternalExecutionRecord["status"]; empty: boolean }
@@ -30,6 +34,143 @@ export type ChatTranscriptItem =
       bodyEvicted: boolean;
       firstSegment: boolean;
     };
+
+/** 虚拟行和实际渲染共用过程标题坐标，执行分段不能仅凭 execution id 命中。 */
+export function transcriptProcessHeading(item: ChatTranscriptItem): TranscriptNodeKey | undefined {
+  if (item.kind === "turn" && item.conversation.turnId) return processHeading({kind:"turn", id:item.conversation.turnId});
+  if (item.kind === "execution_header" || item.kind === "execution_response") {
+    return processHeading({kind:"execution", id:item.executionId}, item.kind === "execution_response" ? item.itemId : undefined);
+  }
+}
+
+function transcriptParts(item: ChatTranscriptItem) {
+  return item.kind === "turn" ? item.conversation.responseItems : item.kind === "execution_response" ? item.parts : undefined;
+}
+
+export function turnUserNode(conversation: ConversationView): TranscriptNodeKey {
+  return nodeKey(conversation.turnId ? {kind:"turn",id:conversation.turnId}
+    : {kind:"stream",id:conversation.conversationId}, "user");
+}
+
+function transcriptRowNode(item: ChatTranscriptItem, key: TranscriptNodeKey): TranscriptNodeKey | undefined {
+  const source = key.source_ref;
+  if (source.kind === "turn") {
+    if (item.kind !== "turn" || item.conversation.turnId !== source.id) return;
+    if (key.slot === "header" || key.slot === "user") return key;
+    if (key.slot === "status") return transcriptProcessHeading(item);
+    return;
+  }
+  if (source.kind === "execution") {
+    if ((item.kind !== "execution_response" && item.kind !== "execution_header") || item.executionId !== source.id) return;
+    const header = transcriptProcessHeading(item);
+    // 旧 status 未携带分段坐标；当前页中第一个分段未必是真实首段。
+    return key.slot === header?.slot || key.slot === "status" && item.kind === "execution_header" ? header : undefined;
+  }
+  if (source.kind === "context") {
+    const parts = item.kind === "turn" ? item.conversation.responseItems : item.kind === "context_event" ? item.notices : undefined;
+    return parts?.some(part => part.kind === "context_notice" && encodeNode(contextNode(part)) === encodeNode(key)) ? key : undefined;
+  }
+  if (source.kind === "stream" && item.kind === "turn" && !item.conversation.turnId
+    && item.conversation.conversationId === source.id && (key.slot === "header" || key.slot === "user")) return key;
+  if (source.kind !== "item" && source.kind !== "stream") return;
+  if (item.kind === "internal_execution") return item.displayPart.item_id === source.id && key.slot === "notice" ? key : undefined;
+  if (source.kind === "item" && item.kind === "turn" && key.slot === "body" &&
+    item.conversation.supplementalInputs?.some(input => input.steer?.item_id === source.id)) return key;
+  const parts = transcriptParts(item);
+  if (!parts?.some(part => (source.kind === "stream" ? !part.source.item_id && part.id === source.id : part.source.item_id === source.id) ||
+    key.slot === "group" && part.source.activity_group_item_id === source.id)) return;
+
+  const encoded = encodeNode(key);
+  if (item.kind === "execution_response" && item.parts.some(part => part.bodyEvicted &&
+    encodeNode(responseNode(part)) === encoded)) return key;
+  const conversation = item.kind === "turn" ? item.conversation : undefined;
+  const groups = buildRenderGroups(conversation ? responseItemsForConversation(conversation) : responseItemsToTimelineItems(parts), conversation);
+  for (const group of groups) {
+    if (group.kind === "supplemental") continue;
+    if (group.kind === "work" && encodeNode(activityGroupNode(group)) === encoded) return key;
+    for (const entry of group.kind === "work" ? group.items : [group.item]) {
+      if (key.slot === "header") {
+        if (entry.kind !== "aggregated_tool" && !(entry.kind === "aggregated_text" &&
+          (entry.partKind === "reasoning" || entry.partKind === "compaction"))) continue;
+        const header = itemPresentationNode(entry, "header");
+        if (encodeNode(header) === encoded) return key;
+        // 单独回执曾有自己的标题；合行后只允许按实际配对落到原调用标题。
+        if (entry.kind === "aggregated_tool" && entry.responseSources?.some(part => part.kind === "tool_result" &&
+          part.source.item_id === source.id)) return header;
+      } else if (entry.kind === "aggregated_tool" ? entry.responseSources?.some(part =>
+        encodeNode(responseNode(part)) === encoded) : entry.kind === "aggregated_text" &&
+        encodeNode(itemPresentationNode(entry)) === encoded) return key;
+    }
+  }
+}
+
+/** 源归属、目标部位及同一投影中可证明的替代，不依赖挂载状态。 */
+export function resolveTranscriptNode(items: readonly ChatTranscriptItem[], key: TranscriptNodeKey) {
+  for (const [index, row] of items.entries()) {
+    const node = transcriptRowNode(row, key);
+    if (node) return {index, node, row};
+  }
+}
+
+export function readerAddress(key: TranscriptNodeKey) {
+  const source = key.source_ref;
+  if (source.kind === "turn") return {turnId:source.id};
+  if (source.kind === "item") return {turnId:"", item: key.slot === "header" || key.slot === "group"
+    ? {item_id:source.id, heading:true} : {item_id:source.id}};
+  if (source.kind === "execution") return key.slot.startsWith("header:")
+    ? {turnId:"",item:{item_id:key.slot.slice("header:".length),heading:true}}
+    : {turnId:"",executionId:source.id};
+  if (source.kind === "context" && source.process) {
+    const context = contextAnchorReference(source.id);
+    if (context) return source.process.kind === "turn" ? {turnId:source.process.id, context}
+      : {turnId:"", executionId:source.process.id, context};
+  }
+}
+
+export function locatedItemNode(items: readonly ChatTranscriptItem[], location: TurnItemNavigation): TranscriptNodeKey {
+  const source = {kind:"item",id:location.item_id} as const;
+  if (location.semantic_kind === "user_input" && location.turn_scope === "turn_root" && location.turn_id)
+    return nodeKey({kind:"turn",id:location.turn_id},"user");
+  for (const row of items) {
+    if (row.kind === "internal_execution" && row.displayPart.item_id === source.id) return nodeKey(source,"notice");
+    const part = transcriptParts(row)?.find(part => part.source.item_id === source.id);
+    if (part) return responseNode(part);
+  }
+  return nodeKey(source, location.semantic_kind === "tool_call" ? "tool_input"
+    : location.semantic_kind === "tool_result" ? "tool_output" : undefined);
+}
+
+/** 流式精确落位需要原 producer 的唯一提交坐标，不能比对文案。 */
+export function committedTranscriptAnchor(items: readonly ChatTranscriptItem[], anchor: ReadingAnchor): ReadingAnchor | undefined {
+  const source = anchor.node_key.source_ref;
+  if (source.kind !== "stream" || !source.model) return;
+  const candidates = items.flatMap(row => transcriptParts(row) ?? []).filter(part => part.source.item_id
+    && part.source.model_call_id === source.model
+    && (part.kind === source.part_kind || source.part_kind === "text" && part.kind === "final_text")
+    && (source.tool ? part.tool_call_id === source.tool : source.block !== undefined && part.source.content_block_index === source.block));
+  if (candidates.length === 1) return {...anchor,node_key:responseNode(candidates[0],anchor.node_key.slot)};
+}
+
+export function persistentTranscriptAnchor(items: readonly ChatTranscriptItem[], anchor: ReadingAnchor,
+  ancestors: readonly TranscriptNodeKey[]): ReadingAnchor | null {
+  for (const node of [anchor.node_key, ...ancestors]) {
+    if (node.source_ref.kind === "stream" || node.slot === "status") continue;
+    const resolved = resolveTranscriptNode(items,node);
+    if (resolved && readerAddress(resolved.node))
+      return encodeNode(resolved.node) === encodeNode(anchor.node_key) ? anchor : readingAnchorAt(anchor,resolved.node);
+  }
+  return null;
+}
+
+/** 缺失 slot 由补读后的投影判定；虚拟卸载或等待水合不代表已不可用。 */
+export function transcriptSlotUnavailable(items: readonly ChatTranscriptItem[], key: TranscriptNodeKey): boolean {
+  const source = key.source_ref;
+  if (source.kind === "execution" && (key.slot === "header" || key.slot === "status"))
+    return items.some(row => row.kind === "execution_response" && row.executionId === source.id);
+  return source.kind === "item" && items.some(row =>
+    transcriptParts(row)?.some(part => part.source.item_id === source.id && !("bodyEvicted" in part && part.bodyEvicted)
+      && (part.projection === "detail" || key.slot === "header" || key.slot === "group")));
+}
 
 function logicalItemOrdinal(value: number | undefined, field: string): number {
   if (!Number.isSafeInteger(value) || value === undefined || value < 0) {

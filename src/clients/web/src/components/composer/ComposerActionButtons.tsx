@@ -12,6 +12,7 @@ const STOP_ACTIONS = ["pause", "interrupt", "stop"] as const;
 export default function ComposerActionButtons({
   hasContent,
   sendBlocked = false,
+  slashSubmitLabel,
   showInterrupt,
   stopPending = false,
   pausing = false,
@@ -31,6 +32,7 @@ export default function ComposerActionButtons({
 }: {
   hasContent: boolean;
   sendBlocked?: boolean;
+  slashSubmitLabel?: string;
   showInterrupt: boolean;
   stopPending?: boolean;
   pausing?: boolean;
@@ -60,7 +62,7 @@ export default function ComposerActionButtons({
   };
   const controlDisabled = !controlReady || stopPending;
   const primaryEnabled = hasContent ? !sendBlocked : canResume && !controlDisabled;
-  const primaryLabel = hasContent ? t("composer.actions.send") : canResume
+  const primaryLabel = hasContent ? slashSubmitLabel ?? t("composer.actions.send") : canResume
     ? t("composer.execution.resume") : t("composer.actions.emptySend");
   const stopLabel = stopPending ? t("thread.status.requestingStop") : pausing
     ? `${t("composer.execution.pause")}…` : t(`composer.execution.${defaultStopAction}`);

@@ -2,6 +2,7 @@ import { t } from "../../../../shared/core/i18n/index.js";
 import React from "react";
 import type { ConversationView } from "../../types/frontend";
 import type { TurnMessageLocationDTO, TurnToolResultDTO, ThreadItemLocationDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
+import type { TranscriptNodeKey } from "../../state/timeline/transcriptNodes";
 
 export const MessageSearchLocationContext = React.createContext<{
   message?: TurnMessageLocationDTO;
@@ -9,6 +10,7 @@ export const MessageSearchLocationContext = React.createContext<{
   item?: ThreadItemLocationDTO;
   close: () => void;
   onMount: () => void;
+  watchDetailFailure?: (keys: TranscriptNodeKey[]) => ((cause: unknown) => void) | undefined;
 }>({ close: () => {}, onMount: () => {} });
 
 /** 码点区间只在原文上转换，避免从 Markdown DOM 或截断片段猜测位置。 */

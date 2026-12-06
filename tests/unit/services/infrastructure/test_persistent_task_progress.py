@@ -103,7 +103,7 @@ def test_late_usage_keeps_explicit_control_and_survives_reopening(progress_case,
         current = restored.get(task.task_id)
         assert (current.lifecycle, current.revision, current.tokens_used) == (lifecycle, controlled.revision, 50)
         assert restored.usage_state(task.task_id).accounted_jobs["job-original"].execution == reference
-        assert restored.execution_owners("job-original") == [task.task_id]
+        assert restored.execution_owners("job-original") == [(task.task_id, "automation")]
 
 
 def test_execution_identity_and_dispatch_intent_use_the_same_owner(progress_case):

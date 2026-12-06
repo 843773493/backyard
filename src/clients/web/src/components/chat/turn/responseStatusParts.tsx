@@ -1,5 +1,5 @@
 import { useTranscriptDisclosure, useDisclosureFocus } from "../TranscriptViewContext";
-import { nodeAttributes, responseNode, responseNodeMembers, nodeKey, type TranscriptNodeKey } from "../../../state/timeline/transcriptNodes";
+import { nodeAttributes, itemPresentationNode, responseNodeMembers, type TranscriptNodeKey } from "../../../state/timeline/transcriptNodes";
 import { t } from "../../../../../shared/core/i18n/index.js";
 import React from "react";
 import type { ConversationView } from "../../../types/frontend";
@@ -224,7 +224,7 @@ export function ResponsePart({
   }
   if (item.kind === "aggregated_text" && item.partKind === "markdown") {
     return (
-      <div className="chat-response-text" {...nodeAttributes(item.responseSources?.[0] ? responseNode(item.responseSources[0]) : nodeKey({ kind: "stream", id: item.id }), parentNode)}><MarkdownContent
+      <div className="chat-response-text" {...nodeAttributes(itemPresentationNode(item), parentNode)}><MarkdownContent
         value={item.text}
         className="chat-response-bubble"
         streaming={item.active}
@@ -235,7 +235,7 @@ export function ResponsePart({
     );
   }
   if (item.kind === "aggregated_text" && item.partKind === "compaction") {
-    return <CompactionPart item={item} parentNode={parentNode} menu={menu} />;
+    return <CompactionPart item={item} parentNode={parentNode} menu={menu} load={load} />;
   }
   if (
     item.kind === "trace"
@@ -252,24 +252,38 @@ export function ResponsePart({
   return null;
 }
 
-function OutputContentPart({item, parentNode, menu, load}: {
-  item: Extract<TimelineItem, {kind: "aggregated_text"}>; parentNode?: TranscriptNodeKey;
-  menu: ReturnType<typeof useChatItemMenu>; load?: (item: Extract<TimelineItem, {kind: "aggregated_text"}>) => Promise<void>;
-}) {
+type PresentableText = Extract<TimelineItem, {kind: "aggregated_text"}>;
+type ReadResponseBody = (item: PresentableText) => Promise<void>;
+
+/** 占位不是正文。仅打开折叠或导航确实需要当前正文时，沿该 Item 的原 reader 水合。 */
+function useResponseBody(item: PresentableText, disclosureOpen: boolean | undefined, load?: ReadResponseBody) {
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
-  const [mediaError, setMediaError] = React.useState(false);
-  React.useEffect(() => setMediaError(false), [item.media?.source]);
-  const key = item.responseSources?.[0] ? responseNode(item.responseSources[0]) : nodeKey({kind: "stream", id: item.id});
+  const { watchDetailFailure } = React.useContext(MessageSearchLocationContext);
+  const key = itemPresentationNode(item);
   const pending = item.responseSources?.some(source => source.projection === "summary") === true;
+  const report = pending ? watchDetailFailure?.([key]) : undefined;
   const read = async () => {
     if (!load || loading) return;
     setLoading(true); setError(null);
     try { await load(item); }
-    catch (cause) { setError(errorMessage(cause)); }
+    catch (cause) { setError(errorMessage(cause)); report?.(cause); }
     finally { setLoading(false); }
   };
-  return <section className="chat-response-bubble chat-output-content" {...nodeAttributes(key, parentNode)} {...menu} aria-busy={loading}>
+  const shouldRead = pending && (disclosureOpen ?? Boolean(report));
+  React.useEffect(() => { if (shouldRead) void read(); }, [shouldRead, load]);
+  return {key, pending, loading, error, read};
+}
+
+function OutputContentPart({item, parentNode, menu, load}: {
+  item: PresentableText; parentNode?: TranscriptNodeKey;
+  menu: ReturnType<typeof useChatItemMenu>; load?: ReadResponseBody;
+}) {
+  const [mediaError, setMediaError] = React.useState(false);
+  React.useEffect(() => setMediaError(false), [item.media?.source]);
+  const {key, pending, loading, error, read} = useResponseBody(item, undefined, load);
+  return <section className="chat-response-bubble chat-output-content" {...nodeAttributes(key, parentNode)} {...menu} aria-busy={loading}
+    data-transcript-pending={pending ? loading ? "loading" : "true" : undefined}>
     {pending ? <button type="button" disabled={!load || loading} onClick={() => void read()}>
       {t(loading ? "chat.activity.loading" : "chat.output.load")}</button>
       : item.truncated ? <p role="status">{t("chat.output.tooLarge")}</p>
@@ -283,12 +297,13 @@ function OutputContentPart({item, parentNode, menu, load}: {
   </section>;
 }
 
-function CompactionPart({item, parentNode, menu}: {
-  item: Extract<TimelineItem, {kind: "aggregated_text"}>; parentNode?: TranscriptNodeKey;
-  menu: ReturnType<typeof useChatItemMenu>;
+function CompactionPart({item, parentNode, menu, load}: {
+  item: PresentableText; parentNode?: TranscriptNodeKey;
+  menu: ReturnType<typeof useChatItemMenu>; load?: ReadResponseBody;
 }) {
-  const key = item.responseSources?.[0] ? responseNode(item.responseSources[0], "header") : nodeKey({kind: "stream", id: item.id}, "header");
+  const key = itemPresentationNode(item, "header");
   const [open, setOpen] = useTranscriptDisclosure(key);
+  const {key: bodyKey, pending, loading, error, read} = useResponseBody(item, open, load);
   const focus = useDisclosureFocus(open);
   const location = React.useContext(MessageSearchLocationContext);
   const navigationTarget = location.item ?? location.tool ?? location.message;
@@ -297,7 +312,12 @@ function CompactionPart({item, parentNode, menu}: {
   React.useEffect(() => { if (containsTarget) setOpen(true); }, [navigationTarget, containsTarget, setOpen]);
   return <section ref={focus.root} className="chat-compaction-summary" {...menu}>
     <button ref={focus.header} type="button" {...nodeAttributes(key, parentNode)} data-transcript-members={JSON.stringify(item.responseSources?.flatMap(responseNodeMembers) ?? [key])}
-      aria-expanded={open} onClick={() => { if (open && containsTarget) location.close(); setOpen(!open); }}>{t("chat.status.compactionSummary")}</button>
-    {open ? <div {...nodeAttributes({...key, slot: "body"}, key)}><MarkdownContent value={item.text} renderMode="plain" /></div> : null}
+      aria-expanded={open} aria-busy={loading} onClick={() => { if (open && containsTarget) location.close(); setOpen(!open); }}>{t("chat.status.compactionSummary")}</button>
+    {open ? <div {...nodeAttributes(bodyKey, key)} data-transcript-pending={pending ? loading ? "loading" : "true" : undefined}>
+      {pending ? <button type="button" disabled={!load || loading} onClick={() => void read()}>
+        {t(loading ? "chat.activity.loading" : "chat.output.load")}</button>
+        : <MarkdownContent value={item.text} renderMode="plain" />}
+      {error ? <p className="chat-inline-error failure-summary" role="alert">{failureSummary(error)}</p> : null}
+    </div> : null}
   </section>;
 }

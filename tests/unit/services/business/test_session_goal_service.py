@@ -32,7 +32,7 @@ class _GoalStoreFake:
         if operation is not None:
             self.operations[operation[0]] = operation[2]
 
-    def goal_clear_versioned(self, session_id, expected_control_revision, operation=None, settled_goal=None):
+    def goal_clear_versioned(self, session_id, expected_control_revision, operation=None, settled_goal=None, origin="unknown"):
         if expected_control_revision != self.control_revision:
             from app.abstractions.state_conflict import ClientStateConflictError
             raise ClientStateConflictError("Goal 控制版本冲突")
@@ -114,15 +114,18 @@ async def test_budget_is_nullable_and_accounting_is_idempotent(goal_service):
 
 @pytest.mark.asyncio
 async def test_agent_can_pause_goal_but_cannot_replace_or_resume_it(goal_service):
-    await goal_service.create_for_agent("sess_1", "目标", None)
+    original = await goal_service.create_for_agent("sess_1", "目标", None)
     with pytest.raises(ValueError, match="已有未完成 Goal"):
         await goal_service.create_for_agent("sess_1", "另一个目标", None)
-    paused = await goal_service.update_for_agent("sess_1", GoalStatus.paused)
+    paused = await goal_service.update_for_agent("sess_1", GoalStatus.paused,
+        goal_id=original.goal_id, control_revision=original.control_revision)
     assert paused.status == GoalStatus.paused
     with pytest.raises(ValueError, match="没有进行中的 Goal"):
-        await goal_service.update_for_agent("sess_1", GoalStatus.paused)
+        await goal_service.update_for_agent("sess_1", GoalStatus.paused,
+            goal_id=paused.goal_id, control_revision=paused.control_revision)
     with pytest.raises(ValueError, match="paused、complete 或 blocked"):
-        await goal_service.update_for_agent("sess_1", GoalStatus.active)
+        await goal_service.update_for_agent("sess_1", GoalStatus.active,
+            goal_id=paused.goal_id, control_revision=paused.control_revision)
 
 
 @pytest.mark.asyncio
@@ -173,9 +176,11 @@ async def test_budget_limited_is_derived_only_while_goal_is_active(goal_service)
     await goal_service.account_job(
         "sess_1", job_id="job_1", tokens=10, elapsed_seconds=1
     )
-    assert (await goal_service.get("sess_1")).status == GoalStatus.budget_limited
+    limited = await goal_service.get("sess_1")
+    assert limited.status == GoalStatus.budget_limited
 
-    completed = await goal_service.update_for_agent("sess_1", GoalStatus.complete)
+    completed = await goal_service.update_for_agent("sess_1", GoalStatus.complete,
+        goal_id=limited.goal_id, control_revision=limited.control_revision)
     assert completed.status == GoalStatus.complete
 
     reactivated = await goal_service.set("sess_1", status=GoalStatus.active)
@@ -272,10 +277,12 @@ async def test_control_versions_advance_for_agent_and_budget_but_accounting_only
     limited = await goal_service.account_job("sess_1", job_id="job-1", tokens=20, elapsed_seconds=3)
     assert limited.status == GoalStatus.budget_limited
     assert limited.control_revision == counted.control_revision + 1
-    complete = await goal_service.update_for_agent("sess_1", GoalStatus.complete)
+    complete = await goal_service.update_for_agent("sess_1", GoalStatus.complete,
+        goal_id=limited.goal_id, control_revision=limited.control_revision)
     assert complete.control_revision == limited.control_revision + 1
     replacement = await goal_service.create_for_agent("sess_1", "下一个目标", None)
-    paused = await goal_service.update_for_agent("sess_1", GoalStatus.paused)
+    paused = await goal_service.update_for_agent("sess_1", GoalStatus.paused,
+        goal_id=replacement.goal_id, control_revision=replacement.control_revision)
     assert paused.control_revision == replacement.control_revision + 1
 
 

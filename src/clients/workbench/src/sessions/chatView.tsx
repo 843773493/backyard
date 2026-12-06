@@ -469,7 +469,7 @@ export class ChatSurface {
   getLocation(): ThreadLocation | undefined { return this.location; }
   captureLocation(): ThreadLocation | undefined {
     if (this.location && this.location.kind !== 'viewport') return this.location;
-    const position = this.viewport?.capture();
+    const position = this.previewPosition ?? this.viewport?.capture();
     return position && (position.follow_latest || position.reading_anchor)
       ? { kind: 'viewport', position: { ...this.location?.position, ...position } }
       : this.location;

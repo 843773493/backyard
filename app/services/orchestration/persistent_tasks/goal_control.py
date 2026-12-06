@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from app.schemas.internal_v2.goal import (
+    GoalControlOrigin,
     GoalStatus,
     SessionGoalClearRequest,
     SessionGoalOperationResultDTO,
@@ -25,7 +26,7 @@ if TYPE_CHECKING:
 
 async def set_goal(
     runtime: PersistentTaskRuntime, session_id: str, payload: SessionGoalSetRequest,
-    *, existing_only: bool = False,
+    *, existing_only: bool = False, origin: GoalControlOrigin = "user",
 ) -> SessionGoalOperationResultDTO:
     goals, sessions = runtime.goals, runtime._sessions
     token_budget = payload.token_budget if "token_budget" in payload.model_fields_set else TOKEN_BUDGET_UNSET
@@ -36,7 +37,6 @@ async def set_goal(
     )
     if replay is not None:
         return replay
-    previous_goal = await goals.get(session_id)
     progress = ()
     if payload.replace or (payload.status is not None and payload.status != GoalStatus.active):
         progress = await sample_goal_progress(runtime, session_id)
@@ -48,19 +48,12 @@ async def set_goal(
                 session_id, objective=payload.objective, status=payload.status,
                 token_budget=token_budget, replace=payload.replace,
                 expected_control_revision=payload.expected_control_revision,
-                operation_id=payload.operation_id, progress=progress, existing_only=existing_only,
+                operation_id=payload.operation_id, progress=progress, existing_only=existing_only, origin=origin,
             )
     except GoalOperationReplayError as replay:
         return SessionGoalOperationResultDTO.model_validate(replay.result)
 
     if goal.status == GoalStatus.active and goal.control_revision == payload.expected_control_revision + 1:
-        if (
-            not payload.replace
-            and payload.objective is not None
-            and previous_goal is not None
-            and previous_goal.objective != goal.objective
-        ):
-            await runtime.request_goal(session_id, objective=goal)
         await runtime.request_goal(session_id)
     return SessionGoalOperationResultDTO(
         session_id=session_id, thread_id=goal.thread_id, operation_id=payload.operation_id,
@@ -71,6 +64,7 @@ async def set_goal(
 
 async def clear_goal(
     runtime: PersistentTaskRuntime, session_id: str, payload: SessionGoalClearRequest,
+    *, origin: GoalControlOrigin = "user",
 ) -> SessionGoalOperationResultDTO:
     goals = runtime.goals
     replay = await goals.replay_clear(
@@ -83,5 +77,5 @@ async def clear_goal(
     async with runtime._sessions.session_write_admission(session_id):
         return await goals.clear(
             session_id, operation_id=payload.operation_id,
-            expected_control_revision=payload.expected_control_revision, progress=progress,
+            expected_control_revision=payload.expected_control_revision, progress=progress, origin=origin,
         )

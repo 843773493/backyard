@@ -1,7 +1,7 @@
 import { TranscriptViewContext, useTranscriptView } from "../chat/TranscriptViewContext";
 import { InternalExecutionActivity } from "../chat/turn/TurnActivitySummary";
 import { t } from "../../../../shared/core/i18n/index.js";
-import type { LoadAroundTurn, TurnNavigationTarget } from "../../api/session/sessionTurnHistory";
+import type { LoadAroundTurn, LoadDirectionalTurnPage, TurnNavigationTarget } from "../../api/session/sessionTurnHistory";
 import type { SessionViewState } from "../../state/sessionViewState";
 import React from "react";
 import { Virtuoso } from "react-virtuoso";
@@ -224,9 +224,9 @@ export default function ChatPanel({
   projectionState: TurnProjectionState;
   historyError: string | null;
   onLoadAroundTurn: LoadAroundTurn;
-  onLoadNewerMessages: () => Promise<void>;
+  onLoadNewerMessages: LoadDirectionalTurnPage;
   onLoadLatestMessages: () => Promise<void>;
-  onLoadOlderMessages: () => Promise<void>;
+  onLoadOlderMessages: LoadDirectionalTurnPage;
   onLoadTurnDetails: LoadTurnDetails;
   onRetainTurnBodies?: (turnIds: string[], executionItems?: ExecutionItemReference[]) => void;
   onLoadAgentStateMessageRawContent: (
@@ -276,7 +276,6 @@ export default function ChatPanel({
     viewportAnchored,
     handleTranscriptClickCapture,
     handleAtBottomChange,
-    handleEndReached,
     handleStartReached,
     navigation,
     handleListHeightChanged,
@@ -288,6 +287,7 @@ export default function ChatPanel({
     locatedTool,
     locatedItem,
     cancelMessageNavigation,
+    watchDetailFailure,
   } = useTranscriptVirtualScroller({
     items: transcriptItems,
     scopeKey,
@@ -369,7 +369,7 @@ export default function ChatPanel({
 
   return (
     <TranscriptViewContext.Provider value={transcriptView}><MessageSearchLocationContext.Provider value={{ message: locatedMessage, tool: locatedTool, item: locatedItem,
-      close: closeNavigation, onMount: scheduleAnchorAlignment }}><section className="chat-stream-shell" aria-busy={loadingOlderMessages || historyLoading}>
+      close: closeNavigation, onMount: scheduleAnchorAlignment, watchDetailFailure }}><section className="chat-stream-shell" aria-busy={loadingOlderMessages || historyLoading}>
       {navigation && !failedNavigation ? <p className="visually-hidden" role="status">{navigation.message}</p> : null}
       {hasActiveSession && sessionId && threadId && approvalWaits.length > 0 ? <ToolApprovalPanel key={JSON.stringify([apiPort, workspaceId, sessionId, threadId, approvalWaits])}
         apiPort={apiPort} workspaceId={workspaceId} sessionId={sessionId} threadId={threadId} /> : null}
@@ -408,7 +408,6 @@ export default function ChatPanel({
         initialTopMostItemIndex={transcriptItems.length - 1}
         computeItemKey={computeChatPanelItemKey}
         startReached={handleStartReached}
-        endReached={handleEndReached}
         // 尺寸变化分支只判断 prop 是否为 false，不调用跟随回调。
         followOutput={viewportAnchored ? false : followOutput}
         atBottomStateChange={handleAtBottomChange}

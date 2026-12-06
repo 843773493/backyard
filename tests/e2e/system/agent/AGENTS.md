@@ -7,6 +7,7 @@
 ```text
 agent/
 ├── model_stream/       从 Provider 边界回放录制响应，覆盖真实 Agent 业务执行链
+├── live_tools/         显式启用的真实模型工具场景、调用证据和失败复盘
 ├── context/            上下文与 Provider provenance
 ├── jobs/               Job 调度与 Session 中断
 ├── sessions/           Session 生命周期、Goal 与资源

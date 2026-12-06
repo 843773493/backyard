@@ -43,7 +43,6 @@ from app.domain.background_work import (
 from app.prompting import PromptSection, internal_message_factory
 from app.schemas.event import Event
 from app.schemas.internal_v2.derived_execution import DerivedExecutionSubmitRequest
-from app.schemas.internal_v2.goal import SessionGoalStateDTO
 from app.schemas.internal_v2.persistent_task import (
     PersistentTaskConfigurationDTO,
     PersistentTaskRunDTO,
@@ -182,20 +181,21 @@ class PersistentTaskRuntime:
                                job_id=event.job_id, control_revision=goal.control_revision)
         elif event.type in {EventType.AGENT_END, EventType.JOB_FAILED, EventType.JOB_CANCELLED, EventType.JOB_COMPLETED}:
             goal_owner = None
-            for task_id in self.store.execution_owners(event.job_id):
-                if self.store.get(task_id).application_type == "automation":
+            for task_id, application in self.store.execution_owners(event.job_id):
+                if application == "automation":
                     self._usage_pending.setdefault(task_id, set()).add(event.job_id)
                     self._execution_pending.add(task_id)
                 else:
                     goal_owner = task_id
-            if event.type == EventType.JOB_COMPLETED or goal_owner is not None:
+            terminal = event.type != EventType.AGENT_END
+            if terminal or goal_owner is not None:
                 job = await self.jobs.get(event.job_id)
                 kinds: dict[str, GoalWorkKind] = {EventType.AGENT_END: "agent_end", EventType.JOB_FAILED: "failed",
-                        EventType.JOB_CANCELLED: "cancelled", EventType.JOB_COMPLETED: "idle"}
-                self._queue_goal(GoalWork(job.session_id, kinds[event.type], job=job,
-                                         owner_id=goal_owner))
-                if event.type == EventType.JOB_COMPLETED and goal_owner is not None:
-                    self._queue_goal(GoalWork(job.session_id, "agent_end", job=job, owner_id=goal_owner))
+                        EventType.JOB_CANCELLED: "cancelled", EventType.JOB_COMPLETED: "agent_end"}
+                if goal_owner is not None:
+                    self._queue_goal(GoalWork(job.session_id, kinds[event.type], job=job, owner_id=goal_owner))
+                if terminal:
+                    self._queue_goal(GoalWork(job.session_id, job=job, owner_id=goal_owner))
             self._waiting_actions.clear()
             if self._accepting:
                 self._execution_pending.update(task.task_id for task in self.store.list_automations()
@@ -204,13 +204,13 @@ class PersistentTaskRuntime:
 
     def _queue_goal(self, work: GoalWork, done: asyncio.Future[None] | None = None) -> None:
         key = f"goal:{work.session_id}"
-        work = replace(work, request_id=get_current_request_id(), gateway_id=get_current_gateway_id(), observed_at=self.clock())
+        work = replace(work, request_id=get_current_request_id(), gateway_id=get_current_gateway_id())
         self._application_work.setdefault(key, deque()).append((work, done))
         self._wake.set()
 
-    async def request_goal(self, session_id: str, *, objective: SessionGoalStateDTO | None = None) -> None:
+    async def request_goal(self, session_id: str) -> None:
         self.assert_healthy()
-        work = GoalWork(session_id, "objective" if objective is not None else "idle", goal=objective)
+        work = GoalWork(session_id)
         done: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         self._queue_goal(work, done)
         await asyncio.shield(done)
@@ -306,6 +306,8 @@ class PersistentTaskRuntime:
                     self.notify(current.task_id)
 
     def _goal_work_paused(self, work: GoalWork) -> bool:
+        if work.kind != "idle":
+            return False
         goal = work.goal or self.store.goal_read(work.session_id)
         return goal is not None and self.jobs.advancement_paused(goal.session_id, goal.thread_id)
 
@@ -363,6 +365,8 @@ class PersistentTaskRuntime:
             await asyncio.sleep(0)
             for goal in goals:
                 self._queue_goal(GoalWork(goal.session_id, goal=goal, recovering=True))
+            for session_id, owner in self.store.retired_goals_with_pending_usage():
+                self._queue_goal(GoalWork(session_id, "recover_retired_usage", owner_id=owner))
             while True:
                 self._wake.clear()
                 for task_id, running in tuple(self._inflight.items()):

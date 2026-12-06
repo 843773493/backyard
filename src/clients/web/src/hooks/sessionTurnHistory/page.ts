@@ -5,6 +5,7 @@ import {
   StaleTurnCursorHttpError,
   StaleTurnReferenceHttpError,
   type LoadAroundTurn,
+  type LoadDirectionalTurnPage,
 } from "../../api/session/sessionTurnHistory";
 import {
   applyTurnHistoryPage,
@@ -318,8 +319,8 @@ export function useDirectionalTurnLoader({
   requestSignal: AbortSignal;
   setState: SetAppState;
   direction: TurnPageDirection;
-}): () => Promise<void> {
-  return useCallback(async () => {
+}): LoadDirectionalTurnPage {
+  return useCallback<LoadDirectionalTurnPage>(async (beforeApply) => {
     if (apiPort === null || !sessionId || !sessionCacheKey) return;
     const targetGeneration = generationRef.current;
     const currentTimeline = getCurrentTimeline();
@@ -362,9 +363,15 @@ export function useDirectionalTurnLoader({
         requestSignal,
         threadId,
       );
+      requestSignal.throwIfAborted();
+      if (generationRef.current !== targetGeneration) return;
+      const live = getCurrentTimeline();
+      if (!live || live.generation !== targetGeneration || pageCursor(live, direction) !== cursor) return;
+      // 读取等待期间仍可滚动或重新测量；采样提交前的实际视口，不在 state updater 内读 DOM。
+      if (decideTurnProjectionEpoch(live.projectionEpoch, page.projection_epoch) === "apply") beforeApply?.();
       setState((previous) => {
         const timeline = timelineForScope(previous.turnTimelinesBySession, sessionCacheKey);
-        if (timeline.generation !== targetGeneration) return previous;
+        if (timeline.generation !== targetGeneration || pageCursor(timeline, direction) !== cursor) return previous;
         const epochDecision = decideTurnProjectionEpoch(
           timeline.projectionEpoch,
           page.projection_epoch,
@@ -478,11 +485,11 @@ export function useDirectionalTurnLoader({
   ]);
 }
 
-export function useOlderTurnLoader(props: Omit<Parameters<typeof useDirectionalTurnLoader>[0], "direction">): () => Promise<void> {
+export function useOlderTurnLoader(props: Omit<Parameters<typeof useDirectionalTurnLoader>[0], "direction">): LoadDirectionalTurnPage {
   return useDirectionalTurnLoader({ ...props, direction: "before" });
 }
 
-export function useNewerTurnLoader(props: Omit<Parameters<typeof useDirectionalTurnLoader>[0], "direction">): () => Promise<void> {
+export function useNewerTurnLoader(props: Omit<Parameters<typeof useDirectionalTurnLoader>[0], "direction">): LoadDirectionalTurnPage {
   return useDirectionalTurnLoader({ ...props, direction: "after" });
 }
 
@@ -593,7 +600,11 @@ export function useAroundTurnLoader({
         const targetTurnId = page.located_item?.turn_id ?? page.located_tool_result?.turn_id ?? page.located_message?.turn_id;
         const targetExecutionId = page.located_item?.execution_id;
         let body: Awaited<ReturnType<typeof loadSessionHistory>> | undefined;
-        if (targetItemId && (targetTurnId || targetExecutionId)
+        const hasBody = targetItemId && (page.items.some(turn => turn.response_items?.some(part =>
+          part.source.item_id === targetItemId && part.projection === "detail"))
+          || page.internal_executions?.some(execution => execution.display_items.some(part => part.item_id === targetItemId)
+            || execution.response_items.some(part => part.source.item_id === targetItemId && part.projection === "detail")));
+        if (targetItemId && (targetTurnId || targetExecutionId) && !item?.heading && !hasBody
           && page.located_item?.semantic_kind !== "user_input" && page.located_message?.role !== "user") {
           try {
             body = await loadSessionHistory(apiPort, sessionId, {

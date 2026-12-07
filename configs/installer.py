@@ -240,5 +240,6 @@ def install_bundled_plugins(*, boxteam_home: Path, packages: Sequence[dict[str, 
         except FileNotFoundError:
             installed.append(f"{package_id}@{version}")
         install = store.install_directory if sources[0] == "directory" else store.install_zip
-        install(Path(entry[sources[0]]), expected_package_id=package_id, expected_package_version=version)
+        install(Path(entry[sources[0]]), expected_package_id=package_id, expected_package_version=version,
+                bundled=True)
     return installed

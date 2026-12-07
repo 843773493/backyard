@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import stat
+import time
 import zipfile
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -23,8 +24,8 @@ from jsonschema.exceptions import SchemaError
 from app.core.atomic_fs import fsync_directory
 from app.gateway.federation.policy import CAPABILITIES
 from app.gateway.plugins.dependencies import (
+    validate_gateway_runtime_target,
     validate_prebuilt_dependencies,
-    validate_runtime_target,
 )
 from app.gateway.plugins.theme_assets import validate_theme_assets
 from app.schemas.gateway.service_plugin import (
@@ -46,6 +47,7 @@ class InstalledPluginPackage:
     manifest: PluginPackageManifest
     digest: str
     root: Path
+    bundled_at_ns: int | None = None
 
     def model_dump(self, *, mode: Literal["python", "json"] = "python") -> dict[str, object]:
         """公开库存省略机器本地安装目录。"""
@@ -122,6 +124,7 @@ class PluginPackageStore:
         expected_package_version: str | None = None,
         expected_target: object = _NO_EXPECTED_TARGET,
         commit_publication: Callable[[Callable[[], None]], bool] | None = None,
+        bundled: bool = False,
     ) -> InstalledPluginPackage:
         archive_path = path.resolve(strict=True)
         if not archive_path.is_file() or archive_path.stat().st_size > _MAX_ARCHIVE_BYTES:
@@ -148,7 +151,7 @@ class PluginPackageStore:
                     _extract(archive, entries, destination)
                     if _sha256_file(archive_path) != raw_digest:
                         raise RuntimeError("ZIP 源文件在发布期间发生变化；未发布包")
-                return self._publish(manifest, raw_digest, prepare, commit_publication)
+                return self._publish(manifest, raw_digest, prepare, commit_publication, bundled=bundled)
 
     def install_directory(
         self,
@@ -159,6 +162,7 @@ class PluginPackageStore:
         expected_package_version: str | None = None,
         expected_target: object = _NO_EXPECTED_TARGET,
         commit_publication: Callable[[Callable[[], None]], bool] | None = None,
+        bundled: bool = False,
     ) -> InstalledPluginPackage:
         if path.is_symlink():
             raise ValueError("开发插件源不能是符号链接")
@@ -185,7 +189,7 @@ class PluginPackageStore:
                 _copy_directory(source, entries, destination)
                 if _directory_digest(destination, entries) != digest:
                     raise RuntimeError("开发插件源在发布期间发生变化；未发布包")
-            return self._publish(manifest, digest, prepare, commit_publication)
+            return self._publish(manifest, digest, prepare, commit_publication, bundled=bundled)
 
     def inventory(self) -> list[InstalledPluginPackage]:
         installed: list[InstalledPluginPackage] = []
@@ -225,12 +229,15 @@ class PluginPackageStore:
             return None
         return site_packages
 
-    def uninstall(self, package_id: str, version: str, *, references: Iterable[str] = ()) -> None:
+    def uninstall(self, package_id: str, version: str, *, references: Iterable[str] = (),
+                  bundled_at_ns: int | None = None) -> None:
         _validate_identity(package_id, version)
         package_dir = self.root / package_id
         target = package_dir / version
         with portalocker.Lock(self._lock_path, mode="a+b", timeout=30):
             installed = _read_installed(target)
+            if bundled_at_ns is not None and installed.bundled_at_ns != bundled_at_ns:
+                raise ValueError("内置插件安装记录已变化，请重新预览")
             active_references = tuple(references)
             if active_references:
                 raise RuntimeError("插件包仍被引用，不能卸载: " + ", ".join(active_references))
@@ -245,6 +252,8 @@ class PluginPackageStore:
         digest: str,
         prepare: Callable[[Path], None],
         commit_publication: Callable[[Callable[[], None]], bool] | None = None,
+        *,
+        bundled: bool = False,
     ) -> InstalledPluginPackage:
         _validate_identity(manifest.package_id, manifest.version)
         _validate_windows_identity_sibling(self.root, manifest.package_id, "package_id")
@@ -277,17 +286,11 @@ class PluginPackageStore:
             )
             runtimes = {plugin.runtime for plugin in staged_manifest.plugins if plugin.runtime is not None}
             validate_prebuilt_dependencies(staging, runtimes=runtimes, digest=digest)
-            if runtimes:
-                from app.gateway.runtime.workspace_process import (
-                    resolve_python_executable,
-                )
-
-                node = os.environ.get("BOXTEAM_NODE_BIN")
-                if "node" in runtimes and (not node or not Path(node).is_absolute()):
-                    raise RuntimeError("安装 Node 插件制品需要 Gateway 配置的绝对 BOXTEAM_NODE_BIN")
-                validate_runtime_target(staged_manifest.target, runtimes=runtimes,
-                    node_executable=node, python_executable=resolve_python_executable())
+            validate_gateway_runtime_target(staged_manifest.target, runtimes=runtimes)
+            bundled_at_ns = time.time_ns() if bundled else None
             metadata = {"digest": digest, "manifest": manifest.model_dump(mode="json")}
+            if bundled_at_ns is not None:
+                metadata["bundled_at_ns"] = bundled_at_ns
             metadata_path = staging / ".boxteam-plugin.json"
             with metadata_path.open("x", encoding="utf-8") as stream:
                 stream.write(json.dumps(metadata, ensure_ascii=False, separators=(",", ":")))
@@ -306,7 +309,7 @@ class PluginPackageStore:
             if staging.exists():
                 shutil.rmtree(staging)
         self._notify_changed()
-        return InstalledPluginPackage(manifest=manifest, digest=digest, root=destination)
+        return InstalledPluginPackage(manifest=manifest, digest=digest, root=destination, bundled_at_ns=bundled_at_ns)
 
 
 def _sha256_file(path: Path) -> str:
@@ -552,7 +555,8 @@ def _read_installed(path: Path) -> InstalledPluginPackage:
     manifest = PluginPackageManifest.model_validate(metadata["manifest"])
     if path.name != manifest.version or path.parent.name != manifest.package_id:
         raise RuntimeError("已安装插件目录与 package_id/version 不一致")
-    return InstalledPluginPackage(manifest=manifest, digest=metadata["digest"], root=path)
+    return InstalledPluginPackage(manifest=manifest, digest=metadata["digest"], root=path,
+                                  bundled_at_ns=metadata.get("bundled_at_ns"))
 
 
 def _validate_identity(package_id: str, version: str) -> None:

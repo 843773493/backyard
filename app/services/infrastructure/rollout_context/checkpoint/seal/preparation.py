@@ -650,7 +650,8 @@ def freeze_registered_context(
                     )
                     bodies.update(previous_bodies)
                     retained_bodies = previous_bodies
-                    if retained is not None and (retained_refs or rewind_refs) and retained is not previous:
+                    # rebuild 与前驱可分别加载同一 assembly；相同封存身份共用正文。
+                    if retained is not None and (retained_refs or rewind_refs) and retained.assembly_id != latest_id:
                         retained_bodies = owner._request_content_for_plan(
                             session_id, thread_id, checkpoint_ns, retained.as_sealed_plan(), None, snapshot=read_snapshot,
                         )

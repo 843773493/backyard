@@ -428,6 +428,10 @@ class PluginBinding(_PluginValue):
     package_version: str = Field(min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9.+_-]*$")
     workspace_id: CanonicalWorkspaceId | None = None
     enabled: bool
+    pinned: bool = Field(default=False, exclude_if=lambda value: not value)
+
+    def same_execution(self, other: PluginBinding) -> bool:
+        return self.model_copy(update={"pinned": other.pinned}) == other
 
 
 class PluginServiceReference(_PluginValue):
@@ -453,6 +457,7 @@ class PluginInstanceStatus(_plugin_commands.PluginInstanceStatus):
 class InstalledPluginPackageDTO(_PluginValue):
     manifest: PluginPackageManifest
     digest: str
+    bundled_state: Literal["current", "historical"] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class PluginSlotStatusDTO(_PluginValue):

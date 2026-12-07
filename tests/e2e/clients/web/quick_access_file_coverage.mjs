@@ -4,7 +4,7 @@ import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../harness/js/run-context.mjs';
 import { searchRequest, searchReceipt } from '../../../support/workbench/search-observation.mjs';
-import { writeWorkspaceSettings } from '../../../support/workbench/settings.mjs';
+import { writeUserSettings } from '../../../support/workbench/settings.mjs';
 import { verifyNestedSearchRoots } from './quick_access_nested_roots.mjs';
 
 const baseUrl = process.env.BOXTEAM_BROWSER_BASE_URL;
@@ -71,7 +71,7 @@ try {
   const ownerB = { gateway_id: b.gateway_id, workspace_id: b.workspace_id };
   result.owners = [ownerA, ownerB];
   const root = roots.data.workspace_uri;
-  await writeWorkspaceSettings({ page, command }, { 'files.autoSave': 'off', 'search.useIgnoreFiles': false, 'search.maxResults': 2 });
+  await writeUserSettings({ page, command }, { 'files.autoSave': 'off', 'search.useIgnoreFiles': false, 'search.maxResults': 2 });
   const file = await page.evaluate(({ ownerA, root }) => globalThis.workbench.URI.from({ scheme: 'boxteam-file',
     authority: ownerA.gateway_id, path: `/${ownerA.workspace_id}/${encodeURIComponent(root)}/00-dirty.txt` }).toString(), { ownerA, root });
   await command('_workbench.open', file, [undefined, { pinned: true }]);

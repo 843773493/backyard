@@ -35,6 +35,10 @@ from app.core.session_catalog_store import (
     validate_path_budget,
     validate_storage_relative_locator,
 )
+from app.core.session_catalog_store.creation_envelope import (
+    compute_session_creation_preimage_hash,
+    serialize_session_creation_metadata,
+)
 from app.core.session_lifecycle_gate import NavigationTopologyGate, SessionLifecycleGate
 from app.core.sqlite_state import sqlite_file_uri
 from tests.support.canonical_id_at import (
@@ -1475,6 +1479,7 @@ def create_record(
     preimage_hash: str = "preimage-A",
     purpose: SessionCreationPurpose = "normal",
     session_metadata_json: str = '{"context_source_session_id":null,"current_agent_id":"default","current_model_plan_id":"default","delegation":null,"generation_origin":null,"kind":"normal"}',
+    request_intent_json: str | None = None,
 ) -> SessionCreationRecord:
     """测试辅助：create-or-get 一个 creation record。"""
     moment = created_at or datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
@@ -1486,6 +1491,7 @@ def create_record(
         purpose=purpose,
         graph_binding=TEST_THREAD_GRAPH_BINDING,
         session_metadata_json=session_metadata_json,
+        request_intent_json=request_intent_json,
         preimage_hash=preimage_hash,
         created_at=moment,
         session_id=session_id_for_name_at(key, moment),
@@ -1770,6 +1776,38 @@ def test_publish_creation_record_publishes_node_and_record(
     published = store.get_creation_record("key-1")
     assert published.state == "published"
     assert published.abort_reason is None
+
+
+def test_model_cache_lineage_uses_local_fork_intent_after_source_deletion(store: SessionCatalogStore) -> None:
+    origin = create_record(store, key="origin")
+    store.publish_creation_record("origin", expected_purpose="normal")
+
+    def fork(key: str, source: str, capture_owner: str) -> str:
+        metadata = json.loads(origin.session_metadata_json)
+        metadata.update(kind="context_fork", context_source_session_id=source)
+        intent = {"source_session_id": source, "capture_decision": {"capture_owner": capture_owner}}
+        record = create_record(
+            store, key=key, purpose="context_fork", display_name=key,
+            session_metadata_json=serialize_session_creation_metadata(metadata),
+            request_intent_json=json.dumps(intent, sort_keys=True, separators=(",", ":")),
+            preimage_hash=compute_session_creation_preimage_hash(
+                workspace_id=WORKSPACE_ID, parent_node_id=None, title=key, purpose="context_fork",
+                graph_binding=TEST_THREAD_GRAPH_BINDING, session_metadata=metadata, request_intent=intent,
+            ),
+        )
+        store.publish_creation_record(key, expected_purpose="context_fork")
+        return record.session_id
+
+    child = fork("child", origin.session_id, "local")
+    nested = fork("nested", child, "local")
+    imported = fork("imported", nested, "source_export")
+    assert store.model_cache_lineage_root(imported, workspace_id=WORKSPACE_ID) == imported
+
+    create_subtree_record(store, root_node_id=origin.session_id)
+    store.mark_subtree_deleting("del-key-1")
+    store.record_drain_progress("del-key-1", origin.session_id)
+    store.finish_subtree_delete("del-key-1")
+    assert store.model_cache_lineage_root(nested, workspace_id=WORKSPACE_ID) == origin.session_id
 
 
 def test_publish_creation_record_parent_revision_drift_rejected(

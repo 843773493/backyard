@@ -3,7 +3,7 @@ import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../../harness/js/run-context.mjs';
 import { fileSearchRequests, searchReceipt } from '../../../../support/workbench/search-observation.mjs';
-import { writeWorkspaceSettings } from '../../../../support/workbench/settings.mjs';
+import { writeUserSettings } from '../../../../support/workbench/settings.mjs';
 
 const baseUrl = process.env.BOXTEAM_BROWSER_BASE_URL;
 const resultPath = process.env.BOXTEAM_BROWSER_RESULT_PATH;
@@ -66,7 +66,7 @@ try {
   const owners = targets.map(wireOwner);
   expect(targets[0].workspaceId).not.toBe(targets[1].workspaceId);
   result.targets = targets;
-  await writeWorkspaceSettings({ page, command }, { 'files.autoSave': 'off', 'search.maxResults': 2, 'search.useIgnoreFiles': false,
+  await writeUserSettings({ page, command }, { 'files.autoSave': 'off', 'search.maxResults': 2, 'search.useIgnoreFiles': false,
     'search.exclude': { '**/node_modules': false } });
   const resource = owner => page.evaluate(owner => globalThis.workbench.URI.from({ scheme: 'boxteam-file', authority: owner.gatewayId,
     path: `/${owner.workspaceId}/${encodeURIComponent(owner.rootUri)}/a.coverage.txt` }).toString(), owner);

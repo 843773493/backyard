@@ -22,6 +22,11 @@ class ModelSource:
     def to_dict(self) -> dict[str, str]:
         return asdict(self)
 
+    def to_extensions(self) -> dict[str, object]:
+        return {MODEL_SOURCE_EXTENSION: {
+            "extension_version": "1", "protection": "public", "value": self.to_dict(),
+        }}
+
     @classmethod
     def from_dict(cls, value: object) -> ModelSource | None:
         """历史没有完整来源时保持未知，禁止用旧 Provider ID 补齐。"""

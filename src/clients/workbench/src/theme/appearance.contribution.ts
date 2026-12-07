@@ -7,7 +7,7 @@ import { INotificationService } from '../../upstream/src/vs/platform/notificatio
 import { ILogService } from '../../upstream/src/vs/platform/log/common/log.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../upstream/src/vs/workbench/common/contributions.js';
 import { TITLE_BAR_ACTIVE_FOREGROUND, TITLE_BAR_INACTIVE_FOREGROUND } from '../../upstream/src/vs/workbench/common/theme.js';
-import { resolvePluginTheme, pluginThemeAssetUrl } from '../extensions/packages/pluginThemes.js';
+import { getPluginThemePreview, onDidChangePluginThemePreview, resolvePluginTheme, pluginThemeAssetUrl } from '../extensions/packages/pluginThemes.js';
 import { watchPluginInventory } from '../../../web/src/api/pluginInventory.js';
 import type { PluginInventoryResultDTO } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
@@ -80,6 +80,7 @@ class AppearanceContribution extends Disposable {
     this._register(this.configuration.onDidChangeConfiguration(event => {
       if (event.affectsConfiguration(APPEARANCE_SETTING)) this.apply();
     }));
+    this._register(onDidChangePluginThemePreview(() => this.apply()));
     this._register(this.layout.onDidAddContainer(({ container }) => {
       this.paint(container);
       publishResourceAppearance(container.ownerDocument, getTerminalTheme(this.themes.getColorTheme()));
@@ -222,14 +223,15 @@ class AppearanceContribution extends Disposable {
   }
   private async applyCurrent(signal: AbortSignal): Promise<void> {
     const settings = readAppearanceSettings(this.configuration.getValue(APPEARANCE_SETTING));
-    const selection = settings.theme;
+    const preview = getPluginThemePreview();
+    const selection = preview === undefined ? settings.theme : preview;
     const sceneSelection = settings.overrides.background?.scene;
     const pluginScene = sceneSelection && !('source' in sceneSelection) ? sceneSelection : undefined;
     let resolved: ResolvedTheme | null = null;
     let independent: ResolvedTheme | null = null;
     const warnings = new Set<string>();
     const gatewayId = this.gatewayId;
-    if (gatewayId && (selection?.gateway_id === gatewayId || pluginScene?.gateway_id === gatewayId)) {
+    if (gatewayId && [selection, settings.theme, pluginScene].some(theme => theme?.gateway_id === gatewayId)) {
       this.observeInventory(gatewayId);
     } else {
       this.inventoryWatch.clear(); this.inventory = undefined;

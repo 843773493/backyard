@@ -4,7 +4,7 @@ import { writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../../harness/js/run-context.mjs';
-import { writeWorkspaceSettings } from '../../../../support/workbench/settings.mjs';
+import { writeUserSettings } from '../../../../support/workbench/settings.mjs';
 
 const required = name => {
   const value = process.env[name];
@@ -111,7 +111,7 @@ try {
     // CodeEditorWidget 把模型语言登记在宿主容器，内部 .monaco-editor 是渲染节点。
     await expect.poll(() => editor(1).evaluate(node => node.closest('[data-mode-id]')?.getAttribute('data-mode-id'))).toBe(id);
   };
-  await writeWorkspaceSettings({ page, command }, { 'files.autoSave': 'off' });
+  await writeUserSettings({ page, command }, { 'files.autoSave': 'off' });
   // 先通过原命令关闭初始 README，之后才能把关闭 A 视为释放该组最后一个编辑器。
   await command('workbench.action.closeAllEditors');
   await expect(groups).toHaveCount(1);

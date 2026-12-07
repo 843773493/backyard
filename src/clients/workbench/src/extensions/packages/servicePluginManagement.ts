@@ -31,6 +31,8 @@ import { PluginScope, pluginActions, pluginStateLabel, pluginIcon, pluginDescrip
 import { installedPluginGroups, type InstalledPlugin } from './pluginInventory.js';
 import { PluginEditorInput } from './pluginEditor.js';
 import { installPackageFromView, uninstallPackageFromView, pluginGatewayLabel } from './pluginInstallation.js';
+import { updatePlugins } from './pluginUpdates.js';
+import { cleanupBundledPlugins } from './pluginCleanup.js';
 import { IEditorService, SIDE_GROUP } from '../../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { DisposableStore } from '../../../upstream/src/vs/base/common/lifecycle.js';
 import { SettingsEditor2Input } from '../../../upstream/src/vs/workbench/services/preferences/common/preferencesEditorInput.js';
@@ -69,6 +71,7 @@ export class ServicePluginPackagesView extends ViewPane {
   private query = '';
   private controls: HTMLElement | undefined;
   private state: PluginScope | undefined;
+  private updating = false;
   private readonly packageActions = this._register(new DisposableStore());
   private readonly rememberedWorkspaces = new Map<string, string>();
   private useInitialWorkspace = true;
@@ -140,8 +143,37 @@ export class ServicePluginPackagesView extends ViewPane {
     this._register(toolbar.onDidRun(({ error }) => { if (error) this.notifications.error(error instanceof Error ? error : errorMessage(error)); }));
     const moreAction = this._register(new Action('plugins.manage', t('plugins.scopeMenu'), 'codicon codicon-ellipsis', true, () => {
       const target = { ...managementGateway('extensions') };
-      const actions = [new Action('plugins.install', t('plugins.installPackage'), undefined, true,
-        () => this.runOperation(() => this.commands.executeCommand('boxteam.plugins.installPackage', target)))];
+      const state = this.state;
+      const scopeLabel = state && this.scopeChoices.find(choice => choice.scope === state.scope
+        && choice.workspaceId === state.workspace?.workspace_id)?.text;
+      const actions = [
+        new Action('plugins.updateAll', t('plugins.updateAll'), undefined, Boolean(state?.inventory && scopeLabel) && !this.updating, async () => {
+          if (!state?.inventory || !scopeLabel || state !== this.state || this.updating) return;
+          this.updating = true;
+          try {
+            const checkSelection = () => {
+              if (this.scope !== state.scope || this.workspaceTarget?.workspace_id !== state.workspace?.workspace_id
+                || this.targetKey(managementGateway('extensions')) !== this.targetKey(state.target)) {
+                throw new Error(t('plugins.operationTargetChanged'));
+              }
+            };
+            await this.runTargetOperation(lifecycle => updatePlugins(state.target, state.scope, state.workspace, scopeLabel, lifecycle, checkSelection, {
+              dialogs: this.dialogs, notifications: this.notifications, progress: this.progress, quickInput: this.quickInput,
+            }), state.lifecycle.entryGatewayId);
+          } finally { this.updating = false; }
+        }),
+        new Action('plugins.install', t('plugins.installPackage'), undefined, true,
+          () => this.runOperation(() => this.commands.executeCommand('boxteam.plugins.installPackage', target))),
+        new Action('plugins.cleanupBundled', t('plugins.cleanupBundled'), undefined, Boolean(state?.inventory),
+          () => this.runTargetOperation(lifecycle => cleanupBundledPlugins({
+            gateway_id: target.gateway_id, gateway_connection_id: target.gateway_connection_id,
+          }, this.dialogs, () => {
+            lifecycle.check();
+            if (this.targetKey(target) !== this.targetKey(managementGateway('extensions'))) {
+              throw new Error(t('plugins.operationTargetChanged'));
+            }
+          }, lifecycle.signal), state?.lifecycle.entryGatewayId)),
+      ];
       actions.push(new Action('plugins.sources', t('plugins.manageSources'), undefined, true,
         () => this.runOperation(() => this.commands.executeCommand('boxteam.plugins.manageSources', target))));
       this.pluginMenus.showContextMenu({ getAnchor: () => toolbar.domNode.querySelector<HTMLElement>('.action-item:last-child')!, getActions: () => actions,

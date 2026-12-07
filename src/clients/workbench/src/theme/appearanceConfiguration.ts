@@ -125,7 +125,7 @@ registerAction2(class extends Action2 {
   }
   async run(accessor: ServicesAccessor, advanced = false): Promise<void> {
     const options: IOpenSettingsOptions & SettingsCategoryOptions = {
-      settingsCategory: 'client', jsonEditor: false, ...(advanced ? { revealSetting: { key: APPEARANCE_SETTING } } : { managementPage: 'theme', query: '' }),
+      settingsCategory: 'client', settingsSection: 'appearance', jsonEditor: false, revealAppearanceAdvanced: advanced,
     };
     await accessor.get(IPreferencesService).openSettings(options);
   }

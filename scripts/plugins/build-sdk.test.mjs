@@ -25,8 +25,8 @@ for (const language of ["node", "python"]) {
     cpSync(path.join(projectRoot, "resources/logging/runtime-contract.json"), path.join(root, "resources/logging/runtime-contract.json"));
     writeFileSync(path.join(root, "package.json"), JSON.stringify({ version: "1.2.3", dependencies: { "@boxteam/plugin-sdk": "file:stale.tgz" } }));
     writeFileSync(path.join(root, "pyproject.toml"), '[project]\nname = "sdk-consumer"\nversion = "1.2.3"\ndependencies = ["boxteam-plugin-sdk==1.2.3"]\n[tool.uv.sources]\nboxteam-plugin-sdk = { path = "stale.whl" }\n');
-    const options = { projectRoot: root, language, outputRoot: path.join(runRoot, `${language}-archives`) };
-    let first, original, second;
+    // 发行入口从隔离项目的默认 out/sdk 取制品，不在另一个输出目录重复编译。
+    const options = { projectRoot: root, language };
     const source = path.join(root, "sdk", language, "src", language === "node" ? "index.ts" : "boxteam_plugin_sdk/__init__.py");
     // checkout 的权限受 umask 影响；内容相同的 SDK 不能因权限位不同而拒绝冻结安装。
     if (process.platform !== "win32") chmodSync(source, 0o600);
@@ -93,7 +93,6 @@ for (const language of ["node", "python"]) {
       expect(checked.status).toBe(1);
       expect(checked.stderr).toContain("TS2322");
       writeFileSync(source, originalSource);
-      buildLocal();
       const snapshotProbe = path.join(root, "snapshot-probe.mjs");
       writeFileSync(snapshotProbe, `
         import assert from 'node:assert/strict';
@@ -131,12 +130,18 @@ for (const language of ["node", "python"]) {
       writeFileSync(path.join(artifacts, "release-snapshot.json"), JSON.stringify(snapshot));
       expect(snapshot.status, snapshot.stdout + snapshot.stderr).toBe(0);
     }
-    first = buildPluginSdk(options);
-    original = readFileSync(first.archive);
-    rmSync(path.join(options.outputRoot, "inputs"), { recursive: true });
+    const first = buildPluginSdk(options);
+    expect(first.version).not.toBe("1.2.3");
+    const original = readFileSync(first.archive);
+    const productManifest = path.join(root, "package.json");
+    const product = JSON.parse(readFileSync(productManifest, "utf8"));
+    writeFileSync(productManifest, JSON.stringify({ ...product, version: "1.2.4" }, null, 2) + "\n");
+    expect(prepare(["--check"]).status).toBe(0);
+    rmSync(path.join(root, "out/sdk/inputs"), { recursive: true });
     const beforeConcurrentEdit = readFileSync(source);
     const originalSpawn = Bun.spawnSync;
     let concurrentEdit = false;
+    let second;
     try {
       if (language === "node") Bun.spawnSync = (command, spawnOptions) => {
         if (command[1]?.endsWith("build.mjs")) {
@@ -151,6 +156,7 @@ for (const language of ["node", "python"]) {
       writeFileSync(source, beforeConcurrentEdit);
     }
     if (language === "node") expect(concurrentEdit).toBe(true);
+    expect(second.version).toBe(first.version);
     expect(second.digest).toBe(first.digest);
     writeFileSync(source, readFileSync(source, "utf8") + (language === "node" ? "\nexport const sdkBuildProbe = \"updated SDK content\";\n" : "\n# updated SDK content\n"));
     const changed = buildPluginSdk(options);

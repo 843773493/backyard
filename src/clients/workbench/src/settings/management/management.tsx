@@ -10,6 +10,7 @@ import { INotificationService } from '../../../upstream/src/vs/platform/notifica
 import { ILogService } from '../../../upstream/src/vs/platform/log/common/log.js';
 import { IViewsService } from '../../../upstream/src/vs/workbench/services/views/common/viewsService.js';
 import { IEditorService } from '../../../upstream/src/vs/workbench/services/editor/common/editorService.js';
+import { IPreferencesService } from '../../../upstream/src/vs/workbench/services/preferences/common/preferences.js';
 import { gateway } from '../../workspace/agentApi.js';
 import { ThreadInput } from '../../sessions/threadInput.js';
 import { getSession } from '../../../../web/src/api/session/sessions.js';
@@ -28,24 +29,29 @@ import { notifyPluginCommandGatewayReconnected } from '../../extensions/pluginCo
 import { watchChannelSnapshot } from '../../../../web/src/api/gateway/channels.js';
 import type { SessionNavigation } from '../../sessions/navigation/sessionNavigation.js';
 import type { SourceSettings } from '../sources/editor.js';
-import { settingsCategories, type AppearancePage, type ManagementPage, type SettingsCategory, type SettingsCategoryOptions } from '../categories.js';
+import { isAppearanceSection, settingsCategories, type ManagementPage, type SettingsCategory, type SettingsCategoryOptions } from '../categories.js';
 import { settingsSourceScope } from '../sources/sourceOwner.js';
 import { CompactionPolicyCatalog } from '../models/compactionPolicyCatalog.js';
-import { BackgroundSettings } from './backgroundSettings.js';
-import { PluginThemeSetting } from './pluginThemeSetting.js';
+import { AppearanceSettingsPage } from './appearanceSettings.js';
+import { captureAppearanceReadingState, type AppearanceReadingState } from './appearanceReadingState.js';
 import { networkSettings } from './networkSettings.js';
 import { selectPluginTheme } from '../../extensions/packages/pluginThemes.js';
 import { t } from '../../../../shared/core/i18n/index.js';
 import styles from './management.css?text';
 import './management.css';
 
-const pageCategory = { connections: 'connections', credentials: 'connections', runtime: 'runtime', diagnostics: 'observability', theme: 'client', background: 'client', channels: 'plugins', network: 'network' } as const;
+const pageCategory = { connections: 'connections', credentials: 'connections', runtime: 'runtime', diagnostics: 'observability', appearance: 'client', channels: 'plugins', network: 'network' } as const;
 const pageTitle = { connections: 'gateway.control.connections', credentials: 'gateway.control.connectionsAndCredentials',
-  runtime: 'gateway.control.runtime', diagnostics: 'gateway.control.diagnostics', theme: 'appearance.themeTab', background: 'appearance.backgroundTab',
+  runtime: 'gateway.control.runtime', diagnostics: 'gateway.control.diagnostics', appearance: 'settings.client.appearance',
   channels: 'channels.title', network: 'settings.category.network' } as const;
 
+export interface ManagementViewState {
+  page: keyof typeof pageCategory | null;
+  appearance?: AppearanceReadingState;
+}
+
 function compactionCatalogTarget(source: SourceSettings | undefined, request: SettingsCategoryOptions,
-  page: ManagementPage | 'network' | undefined): GatewayWorkspaceRequestTarget | undefined {
+  page: keyof typeof pageCategory | undefined): GatewayWorkspaceRequestTarget | undefined {
   const location = source?.location;
   if (page || request.settingsSection !== 'context' || !location?.workspace_id || !source) return undefined;
   const document = source.document;
@@ -63,8 +69,9 @@ export class SettingsManagementView extends Disposable {
   private readonly ready: Promise<void>;
   private category: SettingsCategory = 'client';
   private source?: SourceSettings;
-  private page?: ManagementPage | 'network';
+  private page?: keyof typeof pageCategory;
   private request: SettingsCategoryOptions = {};
+  private restoreAppearance?: AppearanceReadingState;
   private dialog?: 'ssh' | 'external-device';
   private revision = 0;
   private paneVisible = true;
@@ -82,6 +89,7 @@ export class SettingsManagementView extends Disposable {
     @IViewsService private readonly views: IViewsService,
     @IContextMenuService private readonly menus: IContextMenuService,
     @IEditorService private readonly editors: IEditorService,
+    @IPreferencesService private readonly preferences: IPreferencesService,
     @ILogService log: ILogService) {
     super();
     element.className = 'settings-management-view';
@@ -93,7 +101,7 @@ export class SettingsManagementView extends Disposable {
     this.body.className = 'settings-management-body';
     element.append(this.header, this.body);
     this.toolbar = this._register(new ToolBar(toolbarContainer, menus, {
-      actionViewItemProvider: (action, options) => ['configuration', 'theme', 'background', 'advancedAppearance'].some(id => action.id === 'settings.management.' + id)
+      actionViewItemProvider: (action, options) => action.id === 'settings.management.configuration'
         ? new ActionViewItem(undefined, action, { ...options, icon: false, label: true }) : undefined,
     }));
     this.surface = this._register(new ReactSurface(this.body, [...productStyles, styles], message => log.error(message)));
@@ -106,7 +114,7 @@ export class SettingsManagementView extends Disposable {
     resize.observe(element);
     this._register({ dispose: () => resize.disconnect() });
     this._register({ dispose: workspaceContext.subscribe(() => { if (this.page) this.render(); }) });
-    this._register(configuration.onDidChangeConfiguration(event => { if ((this.page === 'theme' || this.page === 'background') && event.affectsConfiguration(APPEARANCE_SETTING)) this.render(); }));
+    this._register(configuration.onDidChangeConfiguration(event => { if (this.page === 'appearance' && event.affectsConfiguration(APPEARANCE_SETTING)) this.render(); }));
     this.ready = workspaceContext.ensureReady().then(() => {
       if (this._store.isDisposed) return;
       this.lifetime = this._register(createManagementTargetLifecycle(t('workbench.settings.reopenSource')));
@@ -118,29 +126,44 @@ export class SettingsManagementView extends Disposable {
     this._register({ dispose: () => this.channelObservation?.controller.abort() });
   }
   get active(): boolean { return this.page !== undefined; }
+  get viewState(): ManagementViewState {
+    const appearance = this.page === 'appearance' && this.surface.content.querySelector<HTMLElement>('.appearance-settings');
+    return { page: this.page ?? null, ...(appearance ? { appearance: captureAppearanceReadingState(appearance) } : {}) };
+  }
   get headerHeight(): number { return this.element.style.display === 'none' ? 0 : this.element.offsetHeight; }
-  show(category: SettingsCategory, source: SourceSettings | undefined, request: SettingsCategoryOptions = {}, searching = false): void {
+  show(category: SettingsCategory, source: SourceSettings | undefined, request: SettingsCategoryOptions = {}, searching = false,
+    restored?: ManagementViewState): void {
     const preservePage = this.category === category && (this.source !== undefined || this.page !== undefined);
     const previousPage = this.page;
-    if (this.category === category && this.source === source && request.managementPage === undefined && !searching) {
+    if (category === 'client') this.dialog = undefined;
+    else if (this.category === category && this.source === source && request.managementPage === undefined && !searching) {
       request = { ...this.request, ...request, managementPage: undefined };
     } else this.dialog = undefined;
     this.category = category; this.source = source; this.request = request;
     const localConnections = category === 'connections' && source?.location.gateway_id === workspaceContext.getSnapshot().gatewayId;
-    this.page = searching ? undefined : category === 'network' ? (source ? 'network' : undefined)
-      : request.managementPage ?? (preservePage ? previousPage : localConnections ? 'connections' : undefined);
+    const defaultPage = preservePage ? previousPage : localConnections ? 'connections' : undefined;
+    this.page = searching ? undefined : category === 'client' ? (isAppearanceSection(request.settingsSection) ? 'appearance' : undefined)
+      : category === 'network' ? (source ? 'network' : undefined)
+      : request.managementPage ?? (restored ? restored.page ?? undefined : defaultPage);
+    this.restoreAppearance = this.page === 'appearance' ? restored?.appearance : undefined;
     if (this.page && pageCategory[this.page] !== category) this.page = undefined;
     if (this.page === 'channels' && source?.location.workspace_id) this.page = undefined;
     this.updateActions(); this.render();
   }
-  hide(): void { this.page = undefined; this.dialog = undefined; this.surface.render(null); this.element.style.display = 'none'; this.visible(false); this.updateActions(); }
+  hide(): void { this.page = undefined; this.restoreAppearance = undefined; this.dialog = undefined; this.surface.render(null); this.element.style.display = 'none'; this.visible(false); this.updateActions(); }
   setVisible(visible: boolean): void { this.paneVisible = visible; this.updateActions(); this.render(); }
   updateConfiguration(source: SourceSettings): void {
     if (this.page === 'network' && this.paneVisible && this.source === source) {
       this.surface.render(networkSettings(source, () => this.lifetime.check(), this.notifications));
     }
   }
-  focus(): void { if (!this.surface.focus('button, input, select, summary')) this.toolbar.focus(); }
+  focus(): void {
+    const appearance = this.restoreAppearance && this.surface.content.querySelector<HTMLElement>('.appearance-settings');
+    if (appearance) {
+      // Tab 回焦不应把已经恢复的正文滚回首个按钮。
+      appearance.focus({ preventScroll: true });
+    } else if (!this.surface.focus('button, input, select, summary')) this.toolbar.focus();
+  }
   private run(action: () => Promise<unknown> | void): void {
     this.ready.then(() => { this.lifetime.check(); return action(); }).catch(error => {
       if (!this._store.isDisposed) this.notifications.error(error instanceof Error ? error : String(error));
@@ -173,13 +196,11 @@ export class SettingsManagementView extends Disposable {
     };
     const pages: ManagementPage[] = this.category === 'connections' ? ['connections', 'credentials']
       : this.category === 'plugins' && (this.channelsAvailable || this.page === 'channels') ? ['channels']
-      : this.category === 'runtime' ? ['runtime'] : this.category === 'observability' ? ['diagnostics'] : this.category === 'client' && !this.page ? ['theme', 'background'] : [];
+      : this.category === 'runtime' ? ['runtime'] : this.category === 'observability' ? ['diagnostics'] : [];
     const pageActions = pages.map(page => action('settings.management.' + page, t(pageTitle[page]),
       page === 'connections' || page === 'channels' ? 'plug' : page === 'credentials' ? 'shield' : page === 'runtime' ? 'pulse' : page === 'diagnostics' ? 'output' : 'file-media', () => openPage(page)));
     const actions = this.page ? [] : pageActions;
     const secondary: IAction[] = this.page ? pageActions : [];
-    if (this.category === 'client' && !this.page) actions.push(action('settings.management.advancedAppearance',
-      t('appearance.advancedTab'), 'settings-gear', () => this.commands.executeCommand('boxteam.appearance.open', true)));
     if (this.page === 'connections' || this.page === 'credentials') actions.push(action('settings.management.add',
       t(this.page === 'credentials' ? 'gateway.inbound.addDevice' : 'gateway.connection.addSsh'), 'add', () => {
         // 已有连接草稿时回到输入，不把编辑中的连接替换成新增表单。
@@ -192,8 +213,8 @@ export class SettingsManagementView extends Disposable {
         this.request = { ...this.request, revealRuntimeWorkspace: undefined };
         this.updateActions(); this.render();
       }));
-    if (this.page) {
-      if (this.category !== 'client') secondary.push(action('settings.management.refresh', t('gateway.common.refresh'), 'refresh', async () => {
+    if (this.page && this.page !== 'appearance') {
+      secondary.push(action('settings.management.refresh', t('gateway.common.refresh'), 'refresh', async () => {
         if (this.page !== 'channels') await this.navigation('refresh');
         this.revision++; this.render();
       }));
@@ -235,11 +256,10 @@ export class SettingsManagementView extends Disposable {
     const location = this.source?.location;
     const catalogTarget = compactionCatalogTarget(this.source, this.request, this.page);
     const inlineCatalog = catalogTarget !== undefined;
-    this.heading.textContent = this.page ? t(this.category === 'client' ? 'appearance.title' : pageTitle[this.page]) : t(settingsCategories.find(category => category.id === this.category)!.label);
+    this.heading.textContent = t(this.page ? pageTitle[this.page] : settingsCategories.find(category => category.id === this.category)!.label);
     this.heading.title = this.heading.textContent;
     this.element.style.display = this.paneVisible && (this.page || inlineCatalog || this.toolbar.getItemsLength()) ? '' : 'none';
     this.element.classList.toggle('is-active', !!this.page);
-    this.element.classList.toggle('is-appearance', this.category === 'client');
     this.element.classList.toggle('is-inline', inlineCatalog);
     this.header.style.display = inlineCatalog ? 'none' : '';
     this.body.style.display = this.page || inlineCatalog ? '' : 'none';
@@ -254,8 +274,8 @@ export class SettingsManagementView extends Disposable {
       this.surface.render(networkSettings(this.source!, () => this.lifetime.check(), this.notifications));
       return;
     }
-    if (this.page === 'theme' || this.page === 'background') {
-      this.renderAppearance(this.page);
+    if (this.page === 'appearance') {
+      this.renderAppearance();
       return;
     }
     const snapshot = workspaceContext.getSnapshot();
@@ -300,13 +320,8 @@ export class SettingsManagementView extends Disposable {
     /></WarmConfirmProvider>);
   }
 
-  private renderAppearance(page: AppearancePage): void {
+  private renderAppearance(): void {
     const appearance = readAppearanceSettings(this.configuration.getValue(APPEARANCE_SETTING));
-    const navigate = (next: AppearancePage) => {
-      this.page = next;
-      this.request = { ...this.request, themePlugin: undefined };
-      this.render();
-    };
     const updateBackground = (patch: BackgroundOverride) => updateAppearanceSettings(this.configuration, current => {
       this.lifetime.check();
       const background = { ...current.overrides.background, ...patch };
@@ -325,30 +340,12 @@ export class SettingsManagementView extends Disposable {
       else delete overrides.background;
       return { ...current, overrides };
     });
-    this.surface.render(<div className="appearance-settings" data-management-page={page}>
-      <nav className="appearance-nav" aria-label={t('appearance.title')}>
-        {(['theme', 'background'] as const).map(item => <button key={item} type="button" className="button-with-icon"
-          aria-current={page === item ? 'page' : undefined} onClick={() => navigate(item)}>{t(pageTitle[item])}</button>)}
-        <button type="button" className="button-with-icon" onClick={() => this.run(() => this.commands.executeCommand('boxteam.appearance.open', true))}>
-          {t('appearance.advancedTab')}
-        </button>
-      </nav>
-      {page === 'theme' ? <>
-        <section className="appearance-section">
-          <h3>{t('appearance.baseColors')}</h3>
-          <p>{t('gateway.theme.workbenchThemeDetail')}</p>
-          <button type="button" className="button-with-icon" onClick={() => this.run(() => this.commands.executeCommand('workbench.action.selectTheme'))}>
-            {t('gateway.theme.selectColorTheme')}
-          </button>
-        </section>
-        <section className="appearance-section">
-          <h3>{t('appearance.pluginThemes')}</h3>
-          <p>{t('appearance.pluginThemeHelp')}</p>
-          <PluginThemeSetting gatewayId={this.lifetime.entryGatewayId} plugin={this.request.themePlugin} settings={appearance}
-            onChange={selection => this.run(() => selectPluginTheme(this.configuration, selection))} />
-        </section>
-      </> : <BackgroundSettings gatewayId={this.lifetime.entryGatewayId}
-        settings={appearance} update={updateBackground} />}
-    </div>);
+    this.surface.render(<AppearanceSettingsPage gatewayId={this.lifetime.entryGatewayId} settings={appearance}
+      readingState={this.restoreAppearance}
+      revealAdvanced={this.request.revealAppearanceAdvanced}
+      updateBackground={updateBackground}
+      selectColorTheme={() => this.run(() => this.commands.executeCommand('workbench.action.selectTheme'))}
+      selectTheme={selection => this.run(() => selectPluginTheme(this.configuration, selection))}
+      openJson={() => this.run(() => this.preferences.openUserSettings({ jsonEditor: true, revealSetting: { key: APPEARANCE_SETTING, edit: true } }))} />);
   }
 }

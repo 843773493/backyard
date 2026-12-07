@@ -169,14 +169,14 @@ class GatewaySkillSourceOwner:
         for binding in bindings:
             key = binding.package_id, binding.plugin_id, binding.workspace_id
             current = self._plugin_skills.get(key)
-            candidates[key] = (current if current is not None and current.binding == binding
+            candidates[key] = (current if current is not None and current.binding.same_execution(binding)
                                else self._plugin_candidate(binding, packages))
         self._validate_plugin_candidates(candidates)
 
     def publish_plugin(self, binding: PluginBinding, packages: PluginPackageStore) -> None:
         key = binding.package_id, binding.plugin_id, binding.workspace_id
         previous = self._plugin_skills.get(key)
-        if previous is not None and previous.binding == binding:
+        if previous is not None and previous.binding.same_execution(binding):
             return
         candidate = self._plugin_candidate(binding, packages)
         candidates = {**self._plugin_skills, key: candidate}

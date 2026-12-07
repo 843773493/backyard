@@ -125,8 +125,7 @@ try {
   const withdrawAll = page.getByRole('menuitem', { name: '撤回全部排队消息', exact: true });
   await expect(withdrawAll).toBeVisible();
   await withdrawAll.press('Escape');
-  await queuedActions.click();
-  await menu.getByRole('menuitem', { name: '撤回排队消息', exact: true }).click();
+  await rows.last().getByRole('button', { name: '撤回排队消息', exact: true }).click();
   await expect(rows).toHaveCount(2);
   await expect.poll(order).toEqual(['B 用户回答', 'A 普通消息']);
   await page.setViewportSize({ width: 1280, height: 900 });

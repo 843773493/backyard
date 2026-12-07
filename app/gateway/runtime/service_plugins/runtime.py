@@ -36,7 +36,7 @@ from app.core.env import get_project_root
 from app.core.failures import report_failure
 from app.core.file_permissions import restrict_private_path_access
 from app.core.shielded_cleanup import run_sync_shielded
-from app.gateway.plugins.dependencies import validate_runtime_target
+from app.gateway.plugins.dependencies import validate_gateway_runtime_target
 from app.gateway.plugins.packages import PluginPackageStore
 from app.gateway.plugins.sources import plugin_sources
 from app.gateway.runtime.process_lifecycle import (
@@ -293,17 +293,10 @@ class GatewayPluginRuntime:
         # 安装校验整包；运行准入只核当前插件，不能让兄弟插件的环境要求串扰。
         runtimes = {entry.runtime for entry in package.manifest.plugins
                     if entry.id == binding.plugin_id and entry.runtime is not None}
-        if not runtimes:
-            return
-        node_executable = os.environ.get("BOXTEAM_NODE_BIN")
-        if "node" in runtimes and (not node_executable or not Path(node_executable).is_absolute()):
-            raise ValueError("Node 插件需要已配置的绝对 BOXTEAM_NODE_BIN，不临时发现或下载")
-        if package.manifest.target is None:
-            raise RuntimeError("代码插件包缺少目标运行环境")
-        validate_runtime_target(package.manifest.target, runtimes=runtimes,
-            node_executable=node_executable, python_executable=resolve_python_executable())
-        self.packages.validate_runtime_dependencies(binding.package_id, binding.package_version,
-            plugin_id=binding.plugin_id)
+        if runtimes:
+            validate_gateway_runtime_target(package.manifest.target, runtimes=runtimes)
+            self.packages.validate_runtime_dependencies(binding.package_id, binding.package_version,
+                plugin_id=binding.plugin_id)
 
     def validate(self, payload: dict[str, object]) -> None:
         plugin_sources(payload)
@@ -446,7 +439,7 @@ class GatewayPluginRuntime:
             parameters_revision = config_revision({"parameters": values})
             same_parameters = (
                 previous is not None
-                and previous.binding == binding
+                and previous.binding.same_execution(binding)
                 and previous.parameters_revision == parameters_revision
                 and not restart
             )
@@ -460,7 +453,7 @@ class GatewayPluginRuntime:
                 and previous.error is None
             )
             # revision 已由原配置 owner 核验；无关配置提交不要求给插件重复交接。
-            if restart and (previous is None or previous.binding != binding):
+            if restart and (previous is None or not previous.binding.same_execution(binding)):
                 raise ValueError("重启基线已失效，请读取原绑定")
             if same_parameters:
                 assert previous is not None
@@ -468,6 +461,7 @@ class GatewayPluginRuntime:
                 if previous.state == "ready":
                     self.skill_sources.publish_plugin(binding, self.packages)
                 if not needs_adopted_channel_reconcile:
+                    previous.binding = binding
                     previous.parameters = values
                     previous.revision = revision
                     self._publish()
@@ -475,7 +469,7 @@ class GatewayPluginRuntime:
             declaration = self.declaration(binding)
             if restart and (not binding.enabled or declaration.runtime is None):
                 raise ValueError("只有已开启的代码插件可以重启")
-            if (previous is not None and previous.binding == binding and previous.state == "ready"
+            if (previous is not None and previous.binding.same_execution(binding) and previous.state == "ready"
                     and not restart and declaration.contributes.channels
                     and (needs_adopted_channel_reconcile
                          or _only_channel_accounts_changed(previous.parameters, values))):
@@ -507,7 +501,7 @@ class GatewayPluginRuntime:
             if previous is not None and binding.enabled and declaration.runtime is not None:
                 runtime_parameters = await self._start_parameters(slot, delivered_parameters)
             if previous is not None:
-                if previous.binding != binding:
+                if not previous.binding.same_execution(binding):
                     self.skill_sources.remove_plugin(key)
                 previous_version = previous.process_version or previous.binding.package_version
                 try:
@@ -631,7 +625,7 @@ class GatewayPluginRuntime:
             environment["WORKSPACE_ROOT"] = str(self.workspace_root(slot.binding.workspace_id))
             environment["BOXTEAM_WORKSPACE_ID"] = slot.binding.workspace_id
         environment["BOXTEAM_PLUGIN_INSTANCE"] = PluginRuntimeIdentity.model_validate({
-            **slot.binding.model_dump(exclude={"enabled"}), "gateway_id": self.gateway_id,
+            **slot.binding.model_dump(exclude={"enabled", "pinned"}), "gateway_id": self.gateway_id,
             "instance_scope": slot.declaration.instance_scope,
             "instance_id": instance_id, "management_protocol_version": 1, "extension_contract_version": 1,
             "services": [service.model_dump() for service in slot.declaration.contributes.services]}).model_dump_json()
@@ -847,7 +841,7 @@ class GatewayPluginRuntime:
     def service(self, binding: PluginBinding, *, service_id: str, instance_id: str,
                 websocket: bool = False) -> tuple[str, str, asyncio.Event, str]:
         slot = self.slots.get(self.key(binding))
-        if slot is None or slot.binding != binding:
+        if slot is None or not slot.binding.same_execution(binding):
             raise LookupError("插件绑定不可用或版本已切换")
         if not binding.enabled or slot.state != "ready" or slot.receipt is None:
             raise LookupError(f"插件尚未就绪: state={slot.state}, error={slot.error}")

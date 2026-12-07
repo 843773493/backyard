@@ -596,6 +596,7 @@ class RolloutCheckpointPersistenceMixin:
                 session_id=owner.session_id,
                 thread_id=owner.thread_id,
                 timestamp=timestamp,
+                active_head_checkpoint_id=active_head_checkpoint_id,
             )
             branch_cursor = connection.execute(
                 "UPDATE branches SET head_view_id = ?, head_checkpoint_id = ?, updated_at = ? WHERE branch_id = ?",

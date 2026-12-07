@@ -3,7 +3,7 @@ import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { consumeSseResponse, decodeJsonSseData, defineSseEvent } from '../../../../../src/shared/sse.js';
 import { TestRunContext } from '../../../../harness/js/run-context.mjs';
-import { writeWorkspaceSettings } from '../../../../support/workbench/settings.mjs';
+import { writeUserSettings } from '../../../../support/workbench/settings.mjs';
 
 const baseUrl = process.env.BOXTEAM_BROWSER_BASE_URL, output = process.env.BOXTEAM_BROWSER_RESULT_PATH;
 if (!baseUrl || !output) throw new Error('搜索诊断缺少运行参数');
@@ -87,7 +87,7 @@ try {
     await globalThis.workbench.commands.executeCommand(id, ...args);
   }, { id, args });
   await command('_workbench.open', session.uri);
-  await writeWorkspaceSettings({ page, command }, { 'search.maxResults': 1, 'files.autoSave': 'off' });
+  await writeUserSettings({ page, command }, { 'search.maxResults': 1, 'files.autoSave': 'off' });
   result.phase = 'quick-info-and-limit';
   await command('workbench.action.quickOpen', '%noticeword');
   const quick = page.locator('.quick-input-widget');
@@ -99,7 +99,7 @@ try {
   const quickReads = result.searches.filter(item => item.request.queries.some(query => query.query === 'noticeword'));
   expect(quickReads).toHaveLength(1);
   await page.keyboard.press('Escape');
-  await writeWorkspaceSettings({ page, command }, { 'search.maxResults': 10, 'files.autoSave': 'off' });
+  await writeUserSettings({ page, command }, { 'search.maxResults': 10, 'files.autoSave': 'off' });
   result.phase = 'editor-info-and-warning';
   await command('search.action.openEditor', { query: 'noticeword', location: 'new', triggerSearch: true,
     contextLines: 1, useExcludeSettingsAndIgnoreFiles: false, onlyOpenEditors: false });

@@ -3,15 +3,15 @@ import { expect } from 'playwright/test';
 import { pasteEditorText } from './file-preview.mjs';
 
 /** 只读实际存储，用于核对产品保存结果，不替设置服务写入。 */
-export async function readSavedSettings(page, database = { name: 'boxteam-workbench-files', version: 1, store: 'files' }) {
-  return page.evaluate(async database => {
+export async function readSavedSettings(page) {
+  return page.evaluate(async () => {
     const db = await new Promise((resolve, reject) => {
-      const request = indexedDB.open(database.name, database.version);
+      const request = indexedDB.open('vscode-web-db');
       request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
     });
     try {
       return await new Promise((resolve, reject) => {
-        const transaction = db.transaction(database.store), request = transaction.objectStore(database.store).openCursor(), settings = {};
+        const transaction = db.transaction('vscode-userdata-store'), request = transaction.objectStore('vscode-userdata-store').openCursor(), settings = {};
         request.onsuccess = () => {
           const cursor = request.result;
           if (!cursor) return;
@@ -23,7 +23,7 @@ export async function readSavedSettings(page, database = { name: 'boxteam-workbe
         transaction.onabort = () => reject(transaction.error);
       });
     } finally { db.close(); }
-  }, database);
+  });
 }
 
 export async function openSettingsFile({ page, command }, commandId) {
@@ -38,24 +38,14 @@ export function editSettingsFile(page, dialog, settings) {
   return pasteEditorText(page, dialog.locator('.monaco-editor'), JSON.stringify(settings, null, 2));
 }
 
-async function writeSettingsFile(context, settings, target) {
+export async function writeUserSettings(context, settings) {
   const { page, command } = context;
-  const dialog = await openSettingsFile(context, target.command);
+  const dialog = await openSettingsFile(context, 'workbench.action.openSettingsJson');
   await editSettingsFile(page, dialog, settings);
   await command('workbench.action.files.save');
-  await expect.poll(async () => JSON.parse((await readSavedSettings(page, target.database))[target.key])).toEqual(settings);
+  await expect.poll(async () => JSON.parse((await readSavedSettings(page))['/User/settings.json'])).toEqual(settings);
   await command('workbench.action.closeModalEditor');
   await expect(dialog).not.toBeVisible();
-}
-
-export function writeWorkspaceSettings(context, settings) {
-  return writeSettingsFile(context, settings, { command: 'workbench.action.openWorkspaceSettingsFile', key: '/Workspace/.vscode/settings.json' });
-}
-
-/** Application scope 只能沿用户设置生效，不能写入工作区后把保存成功当成已应用。 */
-export function writeUserSettings(context, settings) {
-  return writeSettingsFile(context, settings, { command: 'workbench.action.openSettingsJson', key: '/User/settings.json',
-    database: { name: 'vscode-web-db', version: 3, store: 'vscode-userdata-store' } });
 }
 
 // 断言原文中的私有节点；继承值由产品预检结果验证。

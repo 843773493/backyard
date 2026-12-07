@@ -6,13 +6,13 @@ import { archivePluginDirectory } from './artifact-directory.mjs';
 
 import { buildAlpineLakeDirectory } from '../../plugins/alpine-lake/assemble.mjs';
 
-export async function packAlpineLake({ projectRoot, output, packageVersion }) {
+export async function packAlpineLake({ projectRoot, output, bundled }) {
   if (!path.isAbsolute(output) || !output.endsWith('.zip') || existsSync(output)) throw new Error(`主题包输出必须是未使用的 ZIP 绝对路径: ${output}`);
   mkdirSync(path.dirname(output), { recursive: true });
   const stage = mkdtempSync(path.join(path.dirname(output), '.alpine-lake-zip-'));
   try {
-    const directory = buildAlpineLakeDirectory({ packageRoot: path.join(projectRoot, 'plugins/alpine-lake'), output: path.join(stage, 'package'), packageVersion });
-    await archivePluginDirectory(directory, output);
+    const directory = buildAlpineLakeDirectory({ packageRoot: path.join(projectRoot, 'plugins/alpine-lake'), output: path.join(stage, 'package') });
+    return await archivePluginDirectory(directory, output, { bundled });
   } finally { rmSync(stage, { recursive: true, force: true }); }
 }
 

@@ -37,10 +37,10 @@ class ConfigAgentToolsMixin:
                            service_id: str, plugin_id: str | None = None) -> ToolUi | None:
         active, _ = self.get_workspace_plugin_binding_snapshot()
         for declaration in self._plugin_service_ui:
-            if declaration.binding not in active or not declaration.binding.enabled:
+            if not declaration.binding.enabled or not any(declaration.binding.same_execution(item) for item in active):
                 continue
             if binding is not None:
-                if declaration.binding != binding:
+                if not declaration.binding.same_execution(binding):
                     continue
             elif (declaration.binding.package_id, declaration.binding.plugin_id) != ("boxteam.developer-tools", plugin_id):
                 continue

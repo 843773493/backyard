@@ -251,6 +251,7 @@ export interface PluginBinding {
   package_version: string;
   workspace_id?: string | undefined;
   enabled: boolean;
+  pinned?: boolean | undefined;
 }
 
 /** 启动身份独立于运行状态，不填充虚构的 PID 或 ready 状态。 */
@@ -311,6 +312,7 @@ export interface PluginInstanceView {
 export interface InstalledPluginPackageDTO {
   manifest: PluginPackageManifest | undefined;
   digest: string;
+  bundled_state?: string | undefined;
 }
 
 export interface PluginSourceStatusDTO {
@@ -341,6 +343,13 @@ export interface PluginSourceCatalogRequest {
   source_id: string;
   query: string;
   cursor?: string | undefined;
+  compatible_only?: boolean | undefined;
+}
+
+export interface PluginInventoryRequest {
+  gateway_id: string;
+  gateway_connection_id?: string | undefined;
+  compatible_only?: boolean | undefined;
 }
 
 export interface PluginSourceCatalogDTO {
@@ -2160,7 +2169,14 @@ export const PluginPackageTarget: MessageFns<PluginPackageTarget> = {
 };
 
 function createBasePluginBinding(): PluginBinding {
-  return { package_id: "", plugin_id: "", package_version: "", workspace_id: undefined, enabled: false };
+  return {
+    package_id: "",
+    plugin_id: "",
+    package_version: "",
+    workspace_id: undefined,
+    enabled: false,
+    pinned: undefined,
+  };
 }
 
 export const PluginBinding: MessageFns<PluginBinding> = {
@@ -2171,6 +2187,7 @@ export const PluginBinding: MessageFns<PluginBinding> = {
       package_version: isSet(object.package_version) ? globalThis.String(object.package_version) : "",
       workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : undefined,
       enabled: isSet(object.enabled) ? globalThis.Boolean(object.enabled) : false,
+      pinned: isSet(object.pinned) ? globalThis.Boolean(object.pinned) : undefined,
     };
   },
 
@@ -2191,6 +2208,9 @@ export const PluginBinding: MessageFns<PluginBinding> = {
     if (message.enabled !== false) {
       obj.enabled = message.enabled;
     }
+    if (message.pinned !== undefined) {
+      obj.pinned = message.pinned;
+    }
     return obj;
   },
 
@@ -2204,6 +2224,7 @@ export const PluginBinding: MessageFns<PluginBinding> = {
     message.package_version = object.package_version ?? "";
     message.workspace_id = object.workspace_id ?? undefined;
     message.enabled = object.enabled ?? false;
+    message.pinned = object.pinned ?? undefined;
     return message;
   },
 };
@@ -2567,7 +2588,7 @@ export const PluginInstanceView: MessageFns<PluginInstanceView> = {
 };
 
 function createBaseInstalledPluginPackageDTO(): InstalledPluginPackageDTO {
-  return { manifest: undefined, digest: "" };
+  return { manifest: undefined, digest: "", bundled_state: undefined };
 }
 
 export const InstalledPluginPackageDTO: MessageFns<InstalledPluginPackageDTO> = {
@@ -2575,6 +2596,7 @@ export const InstalledPluginPackageDTO: MessageFns<InstalledPluginPackageDTO> = 
     return {
       manifest: isSet(object.manifest) ? PluginPackageManifest.fromJSON(object.manifest) : undefined,
       digest: isSet(object.digest) ? globalThis.String(object.digest) : "",
+      bundled_state: isSet(object.bundled_state) ? globalThis.String(object.bundled_state) : undefined,
     };
   },
 
@@ -2585,6 +2607,9 @@ export const InstalledPluginPackageDTO: MessageFns<InstalledPluginPackageDTO> = 
     }
     if (message.digest !== "") {
       obj.digest = message.digest;
+    }
+    if (message.bundled_state !== undefined) {
+      obj.bundled_state = message.bundled_state;
     }
     return obj;
   },
@@ -2598,6 +2623,7 @@ export const InstalledPluginPackageDTO: MessageFns<InstalledPluginPackageDTO> = 
       ? PluginPackageManifest.fromPartial(object.manifest)
       : undefined;
     message.digest = object.digest ?? "";
+    message.bundled_state = object.bundled_state ?? undefined;
     return message;
   },
 };
@@ -2744,7 +2770,14 @@ export const PluginSourceArtifact: MessageFns<PluginSourceArtifact> = {
 };
 
 function createBasePluginSourceCatalogRequest(): PluginSourceCatalogRequest {
-  return { gateway_id: "", gateway_connection_id: undefined, source_id: "", query: "", cursor: undefined };
+  return {
+    gateway_id: "",
+    gateway_connection_id: undefined,
+    source_id: "",
+    query: "",
+    cursor: undefined,
+    compatible_only: undefined,
+  };
 }
 
 export const PluginSourceCatalogRequest: MessageFns<PluginSourceCatalogRequest> = {
@@ -2757,6 +2790,7 @@ export const PluginSourceCatalogRequest: MessageFns<PluginSourceCatalogRequest> 
       source_id: isSet(object.source_id) ? globalThis.String(object.source_id) : "",
       query: isSet(object.query) ? globalThis.String(object.query) : "",
       cursor: isSet(object.cursor) ? globalThis.String(object.cursor) : undefined,
+      compatible_only: isSet(object.compatible_only) ? globalThis.Boolean(object.compatible_only) : undefined,
     };
   },
 
@@ -2777,6 +2811,9 @@ export const PluginSourceCatalogRequest: MessageFns<PluginSourceCatalogRequest> 
     if (message.cursor !== undefined) {
       obj.cursor = message.cursor;
     }
+    if (message.compatible_only !== undefined) {
+      obj.compatible_only = message.compatible_only;
+    }
     return obj;
   },
 
@@ -2790,6 +2827,48 @@ export const PluginSourceCatalogRequest: MessageFns<PluginSourceCatalogRequest> 
     message.source_id = object.source_id ?? "";
     message.query = object.query ?? "";
     message.cursor = object.cursor ?? undefined;
+    message.compatible_only = object.compatible_only ?? undefined;
+    return message;
+  },
+};
+
+function createBasePluginInventoryRequest(): PluginInventoryRequest {
+  return { gateway_id: "", gateway_connection_id: undefined, compatible_only: undefined };
+}
+
+export const PluginInventoryRequest: MessageFns<PluginInventoryRequest> = {
+  fromJSON(object: any): PluginInventoryRequest {
+    return {
+      gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : "",
+      gateway_connection_id: isSet(object.gateway_connection_id)
+        ? globalThis.String(object.gateway_connection_id)
+        : undefined,
+      compatible_only: isSet(object.compatible_only) ? globalThis.Boolean(object.compatible_only) : undefined,
+    };
+  },
+
+  toJSON(message: PluginInventoryRequest): unknown {
+    const obj: any = {};
+    if (message.gateway_id !== "") {
+      obj.gateway_id = message.gateway_id;
+    }
+    if (message.gateway_connection_id !== undefined) {
+      obj.gateway_connection_id = message.gateway_connection_id;
+    }
+    if (message.compatible_only !== undefined) {
+      obj.compatible_only = message.compatible_only;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginInventoryRequest>, I>>(base?: I): PluginInventoryRequest {
+    return PluginInventoryRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginInventoryRequest>, I>>(object: I): PluginInventoryRequest {
+    const message = createBasePluginInventoryRequest();
+    message.gateway_id = object.gateway_id ?? "";
+    message.gateway_connection_id = object.gateway_connection_id ?? undefined;
+    message.compatible_only = object.compatible_only ?? undefined;
     return message;
   },
 };

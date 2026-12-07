@@ -335,6 +335,27 @@ class CreationJournalMixin:
                 raise KeyError(f"Session 缺少已发布创建意图: {session_id}")
             return session_creation_record_from_row(row)
 
+    def model_cache_lineage_root(self, session_id: str, *, workspace_id: str) -> str:
+        """沿本地已发布的 Fork 意图复用缓存路由，不依赖导航父链或来源目录。"""
+        with self.read_transaction() as connection:
+            row = connection.execute(
+                "WITH RECURSIVE lineage(session_id,source_id,workspace_id) AS ("
+                "SELECT session_id,CASE WHEN json_extract(request_intent_json,'$.capture_decision.capture_owner')='local' "
+                "THEN json_extract(request_intent_json,'$.source_session_id') END,workspace_id "
+                "FROM session_creation_records WHERE session_id=? AND workspace_id=? AND state='published' "
+                "UNION SELECT record.session_id,CASE "
+                "WHEN json_extract(record.request_intent_json,'$.capture_decision.capture_owner')='local' "
+                "THEN json_extract(record.request_intent_json,'$.source_session_id') END,record.workspace_id "
+                "FROM lineage JOIN session_creation_records record ON record.session_id=lineage.source_id "
+                "WHERE record.workspace_id=lineage.workspace_id AND record.state='published') "
+                "SELECT session_id FROM lineage node "
+                "WHERE NOT EXISTS (SELECT 1 FROM lineage parent WHERE parent.session_id=node.source_id)",
+                (session_id, workspace_id),
+            ).fetchone()
+        if row is None:
+            raise ValueError(f"Session 缺少可解析的已发布模型缓存谱系: {session_id}")
+        return row[0]
+
     def list_preparing_creation_records(
         self,
         *,

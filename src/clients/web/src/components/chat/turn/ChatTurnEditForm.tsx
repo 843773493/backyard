@@ -3,7 +3,7 @@ import { t } from "../../../../../shared/core/i18n/index.js";
 import { useAttachmentUpload } from "../../../hooks/composer/useAttachmentUpload";
 import { useMessageMediaSources } from "../../../hooks/media/useMessageMediaSources";
 import type { Message } from "../../../types/backend";
-import { MEDIA_ONLY_PROMPT, type SelectedAttachment } from "../../../utils/media/mediaAttachments";
+import type { SelectedAttachment } from "../../../utils/media/mediaAttachments";
 import { buildMessageMediaItems } from "../../../utils/media/messageMedia";
 import ComposerInput, { ComposerSendButton } from "../../composer/ComposerInput";
 import { ComposerSkillChips, messageSkills, useComposerReferences } from "../../composer/ComposerReferences";
@@ -61,7 +61,7 @@ export default function ChatTurnEditForm({
     }
     if (!content.trim() && attachments.length === 0) return;
     void actions.executeReplay("edit_and_continue", {
-      content: content.trim() || MEDIA_ONLY_PROMPT,
+      content: content.trim(),
       attachments: attachments.map(({ file_id, directory_uri, name, content_type }) =>
         ({ file_id, directory_uri, name, content_type })),
       skillRefs: skills.length !== originalSkills.length || skills.some((skill, index) => skill.id !== originalSkills[index]?.id)

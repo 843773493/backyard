@@ -11,6 +11,7 @@ import type { IColorMap } from '../../upstream/src/vs/workbench/services/themes/
 // 产品表面从宿主角色继承，也可独立于 Monaco 和原生 Webview 覆盖。
 registerColor('boxteam.surface.background', 'editor.background', t('appearance.surfaceBackground'));
 registerColor('boxteam.surface.foreground', 'editor.foreground', t('appearance.surfaceForeground'));
+registerColor('boxteam.readingPage.background', 'editorWidget.background', t('appearance.readingPageBackground'));
 registerColor('boxteam.codeBackground', 'textCodeBlock.background', t('appearance.codeBackground'));
 registerColor('boxteam.linkForeground', 'textLink.foreground', t('appearance.linkForeground'));
 registerColor('boxteam.chat.background', 'editor.background', t('appearance.chatBackground'));
@@ -129,6 +130,11 @@ export function resolveColorOverlay(base: IColorTheme, colors: IColorMap): IColo
   for (const [key, source] of [
     ['editorHoverWidget.background', 'editorWidget.background'],
     ['editorHoverWidget.foreground', 'editorWidget.foreground'],
+    ['textLink.foreground', 'boxteam.linkForeground'],
+    ['textLink.activeForeground', 'textLink.foreground'],
+    ['textPreformat.background', 'boxteam.codeBackground'],
+    ['textPreformat.foreground', 'editorWidget.foreground'],
+    ['checkbox.background', 'dropdown.background'],
     ['settings.dropdownBackground', 'dropdown.background'],
     ['settings.dropdownForeground', 'dropdown.foreground'],
     ['settings.dropdownBorder', 'dropdown.border'],

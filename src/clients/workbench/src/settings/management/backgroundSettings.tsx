@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Fo
 import { t } from '../../../../shared/core/i18n/index.js';
 import GatewayBackgroundAssets from '../../../../web/src/components/workspace/gateway/GatewayBackgroundAssets.js';
 import { localWallpaperKeys, themeSelectionKeys, type AppearanceSettings, type BackgroundOverride, type SceneFit, type SceneSelection } from '../../../../web/src/theme/appearance.js';
-import { watchPluginInventory } from '../../../../web/src/api/pluginInventory.js';
 import type { PluginInventoryResultDTO } from '../../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
 import { installedThemes } from '../../extensions/packages/pluginInventory.js';
 import { pluginThemeAssetUrl } from '../../extensions/packages/pluginThemes.js';
@@ -32,18 +31,20 @@ function sceneMatches(current: SceneSelection | undefined, candidate: SceneSelec
   return !('source' in current) && themeSelectionKeys.every(key => current[key] === candidate[key]);
 }
 
-export function BackgroundSettings({ gatewayId, settings, update }: {
+export function BackgroundSettings({ gatewayId, settings, inventory, inventoryError, initialExpanded, update }: {
   gatewayId: string;
   settings: AppearanceSettings;
+  inventory?: PluginInventoryResultDTO;
+  inventoryError?: unknown;
+  initialExpanded?: readonly string[];
   update: (patch: BackgroundOverride) => Promise<void>;
 }) {
-  const [libraryOpen, setLibraryOpen] = useState(false);
+  const [libraryOpen, setLibraryOpen] = useState(() => initialExpanded?.includes('images') ?? false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
-  const [inventory, setInventory] = useState<PluginInventoryResultDTO>();
-  const [inventoryError, setInventoryError] = useState<unknown>();
   const { image, position, size, repeat, overlay, scene, playback } = settings.overrides.background ?? {};
-  const [scenesOpen, setScenesOpen] = useState(false);
+  const [scenesOpen, setScenesOpen] = useState(() => initialExpanded?.includes('wallpapers') ?? false);
+  const [displayOpen, setDisplayOpen] = useState(() => initialExpanded?.includes('display') ?? false);
   const [source, setSource] = useState<LibrarySource>(scene ? ('source' in scene ? scene.source : 'installed') : 'steam');
   const [catalog, setCatalog] = useState<{ gatewayId: string; source: LibrarySource; result: WallpaperCatalog }>();
   const [libraryError, setLibraryError] = useState<unknown>();
@@ -75,14 +76,6 @@ export function BackgroundSettings({ gatewayId, settings, update }: {
     loadLibrary();
     return () => request.current?.abort();
   }, [scenesOpen, loadLibrary]);
-  useEffect(() => {
-    const controller = new AbortController();
-    setInventory(undefined);
-    setInventoryError(undefined);
-    void watchPluginInventory({ gateway_id: gatewayId }, controller.signal, setInventory)
-      .catch(cause => { if (!controller.signal.aborted) setInventoryError(cause); });
-    return () => controller.abort();
-  }, [gatewayId]);
   const scenes = inventory ? installedThemes(inventory, gatewayId).filter(item => item.theme.background?.scene) : [];
   const isScene = scene
     ? 'source' in scene ? scene.gateway_id === gatewayId && status !== 'unavailable' : scenes.some(item => sceneMatches(scene, item.selection))
@@ -163,7 +156,7 @@ export function BackgroundSettings({ gatewayId, settings, update }: {
       </form>
       {error ? <p role="alert">{errorSummary(error)}</p> : null}
     </section>
-    <details className="appearance-section" open={scenesOpen} onToggle={event => setScenesOpen(event.currentTarget.open)}>
+    <details className="appearance-section" data-appearance-anchor="wallpapers" open={scenesOpen} onToggle={event => setScenesOpen(event.currentTarget.open)}>
       <summary>{t('appearance.wallpaperLibrary')}</summary>
       {scenesOpen && <>
         <label className="appearance-field">
@@ -200,11 +193,11 @@ export function BackgroundSettings({ gatewayId, settings, update }: {
         {source !== 'installed' && !!library?.skipped && <p role="status">{t('appearance.wallpapersSkipped', library.skipped)}</p>}
       </>}
     </details>
-    <details className="appearance-section" open={libraryOpen} onToggle={event => setLibraryOpen(event.currentTarget.open)}>
+    <details className="appearance-section" data-appearance-anchor="images" open={libraryOpen} onToggle={event => setLibraryOpen(event.currentTarget.open)}>
       <summary>{t('appearance.imageLibrary')}</summary>
       {libraryOpen && <GatewayBackgroundAssets apiPort={0} gatewayId={gatewayId} image={image} onUseImage={url => update({ image: url, scene: undefined })} />}
     </details>
-    <details className="appearance-section">
+    <details className="appearance-section" data-appearance-anchor="display" open={displayOpen} onToggle={event => setDisplayOpen(event.currentTarget.open)}>
       <summary>{t('appearance.display')}</summary>
       <p>{t('appearance.displayInherit')}</p>
       <form key={JSON.stringify([position, size, repeat, overlay])} onSubmit={saveDisplay}>

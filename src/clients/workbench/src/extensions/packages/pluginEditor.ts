@@ -4,17 +4,20 @@ import { t } from '../../../../shared/core/i18n/index.js';
 import { append, $, clearNode, type Dimension } from '../../../upstream/src/vs/base/browser/dom.js';
 import { DisposableStore } from '../../../upstream/src/vs/base/common/lifecycle.js';
 import { URI } from '../../../upstream/src/vs/base/common/uri.js';
+import { isEqual } from '../../../upstream/src/vs/base/common/resources.js';
 import type { CancellationToken } from '../../../upstream/src/vs/base/common/cancellation.js';
 import { EditorInput } from '../../../upstream/src/vs/workbench/common/editor/editorInput.js';
-import { EditorPane } from '../../../upstream/src/vs/workbench/browser/parts/editor/editorPane.js';
+import { AbstractEditorWithViewState } from '../../../upstream/src/vs/workbench/browser/parts/editor/editorWithViewState.js';
 import { EditorPaneDescriptor, type IEditorPaneRegistry } from '../../../upstream/src/vs/workbench/browser/editor.js';
 import { EditorExtensions, type IEditorOpenContext, type IUntypedEditorInput, type IEditorFactoryRegistry, type IEditorSerializer } from '../../../upstream/src/vs/workbench/common/editor.js';
 import type { IEditorOptions } from '../../../upstream/src/vs/platform/editor/common/editor.js';
-import type { IInstantiationService } from '../../../upstream/src/vs/platform/instantiation/common/instantiation.js';
+import { IInstantiationService } from '../../../upstream/src/vs/platform/instantiation/common/instantiation.js';
+import { ITextResourceConfigurationService } from '../../../upstream/src/vs/editor/common/services/textResourceConfiguration.js';
+import { IEditorService } from '../../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { listManagementTargets, managementTargetDisplayName, createManagementTargetLifecycle } from '../../workspace/managementTarget.js';
 import { SyncDescriptor } from '../../../upstream/src/vs/platform/instantiation/common/descriptors.js';
 import { Registry } from '../../../upstream/src/vs/platform/registry/common/platform.js';
-import { IEditorGroup } from '../../../upstream/src/vs/workbench/services/editor/common/editorGroupsService.js';
+import { IEditorGroupsService, type IEditorGroup } from '../../../upstream/src/vs/workbench/services/editor/common/editorGroupsService.js';
 import { ITelemetryService } from '../../../upstream/src/vs/platform/telemetry/common/telemetry.js';
 import { IThemeService } from '../../../upstream/src/vs/platform/theme/common/themeService.js';
 import { IStorageService } from '../../../upstream/src/vs/platform/storage/common/storage.js';
@@ -64,27 +67,35 @@ export class PluginEditorInput extends EditorInput {
   }
 }
 
-class PluginEditorPane extends EditorPane {
+interface PluginEditorViewState {
+  tab: 'details' | 'contributions';
+  scrollTop: number;
+  diagnosticsOpen: boolean;
+}
+
+class PluginEditorPane extends AbstractEditorWithViewState<PluginEditorViewState> {
   static readonly ID = 'boxteam.editor.servicePluginPane';
   private container!: HTMLElement;
   private readonly presentation = this._register(new DisposableStore());
   constructor(group: IEditorGroup, @ITelemetryService telemetry: ITelemetryService,
     @IThemeService themes: IThemeService, @IStorageService storage: IStorageService,
+    @IInstantiationService instantiation: IInstantiationService, @ITextResourceConfigurationService textConfiguration: ITextResourceConfigurationService,
+    @IEditorService editors: IEditorService, @IEditorGroupsService groups: IEditorGroupsService,
     @IQuickInputService private readonly quickInput: IQuickInputService,
     @INotificationService private readonly notifications: INotificationService,
     @IContextMenuService private readonly menus: IContextMenuService,
     @ICommandService private readonly commands: ICommandService,
     @IConfigurationService private readonly configuration: IConfigurationService) {
-    super(PluginEditorPane.ID, group, telemetry, themes, storage);
+    super(PluginEditorPane.ID, group, 'pluginEditorView', telemetry, instantiation, storage, textConfiguration, themes, editors, groups);
   }
   protected override createEditor(parent: HTMLElement): void {
-    parent.classList.add('boxteam-reading-editor');
     this.container = append(parent, $('section.extension-editor.service-plugin-editor', { role: 'document', tabIndex: 0 }));
   }
   override async setInput(input: EditorInput, options: IEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {
     this.clearInput();
     await super.setInput(input, options, context, token);
     if (!(input instanceof PluginEditorInput)) throw new Error(t('plugins.managementViewUnavailable'));
+    const viewState = (options?.viewState as PluginEditorViewState | undefined) ?? this.loadEditorViewState(input, context);
     await workspaceContext.ensureReady();
     if (token.isCancellationRequested || this.input !== input) return;
     const access = createManagementTargetLifecycle(t('plugins.operationTargetChanged'));
@@ -146,7 +157,8 @@ class PluginEditorPane extends EditorPane {
       const content = append(body, $('.content'));
       const overview = append(content, $('section.service-plugin-document'));
       const contributions = append(content, $('section.service-plugin-document'));
-      contributions.hidden = true;
+      overview.dataset.pluginTab = 'details';
+      contributions.dataset.pluginTab = 'contributions';
       const tabs: Action[] = [
         { id: 'details', label: t('plugins.detailsTab'), section: overview },
         { id: 'contributions', label: t('plugins.contributionsTab'), section: contributions },
@@ -156,12 +168,16 @@ class PluginEditorPane extends EditorPane {
           [overview, contributions][index].hidden = tabs[index].id !== tab.id;
         }
       })));
-      tabs[0].checked = true;
+      const onContributions = viewState?.tab === 'contributions';
+      overview.hidden = onContributions;
+      contributions.hidden = !onContributions;
+      tabs[onContributions ? 1 : 0].checked = true;
       navbar.push(tabs, { icon: false, label: true });
       const identity = append(overview, $('p.service-plugin-owner'));
       identity.textContent = `${managementTargetDisplayName(route)} / ${owner.textContent}`;
       const themes = plugin.contributes?.themes ?? [];
       const diagnostics = append(overview, $('details.service-plugin-diagnostics')) as HTMLDetailsElement;
+      diagnostics.open = viewState?.diagnosticsOpen ?? false;
       append(diagnostics, $('summary')).textContent = t('plugins.diagnosticDetails');
       const technicalIdentity = append(diagnostics, $('p.service-plugin-owner'));
       const failureDetail = append(diagnostics, $('pre'));
@@ -235,16 +251,21 @@ class PluginEditorPane extends EditorPane {
         const handoffState = state.runtime?.workspace_configurations.find(item => item.workspace_id === input.workspace?.workspace_id);
         handoff.textContent = input.workspace ? failureSummary(t('plugins.workspaceHandoff', input.workspace.workspace_id,
           handoffState ? pluginStateLabel(handoffState.state) : t('plugins.notReceived'), handoffState?.error ? ` · ${handoffState.error}` : '')) : '';
-        const key = JSON.stringify([state.theme, state.themes(input.packageId, input.pluginId).map(item => item.selection.theme_id), binding?.enabled, binding?.package_version, status?.revision, status?.error,
+        const key = JSON.stringify([state.themes(input.packageId, input.pluginId).map(({ theme }) => theme.id), binding?.enabled, binding?.package_version, status?.revision, status?.error,
           state.error === undefined ? undefined : errorMessage(state.error)]);
         if (key !== actionKey) {
           actionKey = key; actions.clear(); actionLifetime.clear();
           const items = pluginActions(state, manifest, plugin, this.quickInput, this.notifications, this.commands);
-          items.forEach((item, index) => { item.class = `extension-action ${index === 0 ? 'label' : 'text'}`; actionLifetime.add(item); });
-          actions.push(items.slice(0, 1), { icon: true, label: true });
-          if (items.length > 1) {
+          items.forEach(item => actionLifetime.add(item));
+          const primary = items.filter(item => item.id === 'plugin.theme.select' || item.id === 'plugin.toggle');
+          for (const [index, item] of primary.entries()) {
+            item.class = index === 0 ? 'extension-action label prominent' : 'extension-action label';
+            actions.push(item, { icon: true, label: true });
+          }
+          const management = items.filter(item => !primary.includes(item));
+          if (management.length) {
             const more = actionLifetime.add(new Action('plugin.manage', t('plugins.managePlugin', plugin.name), 'extension-action icon codicon codicon-gear', true,
-              () => this.menus.showContextMenu({ getAnchor: () => actions.domNode, getActions: () => items.slice(1) })));
+              () => this.menus.showContextMenu({ getAnchor: () => actions.domNode, getActions: () => management })));
             actions.push(more, { icon: true, label: false });
           }
         }
@@ -256,12 +277,26 @@ class PluginEditorPane extends EditorPane {
         schema.setAttribute('aria-label', t('plugins.parameterSchemaAria'));
         schema.textContent = JSON.stringify(plugin.contributes.configuration, null, 2);
       }
+      (onContributions ? contributions : overview).scrollTop = viewState?.scrollTop ?? 0;
     } finally { cancellation.dispose(); }
   }
+  protected override tracksEditorViewState(input: EditorInput): boolean { return input instanceof PluginEditorInput; }
+  protected override tracksDisposedEditorViewState(): boolean { return true; }
+  protected override toEditorViewStateResource(input: EditorInput): URI | undefined { return input.resource; }
+  protected override computeEditorViewState(resource: URI): PluginEditorViewState | undefined {
+    if (!this.input?.resource || !isEqual(this.input.resource, resource)) return undefined;
+    const section = this.container.querySelector<HTMLElement>('.service-plugin-document:not([hidden])');
+    if (!section) return undefined;
+    return {
+      tab: section.dataset.pluginTab === 'contributions' ? 'contributions' : 'details',
+      scrollTop: section.scrollTop,
+      diagnosticsOpen: this.container.querySelector<HTMLDetailsElement>('.service-plugin-diagnostics')?.open ?? false,
+    };
+  }
   override clearInput(): void {
+    super.clearInput();
     this.presentation.clear();
     if (this.container) { clearNode(this.container); for (const key of ['packageId', 'pluginId', 'workspaceId', 'scope']) delete this.container.dataset[key]; }
-    super.clearInput();
   }
   override layout(dimension: Dimension): void { this.container.style.height = `${dimension.height}px`; this.container.style.width = `${dimension.width}px`; }
   override focus(): void { this.container.querySelector<HTMLElement>('button,.action-label')?.focus(); }

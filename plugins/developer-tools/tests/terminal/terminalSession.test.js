@@ -550,9 +550,11 @@ async function startedExitCallback(t, session) {
   return onExit;
 }
 
-test("PTY自发退出等待原Worker确认后才释放句柄", async (t) => {
+test("插件关闭中的PTY在进程树和Worker均确认退出后结清待核实状态", async (t) => {
   const session = completedSession(t);
   const onExit = await startedExitCallback(t, session);
+  session.markReconciliationStatus("reconcile_required");
+  session.releaseReason = "terminal_plugin_control";
   const worker = session.lifecycle.ptyProcess;
   worker.workerState = "running";
   const entered = Promise.withResolvers();
@@ -564,11 +566,12 @@ test("PTY自发退出等待原Worker确认后才释放句柄", async (t) => {
     worker.workerState = "exited";
   });
   let finished = false;
-  const pending = onExit({ exitCode: 0, signal: 0, workerExit: false })
+  const pending = onExit({ exitCode: 0, signal: 0, workerExit: false, cleanupResult: "missing" })
     .then(() => { finished = true; });
   try {
     await entered.promise;
     assert.equal(finished, false);
+    assert.equal(session.reconciliationStatus, "unknown");
     assert.equal(session.lifecycle.ptyProcess, worker);
   } finally {
     exit.resolve();
@@ -576,6 +579,7 @@ test("PTY自发退出等待原Worker确认后才释放句柄", async (t) => {
   }
   assert.equal(shutdown.mock.callCount(), 1);
   assert.equal(session.lifecycle.ptyProcess, null);
+  assert.equal(session.reconciliationStatus, "verified");
 });
 
 for (const action of ["kill", "delete"]) {

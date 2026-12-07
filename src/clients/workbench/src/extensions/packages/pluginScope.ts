@@ -19,7 +19,7 @@ import { copyTextToClipboard } from '../../../../web/src/utils/clipboard.js';
 import type { IConfigurationService } from '../../../upstream/src/vs/platform/configuration/common/configuration.js';
 import { APPEARANCE_SETTING } from '../../../../web/src/theme/backgroundImage.js';
 import { readAppearanceSettings, themeSelectionKeys } from '../../../../web/src/theme/appearance.js';
-import { openPluginThemeSettings } from './pluginThemes.js';
+import { pickPluginTheme } from './pluginThemes.js';
 import { installedThemes } from './pluginInventory.js';
 import { watchPluginInventory } from '../../../../web/src/api/pluginInventory.js';
 
@@ -133,7 +133,7 @@ export class PluginScope extends Disposable {
   }
   configurationLabel(packageId: string, pluginId: string): string {
     const binding = this.binding(packageId, pluginId);
-    return binding ? `${binding.enabled ? t('plugins.enabled') : t('plugins.disabled')} @${binding.package_version}` : t('plugins.unbound');
+    return binding ? `${binding.enabled ? t('plugins.enabled') : t('plugins.disabled')} @${binding.package_version}${binding.pinned ? ` · ${t('plugins.versionPinned')}` : ''}` : t('plugins.unbound');
   }
   actualLabel(status: ReturnType<PluginScope['slot']>, runtime: boolean): string {
     return status?.instance ? t('plugins.actualVersion', pluginStateLabel(status.state), status.instance.package_version)
@@ -143,11 +143,15 @@ export class PluginScope extends Disposable {
     return `${this.configurationLabel(packageId, pluginId)} · ${this.actualLabel(this.slot(packageId, pluginId), runtime)}`;
   }
   get theme() { return readAppearanceSettings(this.configuration.getValue(APPEARANCE_SETTING)).theme; }
+  selectedTheme(packageId: string, pluginId: string, themeIds: readonly string[]) {
+    const current = this.theme;
+    if (!current || !themeIds.includes(current.theme_id)) return;
+    return this.themes(packageId, pluginId).find(({ selection }) => themeSelectionKeys.every(key => selection[key] === current[key]));
+  }
   summary(packageId: string, pluginId: string, runtime: boolean, themeIds?: readonly string[]): string {
     if (themeIds) {
-      const theme = this.theme;
-      return t(theme && themeIds.includes(theme.theme_id) && this.themes(packageId, pluginId).some(item => themeSelectionKeys.every(key => item.selection[key] === theme[key]))
-        ? 'appearance.currentPluginTheme' : 'appearance.pluginThemeNotSelected');
+      const selected = this.selectedTheme(packageId, pluginId, themeIds);
+      return selected ? `${t('appearance.currentPluginTheme')} · ${selected.theme.name}` : t('appearance.pluginThemeNotSelected');
     }
     const binding = this.binding(packageId, pluginId), status = this.slot(packageId, pluginId);
     if (this.scope === 'defaults') return t(binding ? binding.enabled ? 'plugins.enabledOnCreate' : 'plugins.disabledOnCreate' : 'plugins.notInDefaults');
@@ -187,9 +191,12 @@ export function pluginActions(state: PluginScope, manifest: PackageManifest, plu
   const themes = plugin.contributes?.themes ?? [];
   const configuration = plugin.contributes?.configuration;
   const canEditParameters = scope !== 'defaults' && !otherVersion;
-  if (target.gateway_id === lifecycle.entryGatewayId && state.themes(manifest.package_id, plugin.id).some(({ theme }) => themes.some(item => item.id === theme.id))) {
-    action('plugin.theme.settings', t('appearance.selectPluginTheme'), () => commands.executeCommand(openPluginThemeSettings,
-      { packageId: manifest.package_id, pluginId: plugin.id }), false);
+  const themeIds = themes.map(theme => theme.id);
+  const availableThemes = () => state.themes(manifest.package_id, plugin.id).filter(({ theme }) => themeIds.includes(theme.id));
+  if (themeIds.length && target.gateway_id === lifecycle.entryGatewayId && availableThemes().length) {
+    action('plugin.theme.select', t('appearance.selectPluginTheme'), () => pickPluginTheme(state.configuration,
+      quickInput, lifecycle.signal, availableThemes, current => current?.gateway_id === target.gateway_id
+        && current.package_id === manifest.package_id && current.plugin_id === plugin.id), false);
   }
   const configure = (enabled: boolean | null | 'preserve', parameters = false, secret?: ReturnType<typeof writeOnlyFields>[number]) =>
     manageConfig(scope, target, workspace, quickInput, notifications, value, enabled, parameters, secret, lifecycle.check, lifecycle.token, lifecycle.signal);
@@ -198,6 +205,9 @@ export function pluginActions(state: PluginScope, manifest: PackageManifest, plu
     ? binding?.enabled ? t('plugins.disableOnCreate') : t('plugins.enableOnCreate')
     : binding?.enabled ? t('plugins.disableScope') : t('plugins.enableScope'), () => configure(otherVersion ? 'preserve' : !binding?.enabled));
   if (binding && !otherVersion) action('plugin.unbind', scope === 'defaults' ? t('plugins.removeFromDefaults') : t('plugins.unbindScope'), () => configure(null));
+  if (binding && !otherVersion) action('plugin.pinVersion', t(binding.pinned ? 'plugins.unpinVersion' : 'plugins.pinVersion'),
+    () => manageConfig(scope, target, workspace, quickInput, notifications, { ...value, pinned: !binding.pinned },
+      'preserve', false, undefined, lifecycle.check, lifecycle.token, lifecycle.signal));
   if (themes.length && !plugin.runtime && !configuration) return actions;
   if (canEditParameters) {
     if (configuration) {

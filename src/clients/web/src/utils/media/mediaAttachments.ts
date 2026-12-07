@@ -10,8 +10,6 @@ export type SelectedAttachment = AttachmentRef & {
   transfer?: { resultKey: string; source?: File };
 };
 
-export const MEDIA_ONLY_PROMPT = "请查看这个附件并根据附件内容回应。";
-
 // 与 Codex CLI 一致，按单次粘贴的 Unicode 码点计数。
 const LARGE_PASTE_CHAR_THRESHOLD = 1000;
 

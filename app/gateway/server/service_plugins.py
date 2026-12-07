@@ -32,6 +32,7 @@ from app.gateway.federation.policy import (
     federation_capability_allowed,
     require_federation_capability,
 )
+from app.gateway.plugins.dependencies import compatible_package_target
 from app.gateway.plugins.sources import enabled_source, read_catalog, source_status
 from app.gateway.proxy_upstream import (
     TARGET_GATEWAY_ID_HEADER,
@@ -45,7 +46,6 @@ from app.gateway.proxy_upstream import (
 from app.gateway.runtime.service_plugins.runtime import (
     GatewayPluginRuntime,
     gateway_plugin_bindings,
-    workspace_default_bindings,
 )
 from app.gateway.server.management_routes import (
     check_management_route,
@@ -58,8 +58,11 @@ from app.gateway.server.service_plugin_proxy import (
 from app.schemas.canonical_params import CanonicalWorkspaceId
 from app.schemas.gateway.plugin_installation import (
     InstallPluginRequest,
+    PluginCleanupRequest,
+    PluginCleanupResult,
     PluginInstallOperationDTO,
     PluginInstallOperationRequest,
+    PluginInventoryRequest,
     PluginInventoryResultDTO,
     PluginSourceCatalogDTO,
     PluginSourceCatalogRequest,
@@ -88,7 +91,6 @@ from app.schemas.gateway.service_plugin import (
 )
 from app.schemas.gateway.service_plugin_workspace import (
     WorkspacePluginCandidateApply,
-    WorkspacePluginCreation,
     WorkspacePluginValidation,
 )
 from app.schemas.internal_v2.common import APIResponse
@@ -97,6 +99,8 @@ from app.services.infrastructure.config.plugin_private_inputs import (
     validate_private_input,
 )
 from configs.plugin_parameters import plugin_parameters
+
+from .plugin_package_retention import configuration_references, package_references
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -427,7 +431,7 @@ async def _installed_package_events(payload: PluginConfigurationSchemasRequest |
 
 
 @router.post("/api/gateway/service-plugins/inventory")
-async def inventory(payload: PluginTarget, request: Request,
+async def inventory(payload: PluginInventoryRequest, request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
     owner: Annotated[GatewayPluginRuntime, Depends(plugin_owner)],
 ) -> APIResponse[PluginInventoryResultDTO]:
@@ -436,17 +440,23 @@ async def inventory(payload: PluginTarget, request: Request,
         if response.is_error:
             raise relay_http_error(response, gateway_id=payload.gateway_id, request_id=get_request_id(request))
         return APIResponse[PluginInventoryResultDTO].model_validate(response.json())
-    data = await _inventory_snapshot(request, auth, owner)
+    data = await _inventory_snapshot(request, auth, owner, compatible_only=payload.compatible_only)
     return APIResponse[PluginInventoryResultDTO](data=data, request_id=get_request_id(request))
 
 
 async def _inventory_snapshot(request: Request, auth: GatewayAuthContext,
-    owner: GatewayPluginRuntime,
+    owner: GatewayPluginRuntime, *, compatible_only: bool = False,
 ) -> PluginInventoryResultDTO:
     require_federation_capability(request, auth, "service_plugin_installation_manage")
     packages = await asyncio.to_thread(owner.packages.inventory)
+    if compatible_only:
+        packages = await asyncio.to_thread(lambda: [
+            package for package in packages if compatible_package_target(package.manifest.target)])
     require_federation_capability(request, auth, "service_plugin_installation_manage")
-    data = PluginInventoryResultDTO(packages=[InstalledPluginPackageDTO.model_validate(package.model_dump()) for package in packages],
+    retention = request.app.state.plugin_package_retention
+    data = PluginInventoryResultDTO(packages=[InstalledPluginPackageDTO.model_validate({
+        **package.model_dump(), "bundled_state": retention.bundled_state(package),
+    }) for package in packages],
         sources=source_status(request.app.state.gateway_config_reload.config.payload))
     return data
 
@@ -524,6 +534,10 @@ async def source_catalog(payload: PluginSourceCatalogRequest, request: Request,
         source = enabled_source(request.app.state.gateway_config_reload.config.payload, payload.source_id)
         catalog = await read_catalog(request.app.state.external_http_client,
             gateway_id=request.app.state.registry.gateway_id, source=source, request=payload)
+        if payload.compatible_only:
+            compatible = await asyncio.to_thread(lambda: [
+                item for item in catalog.items if compatible_package_target(item.target)])
+            catalog = catalog.model_copy(update={"items": compatible})
         if enabled_source(request.app.state.gateway_config_reload.config.payload, payload.source_id) != source:
             raise HTTPException(409, "插件来源已变化，请重新查询目录")
     except (ValueError, LookupError) as error:
@@ -534,6 +548,24 @@ async def source_catalog(payload: PluginSourceCatalogRequest, request: Request,
         raise HTTPException(502, f"插件来源目录请求失败: {detail}") from error
     require_federation_capability(request, auth, "service_plugin_installation_manage")
     return APIResponse(data=catalog, request_id=get_request_id(request))
+
+
+@router.post("/api/gateway/service-plugins/cleanup-bundled")
+async def cleanup_bundled(payload: PluginCleanupRequest, request: Request,
+                          auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
+                          ) -> APIResponse[PluginCleanupResult]:
+    response = await relay(request, payload, auth)
+    if response is not None:
+        if response.is_error:
+            raise relay_http_error(response, gateway_id=payload.gateway_id, request_id=get_request_id(request))
+        return APIResponse[PluginCleanupResult].model_validate(response.json())
+
+    def authorize() -> None:
+        require_federation_capability(request, auth, "service_plugin_installation_manage")
+
+    authorize()
+    entries = await request.app.state.plugin_package_retention.collect(confirmed=payload.confirmed, authorize=authorize)
+    return APIResponse(data=PluginCleanupResult(entries=entries), request_id=get_request_id(request))
 
 
 @router.post("/api/gateway/service-plugins/uninstall")
@@ -550,34 +582,12 @@ async def uninstall(payload: PluginVersionRequest, request: Request,
     try:
         async with request.app.state.gateway_config_reload.mutation_guard(), request.app.state.registry.backend_topology_lock:
             require_federation_capability(request, auth, "service_plugin_installation_manage")
-            bindings = gateway_plugin_bindings(request.app.state.gateway_config_reload.config.payload)
-            references = owner.references(payload.package_id, payload.package_version)
-            references.extend(request.app.state.skill_source_owner.read_references(payload.package_id, payload.package_version))
-            references.extend(f"workspace-default:{binding.plugin_id}"
-                for binding in workspace_default_bindings(request.app.state.gateway_config_reload.config.payload)
-                if binding.package_id == payload.package_id and binding.package_version == payload.package_version)
-            for target in request.app.state.registry.targets():
-                if target.plugin_creation is not None:
-                    creation = WorkspacePluginCreation.model_validate(target.plugin_creation)
-                    references.extend(f"workspace-create:{target.workspace_id}:{creation.intent_id}:{binding.plugin_id}"
-                        for binding in creation.bindings
-                        if binding.package_id == payload.package_id and binding.package_version == payload.package_version)
-            for pending in request.app.state.gateway_state.list_pending_config_candidates(config_domain="gateway"):
-                references.extend(f"candidate:{pending.candidate_id}:{binding.plugin_id}"
-                    for binding in [*gateway_plugin_bindings(pending.payload), *workspace_default_bindings(pending.payload)]
-                    if binding.package_id == payload.package_id and binding.package_version == payload.package_version)
-            coordinator = request.app.state.workspace_plugin_bindings
             package = owner.packages.get(payload.package_id, payload.package_version)
-            workspace_bindings = (await coordinator.read_references()
-                if any(plugin.instance_scope == "workspace" for plugin in package.manifest.plugins)
-                else coordinator.referenced_bindings())
-            references.extend(f"workspace-configuration:{binding.workspace_id}:{binding.plugin_id}"
-                for binding in workspace_bindings
-                if binding.package_id == payload.package_id and binding.package_version == payload.package_version)
-            references.extend(f"configuration:{binding.plugin_id}" for binding in bindings
-                if binding.package_id == payload.package_id and binding.package_version == payload.package_version)
+            references = await configuration_references(request.app.state, workspace=any(
+                plugin.instance_scope == "workspace" for plugin in package.manifest.plugins))
+            require_federation_capability(request, auth, "service_plugin_installation_manage")
             await run_sync_shielded(owner.packages.uninstall, payload.package_id, payload.package_version,
-                references=references)
+                references=package_references(request.app.state, package, references))
             owner.release_uninstalled(payload.package_id, payload.package_version)
     except (ValueError, RuntimeError, LookupError, FileNotFoundError, httpx.HTTPError) as error:
         raise HTTPException(409, str(error)) from error
@@ -758,7 +768,7 @@ async def restart(payload: RestartPluginRequest, request: Request,
                 coordinator = request.app.state.workspace_plugin_bindings
                 target = request.app.state.registry.resolve((payload.gateway_id, payload.workspace_id))
                 slot = owner.slots.get(owner.key(binding))
-                if slot is None or payload.revision != slot.revision or slot.binding != binding:
+                if slot is None or payload.revision != slot.revision or not slot.binding.same_execution(binding):
                     raise ValueError("插件实例 revision 已变化，拒绝重启")
                 snapshot = await coordinator.read(target)
                 key = (binding.package_id, binding.plugin_id, binding.workspace_id)
@@ -782,10 +792,10 @@ async def restart(payload: RestartPluginRequest, request: Request,
             current_binding = next((item for item in current_bindings if (
                 item.package_id, item.plugin_id, item.workspace_id,
             ) == (binding.package_id, binding.plugin_id, binding.workspace_id)), None)
-            if (slot is None or slot.revision != payload.revision or slot.binding != binding
-                    or current_binding != binding):
+            if (slot is None or slot.revision != payload.revision or not slot.binding.same_execution(binding)
+                    or current_binding is None or not current_binding.same_execution(binding)):
                 raise ValueError("原配置绑定已停用或版本／revision 已变化，拒绝重启")
-            result = await owner.apply_binding(binding, revision=config.revision, restart=True,
+            result = await owner.apply_binding(current_binding, revision=config.revision, restart=True,
                 parameters=plugin_parameters(config.payload).get(binding.package_id, {}).get(binding.plugin_id, {}))
     except (ValueError, LookupError, FileNotFoundError) as error:
         raise HTTPException(409, str(error)) from error

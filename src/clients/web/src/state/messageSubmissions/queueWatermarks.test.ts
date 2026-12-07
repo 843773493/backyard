@@ -63,20 +63,15 @@ test("冷恢复的终态回执清除原Job活动镜像，不清除后来运行�
   expect(active.get(SCOPE)).toBe("job_new");
 });
 
-test("迟到的接收回执不覆盖更晚的执行投影或终态，确认终态仍能覆盖running", () => {
+test("迟到的本地冻结输入不覆盖已包含该操作的权威队列快照", () => {
   const pending = new Map<string, ConversationView[]>(), active = new Map<string, string>();
-  writePendingSnapshot(pending, active, queued(11), SCOPE, new Map());
-  const original = pending.get(SCOPE)![0]!;
-  const live = { ...original, status: "running" as const, queueSnapshotVersion: 13, activeJobOverlay: true,
+  const snapshot = queued(11);
+  writePendingSnapshot(pending, active, { ...snapshot,
+    requests: [{ ...snapshot.requests![0]!, operation_id: "op_watermark" }],
+  }, SCOPE, new Map());
+  const authoritative = pending.get(SCOPE)!;
+  const local = { ...authoritative[0]!, queueOperationId: undefined, jobId: null,
     pendingSubmissionId: "op_watermark" };
-  const receipt = { ...original, pendingSubmissionId: "op_watermark" };
-  let merged = mergeSubmissionConversation([live], receipt);
-  expect(merged).toHaveLength(1);
-  expect(merged[0]!.status).toBe("running");
-  expect(merged[0]!.queueSnapshotVersion).toBe(13);
-  const terminal = { ...receipt, status: "done" as const, pending: false, queueSnapshotVersion: 14, activeJobOverlay: false };
-  merged = mergeSubmissionConversation(merged, terminal);
-  expect(merged[0]!.status).toBe("done");
-  expect(merged[0]!.pending).toBe(false);
-  expect(mergeSubmissionConversation(merged, receipt)[0]!.status).toBe("done");
+  expect(mergeSubmissionConversation(authoritative, local)).toEqual(authoritative);
+  expect(mergeSubmissionConversation(authoritative, { ...local, pendingSubmissionId: "op_distinct" })).toHaveLength(2);
 });

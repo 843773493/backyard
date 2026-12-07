@@ -223,6 +223,7 @@ message PluginBinding {
   string package_version = 3;
   optional string workspace_id = 4;
   bool enabled = 5;
+  optional bool pinned = 6;
 }
 
 // 启动身份独立于运行状态，不填充虚构的 PID 或 ready 状态。
@@ -283,6 +284,7 @@ message PluginInstanceView {
 message InstalledPluginPackageDTO {
   PluginPackageManifest manifest = 1;
   string digest = 2;
+  optional string bundled_state = 3;
 }
 
 message PluginSourceStatusDTO {
@@ -313,6 +315,13 @@ message PluginSourceCatalogRequest {
   string source_id = 3;
   string query = 4;
   optional string cursor = 5;
+  optional bool compatible_only = 6;
+}
+
+message PluginInventoryRequest {
+  string gateway_id = 1;
+  optional string gateway_connection_id = 2;
+  optional bool compatible_only = 3;
 }
 
 message PluginSourceCatalogDTO {

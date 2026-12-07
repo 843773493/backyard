@@ -10,7 +10,7 @@ import { verifyFileWatch } from './file_watch.mjs';
 import { verifyDefaultAccess } from './default_access.mjs';
 import { verifyDefaultScope } from './default_scope.mjs';
 import { fileSearchRequests, searchReceipt } from '../../../../support/workbench/search-observation.mjs';
-import { writeWorkspaceSettings } from '../../../../support/workbench/settings.mjs';
+import { writeUserSettings } from '../../../../support/workbench/settings.mjs';
 
 const baseUrl = process.env.BOXTEAM_BROWSER_BASE_URL;
 const resultPath = process.env.BOXTEAM_BROWSER_RESULT_PATH;
@@ -91,7 +91,7 @@ try {
 
   result.phase = 'configure-through-original-settings-editor';
   // 上游 Web 默认延时自动保存；关闭后才能检验搜索本身没有触发保存。
-  await writeWorkspaceSettings({ page, command }, { 'search.useIgnoreFiles': false, 'files.autoSave': 'off',
+  await writeUserSettings({ page, command }, { 'search.useIgnoreFiles': false, 'files.autoSave': 'off',
     'search.quickOpen.includeSymbols': true,
     'search.searchEditor.defaultNumberOfContextLines': 0, 'search.searchEditor.reusePriorSearchConfiguration': true,
     'workbench.quickOpen.closeOnFocusLost': false, 'workbench.editor.enablePreviewFromQuickOpen': true });

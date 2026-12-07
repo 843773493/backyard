@@ -886,14 +886,11 @@ try {
     await pages[0].unroute("**/api/v1/**", lostReorder);
     await queue(first).nth(2).locator('.chat-pending-drag-handle').press("Alt+ArrowUp");
     for (const pane of [first, second]) await expect.poll(() => order(pane)).toEqual(["排队消息 A", "排队消息 C", "排队消息 B"]);
-    const withdraw = async (page, row) => {
-      await row.getByRole("button", { name: /^投递时机：/ }).click();
-      await page.getByRole("menuitem", { name: "撤回排队消息", exact: true }).click();
-    };
-    await withdraw(pages[1], queue(second).nth(1));
+    const withdraw = row => row.getByRole("button", { name: "撤回排队消息", exact: true }).click();
+    await withdraw(queue(second).nth(1));
     for (const pane of [first, second]) await expect.poll(() => order(pane)).toEqual(["排队消息 A", "排队消息 B"]);
     await pages[1].context().setOffline(true);
-    await withdraw(pages[0], queue(first).nth(0));
+    await withdraw(queue(first).nth(0));
     await expect(queue(first)).toHaveCount(1);
     await pages[1].context().setOffline(false);
     await expect.poll(() => order(second)).toEqual(["排队消息 B"]);

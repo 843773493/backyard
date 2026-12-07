@@ -1,7 +1,7 @@
 {
   "manifest_version": 1,
   "package_id": "boxteam.alpine-lake",
-  "version": "1.0.22",
+  "version": "1.0.23",
   "name": "雪山湖泊 · Alpine Lake",
   "description": "包含雪山湖泊、雪峰溪谷和适合自选壁纸的通透主题。",
   "extension_contract_version": 1,
@@ -199,6 +199,7 @@
             "id": "clear",
             "name": "通透 · Clear",
             "colors": {
+              "boxteam.readingPage.background": "#00000000",
               "foreground": "#f2f8fc",
               "descriptionForeground": "#d5e2e9",
               "icon.foreground": "#ecf6fc",
@@ -235,6 +236,7 @@
               "panel.border": "#a9c7dc44",
               "panelTitle.activeForeground": "#ffffff",
               "panelTitle.inactiveForeground": "#d5e2e9",
+              "panelTitle.activeBorder": "#9fdbff",
               "list.activeSelectionBackground": "#214560cc",
               "list.activeSelectionForeground": "#ffffff",
               "list.inactiveSelectionBackground": "#21456099",

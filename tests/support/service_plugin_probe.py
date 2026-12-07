@@ -142,7 +142,8 @@ def plugin_source(request: pytest.FixtureRequest) -> Iterator[dict]:
             state["calls"].append({"path": parsed.path, "query": parse_qs(parsed.query)})
             if parsed.path == "/catalog":
                 body = json.dumps({"protocol_version": state["protocol_version"], "source_id": "proof",
-                    "catalog_revision": "catalog-v1", "items": [state["artifact"]], "next_cursor": None}).encode()
+                    "catalog_revision": "catalog-v1", "items": [*state.get("extra_artifacts", []), state["artifact"]],
+                    "next_cursor": None}).encode()
             elif parsed.path == "/plugin.zip":
                 state["download_started"].set()
                 assert state["release_download"].wait(state.get("download_wait_seconds", 20)), "测试未释放下载响应"

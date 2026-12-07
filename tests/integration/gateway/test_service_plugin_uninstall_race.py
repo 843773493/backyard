@@ -100,7 +100,7 @@ def _package(path: Path) -> Path:
     return path
 
 
-def test_uninstall_serializes_after_pending_binding_publication(plugin_uninstall_race_case) -> None:
+def test_uninstall_rejects_binding_edit_before_source_save(plugin_uninstall_race_case) -> None:
     client, context, workspace, evidence = plugin_uninstall_race_case
     request_counter = itertools.count(1)
 
@@ -172,7 +172,8 @@ def test_uninstall_serializes_after_pending_binding_publication(plugin_uninstall
     }
     request("PUT", source_path, empty_cas, headers={"X-BoxTeam-Workspace-Id": workspace_id}).raise_for_status()
     baseline = request("GET", source_path, headers=workspace_headers).raise_for_status().json()["data"]
-    baseline_active_revision = baseline["active_revision"]
+    source_file = workspace / ".boxteam/workspace.jsonc"
+    saved_bytes = source_file.read_bytes()
 
     request("POST", "/__test/service-plugin-race/arm").raise_for_status()
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
@@ -220,14 +221,15 @@ def test_uninstall_serializes_after_pending_binding_publication(plugin_uninstall
 
     assert uninstall_response.status_code == 200, uninstall_response.text
     assert update_response.status_code == 409, update_response.text
-    active = request("GET", source_path, headers=workspace_headers,
-        timeout=30).raise_for_status().json()["data"]
-    candidate_document = request("GET", source_path + "?idempotency_key=race-probe-enable-after-uninstall-read",
+    assert "插件包版本不存在" in update_response.json()["detail"]
+    assert "race.probe@1.0.0" in update_response.json()["detail"]
+    # 精确版本准入发生在接受候选和写入来源之前，故拒绝结果只有原 HTTP 冲突。
+    document = request("GET", source_path + "?idempotency_key=" + str(candidate["idempotency_key"]),
         headers=workspace_headers).raise_for_status().json()["data"]
-    assert active["active_revision"] == baseline_active_revision
-    assert candidate_document["edit"]["state"] == "conflict"
-    rejected_source = commentjson.loads(candidate_document["jsonc"])
-    assert rejected_source["settings"]["workspace"]["plugins"]["runtime"]["entries"][0]["package_id"] == "race.probe"
+    assert document["edit"] is None
+    for key in ("jsonc", "file_digest", "layer_revision", "layer_digest", "active_revision", "active_digest"):
+        assert document[key] == baseline[key], key
+    assert source_file.read_bytes() == saved_bytes
     inventory = request("POST", "/api/gateway/service-plugins/inventory", {"gateway_id": gateway_id})
     inventory.raise_for_status()
     assert not any(

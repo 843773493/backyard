@@ -54,6 +54,30 @@ class PluginInventoryResultDTO(_InstallationValue):
     sources: PluginSourceStatusDTO
 
 
+class PluginInventoryRequest(PluginTarget):
+    compatible_only: bool = False
+
+
+class PluginCleanupVersion(_InstallationValue):
+    package_id: str
+    package_version: str
+
+
+class PluginCleanupRequest(PluginTarget):
+    # 缺省为预览；提交只处理用户已确认的精确版本。
+    confirmed: list[PluginCleanupVersion] | None = None
+
+
+class PluginCleanupEntry(PluginCleanupVersion):
+    state: Literal["eligible", "removed", "retained"]
+    reasons: list[str] = Field(default_factory=list)
+    bytes: int = 0
+
+
+class PluginCleanupResult(_InstallationValue):
+    entries: list[PluginCleanupEntry]
+
+
 class PluginSourceArtifact(_InstallationValue):
     package_id: str = Field(min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
     package_version: str = Field(min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9.+_-]*$")
@@ -72,6 +96,7 @@ class PluginSourceCatalogRequest(PluginTarget):
     source_id: str = Field(min_length=1)
     query: str = ""
     cursor: str | None = None
+    compatible_only: bool = False
 
 
 class PluginSourceCatalogDTO(_InstallationValue):

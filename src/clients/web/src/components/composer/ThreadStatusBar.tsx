@@ -17,10 +17,12 @@ import type { ThreadCompactionStatusDTO } from "../../types/protocol_generated/b
 import { errorMessage } from "../../utils/errorMessage";
 import TooltipButton from "../overlays/TooltipButton";
 import WarmActionDialog from "../overlays/WarmActionDialog";
+import type { SubmissionRecoveryView } from "./MessageSubmissionRecovery";
 
 export interface ThreadStatusBarProps extends ThreadStatusInput {
   queueActions?: Pick<React.ComponentProps<typeof QueueDetails>, "onRemove" | "onChangePolicy" | "onReorder"> & { onClear: () => Promise<void> };
-  submission?: { count: number; attention: boolean; content: React.ReactNode };
+  queueEditAction?: React.ComponentProps<typeof QueueDetails>["editAction"];
+  submission?: Pick<SubmissionRecoveryView, "rows" | "attention" | "feedback">;
   tasks?: ComposerTasks;
   teams?: { items: Pick<ChildThreadList["teams"][number], "team_id" | "name" | "running_count" | "queued_count" | "paused_count">[]; onOpen: (teamId: string) => void; error: string | null };
   threadOwner?: UserQuestionOwner;
@@ -45,7 +47,7 @@ interface StatusItem {
 }
 
 /** 只组合既有 owner 的展示事实与操作，不注册轮询或保存业务状态。 */
-export default function ThreadStatusBar({ queueActions, submission, tasks, teams, threadOwner, historySync, systemNotices, onFocusComposer, onRetrySync, ...input }: ThreadStatusBarProps) {
+export default function ThreadStatusBar({ queueActions, queueEditAction, submission, tasks, teams, threadOwner, historySync, systemNotices, onFocusComposer, onRetrySync, ...input }: ThreadStatusBarProps) {
   const queued = queuedThreadMessages(input.conversations);
   const report = useContext(ComposerDiagnosticsContext);
   const showMenu = useContext(ChatItemMenuContext);
@@ -137,15 +139,17 @@ export default function ThreadStatusBar({ queueActions, submission, tasks, teams
     action: { id: "manageTasks", label: t("composer.tasks.manage"), tooltip: t("thread.status.manageTasksHint"), run: tasks.onManage },
     content: <ComposerTaskList {...tasks} />,
   });
-  if (queued.length || submission?.count) {
-    const submissionNeedsAttention = Boolean(submission?.count && submission.attention);
+  const recoveryCount = submission?.rows.length ?? 0;
+  if (queued.length || recoveryCount) {
+    const submissionNeedsAttention = Boolean(recoveryCount && submission?.attention);
     items.push({
       id: "queue", icon: "codicon-list-ordered", attention: submissionNeedsAttention || queueOperation === "failed",
-      label: t("thread.status.queueTotal", formatNumber(queued.length + (submission?.count ?? 0))),
+      label: [queued.length ? t("thread.status.queueTotal", formatNumber(queued.length)) : "",
+        recoveryCount ? t("thread.status.submissionCount", formatNumber(recoveryCount)) : ""].filter(Boolean).join(" · "),
       hint: [
         queueOperation === "failed" ? t("thread.status.withdrawFailed") : "",
         queued.length ? t("thread.status.queueHint", formatNumber(queued.length)) : "",
-        submission?.count ? t("thread.status.submissionsHint", formatNumber(submission.count)) : "",
+        recoveryCount ? t("thread.status.submissionsHint", formatNumber(recoveryCount)) : "",
       ].filter(Boolean).join("\n"),
       action: queued.length > 1 && queueActions ? {
         id: "withdrawQueue", label: t("chat.pending.withdrawAll"), tooltip: t("thread.status.withdrawQueueHint"),
@@ -156,11 +160,10 @@ export default function ThreadStatusBar({ queueActions, submission, tasks, teams
           catch (error) { report(errorMessage(error)); setQueueOperation("failed"); }
         },
       } : undefined,
-      content: <>
-        {queued.length > 0 && queueActions ? <QueueDetails conversations={queued} onRemove={queueActions.onRemove}
-          onChangePolicy={queueActions.onChangePolicy} onReorder={queueActions.onReorder} /> : null}
-        {submission?.content}
-      </>,
+      content: <QueueDetails conversations={queued} onRemove={queueActions?.onRemove}
+        onChangePolicy={queueActions?.onChangePolicy} onReorder={queueActions?.onReorder}
+        editAction={queueEditAction}
+        recoveryRows={submission?.rows} feedback={submission?.feedback} />,
     });
   }
   if (questions.count > 0) items.push({

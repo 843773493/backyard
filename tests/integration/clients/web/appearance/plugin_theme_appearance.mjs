@@ -7,6 +7,7 @@ import { expect } from 'playwright/test';
 import { testControl } from '../../../../support/e2e_control/browser_client.mjs';
 import { openSessionThreads } from '../../../../support/workbench/session-navigation.mjs';
 import { pluginScopeSelector, selectPluginScope } from '../../../../support/workbench/service_plugin_controls.mjs';
+import { readSavedSettings } from '../../../../support/workbench/settings.mjs';
 import { previewComposerFrame } from '../composer_frame.mjs';
 
 const input = JSON.parse(process.env.BOXTEAM_THEME_UI_FIXTURE);
@@ -80,7 +81,7 @@ const selectBaseTheme = async (name, scheme) => {
 };
 const colorsAt = locator => locator.evaluate(node => {
   const bounds = node.getBoundingClientRect().toJSON();
-  const { color, outlineColor, outlineStyle } = getComputedStyle(node);
+  const { color, borderBottomColor, outlineColor, outlineStyle } = getComputedStyle(node);
   const backgrounds = [];
   for (let ancestor = node; ancestor; ancestor = ancestor.parentElement ?? ancestor.getRootNode().host) {
     const { backgroundColor, backgroundImage } = getComputedStyle(ancestor);
@@ -88,7 +89,7 @@ const colorsAt = locator => locator.evaluate(node => {
       backgrounds.push({ backgroundColor, backgroundImage });
     }
   }
-  return { text: node.textContent.trim(), color, outlineColor, outlineStyle, backgrounds, bounds };
+  return { text: node.textContent.trim(), color, borderBottomColor, outlineColor, outlineStyle, backgrounds, bounds };
 });
 function contrast({ color, backgrounds }) {
   const rgb = css => {
@@ -195,6 +196,49 @@ const capturePluginSurfaces = async () => {
     await page.screenshot({ path: path.join(input.artifacts, 'light-plugin-settings.png') });
     await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.closeActiveEditor'));
     await expect(details).toBeVisible();
+
+    // 设置浮层叠在插件正文之上，不能继承普通标签页的透明底面。
+    await choose(true, '通透 · Clear');
+    await page.evaluate(() => globalThis.workbench.commands.executeCommand('boxteam.appearance.open'));
+    const modalSettings = page.locator('.modal-editor-part:visible .editor-container').filter({ has: settings });
+    await expect(modalSettings).toHaveCSS('background-color', 'rgb(20, 38, 50)');
+    assert(contrast(await colorsAt(modalSettings.locator('.appearance-settings-group h3').first())) >= 4.5, '模态设置正文必须可读');
+    await page.screenshot({ path: path.join(input.artifacts, 'clear-modal-settings.png') });
+    await page.evaluate(() => globalThis.workbench.commands.executeCommand('settings.action.search'));
+    await page.keyboard.insertText('@id:editor.inlayHints.fontSize');
+    const description = modalSettings.locator('.setting-item-markdown').filter({ has: page.getByText('5', { exact: true }) });
+    const settingLink = description.getByRole('link');
+    await settingLink.hover();
+    const settingColors = await Promise.all([description.locator('code'), settingLink].map(colorsAt));
+    measurements.markdownContrast = settingColors.map(contrast);
+    assert(measurements.markdownContrast.every(ratio => ratio >= 4.5), '原生设置中的代码和悬停链接必须可读');
+    await page.screenshot({ path: path.join(input.artifacts, 'clear-settings-markdown.png') });
+    await page.evaluate(() => globalThis.workbench.commands.executeCommand('settings.action.search'));
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.insertText('@id:editor.minimap.enabled');
+    // 默认选中的原生复选框不能用浅底绘制浅色勾号。
+    const checkbox = modalSettings.getByRole('checkbox', { name: 'editor.minimap.enabled', exact: true });
+    await expect(checkbox).toBeChecked();
+    measurements.checkboxContrast = contrast(await colorsAt(checkbox));
+    assert(measurements.checkboxContrast >= 3, '勾选标记与复选框底色必须可辨');
+    const filter = modalSettings.getByRole('button', { name: /^(筛选器设置|Filter Settings)$/ });
+    await filter.focus();
+    await filter.click();
+    const menu = page.locator('.monaco-menu:visible');
+    const ordinaryFilter = menu.getByRole('menuitem').first().locator('.action-label');
+    const ordinaryContrast = contrast(await colorsAt(ordinaryFilter));
+    await page.keyboard.press('ArrowDown');
+    const focusedFilter = menu.locator('.action-menu-item:focus .action-label');
+    measurements.filterContrast = [ordinaryContrast, contrast(await colorsAt(focusedFilter))];
+    assert(measurements.filterContrast.every(ratio => ratio >= 4.5), '设置筛选菜单的普通与焦点项必须可读');
+    await page.keyboard.press('Escape');
+    await expect(menu).toBeHidden();
+    await expect(filter).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(modalSettings).toBeHidden();
+    await expect(details).toBeVisible();
+    measurements.clearModal = true;
+    await choose(true);
     await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.closeActiveEditor'));
 
     const inventoryPath = '**/api/gateway/service-plugins/inventory';
@@ -296,7 +340,8 @@ try {
   const initial = result.initial = await state();
   await expect(root).not.toHaveClass(/boxteam-plugin-theme/);
   assert.equal(initial.materialLayerCount, 0, '内置主题在用户选择前不应生效');
-  for (let index = 0; index < 10; index++) {
+  // 普通回归验证往返切换；性能基线才需要重复采样估算分位数。
+  for (let index = 0; index < (input.performanceBaseline ? 10 : 2); index++) {
     for (const enabled of [true, false]) {
       const started = performance.now();
       const sample = await choose(enabled);
@@ -378,35 +423,30 @@ try {
     result.standaloneEntrypoints = { colors, startupRetry: true, callbackDelivered: true, orphanCallback: true };
   } finally { await standalone.close(); }
   const saveAppearance = async (update, settingsEditor, nativeSettings = {}) => {
+    const read = async () => (await readSavedSettings(page))['/User/settings.json'];
+    const original = await read();
+    assert.equal(typeof original, 'string', '缺少用户设置正文');
     await page.evaluate(async () => { await globalThis.workbench.commands.executeCommand('workbench.action.openSettingsJson'); });
     const editor = page.locator('.editor-group-container.active .monaco-editor:visible').last();
     await editor.locator('.view-lines').click();
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
-    await page.evaluate(() => navigator.clipboard.writeText('waiting-for-settings-copy'));
-    await page.keyboard.press('ControlOrMeta+A'); await page.keyboard.press('ControlOrMeta+C');
-    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).not.toBe('waiting-for-settings-copy');
-    const original = await page.evaluate(() => navigator.clipboard.readText());
     const current = parseJsonc(original)['boxteam.appearance'] ?? {};
-    const marker = `theme-settings-edit-${result.settingsEdits.length + 1}`;
     let edited = applyEdits(original, modify(original, ['boxteam.appearance'], update(current), {}));
     if (settingsEditor !== undefined) edited = applyEdits(edited, modify(edited, ['workbench.settings.editor'], settingsEditor, {}));
     for (const [key, value] of Object.entries(nativeSettings)) edited = applyEdits(edited, modify(edited, [key], value, {}));
+    const marker = `theme-settings-edit-${result.settingsEdits.length + 1}`;
     edited += `\n// ${marker}\n`;
     const evidence = { original, edited };
     result.settingsEdits.push(evidence);
     // 走原生粘贴，避免合成键入触发 JSON 编辑器的自动补括号。
     await page.evaluate(value => navigator.clipboard.writeText(value), edited);
+    await page.keyboard.press('ControlOrMeta+A');
     await page.keyboard.press('ControlOrMeta+V');
     await expect(editor.locator('.view-lines')).toContainText(marker);
-    await page.evaluate(() => navigator.clipboard.writeText('waiting-for-settings-copy'));
-    await page.keyboard.press('ControlOrMeta+A'); await page.keyboard.press('ControlOrMeta+C');
-    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).not.toBe('waiting-for-settings-copy');
-    evidence.actual = await page.evaluate(() => navigator.clipboard.readText());
-    const errors = [];
-    parseJsonc(evidence.actual, errors);
-    assert.deepEqual(errors, [], JSON.stringify(evidence));
-    assert.deepEqual(parseJsonc(evidence.actual), parseJsonc(edited));
     await page.evaluate(async () => { await globalThis.workbench.commands.executeCommand('workbench.action.files.save'); });
+    // 以实际保存的原文为证据，不为每次编辑再复制两遍剪贴板。
+    await expect.poll(async () => (evidence.actual = await read())?.replaceAll('\r\n', '\n'))
+      .toBe(edited.replaceAll('\r\n', '\n'));
     await page.evaluate(async () => { await globalThis.workbench.commands.executeCommand('workbench.action.closeActiveEditor'); });
   };
   result.phase = 'select';
@@ -668,33 +708,128 @@ try {
   await selectPluginScope(page, 'gateway');
   const themeRow = pluginsView.locator('[data-package-id="boxteam.alpine-lake"][data-plugin-id="alpine-lake"]');
   await expect(themeRow.locator('[data-plugin-runtime-value]')).toHaveText(/未选用主题|Theme Not Selected/, { timeout: 15000 });
-  const openListSettings = async () => {
-    await themeRow.getByRole('button', { name: /管理 雪山湖泊|Manage 雪山湖泊/ }).click();
-    await page.getByRole('menuitem', { name: /^(选择插件主题|Select Plugin Theme)$/ }).click({ delay: 160 });
-  };
+  await themeRow.locator('.name').dblclick();
+  const details = page.locator('.service-plugin-editor[data-package-id="boxteam.alpine-lake"]');
+  const selectThemeLabel = /^(选择插件主题|Select Plugin Theme)$/;
+  const disableThemeLabel = /^(关闭插件主题|Disable Plugin Theme)$/;
+  const selectTheme = details.getByRole('button', { name: selectThemeLabel });
+  const themeStatus = details.locator('[data-plugin-runtime-value]');
+  await expect(details.getByRole('button', { name: /^(启用|停用|Enable|Disable|插件设置|Plugin Settings)$/ })).toHaveCount(0);
+  await selectTheme.click();
+  const themeChoices = page.locator('.quick-input-widget .quick-input-list');
+  await expect(themeChoices.getByText(disableThemeLabel)).toHaveCount(0);
+  await themeChoices.getByText('雪山湖泊 · Alpine Lake', { exact: true }).click();
+  await expect(themeStatus).toContainText('雪山湖泊 · Alpine Lake');
+  await expect(selectTheme).toBeFocused();
+  const valleyUrl = `/theme-packages/${input.gatewayId}/boxteam.alpine-lake/${input.initialVersion}/alpine-lake/snowy-valley/background`;
+  const workbenchBackground = () => root.evaluate(node => getComputedStyle(node).backgroundImage);
+  await selectTheme.click();
+  await expect(themeChoices.getByText('雪峰溪谷 · Snowy Valley', { exact: true })).toBeVisible();
+  const valleyImage = page.waitForResponse(response => new URL(response.url()).pathname.endsWith(valleyUrl));
+  await page.keyboard.press('ArrowDown');
+  const valleyResponse = await valleyImage;
+  assert.equal(valleyResponse.status(), 200);
+  assert.equal(valleyResponse.headers()['content-type'], 'image/webp');
+  await expect.poll(workbenchBackground).toContain(valleyUrl);
+  await expect(themeStatus).toContainText('雪山湖泊 · Alpine Lake');
+  await page.screenshot({ path: path.join(input.artifacts, 'plugin-theme-preview.png') });
+  await page.keyboard.press('Escape');
+  await expect(themeChoices).toBeHidden();
+  await expect(selectTheme).toBeFocused();
+  await expect(root).toHaveCSS('background-image', /\/alpine-lake\/alpine-lake\/background/);
+  await themeRow.getByRole('button', { name: /管理 雪山湖泊|Manage 雪山湖泊/ }).click();
+  await page.getByRole('menuitem', { name: selectThemeLabel }).click({ delay: 160 });
+  await themeChoices.getByText('雪峰溪谷 · Snowy Valley', { exact: true }).click();
+  await expect(themeStatus).toContainText('雪峰溪谷 · Snowy Valley');
+  await expect.poll(workbenchBackground).toContain(valleyUrl);
+  await page.screenshot({ path: path.join(input.artifacts, 'theme-applied-from-plugin-list.png') });
+  const openAppearance = () => page.evaluate(() => globalThis.workbench.commands.executeCommand('boxteam.appearance.open'));
   const themePicker = page.locator('.settings-editor:visible').getByRole('combobox', { name: /^(选择插件主题|Select Plugin Theme)$/ });
   const closeThemeSettings = async () => {
     await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.closeModalEditor'));
     await expect(themePicker).toBeHidden();
   };
-  await openListSettings();
+  await openAppearance();
   const settingsSearch = page.locator('.settings-editor:visible .settings-header .view-lines');
   await page.evaluate(() => globalThis.workbench.commands.executeCommand('settings.action.search'));
   await page.keyboard.insertText('editor.fontSize');
   await expect(settingsSearch).toHaveText('editor.fontSize');
   await expect(themePicker).toBeHidden();
-  await page.evaluate(() => globalThis.workbench.commands.executeCommand('boxteam.appearance.openPluginThemeSettings',
-    { packageId: 'boxteam.alpine-lake', pluginId: 'alpine-lake' }));
-  await expect(settingsSearch).not.toContainText('editor.fontSize');
+  await openAppearance();
+  await expect(settingsSearch).toContainText('editor.fontSize');
   await themePicker.selectOption({ label: '雪山湖泊 · Alpine Lake' });
   await expect(root).toHaveClass(/boxteam-theme-composer-ornament/);
   await expect(themeRow.locator('[data-plugin-runtime-value]')).toHaveText(/当前主题|Current Theme/);
-  await page.screenshot({ path: path.join(input.artifacts, 'theme-applied-from-plugin-list.png') });
   await closeThemeSettings();
   const packageSection = themeRow.locator('xpath=ancestor::section[contains(@class,"service-plugin-package")]');
   await packageSection.locator('h3').getByRole('button').click();
   await expect(page.getByRole('menuitem', { name: /全部启用|全部停用|Enable All|Disable All/ })).toHaveCount(0);
   await page.keyboard.press('Escape');
+  await checkpoint('clear-reading-surfaces');
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 2048, height: 950 });
+  // 普通标签页还要验证宽屏留白；不能用模态设置框代替。
+  await saveAppearance(current => ({ ...current, overrides: { ...current.overrides,
+    background: { image: valleyResponse.url(), overlay: 'linear-gradient(#0009, #0009)' } } }),
+    undefined, { 'workbench.editor.useModal': 'off',
+      'workbench.colorCustomizations': { 'textLink.foreground': '#f0bcff', 'textLink.activeForeground': '#ffe7a4' } });
+  await selectBaseTheme('Light Modern', 'vs');
+  await choose(true, '通透 · Clear');
+  await expect(themeStatus).toContainText('通透 · Clear');
+  await expect.poll(workbenchBackground).toContain(valleyUrl);
+  const wallpaperPaint = locator => expect.poll(async () => (await colorsAt(locator)).backgrounds[0]?.backgroundImage)
+    .toContain(valleyUrl);
+  await wallpaperPaint(details);
+  await page.screenshot({ path: path.join(input.artifacts, 'clear-plugin-details.png') });
+  await openAppearance();
+  const settingsPage = page.locator('.settings-editor.boxteam-settings:visible');
+  const sourceRange = settingsPage.locator('.settings-category-context select').nth(1);
+  await sourceRange.click();
+  await page.locator('.select-box-dropdown-list-container:visible').getByText('home', { exact: true }).click();
+  await expect.poll(() => sourceRange.evaluate(select => select.selectedOptions[0]?.textContent)).toBe('home');
+  await settingsPage.locator('.settings-toc-container').getByText('Agent 管理', { exact: true }).click();
+  const agentSearch = settingsPage.getByRole('searchbox', { name: '搜索 Agent…' });
+  await expect(agentSearch).toBeVisible();
+  const settingsCanvas = page.locator('.editor-container:visible').filter({ has: settingsPage });
+  assert((await settingsCanvas.boundingBox()).width > (await settingsPage.boundingBox()).width, '宽屏应有正文以外的编辑器留白');
+  await wallpaperPaint(settingsCanvas);
+  await wallpaperPaint(settingsPage);
+  const searchPaint = await colorsAt(agentSearch);
+  assert.notEqual(searchPaint.backgrounds[0].backgroundColor, 'rgb(255, 255, 255)');
+  assert(contrast(searchPaint) >= 4.5, '搜索输入框应使用可读的主题底色');
+  await page.screenshot({ path: path.join(input.artifacts, 'clear-agent-settings.png') });
+  // 原生设置不在当前 Agent 工作区设置来源里。
+  await openAppearance();
+  await expect(themePicker).toBeVisible();
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand('settings.action.search'));
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.insertText('@id:editor.inlayHints.fontSize');
+  const customizedLink = settingsPage.locator('.setting-item-markdown')
+    .filter({ has: page.getByText('5', { exact: true }) }).getByRole('link');
+  await expect(customizedLink).toHaveCSS('color', 'rgb(240, 188, 255)');
+  await customizedLink.hover();
+  await expect(customizedLink).toHaveCSS('color', 'rgb(255, 231, 164)');
+  await page.screenshot({ path: path.join(input.artifacts, 'clear-settings-custom-link.png') });
+  await openAppearance();
+  await settingsPage.getByRole('button', { name: '关闭背景', exact: true }).click();
+  await expect(root).toHaveCSS('background-image', 'none');
+  await expect(settingsCanvas).toHaveCSS('background-color', 'rgb(20, 38, 50)');
+  await page.getByRole('tab', { name: /^雪山湖泊 @/ }).click();
+  const indicator = await colorsAt(details.locator('.navbar .action-label.checked'));
+  const pluginTabContrast = contrast({ ...indicator, color: indicator.borderBottomColor });
+  assert(pluginTabContrast >= 3, '插件详情选中页签的下划线必须可辨');
+  await openAppearance();
+  await choose(true);
+  await expect(settingsCanvas).toHaveCSS('background-color', 'rgb(18, 55, 71)');
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.closeActiveEditor'));
+  await saveAppearance(current => {
+    const { background, ...overrides } = current.overrides;
+    return { ...current, overrides };
+  }, undefined, { 'workbench.editor.useModal': undefined, 'workbench.colorCustomizations': undefined });
+  await selectBaseTheme('Dark Modern', 'vs-dark');
+  await page.setViewportSize(viewport);
+  result.clearReadingSurfaces = { plugin: true, settingsGutters: true, agentSearch: true,
+    readableWithoutWallpaper: true, opaqueThemeRestored: true, nativeLinkOverrides: true, pluginTabContrast };
   // 另一个独立客户端不继承本窗口的 profile 主题选择。
   const independent = await browser.newPage();
   try {
@@ -703,28 +838,16 @@ try {
     await expect(independent.locator('.monaco-workbench')).not.toHaveClass(/boxteam-plugin-theme/);
     await page.keyboard.press('Escape');
     await themeRow.locator('.name').dblclick();
-    const details = page.locator('.service-plugin-editor[data-package-id="boxteam.alpine-lake"]');
-    const pluginSettings = details.getByRole('button', { name: /^(选择插件主题|Select Plugin Theme)$/ });
     await expect(details.locator('[data-plugin-runtime-value]')).toHaveText(/当前主题|Current Theme/);
-    await pluginSettings.click();
+    await openAppearance();
     const appearance = page.locator('.appearance-settings:visible');
-    const openBackground = () => appearance.getByRole('button', { name: '背景', exact: true }).click();
-    await openBackground();
     await appearance.getByRole('button', { name: '关闭背景', exact: true }).click();
     await expect(root).toHaveCSS('background-image', 'none');
-    await appearance.getByRole('button', { name: '主题', exact: true }).click();
     await expect(themePicker.locator('option:checked')).toHaveText('雪山湖泊 · Alpine Lake');
-    const valleyUrl = `/theme-packages/${input.gatewayId}/boxteam.alpine-lake/${input.initialVersion}/alpine-lake/snowy-valley/background`;
     await themePicker.selectOption({ label: '雪峰溪谷 · Snowy Valley' });
     await expect(themePicker.locator('option:checked')).toHaveText('雪峰溪谷 · Snowy Valley');
     await expect(root).toHaveCSS('background-image', 'none');
-    await openBackground();
-    const valleyImage = page.waitForResponse(response => new URL(response.url()).pathname.endsWith(valleyUrl));
     await appearance.getByRole('button', { name: '跟随主题', exact: true }).click();
-    const valleyResponse = await valleyImage;
-    assert.equal(valleyResponse.status(), 200);
-    assert.equal(valleyResponse.headers()['content-type'], 'image/webp');
-    const workbenchBackground = () => root.evaluate(node => getComputedStyle(node).backgroundImage);
     await expect.poll(workbenchBackground).toContain(valleyUrl);
     await expect(root).toHaveClass(/boxteam-theme-composer-ornament/);
     await paint();
@@ -752,19 +875,24 @@ try {
     await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.view.extensions'));
     await selectPluginScope(page, 'gateway');
     await themeRow.locator('.name').dblclick();
-    await pluginSettings.click();
+    await openAppearance();
     await expect.poll(() => themePicker.evaluate(select => select.selectedOptions[0]?.textContent)).toBe('雪峰溪谷 · Snowy Valley');
     await themePicker.selectOption({ label: '雪山湖泊 · Alpine Lake' });
     await expect(root).toHaveCSS('background-image', /\/alpine-lake\/alpine-lake\/background/);
     await expect(themeRow.locator('[data-plugin-runtime-value]')).toHaveText(/当前主题|Current Theme/);
     await expect(independent.locator('.monaco-workbench')).not.toHaveClass(/boxteam-plugin-theme/);
+    await appearance.getByRole('textbox', { name: '图片地址', exact: true }).fill(valleyResponse.url());
+    await appearance.getByRole('button', { name: '使用图片', exact: true }).click();
+    await expect.poll(workbenchBackground).toContain(valleyUrl);
     await closeThemeSettings();
-    await openListSettings();
-    await themePicker.selectOption('');
-    await expect(root).not.toHaveClass(/boxteam-plugin-theme/);
+    await selectTheme.click();
+    await themeChoices.getByText(disableThemeLabel).click();
+    await expect(root).not.toHaveClass(/boxteam-theme-composer-ornament/);
+    await expect(selectTheme).toBeVisible();
     await expect(themeRow.locator('[data-plugin-runtime-value]')).toHaveText(/未选用主题|Theme Not Selected/);
-    await closeThemeSettings();
-    result.pluginEntryActions = { listApply: true, detailsSwitchAndRestore: true, listClose: true, independentProfile: true };
+    await expect.poll(workbenchBackground).toContain(valleyUrl);
+    await saveAppearance(current => ({ ...current, overrides: {} }));
+    result.pluginEntryActions = { detailsSelection: true, canceledPreview: true, listSelection: true, independentProfile: true, keptWallpaper: true };
   } finally { await independent.close(); }
   await saveAppearance(current => current, 'ui');
   result.phase = 'profile-upgrade';
@@ -863,6 +991,9 @@ try {
   await expect.poll(paintedTexture).toBe('none');
   await selectBaseTheme('Dark Modern', 'vs-dark');
   await expect.poll(paintedTexture).toContain(textureUrl);
+  // 原生主题选择器先预览、再保存；读取并重写设置前，必须看到已经提交的主题。
+  await expect.poll(async () => parseJsonc((await readSavedSettings(page))['/User/settings.json'])?.['workbench.colorTheme'])
+    .toBe('Dark Modern');
   await saveAppearance(current => current, undefined, { 'window.autoDetectHighContrast': true,
     'workbench.preferredHighContrastColorTheme': 'Default High Contrast' });
   // 固定操作系统明暗偏好，让这次切换只改变强制配色。
@@ -900,9 +1031,7 @@ try {
   result.textures.explicitCloseRestored = true;
   await checkpoint('user-button-texture');
   const openImages = async () => {
-    await page.evaluate(() => globalThis.workbench.commands.executeCommand('boxteam.settings.openTarget', undefined,
-      { source_scope: 'gateway' },
-      { settingsCategory: 'client', managementPage: 'background' }));
+    await page.evaluate(() => globalThis.workbench.commands.executeCommand('boxteam.appearance.open'));
     const appearance = page.locator('.appearance-settings:visible');
     await appearance.getByText('图片库', { exact: true }).click();
     const images = page.locator('.gateway-theme-section');
@@ -918,15 +1047,12 @@ try {
   await expect(page.locator('.appearance-background-heading [aria-live]')).toHaveText('自定义图片');
   await expect(root).toHaveCSS('background-image', /\/ui-assets\//);
   await page.screenshot({ path: path.join(input.artifacts, 'appearance-background-library.png') });
-  await page.locator('.appearance-settings:visible').getByRole('button', { name: '主题', exact: true }).click();
   await expect(themePicker.locator('option:checked')).toHaveText('雪山湖泊 · Alpine Lake');
   await themePicker.selectOption({ label: '雪峰溪谷 · Snowy Valley' });
   await expect(themePicker.locator('option:checked')).toHaveText('雪峰溪谷 · Snowy Valley');
   await expect(root).toHaveCSS('background-image', /\/ui-assets\//);
   await themePicker.selectOption({ label: '雪山湖泊 · Alpine Lake' });
-  await page.locator('.appearance-settings:visible').getByRole('button', { name: '背景', exact: true }).click();
   await page.locator('.appearance-settings:visible').getByRole('button', { name: '跟随主题', exact: true }).click();
-  await page.locator('.appearance-settings:visible').getByText('图片库', { exact: true }).click();
   await expect(imported).toBeVisible();
   await imported.getByRole('button', { name: /复制纹理配置|Copy Texture Configuration/ }).click();
   const userTexture = JSON.parse(await page.evaluate(() => navigator.clipboard.readText()));
@@ -1012,7 +1138,7 @@ try {
   const retiredDetails = page.locator('.service-plugin-editor[data-package-id="boxteam.alpine-lake"]');
   await expect(retiredDetails).toBeVisible();
   await expect(retiredDetails.locator('[data-plugin-runtime-value]')).toHaveText(/未选用主题|Theme Not Selected/);
-  await expect(retiredDetails.getByRole('button', { name: /^(选择插件主题|Select Plugin Theme)$/ })).toHaveCount(0);
+  await expect(retiredDetails.getByRole('button', { name: /^(选择插件主题|Select Plugin Theme|启用|Enable|插件设置|Plugin Settings)$/ })).toHaveCount(0);
   await checkpoint('archive-row-actions');
   await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.view.explorer'));
   const ownerKey = JSON.stringify([created.owner.gateway_id, created.owner.workspace_id]);
@@ -1033,14 +1159,16 @@ try {
   const search = archive.getByRole('searchbox');
   const title = row.getByRole('button', { name: /雪山湖泊主题预览/ });
   const reveal = row.getByRole('button', { name: '恢复会话', exact: true });
-  await search.hover();
+  const titlebar = root.locator('.part.titlebar');
   await search.focus();
+  // 归档区打开或聚焦时可能重新布局，移到归档区外再检查未悬停状态。
+  await titlebar.hover();
   await expect(reveal).toHaveCSS('opacity', '0');
   const restingWidth = (await title.boundingBox()).width;
   await row.hover();
   await expect(reveal).toHaveCSS('opacity', '1');
   assert.equal((await title.boundingBox()).width, restingWidth);
-  await search.hover();
+  await titlebar.hover();
   await page.keyboard.press('Tab');
   await expect(title).toBeFocused();
   await page.keyboard.press('Tab');

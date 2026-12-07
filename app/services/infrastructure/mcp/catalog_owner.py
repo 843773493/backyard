@@ -746,10 +746,9 @@ class McpCatalogOwner:
             if previous_parameters.get(package_id, {}).get(plugin_id)
             != candidate_parameters.get(package_id, {}).get(plugin_id)
         }
-        changed_binding_keys = {
-            key for key in previous_by_key.keys() | candidate_by_key.keys()
-            if previous_by_key.get(key) != candidate_by_key.get(key)
-        }
+        changed_binding_keys = previous_by_key.keys() ^ candidate_by_key.keys()
+        changed_binding_keys.update(key for key in previous_by_key.keys() & candidate_by_key.keys()
+            if not previous_by_key[key].same_execution(candidate_by_key[key]))
         workspace_id = read_workspace_id(self._workspace_root) if self._workspace_root is not None else None
         affected_keys = changed_binding_keys | {
             (package_id, plugin_id, workspace_id)

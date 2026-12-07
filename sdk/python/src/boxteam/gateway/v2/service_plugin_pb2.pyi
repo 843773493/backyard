@@ -393,18 +393,20 @@ class PluginPackageTarget(_message.Message):
     def __init__(self, os: _Optional[str] = ..., architecture: _Optional[str] = ..., system_baseline: _Optional[str] = ..., node: _Optional[_Union[PluginRuntimeTarget, _Mapping]] = ..., python: _Optional[_Union[PluginRuntimeTarget, _Mapping]] = ...) -> None: ...
 
 class PluginBinding(_message.Message):
-    __slots__ = ("package_id", "plugin_id", "package_version", "workspace_id", "enabled")
+    __slots__ = ("package_id", "plugin_id", "package_version", "workspace_id", "enabled", "pinned")
     PACKAGE_ID_FIELD_NUMBER: _ClassVar[int]
     PLUGIN_ID_FIELD_NUMBER: _ClassVar[int]
     PACKAGE_VERSION_FIELD_NUMBER: _ClassVar[int]
     WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
     ENABLED_FIELD_NUMBER: _ClassVar[int]
+    PINNED_FIELD_NUMBER: _ClassVar[int]
     package_id: str
     plugin_id: str
     package_version: str
     workspace_id: str
     enabled: bool
-    def __init__(self, package_id: _Optional[str] = ..., plugin_id: _Optional[str] = ..., package_version: _Optional[str] = ..., workspace_id: _Optional[str] = ..., enabled: _Optional[bool] = ...) -> None: ...
+    pinned: bool
+    def __init__(self, package_id: _Optional[str] = ..., plugin_id: _Optional[str] = ..., package_version: _Optional[str] = ..., workspace_id: _Optional[str] = ..., enabled: _Optional[bool] = ..., pinned: _Optional[bool] = ...) -> None: ...
 
 class PluginRuntimeIdentity(_message.Message):
     __slots__ = ("package_id", "package_version", "plugin_id", "instance_scope", "workspace_id", "instance_id", "management_protocol_version", "extension_contract_version", "services", "gateway_id")
@@ -503,12 +505,14 @@ class PluginInstanceView(_message.Message):
     def __init__(self, gateway_id: _Optional[str] = ..., package_id: _Optional[str] = ..., package_version: _Optional[str] = ..., plugin_id: _Optional[str] = ..., instance_scope: _Optional[str] = ..., workspace_id: _Optional[str] = ..., instance_id: _Optional[str] = ..., management_protocol_version: _Optional[int] = ..., extension_contract_version: _Optional[int] = ..., status: _Optional[str] = ..., process_id: _Optional[int] = ..., capabilities: _Optional[_Iterable[str]] = ..., services: _Optional[_Iterable[_Union[PluginServiceContribution, _Mapping]]] = ...) -> None: ...
 
 class InstalledPluginPackageDTO(_message.Message):
-    __slots__ = ("manifest", "digest")
+    __slots__ = ("manifest", "digest", "bundled_state")
     MANIFEST_FIELD_NUMBER: _ClassVar[int]
     DIGEST_FIELD_NUMBER: _ClassVar[int]
+    BUNDLED_STATE_FIELD_NUMBER: _ClassVar[int]
     manifest: PluginPackageManifest
     digest: str
-    def __init__(self, manifest: _Optional[_Union[PluginPackageManifest, _Mapping]] = ..., digest: _Optional[str] = ...) -> None: ...
+    bundled_state: str
+    def __init__(self, manifest: _Optional[_Union[PluginPackageManifest, _Mapping]] = ..., digest: _Optional[str] = ..., bundled_state: _Optional[str] = ...) -> None: ...
 
 class PluginSourceStatusDTO(_message.Message):
     __slots__ = ("configured", "message", "entries")
@@ -549,18 +553,30 @@ class PluginSourceArtifact(_message.Message):
     def __init__(self, package_id: _Optional[str] = ..., package_version: _Optional[str] = ..., target: _Optional[_Union[PluginPackageTarget, _Mapping]] = ..., digest: _Optional[str] = ..., url: _Optional[str] = ..., filename: _Optional[str] = ...) -> None: ...
 
 class PluginSourceCatalogRequest(_message.Message):
-    __slots__ = ("gateway_id", "gateway_connection_id", "source_id", "query", "cursor")
+    __slots__ = ("gateway_id", "gateway_connection_id", "source_id", "query", "cursor", "compatible_only")
     GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
     GATEWAY_CONNECTION_ID_FIELD_NUMBER: _ClassVar[int]
     SOURCE_ID_FIELD_NUMBER: _ClassVar[int]
     QUERY_FIELD_NUMBER: _ClassVar[int]
     CURSOR_FIELD_NUMBER: _ClassVar[int]
+    COMPATIBLE_ONLY_FIELD_NUMBER: _ClassVar[int]
     gateway_id: str
     gateway_connection_id: str
     source_id: str
     query: str
     cursor: str
-    def __init__(self, gateway_id: _Optional[str] = ..., gateway_connection_id: _Optional[str] = ..., source_id: _Optional[str] = ..., query: _Optional[str] = ..., cursor: _Optional[str] = ...) -> None: ...
+    compatible_only: bool
+    def __init__(self, gateway_id: _Optional[str] = ..., gateway_connection_id: _Optional[str] = ..., source_id: _Optional[str] = ..., query: _Optional[str] = ..., cursor: _Optional[str] = ..., compatible_only: _Optional[bool] = ...) -> None: ...
+
+class PluginInventoryRequest(_message.Message):
+    __slots__ = ("gateway_id", "gateway_connection_id", "compatible_only")
+    GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
+    GATEWAY_CONNECTION_ID_FIELD_NUMBER: _ClassVar[int]
+    COMPATIBLE_ONLY_FIELD_NUMBER: _ClassVar[int]
+    gateway_id: str
+    gateway_connection_id: str
+    compatible_only: bool
+    def __init__(self, gateway_id: _Optional[str] = ..., gateway_connection_id: _Optional[str] = ..., compatible_only: _Optional[bool] = ...) -> None: ...
 
 class PluginSourceCatalogDTO(_message.Message):
     __slots__ = ("gateway_id", "source_id", "protocol_version", "catalog_revision", "items", "next_cursor")

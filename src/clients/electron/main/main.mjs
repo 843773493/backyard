@@ -128,7 +128,6 @@ async function start() {
     { label: '打开客户端', click: () => showClient() },
     installedUpdateMenu({ installRoot, boxteamHome, tray }),
     { type: 'separator' },
-    { label: '关闭客户端', click: () => app.quit() },
     { label: '退出', click: () => {
       stopOnQuit = trayOnly;
       app.quit();

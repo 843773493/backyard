@@ -6,38 +6,52 @@ import {
   QUEUE_DISPATCH_POLICY_LABELS,
 } from "../../queueDispatchPolicyPresentation";
 
-import type { ComposerDelivery } from "../../../types/backend";
+import type { ComposerDelivery, Message } from "../../../types/backend";
 import type { ConversationView } from "../../../types/frontend";
 import { queuedThreadMessages } from "../../../state/threadStatus";
 import { ComposerDiagnosticsContext } from "../../composer/ComposerDiagnosticsContext";
 import AnchoredOverlay from "../../overlays/AnchoredOverlay";
 import TooltipButton, { TooltipText } from "../../overlays/TooltipButton";
+import PendingAttachmentBadge from "./PendingAttachmentBadge";
+
+const QUEUE_DRAG_TYPE = "application/x-boxteam-pending-message";
+const DELIVERY_HINTS = {
+  after_execution: "composer.actions.sendHint.after_execution",
+  after_execution_interrupt: "composer.execution.passiveDeliveryHint",
+  supplement: "composer.steer.hint",
+} as const;
+
+type QueueEditAction = { run: (message: Message) => Promise<void>; unavailable?: string };
 
 const PendingQueueItem = React.memo(function PendingQueueItem({
   conversation,
   onRemove,
   onChangePolicy,
+  editAction,
   reorder,
 }: {
-  reorder?: { disabled: boolean; failed: boolean; start: () => void; end: () => void; drop: () => void; move: (direction: number) => void };
+  reorder?: { disabled: boolean; start: () => void; end: () => void; drop: () => void; move: (direction: number) => void };
   conversation: ConversationView;
-  onRemove: (messageId: string) => Promise<void>;
-  onChangePolicy: (
+  onRemove?: (messageId: string) => Promise<void>;
+  editAction?: QueueEditAction;
+  onChangePolicy?: (
     messageId: string,
     policy: ComposerDelivery,
     expectedThreadRevision?: number,
   ) => Promise<void>;
 }): React.ReactNode {
   const userMessage = conversation.userMessage;
-  const [menuOpen, setMenuOpen] = React.useState(false);
+  const [menu, setMenu] = React.useState<"delivery" | "more" | null>(null);
   const [actionRunning, setActionRunning] = React.useState(false);
   const [error, setError] = React.useState(false);
-  const menuAnchor = React.useRef<HTMLButtonElement>(null);
-  const closeMenu = React.useCallback(() => setMenuOpen(false), []);
+  const deliveryAnchor = React.useRef<HTMLButtonElement>(null);
+  const moreAnchor = React.useRef<HTMLButtonElement>(null);
+  const menuAnchor = menu === "more" ? moreAnchor : deliveryAnchor;
+  const closeMenu = React.useCallback(() => setMenu(null), []);
   const report = React.useContext(ComposerDiagnosticsContext);
 
   React.useEffect(() => {
-    setMenuOpen(false);
+    setMenu(null);
     setError(false);
   }, [userMessage?.content, userMessage?.message_id]);
 
@@ -46,6 +60,8 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
   }
   const policyLabel = QUEUE_DISPATCH_POLICY_LABELS[conversation.queueDispatchPolicy];
   const deliveryLabel = t("chat.pending.direction", policyLabel);
+  const queued = t("chat.pending.queued");
+  const moreLabel = t("composer.status.more");
 
   const runAction = async (action: () => Promise<void>) => {
     if (actionRunning) return;
@@ -68,55 +84,78 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
       role="listitem"
       data-message-id={userMessage.message_id}
       data-turn-id={conversation.turnId}
-      aria-label={t("chat.pending.item", conversation.enqueueSequence ?? conversation.pendingPosition ?? "", userMessage.content)}
+      data-operation-id={conversation.queueOperationId}
+      aria-label={t("chat.pending.item", conversation.enqueueSequence ?? conversation.pendingPosition ?? "",
+        userMessage.content || t("chat.pending.attachment"))}
       onKeyDown={event => {
-        if (!menuOpen || event.key !== "Escape" || event.nativeEvent.isComposing) return;
+        if (!menu || event.key !== "Escape" || event.nativeEvent.isComposing) return;
         event.preventDefault();
         event.stopPropagation();
         closeMenu();
         menuAnchor.current?.focus({ preventScroll: true });
       }}
-      onDragOver={event => { if (reorder && !reorder.disabled) { event.preventDefault(); event.dataTransfer.dropEffect = "move"; } }}
-      onDrop={event => { event.preventDefault(); event.stopPropagation(); reorder?.drop(); }}
+      onDragOver={event => {
+        if (reorder && !reorder.disabled && event.dataTransfer.types.includes(QUEUE_DRAG_TYPE)) {
+          event.preventDefault(); event.dataTransfer.dropEffect = "move";
+        }
+      }}
+      onDrop={event => {
+        if (!reorder || reorder.disabled || !event.dataTransfer.types.includes(QUEUE_DRAG_TYPE)) return;
+        event.preventDefault(); event.stopPropagation(); reorder.drop();
+      }}
     >
       <div className="chat-pending-composer-item-row">
-        {reorder ? <TooltipButton type="button" className={`chat-pending-drag-handle${reorder.failed ? " needs-attention" : ""}`}
+        {reorder ? <TooltipButton type="button" className="chat-pending-drag-handle"
           draggable={!reorder.disabled} disabled={reorder.disabled}
-          tooltip={t(reorder.failed ? "thread.status.reorderFailed" : "chat.pending.reorder")}
-          aria-label={t(reorder.failed ? "thread.status.reorderFailed" : "chat.pending.reorder")}
+          tooltip={t("chat.pending.reorder")}
+          aria-label={t("chat.pending.reorder")}
           onDragStart={event => { event.stopPropagation(); event.dataTransfer.effectAllowed = "move";
-            event.dataTransfer.setData("application/x-boxteam-pending-message", userMessage.message_id); reorder.start(); }}
+            event.dataTransfer.setData(QUEUE_DRAG_TYPE, userMessage.message_id); reorder.start(); }}
           onDragEnd={reorder.end} onKeyDown={event => {
             if (event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
               event.preventDefault(); event.stopPropagation(); reorder.move(event.key === "ArrowUp" ? -1 : 1);
             }
-          }}><span className={`codicon ${reorder.failed ? "codicon-warning" : "codicon-gripper"}`} aria-hidden="true" />
-          {reorder.failed ? <span className="visually-hidden" role="alert">{t("thread.status.reorderFailed")}</span> : null}</TooltipButton> : null}
+          }}><span className="codicon codicon-gripper" aria-hidden="true" /></TooltipButton> : null}
+        <PendingAttachmentBadge attachments={userMessage.attachments} />
         <TooltipText className="chat-pending-composer-item-content" tooltip={userMessage.content || undefined}>
-          {userMessage.content || t("chat.pending.attachment")}
+          {userMessage.content}
         </TooltipText>
-        {error ? <TooltipText className="chat-pending-error needs-attention" role="alert" tooltip={t("composer.operationFailed")}>
+        {error ? <TooltipText className="chat-pending-error needs-attention" role="alert" aria-label={t("composer.operationFailed")} tooltip={t("composer.operationFailed")}>
           <span className="codicon codicon-warning" aria-hidden="true" />
-          <span>{t("composer.operationFailed")}</span>
         </TooltipText> : null}
-        <TooltipButton
-          ref={menuAnchor}
+        <TooltipText className="chat-pending-state" aria-label={queued}
+          tooltip={[queued, conversation.waitingReason].filter(Boolean).join("\n")}>
+          <span className="codicon codicon-list-ordered" aria-hidden="true" /><span className="chat-pending-state-label">{queued}</span>
+        </TooltipText>
+        {onChangePolicy ? <TooltipButton
+          ref={deliveryAnchor}
           type="button"
           className="chat-pending-direction-button"
           aria-disabled={actionRunning}
           aria-busy={actionRunning}
           aria-label={deliveryLabel}
-          tooltip={conversation.waitingReason ? `${deliveryLabel}\n${conversation.waitingReason}` : deliveryLabel}
-          aria-expanded={menuOpen}
+          tooltip={`${deliveryLabel}\n${t(DELIVERY_HINTS[conversation.queueDispatchPolicy])}`}
+          aria-expanded={menu === "delivery"}
           aria-haspopup="menu"
-          onClick={() => { if (!actionRunning) setMenuOpen(open => !open); }}
+          onClick={() => { if (!actionRunning) setMenu(open => open === "delivery" ? null : "delivery"); }}
         >
           <span className="chat-pending-compact-label">{policyLabel}</span>
           <span className={`codicon ${conversation.queueDispatchPolicy === "supplement" ? "codicon-send" : conversation.queueDispatchPolicy === "after_execution" ? "codicon-clock" : "codicon-debug-pause"} chat-pending-policy-icon`} aria-hidden="true" />
           <span className={`codicon ${actionRunning ? "codicon-loading codicon-modifier-spin" : "codicon-chevron-down"}`} aria-hidden="true" />
-        </TooltipButton>
+        </TooltipButton> : null}
+        {editAction ? <TooltipButton type="button" className="composer-submission-action"
+          ref={moreAnchor} aria-label={moreLabel} tooltip={moreLabel}
+          aria-haspopup="menu" aria-expanded={menu === "more"} aria-disabled={actionRunning}
+          onClick={() => { if (!actionRunning) setMenu(open => open === "more" ? null : "more"); }}>
+          <span className="codicon codicon-ellipsis" aria-hidden="true" />
+        </TooltipButton> : null}
+        {onRemove ? <TooltipButton type="button" className="composer-submission-action"
+          aria-label={t("chat.pending.withdraw")} tooltip={t("chat.pending.withdraw")}
+          disabled={actionRunning} onClick={() => void runAction(() => onRemove(userMessage.message_id))}>
+          <span className="codicon codicon-trash" aria-hidden="true" />
+        </TooltipButton> : null}
       </div>
-      <AnchoredOverlay open={menuOpen} anchorRef={menuAnchor} placement="top-end" manageFocus onClose={closeMenu}>
+      {onChangePolicy ? <AnchoredOverlay open={menu === "delivery"} anchorRef={deliveryAnchor} placement="top-end" manageFocus onClose={closeMenu}>
         <div className="composer-view-menu chat-pending-direction-menu" role="menu" aria-label={t("chat.pending.directionMenu")}
           onKeyDown={event => {
             const { key } = event;
@@ -135,6 +174,7 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
               type="button"
               role="menuitemradio"
               aria-checked={conversation.queueDispatchPolicy === policy}
+              aria-description={t(DELIVERY_HINTS[policy])}
               disabled={Boolean(conversation.jobId && policy === "supplement")}
               onClick={() => {
                 if (conversation.queueDispatchPolicy === policy) closeMenu();
@@ -149,12 +189,18 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
               {QUEUE_DISPATCH_POLICY_LABELS[policy]}
             </button>
           ))}
-          <div className="chat-pending-menu-separator" role="separator" />
-          <button type="button" role="menuitem" onClick={() => void runAction(() => onRemove(userMessage.message_id))}>
-            <span className="codicon codicon-trash" aria-hidden="true" />{t("chat.pending.withdraw")}
-          </button>
         </div>
-      </AnchoredOverlay>
+      </AnchoredOverlay> : null}
+      {editAction ? <AnchoredOverlay open={menu === "more"} anchorRef={moreAnchor} placement="top-end" manageFocus onClose={closeMenu}>
+        <div className="composer-view-menu chat-pending-direction-menu chat-pending-more-menu" role="menu" aria-label={moreLabel}>
+          <TooltipButton type="button" role="menuitem" aria-disabled={Boolean(editAction.unavailable)}
+            aria-description={editAction.unavailable} tooltip={editAction.unavailable ?? t("chat.pending.editHint")}
+            onClick={() => { if (!editAction.unavailable) void runAction(() => editAction.run(userMessage)); }}>
+            <span className="codicon codicon-edit" aria-hidden="true" />
+            {t("chat.pending.edit")}
+          </TooltipButton>
+        </div>
+      </AnchoredOverlay> : null}
     </div>
   );
 });
@@ -164,22 +210,27 @@ export default function PendingQueueBar({
   onRemove,
   onChangePolicy,
   onReorder,
+  editAction,
+  recoveryRows,
+  feedback,
 }: {
   onReorder?: (messageIds: string[], expectedThreadRevision: number) => Promise<void>;
   conversations: ConversationView[];
-  onRemove: (messageId: string) => Promise<void>;
-  onChangePolicy: (
+  onRemove?: (messageId: string) => Promise<void>;
+  editAction?: QueueEditAction;
+  onChangePolicy?: (
     messageId: string,
     policy: ComposerDelivery,
     expectedThreadRevision?: number,
   ) => Promise<void>;
+  recoveryRows?: readonly React.ReactNode[];
+  feedback?: React.ReactNode;
 }): React.ReactNode {
   const queued = React.useMemo(
     () => queuedThreadMessages(conversations),
     [conversations],
   );
   const [optimistic, setOptimistic] = React.useState<{ ids: string[]; revision: number }>();
-  const [failedReorder, setFailedReorder] = React.useState<string>();
   const dragging = React.useRef<string>();
   const revision = queued[0]?.queueThreadRevision;
   const movable = queued.filter(item => item.queueReorderable);
@@ -199,14 +250,13 @@ export default function PendingQueueBar({
     next.splice(old, 1); next.splice(to, 0, from);
     const intent = { ids: next, revision };
     setOptimistic(intent);
-    setFailedReorder(undefined);
-    void onReorder(next, revision).catch(cause => { setFailedReorder(from); report(errorMessage(cause)); })
+    void onReorder(next, revision).catch(cause => report(errorMessage(cause)))
       .finally(() => setOptimistic(current => current === intent ? undefined : current));
     // 乐观顺序只属于展示；对账失败也恢复最近的权威快照，由原实时订阅继续同步。
   };
   const report = React.useContext(ComposerDiagnosticsContext);
 
-  if (queued.length === 0) {
+  if (queued.length === 0 && !recoveryRows?.length) {
     return null;
   }
 
@@ -216,14 +266,14 @@ export default function PendingQueueBar({
       aria-label={t("chat.pending.count", queued.length)}
       data-queue-size={queued.length}
     >
+      {feedback}
       <div role="list">
         {ordered.map((conversation) => (
           <PendingQueueItem
-            key={conversation.conversationId}
+            key={conversation.queueOperationId ?? conversation.conversationId}
             conversation={conversation}
             reorder={onReorder && conversation.queueReorderable && ids.length > 1 ? {
               disabled: Boolean(applicable) || revision === undefined,
-              failed: failedReorder === conversation.userMessage!.message_id,
               start: () => { dragging.current = conversation.userMessage!.message_id; },
               end: () => { dragging.current = undefined; },
               drop: () => { if (dragging.current) reorder(dragging.current, ids.indexOf(conversation.userMessage!.message_id)); dragging.current = undefined; },
@@ -231,8 +281,10 @@ export default function PendingQueueBar({
             } : undefined}
             onRemove={onRemove}
             onChangePolicy={onChangePolicy}
+            editAction={conversation.jobId ? undefined : editAction}
           />
         ))}
+        {recoveryRows}
       </div>
     </div>
   );

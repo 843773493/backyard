@@ -152,6 +152,7 @@ export interface ConversationView {
   pending: boolean;
   pendingSubmissionId?: string;
   activeJobOverlay?: boolean;
+  queueOperationId?: string;
   queueDispatchPolicy?: ComposerDelivery;
   enqueueSequence?: number;
   waitingReason?: string | null;

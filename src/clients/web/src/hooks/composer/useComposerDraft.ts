@@ -82,9 +82,9 @@ export async function writeComposerAttachments(key: string | null, attachments: 
 }
 
 /** 附件原始 File、任务身份和已交付引用随本端草稿保存。 */
-export function useComposerAttachments(key: string | null, onError: (message: string) => void): [SelectedAttachment[], Dispatch<SetStateAction<SelectedAttachment[]>>] {
-  const [value, update] = useStoredDraft(key, EMPTY_ATTACHMENTS, readAttachments, writeComposerAttachments, onError);
-  return [value, update];
+export function useComposerAttachments(key: string | null, onError: (message: string) => void) {
+  const [value, update, edit] = useStoredDraft(key, EMPTY_ATTACHMENTS, readAttachments, writeComposerAttachments, onError);
+  return [value, update, Boolean(edit)] as const;
 }
 
 async function readComposerSkills(key: string | null): Promise<ComposerSkill[]> {
@@ -96,6 +96,6 @@ export async function writeComposerSkills(key: string | null, skills: ComposerSk
 }
 
 export function useComposerSkills(key: string | null, onError: (message: string) => void) {
-  const [value, update] = useStoredDraft(key, EMPTY_SKILLS, readComposerSkills, writeComposerSkills, onError);
-  return [value, update] as const;
+  const [value, update, edit] = useStoredDraft(key, EMPTY_SKILLS, readComposerSkills, writeComposerSkills, onError);
+  return [value, update, Boolean(edit)] as const;
 }

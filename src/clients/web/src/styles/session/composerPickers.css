@@ -24,10 +24,6 @@
   background: var(--bt-toolbar-hover-background);
 }
 
-.sessions-chat-config-toolbar :is(.composer-agent-button, .composer-model-pill)[aria-expanded="true"] {
-  background: var(--bt-toolbar-active-background);
-}
-
 .sessions-chat-config-toolbar :is(.composer-agent-button, .composer-model-pill):is(:disabled, [aria-disabled="true"]) {
   opacity: 0.5;
   cursor: not-allowed;
@@ -41,7 +37,6 @@
 .composer-picker-button-icon,
 .composer-picker-chevron {
   flex-shrink: 0;
-  color: var(--bt-icon-foreground);
 }
 
 .button-with-icon > .composer-picker-button-icon { font-size: 14px; }

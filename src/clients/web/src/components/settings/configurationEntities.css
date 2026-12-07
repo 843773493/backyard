@@ -67,7 +67,7 @@
 .configuration-entity-field[data-search-key$="name"] > .configuration-field-control { max-width: 220px; }
 .configuration-entity-field[data-search-key$="endpoint"] > .configuration-field-control { max-width: 480px; }
 .configuration-field-control:has(> textarea) { max-width: 640px; }
-.configuration-entity-field :is(input,textarea,select) {
+:is(.configuration-entity-field :is(input,textarea,select), .configuration-list-search) {
   box-sizing: border-box; width: 100%; min-width: 0; max-width: 100%; min-height: 26px; padding: 4px 6px;
   color: var(--bt-settings-input-foreground, var(--bt-input-foreground));
   background: var(--bt-settings-input-background, var(--bt-input-background));
@@ -75,7 +75,7 @@
   border-radius: 2px; font: inherit; font-weight: 400;
 }
 .configuration-entity-field textarea { max-width: 640px; resize: vertical; }
-.configuration-entity-field :is(input,textarea)::placeholder { color: var(--bt-input-placeholder); opacity: 1; }
+:is(.configuration-entity-field :is(input,textarea), .configuration-list-search)::placeholder { color: var(--bt-input-placeholder); opacity: 1; }
 .configuration-entity-field input { max-width: 320px; }
 .configuration-entity-field .configuration-field-control > :is(input,textarea) { max-width: 100%; }
 .configuration-entity-field select { max-width: 240px; }

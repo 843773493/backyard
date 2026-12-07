@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { PluginBinding, PluginInventoryResultDTO } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
-import { installedPluginGroups, installedThemes } from '../../src/extensions/packages/pluginInventory.js';
+import { comparePluginUpdateCandidates, installedPluginGroups, installedThemes } from '../../src/extensions/packages/pluginInventory.js';
 
 function inventory(versions: string[]) {
   return PluginInventoryResultDTO.fromPartial({ packages: versions.map(version => ({ manifest: {
@@ -48,4 +48,15 @@ test('主题按最新包合并，数字版本及构建编号排序，删除贡�
   expect(themes[0].selection).toEqual({ gateway_id: 'gateway-a', package_id: 'lake', plugin_id: 'lake', theme_id: 'light' });
   source.packages.find(item => item.manifest?.version === latest)!.manifest!.plugins = [];
   expect(installedThemes(source, 'gateway-a')).toEqual([]);
+});
+
+test('内容指纹不参与内置版本新旧判断，也不替换真正更高的插件版本', () => {
+  const current = '0.2.0+bundle.aa';
+  const previous = '0.2.0+bundle.ff';
+  const source = inventory([previous, current]);
+  source.packages[0].bundled_state = 'historical';
+  source.packages[1].bundled_state = 'current';
+  expect(installedPluginGroups(source, [], 'workspace')[0].manifest.version).toBe(current);
+  expect(comparePluginUpdateCandidates({ version: current, bundledCurrent: true }, { version: previous })).toBeLessThan(0);
+  expect(comparePluginUpdateCandidates({ version: current, bundledCurrent: true }, { version: '0.3.0' })).toBeGreaterThan(0);
 });

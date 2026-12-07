@@ -18,7 +18,7 @@
 }
 
 
-/* 搜索、范围栏和左右分栏共享固定结构；分类只更换内容，不移除范围栏。 */
+/* 搜索和左右分栏共享固定结构。 */
 .settings-editor.boxteam-settings > .settings-header > .settings-header-controls {
   min-height: 28px;
   flex-wrap: nowrap;
@@ -47,8 +47,10 @@
   text-overflow: ellipsis;
 }
 
-/* 客户端用户／工作区设置只在外观页内容内出现，不占用业务范围栏。 */
-.settings-editor.boxteam-business-settings .settings-target-container {
+/* 只有显式打开项目后，编辑器设置才有多个原生作用域。 */
+.settings-editor .settings-target-container[hidden],
+.settings-editor.boxteam-business-settings .settings-target-container,
+.settings-editor.boxteam-settings-appearance:not(.boxteam-settings-show-search) .settings-target-container {
   display: none;
 }
 
@@ -105,6 +107,6 @@
   padding-block: 4px;
 }
 
-.settings-editor.boxteam-settings-show-search .settings-management-host {
+.settings-editor.boxteam-settings-show-search .settings-management-view {
   display: none;
 }

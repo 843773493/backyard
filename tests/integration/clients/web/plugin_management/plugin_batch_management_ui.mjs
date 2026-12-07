@@ -158,6 +158,53 @@ try {
   await confirmBatch(false, 'gateway_mutable_override');
   await readResults('gateway', ['gateway-preference']);
   assert.equal((await api(gatewayPath)).effective.plugins.runtime.entries[0].enabled, false);
+
+  result.phase = 'update-current-scope';
+  await selectPluginScope(page, 'defaults');
+  const pinned = view.getByRole('listitem', { name: '缺少必填参数', exact: true });
+  await pinned.getByRole('button', { name: '管理 缺少必填参数', exact: true }).click();
+  await page.getByRole('menuitem', { name: '固定此版本', exact: true }).click({ delay: 150 });
+  await pick('确认保存Gateway新建工作区默认模板');
+  const templateEntries = async () => (await api(gatewayPath)).effective.plugins.workspace_defaults.entries
+    .map(item => [item.plugin_id, item.package_version, item.enabled, Boolean(item.pinned)]);
+  const beforeUpdate = [['workspace-preference', '1.0.0', false, false], ['workspace-required', '1.0.0', false, true]];
+  await expect.poll(templateEntries).toEqual(beforeUpdate);
+  const startUpdate = async () => {
+    await (await pluginScopeAction(page, '更新全部')).click({ delay: 150 });
+    await expect(dialog).toContainText('ui.preference-probe/workspace-preference · 1.0.0 → 1.1.0');
+    await expect(dialog).not.toContainText('2.0.0');
+    await expect(dialog).toContainText('workspace-required · 1.0.0 → 1.1.0 · 已固定版本');
+  };
+  const writesBeforeInstall = result.writes.length;
+  await startUpdate();
+  await dialog.getByRole('button', { name: '仅安装', exact: true }).click();
+  await expect(page.locator('.notifications-toasts')).toContainText(/已在 .* 安装 ui\.preference-probe@1\.1\.0/);
+  const inventory = () => api('/api/gateway/service-plugins/inventory', { method: 'POST', body: pluginTarget });
+  await expect.poll(async () => (await inventory()).packages.some(item => item.manifest.version === '1.1.0')).toBe(true);
+  assert.deepEqual(await templateEntries(), beforeUpdate);
+  assert.equal(result.writes.length, writesBeforeInstall);
+  result.installOnly = true;
+
+  // 撤掉隔离测试中尚无引用的制品，验证默认动作在未预装时也能安装后切版。
+  const removed = await api('/api/gateway/service-plugins/uninstall', { method: 'POST',
+    body: { ...pluginTarget, package_id: 'ui.preference-probe', package_version: '1.1.0' } });
+  assert.equal(removed.uninstalled, true);
+  assert(!(await inventory()).packages.some(item => item.manifest.version === '1.1.0'));
+  await startUpdate();
+  await dialog.getByRole('button', { name: '更新全部', exact: true }).click();
+  await expect(dialog).toContainText('插件更新结果');
+  await expect.poll(templateEntries).toEqual([
+    ['workspace-preference', '1.1.0', false, false], ['workspace-required', '1.0.0', false, true],
+  ]);
+  assert.equal((await api(gatewayPath)).effective.plugins.runtime.entries[0].package_version, '1.0.0');
+  const otherScopes = await api('/api/gateway/service-plugins/status', { method: 'POST', body: pluginTarget });
+  assert(otherScopes.configured_bindings.every(binding => binding.package_version === '1.0.0'));
+  result.scopedUpdate = true;
+  await dialog.locator('.dialog-buttons .monaco-button').first().click();
+  await (await pluginScopeAction(page, '清理旧内置版本')).click({ delay: 150 });
+  await expect(dialog).toContainText('没有可清理的内置插件版本');
+  await dialog.locator('.dialog-buttons .monaco-button').first().click();
+  assert((await inventory()).packages.some(item => item.manifest.version === '1.1.0'));
   result.phase = 'complete';
 } catch (error) {
   result.failure = error instanceof Error ? error.stack : String(error);

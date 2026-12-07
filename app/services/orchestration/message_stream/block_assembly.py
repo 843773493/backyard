@@ -11,6 +11,7 @@ from typing import Any
 
 from langchain_core.messages import AIMessageChunk
 
+from app.domain.itemized.identity.model_source import ModelSource
 from app.services.infrastructure.rollout_context.runtime.stream_accumulator import (
     CanonicalBlockAccumulator,
 )
@@ -150,11 +151,14 @@ class MessageStreamBlockAssemblyMixin:
             return
         content = getattr(chunk, "content", None)
         if isinstance(content, list):
+            source = chunk.response_metadata.get("model_source")
+            model_source = ModelSource.from_dict(source) if source is not None else None
             for block in content:
                 if isinstance(block, Mapping):
                     await self._accept_content_block(
                         block,
                         model_call_id=effective_model_call_id,
+                        model_source=model_source,
                     )
         elif isinstance(content, str) and content:
             await self._accept_content_block(
@@ -214,6 +218,7 @@ class MessageStreamBlockAssemblyMixin:
         block: Mapping[str, Any],
         *,
         model_call_id: str | None = None,
+        model_source: ModelSource | None = None,
     ) -> None:
         raw_block_index = block.get("index")
         if raw_block_index is None:
@@ -296,6 +301,7 @@ class MessageStreamBlockAssemblyMixin:
         self._accept_canonical_block({
             "block_id": block_id, "block_index": block_index, "carrier_type": carrier_type,
             "source_content": {**block, "id": provider_block_id, "index": block_index},
+            **({"model_source": model_source} if model_source is not None else {}),
         }, model_call_id=model_call_id)
 
         if carrier_type == "reasoning_items":

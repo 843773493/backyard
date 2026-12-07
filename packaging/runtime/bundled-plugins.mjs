@@ -4,7 +4,6 @@ import { applyEdits, modify, parse } from "jsonc-parser";
 import { packDeveloperTools } from "../../scripts/plugins/pack-developer-tools.mjs";
 import { packMcpStdio } from "../../scripts/plugins/pack-mcp-stdio.mjs";
 import { packAlpineLake } from "../../scripts/plugins/pack-alpine-lake.mjs";
-import { BOXTEAM_VERSION } from "./versions.mjs";
 
 export async function stageBundledPlugins(applicationRoot, options) {
   const bundled = [];
@@ -13,13 +12,9 @@ export async function stageBundledPlugins(applicationRoot, options) {
     ["developer-tools", packDeveloperTools], ["mcp-stdio", packMcpStdio], ["alpine-lake", packAlpineLake],
   ]) {
     const directory = `resources/plugins/${name}`;
-    const manifest = parse(readFileSync(path.join(options.projectRoot, "plugins", name, "plugin.jsonc"), "utf8"));
-    // 内置制品随产品 SDK 构建，发行版本属于包身份，不能覆盖旧 Home 中的同名版本。
-    const separator = manifest.version.includes("+") ? "." : "+";
-    const packageVersion = `${manifest.version}${separator}boxteam.${BOXTEAM_VERSION}`;
     const archive = `application/${directory}.zip`;
-    await pack({ ...options, output: path.join(applicationRoot, `${directory}.zip`), packageVersion });
-    if (name !== "mcp-stdio") bundled.push({ package_id: manifest.package_id, package_version: packageVersion, archive });
+    const identity = await pack({ ...options, output: path.join(applicationRoot, `${directory}.zip`), bundled: true });
+    if (name !== "mcp-stdio") bundled.push({ ...identity, archive });
   }
   const configPath = path.join(applicationRoot, "configs/gateway_inline.jsonc");
   let config = readFileSync(configPath, "utf8");

@@ -2,7 +2,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../../harness/js/run-context.mjs';
-import { writeWorkspaceSettings } from '../../../../support/workbench/settings.mjs';
+import { writeUserSettings } from '../../../../support/workbench/settings.mjs';
 
 const base = process.env.BOXTEAM_BROWSER_BASE_URL;
 const resultPath = process.env.BOXTEAM_BROWSER_RESULT_PATH;
@@ -232,7 +232,7 @@ try {
   result.previewCancelRestoresPosition = true;
 
   result.phase = 'focus-lost-and-settings';
-  await writeWorkspaceSettings({ page, command }, { 'workbench.quickOpen.closeOnFocusLost': false,
+  await writeUserSettings({ page, command }, { 'workbench.quickOpen.closeOnFocusLost': false,
     'workbench.quickOpen.preserveInput': true, 'workbench.editor.enablePreviewFromQuickOpen': true,
     'editor.minimap.enabled': false });
   await command('workbench.action.quickOpen', 'qa-interaction');
@@ -253,7 +253,7 @@ try {
   await command('workbench.action.quickOpen');
   await expect(input).toHaveValue('qa-interaction-target-01');
   await page.keyboard.press('Escape');
-  await writeWorkspaceSettings({ page, command }, { 'workbench.quickOpen.closeOnFocusLost': true,
+  await writeUserSettings({ page, command }, { 'workbench.quickOpen.closeOnFocusLost': true,
     'workbench.quickOpen.preserveInput': false, 'workbench.editor.enablePreviewFromQuickOpen': true,
     'editor.minimap.enabled': false });
   await command('workbench.action.quickOpen', 'qa-interaction-target-02');

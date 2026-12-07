@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+from time import monotonic
 from zipfile import ZipFile
 
 import httpx
@@ -24,6 +25,9 @@ from tests.support.processes.gateway import (
     close_gateway_process,
     start_gateway_process,
 )
+
+# 这是整条浏览器场景的总时限；单项交互和网络操作仍保留各自的断言与期限。
+BROWSER_SUITE_TIMEOUT_SECONDS = 300
 
 
 @pytest.mark.asyncio
@@ -106,19 +110,29 @@ async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureReq
         chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
         assert chromium, "主题产品验收需要 Chromium"
         driver = ["node", "tests/integration/clients/web/appearance/plugin_theme_appearance.mjs"]
-        with chromium_temporary_environment(context.runtime_root_for_node("browser") / "chromium-tmp") as temporary:
-            result = await asyncio.to_thread(subprocess.run, driver, cwd=Path.cwd(), check=False,
-                capture_output=True, text=True, timeout=240, env={**os.environ, **temporary, **replay.environment,
-                "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
-                "BOXTEAM_THEME_UI_FIXTURE": json.dumps({"baseUrl": f"http://127.0.0.1:{port}",
-                    "gatewayId": gateway_id, "artifacts": str(context.artifacts_dir), "updates": updates, "initialVersion": version,
-                    "performanceBaseline": os.getenv("BOXTEAM_THEME_PERFORMANCE_BASELINE") == "1",
-                    "userImage": str(Path.cwd() / "plugins/alpine-lake/foliage-vine-cap.png"),
-                    "modelUrl": f"http://127.0.0.1:{integration_ports_for_file(Path(request.node.path)).port(10)}/v1/chat/completions"})})
-        (context.artifacts_dir / "browser.stdout.raw").write_text(result.stdout)
-        (context.artifacts_dir / "browser.stderr.raw").write_text(result.stderr)
-        (context.artifacts_dir / "browser-process.json").write_text(json.dumps({"command": driver, "exit_code": result.returncode}))
-        assert result.returncode == 0, f"{result.stdout}\n{result.stderr}\n{context.artifacts_dir}"
+        started = monotonic()
+        exit_code = None
+        stdout = stderr = b""
+        try:
+            with chromium_temporary_environment(context.runtime_root_for_node("browser") / "chromium-tmp") as temporary:
+                result = await asyncio.to_thread(subprocess.run, driver, cwd=Path.cwd(), check=False,
+                    capture_output=True, timeout=BROWSER_SUITE_TIMEOUT_SECONDS, env={**os.environ, **temporary, **replay.environment,
+                    "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
+                    "BOXTEAM_THEME_UI_FIXTURE": json.dumps({"baseUrl": f"http://127.0.0.1:{port}",
+                        "gatewayId": gateway_id, "artifacts": str(context.artifacts_dir), "updates": updates, "initialVersion": version,
+                        "performanceBaseline": os.getenv("BOXTEAM_THEME_PERFORMANCE_BASELINE") == "1",
+                        "userImage": str(Path.cwd() / "plugins/alpine-lake/foliage-vine-cap.png"),
+                        "modelUrl": f"http://127.0.0.1:{integration_ports_for_file(Path(request.node.path)).port(10)}/v1/chat/completions"})})
+            stdout, stderr, exit_code = result.stdout, result.stderr, result.returncode
+        except subprocess.TimeoutExpired as error:
+            stdout, stderr = error.stdout or b"", error.stderr or b""
+            raise
+        finally:
+            (context.artifacts_dir / "browser.stdout.raw").write_bytes(stdout)
+            (context.artifacts_dir / "browser.stderr.raw").write_bytes(stderr)
+            (context.artifacts_dir / "browser-process.json").write_text(json.dumps({"command": driver, "exit_code": exit_code,
+                "elapsed_seconds": monotonic() - started, "timeout_seconds": BROWSER_SUITE_TIMEOUT_SECONDS}))
+        assert exit_code == 0, f"{stdout.decode(errors='replace')}\n{stderr.decode(errors='replace')}\n{context.artifacts_dir}"
         evidence = json.loads((context.artifacts_dir / "theme-result.json").read_text())
         if os.getenv("BOXTEAM_THEME_PERFORMANCE_BASELINE") == "1":
             assert evidence["phase"] == "performance-baseline-complete"

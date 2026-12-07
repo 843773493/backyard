@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 
 import httpx
 from boxteam_plugin_sdk.request_context import get_current_request_id
@@ -38,6 +39,7 @@ class WorkspacePluginBindings:
         self.runtime.workspace_parameters = self.deliver_parameters
         self.snapshots: dict[str, WorkspacePluginSnapshot] = {}
         self.states: dict[str, WorkspacePluginConfigurationDTO] = {}
+        self.on_references_changed: Callable[[], None] | None = None
         self._signatures: dict[str, tuple[object, ...]] = {}
         self._changed = asyncio.Event()
         self._handoff_lock = asyncio.Lock()
@@ -168,7 +170,8 @@ class WorkspacePluginBindings:
                     await self.runtime.apply_scope([], revision="workspace-removed", workspace_id=workspace_id)
                     if self._stop_failure(workspace_id, revision="workspace-removed"):
                         continue
-                    self.snapshots.pop(workspace_id, None)
+                    if self.snapshots.pop(workspace_id, None) is not None and self.on_references_changed:
+                        self.on_references_changed()
                     if self.states.pop(workspace_id, None) is not None:
                         self.runtime._publish()
                     self._pending.discard(workspace_id)
@@ -220,6 +223,10 @@ class WorkspacePluginBindings:
             return
         # 已提交期望与运行状态分开：非法包／启动失败不得修改原 enabled。
         self.snapshots[workspace_id] = snapshot
+        if self.on_references_changed and (
+            previous is None or previous.referenced_bindings != snapshot.referenced_bindings
+        ):
+            self.on_references_changed()
         try:
             await self.runtime.apply_scope(snapshot.bindings, revision=snapshot.revision, workspace_id=workspace_id,
                                            parameters=snapshot.parameters)

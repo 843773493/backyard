@@ -68,7 +68,7 @@ export async function packDeveloperTools(options) {
     const sdk = options.sdk ?? buildPluginSdk({ projectRoot, language: "node", nodeExecutable, bunExecutable });
     const sourceDigest = receiptPath ? developerToolsSourceDigest(projectRoot) : null;
     const directory = await buildDeveloperToolsDirectory({ ...options, sdk, output: path.join(stage, "package") });
-    await archivePluginDirectory(directory, output);
+    const identity = await archivePluginDirectory(directory, output, { bundled: options.bundled });
     if (receiptPath) {
       if (developerToolsSourceDigest(projectRoot) !== sourceDigest) throw new Error("开发工具源码在装配期间发生变化");
       writeFileSync(receiptPath, JSON.stringify({
@@ -78,6 +78,7 @@ export async function packDeveloperTools(options) {
         archive_sha256: createHash("sha256").update(readFileSync(output)).digest("hex"),
       }) + "\n", { flag: "wx" });
     }
+    return identity;
   } finally { rmSync(stage, { recursive: true, force: true }); }
 }
 

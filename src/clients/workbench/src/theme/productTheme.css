@@ -102,10 +102,18 @@
   --bt-settings-select-border: var(--vscode-settings-dropdownBorder, var(--vscode-dropdown-border, transparent));
 }
 
-/* 阅读底面由整个编辑器页绘制，正文可独立保留边距。 */
-.boxteam-reading-editor,
+/* 只有普通编辑器页直接面对壁纸；模态编辑器叠在其它内容上，保留可读的阅读底。 */
+.monaco-workbench.boxteam-theme-background .editor-container:not(.modal-editor-part *) {
+  --bt-reading-page-wallpaper-background: var(--vscode-boxteam-readingPage-background);
+}
+
+/* 整页背景覆盖正文和居中的留白；原生编辑器容器的行内底色不能另画一层。 */
+.monaco-workbench .editor-container:has(> .editor-instance > :is(.settings-editor.boxteam-settings, .service-plugin-editor)) {
+  background-color: var(--bt-reading-page-wallpaper-background, var(--bt-reading-background)) !important;
+  color: var(--bt-reading-foreground);
+}
+
 .monaco-editor-pane-placeholder,
-.settings-editor.boxteam-settings,
 .monaco-workbench.boxteam-theme-background .editor-instance:has(> .gettingStartedContainer) {
   background: var(--bt-reading-background);
   color: var(--bt-reading-foreground);
@@ -113,10 +121,9 @@
 
 /* 同一个 Settings Pane 承载原生设置树和产品表单；两者在同一阅读底面上绘制。 */
 .settings-editor.boxteam-settings {
-  --vscode-editor-background: var(--bt-reading-background);
+  --vscode-editor-background: transparent;
   --vscode-foreground: var(--bt-reading-foreground);
   --vscode-input-placeholderForeground: var(--bt-input-placeholder);
-  --vscode-textLink-foreground: var(--bt-link-foreground);
   --bt-text-body: var(--bt-reading-foreground);
   --bt-text-primary: var(--bt-reading-foreground);
   --bt-text-muted: var(--bt-reading-muted);

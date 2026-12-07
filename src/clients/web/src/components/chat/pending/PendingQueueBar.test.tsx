@@ -39,6 +39,44 @@ function queuedConversation(
 }
 
 describe("PendingQueueBar", () => {
+  test("纯附件队列消息可查看文件名，带正文消息仍保留正文", () => {
+    const first = queuedConversation("files", 1, "");
+    const second = queuedConversation("text", 2, "也请参考附件");
+    const file = { file_id: "one", name: "说明.pdf" };
+    const picture = { file_id: "two", name: "截图.png" };
+    const conversations = [
+      { ...first, userMessage: { ...first.userMessage!, attachments: [file, picture] } },
+      { ...second, userMessage: { ...second.userMessage!, attachments: [file] } },
+    ];
+    let renderer!: ReactTestRenderer;
+    act(() => { renderer = create(<PendingQueueBar conversations={conversations} />); });
+    const rows = renderer.root.findAllByProps({ role: "listitem" });
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.findByProps({ tooltip: "说明.pdf\n截图.png" }).props["aria-label"]).toBe("2 个附件");
+    expect(rows[1]!.findByProps({ tooltip: "也请参考附件" })).toBeDefined();
+    act(() => renderer.unmount());
+  });
+
+  test("只允许待投递的 Composer 消息从更多菜单返回草稿", async () => {
+    let renderer!: ReactTestRenderer;
+    const queued = { ...queuedConversation("draftable", 1, "准备修改"), jobId: null, queueThreadRevision: 8 };
+    const edits: unknown[] = [];
+    act(() => {
+      renderer = create(<PendingQueueBar
+        conversations={[queued, queuedConversation("job", 2, "已绑定执行")]}
+        editAction={{ run: async message => { edits.push(message); } }}
+      />);
+    });
+    const more = renderer.root.findAllByType("button").filter(button => button.props["aria-label"] === "更多操作");
+    expect(more).toHaveLength(1);
+    act(() => more[0]!.props.onClick({}));
+    const edit = renderer.root.findAllByType("button").find(button => button.props.role === "menuitem");
+    expect(edit?.children).toContain("编辑消息");
+    await act(async () => { edit!.props.onClick({}); });
+    expect(edits).toEqual([queued.userMessage]);
+    act(() => renderer.unmount());
+  });
+
   test("键盘乐观重排保留系统槽位，权威版本更新后以服务端为准", async () => {
     let renderer!: ReactTestRenderer;
     let finish!: () => void;
@@ -99,7 +137,8 @@ describe("PendingQueueBar", () => {
     expect(hasText("等待第一条完成")).toHaveLength(1);
     expect(hasText("等待中断边界")).toHaveLength(1);
     expect(activeRenderer.root.findAllByType("textarea")).toHaveLength(0);
-    expect(hasText("已排队")).toHaveLength(0);
+    expect(hasText("已排队")).toHaveLength(2);
+    expect(activeRenderer.root.findAllByType("span").filter(node => node.props.className === "chat-pending-state")).toHaveLength(2);
     const clearAction = () => activeRenderer.root.findAllByProps({ role: "menuitem" })
       .find(button => button.children.includes("撤回全部排队消息"));
     expect(clearAction()).toBeUndefined();

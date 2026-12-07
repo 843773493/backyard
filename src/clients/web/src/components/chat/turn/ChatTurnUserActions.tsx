@@ -36,6 +36,7 @@ export function ChatTurnUserSection({
   onOpenAttachment?: (sessionId: string, attachment: AttachmentRef) => void;
 }): React.ReactNode {
   const userMessage = conversation.userMessage;
+  const userAttachments = userMessage?.attachments ?? [];
   const userMessageId = userMessage?.message_id ?? null;
   const messageItemId = typeof userMessage?.metadata?.last_item_message_id === "string"
     ? userMessage.metadata.last_item_message_id : userMessageId;
@@ -54,7 +55,7 @@ export function ChatTurnUserSection({
   const summaryOnly = conversation.turnItemsView === "summary";
   const canInspectRawMessage = Boolean(
     userMessage
-    && (!userMessage.content.trim() || userMessage.metadata?.internal === true),
+    && (userMessage.metadata?.internal === true || (!userMessage.content.trim() && userAttachments.length === 0)),
   );
   const canEditUserMessage = Boolean(
     actions.canReplay
@@ -123,7 +124,6 @@ export function ChatTurnUserSection({
 
   if (!userMessage) return null;
   const userNode = turnUserNode(conversation);
-  const userAttachments = userMessage.attachments ?? [];
 
   return (
     <div className={`chat-user-row${actions.isInternalDisplayMessage ? " is-internal" : ""}`}>

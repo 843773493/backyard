@@ -5,7 +5,7 @@ import { readFile, rename, stat, utimes, writeFile } from 'node:fs/promises';
 import { expect } from 'playwright/test';
 import { filePreviewEditor, pasteEditorText, readFilePreviewText } from '../file-preview.mjs';
 import { searchReceipt } from '../search-observation.mjs';
-import { writeWorkspaceSettings } from '../settings.mjs';
+import { writeUserSettings } from '../settings.mjs';
 
 const required = name => { if (!process.env[name]) throw new Error(`文件身份验收缺少 ${name}`); return process.env[name]; };
 /** 两个真实运行面共用业务断言；宿主仅提供页面及正常离开／恢复入口。 */
@@ -160,7 +160,7 @@ export async function runFileCanonical({ run, launch }) {
         });
       } finally { database.close(); }
     });
-    await observe('settings.disableAutoSave', () => writeWorkspaceSettings({ page, command }, { 'files.autoSave': 'off' }));
+    await observe('settings.disableAutoSave', () => writeUserSettings({ page, command }, { 'files.autoSave': 'off' }));
     await command('workbench.action.closeAllEditors');
     phase('tree-context-menu-real-editor');
     await observe('tree.openThread', () => page.locator(`button[data-session-id="${session.session_id}"]`).dblclick());

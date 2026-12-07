@@ -5,6 +5,7 @@ import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { installSessionApiFetchMock, unwrapSessionApiFetch } from "../../api/session/sessionApiFetchMock";
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import type { ComposerInputAccepted, MessageRunRequest } from "../../types/backend";
+import { pendingSnapshotToConversations } from "../../state/conversations/pendingQueue";
 import { TooltipText } from "../overlays/TooltipButton";
 import { installComposerTestGlobals } from "./composerTestFixtures";
 import MessageSubmissionRecovery from "./MessageSubmissionRecovery";
@@ -151,10 +152,10 @@ test("状态摘要使用原提交存储，关闭详情后保留失败输入，�
   await rejectMessageSubmission(record, "后端拒绝");
   let summary: Parameters<NonNullable<React.ComponentProps<typeof MessageSubmissionRecovery>["render"]>>[0] | undefined;
   const draw = (open: boolean, owner = OWNER_A) => <MessageSubmissionRecovery owner={owner} port={PORT} onAccepted={() => {}}
-    render={state => { summary = state; return open ? state.content : <span>已折叠</span>; }} />;
+    render={state => { summary = state; return open ? state.rows : <span>已折叠</span>; }} />;
   let renderer!: ReactTestRenderer;
   await act(async () => { renderer = create(draw(true)); await settle(); await settle(); });
-  expect(summary?.count).toBe(1);
+  expect(summary?.rows).toHaveLength(1);
   expect(summary?.attention).toBe(true);
   expect(summary?.rejection).toEqual({ id: "op_status_recovery", kind: "submission", message: "后端拒绝" });
   act(() => renderer.root.findByType("textarea").props.onChange({ target: { value: "重新编辑但不发送" } }));
@@ -162,8 +163,36 @@ test("状态摘要使用原提交存储，关闭详情后保留失败输入，�
   act(() => renderer.update(draw(true)));
   expect(renderer.root.findByType("textarea").props.value).toBe("重新编辑但不发送");
   await act(async () => { renderer.update(draw(true, OWNER_B)); await settle(); await settle(); });
-  expect(summary?.count).toBe(0);
+  expect(summary?.rows).toHaveLength(0);
   expect(summary?.rejection).toBeUndefined();
   expect(renderer.root.findAllByType("textarea")).toHaveLength(0);
+  act(() => renderer.unmount());
+});
+
+test("队列快照先于 HTTP 回执到达时只交接同一操作，同文输入仍保留", async () => {
+  restoreComposerGlobals = installComposerTestGlobals({ port: PORT });
+  const first = await freezeMessageSubmission(OWNER_A, input("1+1=", "op_received"));
+  const second = await freezeMessageSubmission(OWNER_A, input("1+1=", "op_unknown"));
+  const { sessionId: session_id, threadId: thread_id } = OWNER_A;
+  const now = "2026-12-06T00:00:00Z";
+  const conversations = pendingSnapshotToConversations({
+    session_id, thread_id, active_job_id: null, snapshot_version: 1, thread_revision: 1,
+    requests: [{ session_id, thread_id, operation_id: first.request.operation_id, message_id: "msg_recovery",
+      job_id: null, turn_id: null,
+      queue_dispatch_policy: "after_execution", content: "1+1=", attachments: [], agent_id: "default",
+      position: 0, reorderable: true, snapshot_version: 1, enqueue_sequence: 1, execution_binding: {},
+      created_at: now, updated_at: now, message_created_at: now, message_metadata: { updated_at: now } }],
+  });
+  const draw = (received: typeof conversations) => <MessageSubmissionRecovery owner={OWNER_A} conversations={received}
+    port={PORT} onAccepted={() => {}} render={({ rows }) => <div role="list">{rows}</div>} />;
+  let renderer!: ReactTestRenderer;
+  await act(async () => { renderer = create(draw([])); await settle(); await settle(); });
+  const operations = () => renderer.root.findAllByProps({ role: "listitem" }).map(row => row.props["data-operation-id"]);
+  expect(operations()).toEqual([first.request.operation_id, second.request.operation_id]);
+  expect(renderer.root.findAllByType("span").filter(node => node.props.className === "chat-pending-state-label")
+    .map(node => node.children.join(""))).toEqual(["待确认", "待确认"]);
+  await act(async () => { renderer.update(draw(conversations)); await settle(); await settle(); });
+  expect(operations()).toEqual([second.request.operation_id]);
+  expect(await loadMessageSubmissions(OWNER_A)).toEqual([second]);
   act(() => renderer.unmount());
 });

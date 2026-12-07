@@ -24,6 +24,7 @@ from boxteam_plugin_sdk.observation import (
 )
 from fastapi import FastAPI
 
+from app.core.distribution_identity import load_bundled_plugin_versions
 from app.core.env import (
     get_project_root,
     load_boxteam_env,
@@ -108,6 +109,7 @@ from app.gateway.server.bootstrap import (
     _restore_managed_local_runtimes,
     create_registry,
 )
+from app.gateway.server.plugin_package_retention import BundledPackageRetention
 from app.schemas.gateway.channels import ChannelNetworkProxy
 from app.schemas.gateway.workspaces import GatewayWorkspaceListDTO
 from app.services.infrastructure.config.state import build_secret_binding_summary
@@ -265,6 +267,7 @@ async def _lifespan_owned(
     async def apply_committed_config(config: GatewayConfig) -> None:
         await app.state.runtime_observation.apply(RuntimeObservationSettings.from_gateway_config(config.payload), config.revision)
         await app.state.service_plugins.apply(config.payload, config.revision)
+        app.state.plugin_package_retention.schedule()
 
     def apply_source_config(candidate: GatewayConfig, previous: GatewayConfig) -> None:
         if app.state.gateway_config is not previous:
@@ -401,6 +404,9 @@ async def _lifespan_owned(
         workspace_plugin_bindings = WorkspacePluginBindings(registry, service_plugins)
         listener_scope.register(workspace_plugin_bindings.close, label="workspace-plugin-bindings")
         app.state.workspace_plugin_bindings = workspace_plugin_bindings
+        retention = BundledPackageRetention(app.state, load_bundled_plugin_versions())
+        app.state.plugin_package_retention = retention
+        workspace_plugin_bindings.on_references_changed = retention.schedule
         app.state.workspace_navigation_store = WorkspaceNavigationStore(
             storage_path=_gateway_root() / "navigation" / "workspace-tree.json"
         )
@@ -765,6 +771,9 @@ async def _lifespan_owned(
                 else:
                     if not startup_ready.done():
                         startup_ready.set_result(None)
+                    # 工作区按实际交接另行触发；不可达的 Backend 不阻塞 Gateway 作用域回收。
+                    retention.schedule()
+                    listener_scope.start_task(retention.run, label="bundled-plugin-retention")
                 finally:
                     startup_callback_task = None
 

@@ -61,6 +61,7 @@ export const transformedSourcePaths = [...new Set([
   'src/vs/workbench/services/extensionManagement/browser/webExtensionsScannerService.ts',
   'src/vs/workbench/services/configuration/common/configurationCache.ts',
   'src/vs/workbench/services/configuration/browser/configuration.ts',
+  'src/vs/workbench/services/configuration/common/configurationEditing.ts',
   'src/vs/platform/workspaces/common/workspaces.ts',
   'src/vs/platform/languagePacks/browser/languagePacks.ts',
   'src/vs/nls.ts',
@@ -603,11 +604,38 @@ this._register(toDisposable(workspaceContext.subscribe(() => {
 if (this._cache.peek(textModel.id) === data) this._cache.delete(textModel.id);`);
     }
     if (path === join(upstream, 'src/vs/workbench/services/configuration/browser/configuration.ts')) {
+      contents = `import { isPlaceholderFolder } from ${JSON.stringify(join(root, 'src/workspace/filesystem.js'))};\n` + contents;
+      contents = replaceOnce(contents, 'private readonly settingsResource: URI,', 'private readonly settingsResource: URI | undefined,');
+      contents = replaceOnce(contents, 'this.allResources = [this.settingsResource, ...this.standAloneConfigurationResources.map(([, resource]) => resource)];',
+        'this.allResources = [...(settingsResource ? [settingsResource] : []), ...standAloneConfigurationResources.map(([, resource]) => resource)];');
+      contents = replaceOnce(contents, 'donotResolveSettings ? Promise.resolve([undefined]) : resolveContents([this.settingsResource]),',
+        'donotResolveSettings || !this.settingsResource ? Promise.resolve([undefined]) : resolveContents([this.settingsResource]),');
+      // 占位根仍支持文件和独立的任务配置；旧 settings.json 只保留为文件，不再参与配置合并。
+      contents = replaceOnce(contents, 'const settingsResource = uriIdentityService.extUri.joinPath(this.configurationFolder, `${FOLDER_SETTINGS_NAME}.json`);',
+        'const settingsResource = isPlaceholderFolder(this.workspaceFolder.uri) ? undefined : uriIdentityService.extUri.joinPath(this.configurationFolder, `${FOLDER_SETTINGS_NAME}.json`);');
       // 默认值／scope／信任变化只重解析已加载正文；真实文件变化仍由原 watcher 更新缓存。
       contents = replaceOnce(contents, `const configurationModel = this.folderConfiguration.reparse({ scopes: this.scopes, skipRestricted: this.isUntrusted() });
 \t\tthis.updateCache();
 \t\treturn configurationModel;`,
         'return this.folderConfiguration.reparse({ scopes: this.scopes, skipRestricted: this.isUntrusted() });');
+    }
+    if (path === join(upstream, 'src/vs/workbench/services/configuration/common/configurationEditing.ts')) {
+      contents = `import { isPlaceholderFolder } from ${JSON.stringify(join(root, 'src/workspace/filesystem.js'))};\n` + contents;
+      contents = replaceOnce(contents, 'if (workbenchState === WorkbenchState.FOLDER) {\n\t\t\t\t\treturn workspace.folders[0].toResource(relativePath);',
+        'if (workbenchState === WorkbenchState.FOLDER) {\n\t\t\t\t\tresource = workspace.folders[0].uri;');
+      contents = replaceOnce(contents, `			if (target === EditableConfigurationTarget.WORKSPACE_FOLDER) {
+				if (resource) {
+					const folder = this.contextService.getWorkspaceFolder(resource);
+					if (folder) {
+						return folder.toResource(relativePath);
+					}
+				}
+			}`, `			if (resource) {
+				const folder = this.contextService.getWorkspaceFolder(resource);
+				if (folder && (relativePath !== FOLDER_SETTINGS_PATH || !isPlaceholderFolder(folder.uri))) {
+					return folder.toResource(relativePath);
+				}
+			}`);
     }
     if (path === join(upstream, 'src/vs/workbench/services/configuration/common/configurationCache.ts')) {
       contents = `import { ILogService } from '../../../../platform/log/common/log.js';\n` + contents;

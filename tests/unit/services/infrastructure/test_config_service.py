@@ -22,6 +22,7 @@ from app.core.config_sources import read_stable_config_file
 from app.core.mounted_workspaces import MountedWorkspace
 from app.core.path_utils import get_workspace_config_path
 from app.core.workspace_identity import load_or_create_workspace_id
+from app.schemas.gateway.service_plugin import PluginBinding, PluginBindingUi
 from app.schemas.internal_v2.config import ConfigSourceEditRequest, ConfigUpdateRequest
 from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.services.infrastructure.config import ConfigRestartRequiredError
@@ -93,6 +94,26 @@ def _base_config() -> dict:
                     },
         }}}},
     }
+
+
+def test_plugin_tool_ui_uses_execution_binding_independent_of_pin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = ConfigService(
+        config_dir=Path.cwd() / "configs", config_path=_write_workspace_config(tmp_path, _base_config()),
+    )
+    binding = PluginBinding(package_id="example.tools", plugin_id="tools",
+                            package_version="1.0.0", enabled=True)
+    pinned = binding.model_copy(update={"pinned": True})
+    declaration = PluginBindingUi.model_validate({"binding": pinned, "services": {
+        "mcp": {"tools": {"probe": {"activity": {"running": {"zh-CN": "正在检查"}}}}},
+    }})
+    service.set_plugin_service_ui([declaration])
+    # MCP 查找和尚未刷新展示回执的活动绑定都不能因固定状态不同而丢失工具声明。
+    monkeypatch.setattr(service, "get_workspace_plugin_binding_snapshot", lambda: ([binding], {}))
+    assert service.get_plugin_tool_ui("probe", binding=binding, service_id="mcp") == declaration.services["mcp"].tools["probe"]
+    different_version = binding.model_copy(update={"package_version": "2.0.0"})
+    assert service.get_plugin_tool_ui("probe", binding=different_version, service_id="mcp") is None
 
 
 @pytest.mark.asyncio

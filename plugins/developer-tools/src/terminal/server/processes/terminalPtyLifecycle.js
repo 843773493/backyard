@@ -4,6 +4,7 @@ import { IsolatedPtyProcess } from "./isolatedPtyProcess.js";
 import { resolveTerminalCwd, recordTerminalFailure } from "./terminalEnvironment.js";
 
 const logger = createRuntimeLogger("terminal", "terminal.terminalSession");
+const CONFIRMED_STOP_RESULTS = new Set(["terminated", "force_killed", "missing"]);
 
 export function nowIso() {
   return new Date().toISOString();
@@ -157,7 +158,9 @@ export class TerminalPtyLifecycle {
       if (diagnosticFailure) throw diagnosticFailure;
     }
     // PTY退出观察不证明隔离宿主已退出；失败时仍由原管理停止链持有句柄。
-    const reconciliationStatus = this.session.reconciliationStatus;
+    const reconciliationStatus = !workerExit && CONFIRMED_STOP_RESULTS.has(cleanupResult)
+      ? "verified"
+      : this.session.reconciliationStatus;
     this.session.markReconciliationStatus("unknown");
     await this.ptyProcess?.shutdown({ terminatePty: false });
     if (this.releasePromise) return;
@@ -234,7 +237,7 @@ export class TerminalPtyLifecycle {
         `终端进程树清理失败: terminal_id=${this.session.id}, pid=${pid}`,
       );
     }
-    if (!new Set(["terminated", "force_killed", "missing"]).has(result)) {
+    if (!CONFIRMED_STOP_RESULTS.has(result)) {
       this.session.markReconciliationStatus("unknown");
       throw new Error(
         `终端进程停止结果无法核实: terminal_id=${this.session.id}, result=${result}`,
@@ -334,8 +337,7 @@ export class TerminalPtyLifecycle {
     }
     const isolatedPty = this.ptyProcess;
     // TODO（5.2）：native 尚未交付 PID 的阻塞仍须由原 owner 接管，不能凭 Worker 退出结清。
-    let stopped = isolatedPty !== null && new Set(["missing", "terminated", "force_killed"])
-      .has(isolatedPty.startupCleanupResult);
+    let stopped = isolatedPty !== null && CONFIRMED_STOP_RESULTS.has(isolatedPty.startupCleanupResult);
     this.capturePtyIdentity(isolatedPty);
     this.session.markReconciliationStatus("unknown");
     this.session.releaseReason = "terminal_startup_failed";
@@ -349,8 +351,7 @@ export class TerminalPtyLifecycle {
         await this.session.dispose();
         // 收尾期间可取得同一Worker迟到的原生身份和正式停止回执。
         this.capturePtyIdentity(isolatedPty);
-        stopped = isolatedPty !== null && new Set(["missing", "terminated", "force_killed"])
-          .has(isolatedPty.startupCleanupResult);
+        stopped = isolatedPty !== null && CONFIRMED_STOP_RESULTS.has(isolatedPty.startupCleanupResult);
       }
     } catch (cleanupError) {
       if (this.capturePtyIdentity(isolatedPty)) {

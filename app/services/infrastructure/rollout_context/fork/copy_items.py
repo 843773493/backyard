@@ -318,16 +318,12 @@ def select_view_prefix(
                         "SELECT final_item_id FROM turn_records WHERE turn_id=? AND final_item_id IS NOT NULL",
                         (item.turn_id,),
                     )
-                producer_call = item.producer_ref.get("model_call_id")
                 connection.execute(
                     "INSERT OR IGNORE INTO fork_selected_assemblies(assembly_id,expand_body) "
                     "SELECT assembly_id,0 FROM execution_steers WHERE item_id=? AND status='applied'",
                     (item_id,),
                 )
-                projection_call = item.projection_identity.model_call_id if item.projection_identity is not None else None
-                if producer_call is not None and projection_call is not None and producer_call != projection_call:
-                    raise ValueError(f"source-mismatch: canonical item 的 ModelCall 身份冲突: {item_id}")
-                call_id = producer_call or projection_call
+                call_id = item.projection_identity.model_call_id if item.projection_identity is not None else None
                 if call_id is not None:
                     assembly_id = storage._require_canonical_model_call(
                         connection, item_id=item_id, model_call_id=call_id,

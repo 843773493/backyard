@@ -1,5 +1,5 @@
 import { expect } from 'playwright/test';
-import { writeWorkspaceSettings } from '../../../../support/workbench/settings.mjs';
+import { writeUserSettings } from '../../../../support/workbench/settings.mjs';
 
 /** 使用产品已生成的 Thread／文件／Diff，核对原版编辑器导航及关闭行为。 */
 export async function verifyEditorNavigation({ page, command, owner, fileUri, result }) {
@@ -42,7 +42,7 @@ export async function verifyEditorNavigation({ page, command, owner, fileUri, re
     result.editorGroupAndMru = true;
 
     result.phase = 'native-editor-dirty-close';
-    await writeWorkspaceSettings({ page, command }, { 'files.autoSave': 'off' });
+    await writeUserSettings({ page, command }, { 'files.autoSave': 'off' });
     await command('_workbench.open', fileUri);
     const editableTab = groups.nth(1).getByRole('tab', { name: /^diff-history\.txt(?:[，,]|$)/ });
     await expect(editableTab).toBeVisible();

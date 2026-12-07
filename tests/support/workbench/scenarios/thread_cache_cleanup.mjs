@@ -2,7 +2,7 @@
 import { writeFile } from 'node:fs/promises';
 import { expect } from 'playwright/test';
 import { readThreadViews, threadHistoryCacheKey } from '../history-cache.mjs';
-import { readSavedSettings, writeWorkspaceSettings } from '../settings.mjs';
+import { readSavedSettings, writeUserSettings } from '../settings.mjs';
 
 const required = name => { const value = process.env[name]; if (!value) throw new Error(`历史缓存验收缺少 ${name}`); return value; };
 export async function runThreadCacheCleanup({ run, launch }) {
@@ -49,7 +49,7 @@ try {
     } finally { db.close(); }
   });
   await page.goto(host.baseUrl, { waitUntil: 'domcontentloaded' }); await ready();
-  await writeWorkspaceSettings({ page, command }, { 'files.autoSave': 'off', 'editor.fontSize': 17 });
+  await writeUserSettings({ page, command }, { 'files.autoSave': 'off', 'editor.fontSize': 17 });
   const savedSettings = await readSavedSettings(page);
   const open = async target => {
     const uri = `boxteam://${target.gateway_id}/workspace/${target.workspace_id}/resources/session/${target.session_id}/threads/${target.thread_id}`;

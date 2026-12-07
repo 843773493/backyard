@@ -7,7 +7,6 @@ from langchain_core.messages import BaseMessage
 
 from app.domain.itemized.hashing import canonical_json_bytes
 from app.domain.itemized.identity.model_source import (
-    MODEL_SOURCE_EXTENSION,
     ModelSource,
 )
 from app.domain.itemized.records import (
@@ -75,9 +74,7 @@ def message_annotations(response: Mapping[str, object]) -> dict[str, object]:
     validate_extensions(extensions)
     source = ModelSource.from_dict(response.get("model_source"))
     if source is not None:
-        extensions[MODEL_SOURCE_EXTENSION] = {
-            "extension_version": "1", "protection": "public", "value": source.to_dict(),
-        }
+        extensions.update(source.to_extensions())
     nested = response.get("message_metadata")
     nested = nested if isinstance(nested, Mapping) else {}
     generated_result = response.get("structured_prompt_kind", nested.get("structured_prompt_kind")) == "generated_session_result"

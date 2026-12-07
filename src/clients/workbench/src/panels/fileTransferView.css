@@ -93,6 +93,11 @@ button.transfer-file { cursor: pointer; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.transfer-path { display: flex; min-width: 0; }
+.transfer-path > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 空间不足时先缩目录，不把真正用于辨认文件的最后一段藏掉。 */
+.transfer-path > span:not(:last-child) { flex: 0 1 auto; }
+.transfer-path > span:last-child { flex: 0 0 auto; max-width: 100%; }
 .transfer-file small { flex: none; color: var(--transfer-muted); white-space: nowrap; font-size: 11px; }
 .transfer-destination, .transfer-progress, .transfer-pagination { color: var(--transfer-muted); font-size: 11px; }
 .transfer-state { display: flex; align-items: center; min-width: 0; gap: 4px; }

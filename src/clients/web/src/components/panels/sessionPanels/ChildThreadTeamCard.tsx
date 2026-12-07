@@ -60,10 +60,12 @@ export default function ChildThreadTeamCard({
       ))}
       {submissionScope && [...recoveryThreads].map(threadId => <MessageSubmissionRecovery key={threadId}
         port={submissionScope.port} owner={{ ...submissionScope.owner, threadId }} teamId={team.team_id}
-        onAccepted={submissionScope.onAccepted} render={({ content }) => content && <div className="child-thread-runtime">
+        onAccepted={submissionScope.onAccepted} render={({ rows, feedback }) => rows.length ? <div className="child-thread-runtime">
           <strong>{threads.find(thread => thread.thread_id === threadId)?.title ?? threadId}</strong>
-          {content}
-        </div>} />)}
+          <div aria-label={t("composer.submission.label")} className="composer-submission-recovery" role="list">
+            {feedback}{rows}
+          </div>
+        </div> : null} />)}
       {loadMembershipChanges ? <TeamMembershipHistory team={team} threads={threads} load={loadMembershipChanges} /> : null}
     </article>
   );

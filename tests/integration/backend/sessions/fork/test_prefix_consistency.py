@@ -15,6 +15,12 @@ from pathlib import Path
 import pytest
 
 from app.core.atomic_fs import native_io_path
+from app.domain.itemized.epoch.source_protocol import parse_source_blocks
+from app.schemas.internal_v2.message import MessageReplayAccepted
+from app.schemas.internal_v2.session import (
+    SessionForkResultDTO,
+    SessionForkSourcePointDTO,
+)
 from app.services.infrastructure.rollout_context.fork import (
     prefix_artifact,
     snapshot_copy,
@@ -47,6 +53,95 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
 )
 from tests.support.api_helpers import create_session
 from tests.support.fork_deadline import ForkDeadlineRegistry
+
+
+@pytest.mark.parametrize("source_case", [
+    {"managed_gateway": True},
+    {"managed_gateway": True, "model_protocol": "responses", "responses_prefix_features": True},
+], ids=["chat", "responses"], indirect=True)
+async def test_fork_first_turn_pre_dispatch_failure_replay_preserves_wire_prefix(
+    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = source_case
+    source = await create_session(case.client, "保留已派发前缀")
+    config = json.loads((case.workspace / ".boxteam/workspace.jsonc").read_text())
+    api_mode = config["profiles"]["provider.primary"]["settings"]["model_options"]["api_mode"]
+    native = api_mode["protocol"] == "responses"
+    first_answer: dict[str, object] = {"content": "冻结截点回答"}
+    if native:
+        first_answer["reasoning"] = {
+            "type": "reasoning", "id": "rs_frozen_fork_prefix", "summary": [],
+            "encrypted_content": "synthetic-encrypted-fork-reasoning",
+        }
+    _, tail_call = await case.plan(source, [first_answer, {"content": "截点外回答"}])
+    initial = await _send(case, source, "冻结截点提问")
+    source_thread = (await _job(case, initial["job_id"]))["thread_id"]
+    anchor = _first_response_item(case, source, source_thread)
+    tail = await _send(case, source, "截点外提问")
+    await _job(case, tail["job_id"])
+    point_response = await case.client.get(f"/api/v1/sessions/{source}/fork-source-point", params={
+        "thread_id": source_thread, "item_id": anchor, "anchor_mode": "inclusive",
+    })
+    assert point_response.status_code == 200, point_response.text
+    point = SessionForkSourcePointDTO.model_validate(point_response.json()["data"])
+    fork_response = await case.client.post(f"/api/v1/sessions/{source}/fork-context", json={
+        "idempotency_key": "fork-first-turn-failure-replay",
+        "source_uri": point.source_uri, "source_view_id": point.source_view_id,
+        "source_view_revision": point.source_view_revision, "anchor_item_id": point.anchor_item_id,
+        "target_container_uri": point.main_container_uri, "anchor_mode": "inclusive",
+        "mode": "view_prefix_fork", "creation_kind": "new_session_main",
+    })
+    assert fork_response.status_code == 200, fork_response.text
+    forked = SessionForkResultDTO.model_validate(fork_response.json()["data"])
+    target, target_thread = forked.session.session_id, forked.thread_id
+    assert target != source and target_thread != source_thread
+
+    def fail_model_build(*_args: object, **_kwargs: object) -> None:
+        raise OSError("fork 首发模型构建失败")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("app.runtime.provider_model.build_model_from_provider", fail_model_build)
+        failed = await _send(case, target, "回退前失败输入")
+        job = await _job(case, failed["job_id"], "failed")
+        assert "provider_id=primary, model_id=default" in job["error_message"]
+        assert "error=OSError" in job["error_message"]
+    assert case.call_count(target, target_thread) == 0
+    assert case.sql(target, target_thread, "SELECT assembly_id FROM context_assemblies WHERE session_id=?", (target,)) == []
+
+    replay_call, = await case.plan(target, [{"content": "回退后正常回答"}], thread_id=target_thread)
+    response = await case.client.post(f"/api/v1/sessions/{target}/messages/{failed['message_id']}/replay", json={
+        "action": "edit_and_continue", "content": "回退后新输入", "acknowledge_context_only": True,
+    })
+    assert response.status_code == 200, response.text
+    replayed = MessageReplayAccepted.model_validate(response.json()["data"])
+    assert replayed.thread_id == target_thread
+    await _job(case, replayed.job_id)
+
+    source_request, replay_request = case.request(tail_call), case.request(replay_call)
+    if native:
+        source_wire = source_request["input"]
+        cut, = (index for index, message in enumerate(source_wire)
+                if message == {"role": "user", "content": [{"type": "input_text", "text": "截点外提问"}]})
+        assert any(message.get("encrypted_content") == "synthetic-encrypted-fork-reasoning"
+                   for message in source_wire[:cut])
+        assert replay_request["input"][:cut] == source_wire[:cut]
+        assert replay_request["input"][cut:] == [
+            {"role": "user", "content": [{"type": "input_text", "text": "回退后新输入"}]},
+        ]
+        assert replay_request["tools"] == source_request["tools"]
+        assert replay_request["prompt_cache_key"] == source_request["prompt_cache_key"] == source
+        return
+    source_wire = source_request["messages"]
+    cut, = (index for index, message in enumerate(source_wire)
+            if message == {"role": "user", "content": "截点外提问"})
+    original = source_wire[:cut]
+    replay = replay_request["messages"]
+    assert original[0]["role"] == "system"
+    assert {block.operation for block in parse_source_blocks(original[0]["content"])} == {"activate"}
+    assert any(message["role"] == "user" and message["content"].startswith("<context_sources ")
+               for message in original[1:-1])
+    assert replay[:len(original)] == original
+    assert replay[len(original):] == [{"role": "user", "content": "回退后新输入"}]
 
 
 @pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)

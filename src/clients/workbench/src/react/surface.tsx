@@ -12,6 +12,7 @@ export class ReactSurface {
   private readonly root: Root;
   private readonly overlay: HTMLElement;
   private readonly host: HTMLElement;
+  readonly content: HTMLElement;
   private readonly sheets = new WeakMap<Document, CSSStyleSheet>();
 
   constructor(container: HTMLElement, private readonly styles: readonly string[], private readonly onDiagnostic?: (message: string) => void) {
@@ -24,6 +25,7 @@ export class ReactSurface {
     this.host.addEventListener('wheel', event => event.stopPropagation(), { passive: true });
     const shadow = this.host.attachShadow({ mode: 'open' });
     const mount = document.createElement('div');
+    this.content = mount;
     mount.className = 'react-session-content';
     this.overlay.className = 'react-session-overlays';
     shadow.append(mount, this.overlay);

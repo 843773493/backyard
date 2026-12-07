@@ -422,6 +422,45 @@ test("终端管理器只保留有界的近期终态历史", async () => {
   assert.deepEqual(disposed, ["term_1", "term_0"]);
 });
 
+test("Windows 冷启动结清插件升级期间正常退出的终端，但不处置仍占用的 PID 或未知记录", async (t) => {
+  const options = { workspaceRoot: createTerminalTestWorkspace(), workspaceId: "00000000-0000-4000-8000-000000000001" };
+  const manager = createManager(options);
+  const records = [46504, 46505, 46506].map((pid, index) => {
+    return new TerminalSession({ manager, record: {
+      terminal_id: `term_${randomUUID().replaceAll("-", "")}`,
+      workspace_id: manager.workspaceId, transport_owner_revision: 7, cwd_relative: ".",
+      status: "exited", reconciliation_status: index === 2 ? "unknown" : "reconcile_required",
+      release_reason: "terminal_plugin_control", os_pid: pid,
+      ended_at: "2026-12-06T15:39:48.797Z", exit_code: 0, signal: 0,
+    } });
+  });
+  for (const session of records) manager.terminalsById.set(session.id, session);
+  await manager.persist();
+  await manager.stateStore.close();
+
+  const cold = createManager(options);
+  const platform = process.platform;
+  Object.defineProperty(process, "platform", { value: "win32" });
+  const probe = t.mock.method(process, "kill", (pid, signal) => {
+    assert.equal(signal, 0, "恢复只核实存在性，不发送终止信号");
+    if (pid === 46504) throw Object.assign(new Error("进程不存在"), { code: "ESRCH" });
+    assert.equal(pid, 46505);
+    return true;
+  });
+  try {
+    await cold.init();
+    const [exited, occupied, unknown] = records;
+    assert.equal((await cold.stateStore.readRecords()).find(record => record.terminal_id === exited.id).reconciliation_status, "verified");
+    assert.equal((await cold.delete(exited.id)).terminal.status, "deleted");
+    await assert.rejects(cold.delete(occupied.id), /owner 状态尚待核实/);
+    await assert.rejects(cold.delete(unknown.id), /owner 状态尚待核实/);
+    assert.deepEqual(probe.mock.calls.map(call => call.arguments), [[46504, 0], [46505, 0]]);
+  } finally {
+    probe.mock.restore();
+    Object.defineProperty(process, "platform", { value: platform });
+  }
+});
+
 for (const reconciliationStatus of ["unknown", "reconcile_required"]) {
   test(`删除仍待核实的记录不参与历史配额且冷启动继续保留: ${reconciliationStatus}`, async () => {
     const manager = createManager({ workspaceRoot: createTerminalTestWorkspace(), workspaceId: "00000000-0000-4000-8000-000000000001" });

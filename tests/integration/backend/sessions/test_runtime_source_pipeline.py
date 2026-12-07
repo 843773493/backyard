@@ -169,7 +169,7 @@ class ModelReplayCase:
             backup = config["profiles"]["provider.backup_1"]["settings"]["model_options"]
             planned = [(primary, first_attempt_failure, {"content": ""}), *((backup, status, value) for value in responses)]
         interactions = []
-        for index, (options, attempt_status, response) in enumerate(planned):
+        for index, (options, attempt_status, response) in enumerate(planned, start=len(self.planned_calls)):
             native = options["api_mode"]["protocol"] == "responses"
             protocol = "openai_responses_sse" if native else "openai_chat_sse"
             suffix = "/responses" if native else "/chat/completions"
@@ -184,6 +184,8 @@ class ModelReplayCase:
                                       "status": "completed", "content": [
                                           {"type": "output_text", "text": response["content"], "annotations": []},
                                       ]})
+                if "reasoning" in response:
+                    output.insert(0, response["reasoning"])
                 frames = responses_frames(response_id=f"resp_runtime_{index}", model="e2e-stub-model",
                                           output=output, usage=usage)
             else:
@@ -337,6 +339,16 @@ async def source_case(
         model_protocol=options.get("model_protocol", "chat_completions"),
         fallback_protocol=options.get("fallback_protocol"),
     )
+    if options.get("responses_prefix_features"):
+        config_path = workspace / ".boxteam/workspace.jsonc"
+        config = commentjson.loads(config_path.read_text())
+        api_mode = config["profiles"]["provider.primary"]["settings"]["model_options"]["api_mode"]
+        assert api_mode["protocol"] == "responses"
+        api_mode.update(
+            request_features={"prompt_cache_key": True},
+            supports_reasoning={"reasoning_items": {"summary": True, "encrypted_content": True}},
+        )
+        config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n")
     workspace_id = load_or_create_workspace_id(workspace)
     monkeypatch.setenv("WORKSPACE_ROOT", str(workspace))
     boxteam_home = context.boxteam_home_for_node(request.node.nodeid)

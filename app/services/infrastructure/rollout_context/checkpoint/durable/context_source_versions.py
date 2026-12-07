@@ -195,39 +195,49 @@ class ContextSourceVersionsStorageMixin:
         thread_id: str,
         timestamp: str,
         source_view_id: str | None = None,
+        active_head_checkpoint_id: str | None = None,
     ) -> None:
         count = connection.execute(
             "SELECT count(*) FROM context_source_control_states "
             "WHERE session_id = ? AND thread_id = ?",
             (session_id, thread_id),
         ).fetchone()[0]
-        pending_assembly = connection.execute(
-            "SELECT checkpoint.source_assembly_id FROM context_epoch_transitions AS transition "
-            "JOIN checkpoint_context_source_snapshots AS checkpoint "
-            "ON checkpoint.checkpoint_id = transition.source_checkpoint_id "
-            "AND checkpoint.checkpoint_ns = transition.checkpoint_ns "
-            "JOIN context_views view ON view.view_id=transition.target_view_id "
-            "JOIN checkpoint_namespace_state namespace ON namespace.checkpoint_ns=transition.checkpoint_ns "
-            "AND namespace.active_branch_id=view.branch_id "
-            "WHERE transition.checkpoint_ns = ? AND transition.status = 'pending' "
-            "AND transition.reason IN ('rewind','compaction')",
-            (checkpoint_ns,),
-        ).fetchone()
         if source_view_id is not None:
+            # 沿冻结视图的尾部块逆向定位，命中最近可见的派发来源就停止。
             assembly = connection.execute(
-                "SELECT call.assembly_id FROM context_view_items member "
-                "JOIN item_catalog item ON item.item_id=member.item_id "
-                "JOIN model_calls call ON call.model_call_id=json_extract(item.producer_ref_json,'$.model_call_id') "
-                "WHERE member.view_id=? AND member.visible=1 AND call.assembly_id IS NOT NULL "
-                "ORDER BY member.logical_item_ordinal DESC LIMIT 1", (source_view_id,),
+                "SELECT assembly.assembly_id FROM context_view_item_blocks refs "
+                "CROSS JOIN context_membership_items member ON member.block_id=refs.block_id "
+                "CROSS JOIN item_catalog item ON item.item_id=member.item_id "
+                "CROSS JOIN model_calls call ON call.model_call_id="
+                "json_extract(item.projection_manifest_json,'$.projection_identity.model_call_id') "
+                "CROSS JOIN context_assemblies assembly ON assembly.assembly_id=call.assembly_id "
+                "WHERE refs.view_id=? AND member.visible=1 AND assembly.status IN ('sealed','terminal') "
+                "AND json_extract(assembly.snapshot_json,'$.selection_policy') <> 'derived_request' "
+                "ORDER BY refs.block_ordinal DESC,member.logical_item_ordinal DESC LIMIT 1", (source_view_id,),
             ).fetchone()
         else:
+            pending_assembly = connection.execute(
+                "SELECT checkpoint.source_assembly_id FROM context_epoch_transitions AS transition "
+                "JOIN checkpoint_context_source_snapshots AS checkpoint "
+                "ON checkpoint.checkpoint_id = transition.source_checkpoint_id "
+                "AND checkpoint.checkpoint_ns = transition.checkpoint_ns "
+                "JOIN context_views view ON view.view_id=transition.target_view_id "
+                "JOIN checkpoint_namespace_state namespace ON namespace.checkpoint_ns=transition.checkpoint_ns "
+                "AND namespace.active_branch_id=view.branch_id "
+                "WHERE transition.checkpoint_ns = ? AND transition.status = 'pending' "
+                "AND transition.reason IN ('rewind','compaction')",
+                (checkpoint_ns,),
+            ).fetchone()
+            # Fork head 已按冻结 view 绑定导入的 assembly。首发尚未封存时只继承
+            # 该已提交引用，不重扫历史；pending 边界的选择（包括空值）优先。
             assembly = pending_assembly if pending_assembly is not None else connection.execute(
-                "SELECT assembly_id FROM context_assemblies WHERE session_id = ? AND thread_id = ? "
+                "SELECT COALESCE((SELECT assembly_id FROM context_assemblies WHERE session_id = ? AND thread_id = ? "
                 "AND status IN ('sealed','terminal') "
                 "AND json_extract(snapshot_json,'$.selection_policy') <> 'derived_request' "
-                "ORDER BY rowid DESC LIMIT 1",
-                (session_id, thread_id),
+                "ORDER BY rowid DESC LIMIT 1), "
+                "(SELECT source_assembly_id FROM checkpoint_context_source_snapshots "
+                "WHERE checkpoint_id=? AND checkpoint_ns=?))",
+                (session_id, thread_id, active_head_checkpoint_id, checkpoint_ns),
             ).fetchone()
         connection.execute(
             "INSERT INTO checkpoint_context_source_snapshots "

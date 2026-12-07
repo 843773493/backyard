@@ -18,12 +18,17 @@ function normalizePermissions(directory) {
   }
 }
 
+export function pluginSdkVersion(language, manifest) {
+  const version = language === "node" ? JSON.parse(manifest).version : /^version\s*=\s*"([^"]+)"/m.exec(manifest)?.[1];
+  if (typeof version !== "string" || !version) throw new Error(`SDK 缺少包版本: ${language}`);
+  return version;
+}
+
 export function buildPluginSdk({ projectRoot, language, outputRoot = path.join(projectRoot, "out/sdk"), uvExecutable = "uv", bunExecutable = process.execPath, nodeExecutable = "node", development = false }) {
   if (!["node", "python"].includes(language)) throw new Error(`未知 SDK 语言: ${language}`);
   projectRoot = path.resolve(projectRoot);
-  const version = JSON.parse(readFileSync(path.join(projectRoot, "package.json"), "utf8")).version;
   mkdirSync(outputRoot, { recursive: true });
-  const input = createHash("sha256").update(version).update(language).update(process.versions.bun ?? "");
+  const input = createHash("sha256").update(language).update(process.versions.bun ?? "");
   if (language === "node") input.update(development ? "runtime-only" : "declarations").update(readFileSync(path.join(projectRoot, "bun.lock")));
   const include = file => !["AGENTS.md", "__pycache__", "node_modules", "build", "dist", "record-samples.json"].includes(path.basename(file))
     && !file.endsWith(".egg-info") && !file.endsWith(".pyc") && !file.endsWith(".test.mjs");
@@ -38,6 +43,7 @@ export function buildPluginSdk({ projectRoot, language, outputRoot = path.join(p
     }
   }
   readDirectory(sdkRoot);
+  const version = pluginSdkVersion(language, inputs.get(language === "node" ? "package.json" : "pyproject.toml").toString("utf8"));
   inputs.set("LICENSE", readFileSync(path.join(projectRoot, "LICENSE")));
   const resource = path.join("src", language === "python" ? "boxteam_plugin_sdk/resources" : "resources/logging", "runtime-contract.json");
   inputs.set(resource, readFileSync(path.join(projectRoot, "resources/logging/runtime-contract.json")));
@@ -83,11 +89,9 @@ export function buildPluginSdk({ projectRoot, language, outputRoot = path.join(p
         if (development) delete entry.types;
         else entry.types = entry.types.replace("./src/", "./dist/").replace(/\.[jt]s$/, ".d.ts");
       }
-      writeFileSync(manifestPath, JSON.stringify({ ...manifest, version }, null, 2) + "\n");
+      writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
       run(bunExecutable, ["pm", "pack", "--ignore-scripts", "--destination", stage], source);
     } else {
-      const manifestPath = path.join(source, "pyproject.toml");
-      writeFileSync(manifestPath, readFileSync(manifestPath, "utf8").replace(/^version = .*$/m, `version = "${version}"`));
       run(uvExecutable, ["build", "--wheel", "--out-dir", stage, source], projectRoot);
     }
     const archives = readdirSync(stage).filter((name) => name.endsWith(language === "python" ? ".whl" : ".tgz"));

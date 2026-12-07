@@ -737,9 +737,12 @@ def assemble_deep_agent(
         if isinstance(tool, BaseTool):
             export_model_tool_json_schema(tool)
     if model is None:
+        cache_key = session_service.path_resolver.catalog_store.model_cache_lineage_root(
+            session_id, workspace_id=session_service.workspace_id,
+        ) if isinstance(checkpointer, RolloutCheckpointSaver) else session_id
         model_setup = prepare_agent_model(
             agent_id=agent_id, config_service=config_service,
-            prompt_cache_key=session_id, model_plan=model_plan,
+            prompt_cache_key=cache_key, model_plan=model_plan,
             gateway_id=resolved_skills.gateway_id,
             lifetime_scope=reactor_lifetime_scope,
         )

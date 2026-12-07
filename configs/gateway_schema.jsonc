@@ -192,6 +192,11 @@
         },
         "enabled": {
           "type": "boolean"
+        },
+        "pinned": {
+          "type": "boolean",
+          "default": false,
+          "description": "固定当前包版本，不参与批量切版。启用和停用不改变固定状态。"
         }
       }
     },

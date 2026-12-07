@@ -183,6 +183,22 @@ async def test_service_plugin_management_ui_installs_and_edits_each_owner(
             "url": plugin_source["base_url"] + "/plugin.zip", "filename": "ui-plugin-package-1.1.0.zip",
         }
         plugin_source["release_download"].set()
+    if scenario == "batch":
+        candidate = {**manifest, "version": "1.1.0"}
+        source_package = context.artifacts_dir / "batch-update-source.zip"
+        write_package(source_package, candidate)
+        content = source_package.read_bytes()
+        plugin_source["content"] = content
+        plugin_source["artifact"] = {
+            **plugin_source["artifact"], "package_id": candidate["package_id"], "package_version": candidate["version"],
+            "digest": "sha256:" + hashlib.sha256(content).hexdigest(),
+        }
+        incompatible = native_plugin_target("python")
+        incompatible["architecture"] = "arm64" if incompatible["architecture"] == "x64" else "x64"
+        plugin_source["extra_artifacts"] = [{
+            **plugin_source["artifact"], "package_version": "2.0.0", "target": incompatible,
+        }]
+        plugin_source["release_download"].set()
     home = context.boxteam_home_for_node(request.node.nodeid)
     new_workspace_path = context.workspace_root / f"created-{context.run_root.name}-{scenario}"
     later_workspace_path = context.workspace_root / f"later-{context.run_root.name}-{scenario}"
@@ -202,7 +218,7 @@ async def test_service_plugin_management_ui_installs_and_edits_each_owner(
             workspace_list = client.get("/api/gateway/workspaces").raise_for_status().json()["data"]
             assert workspace_list["active_workspace"]
             assert workspace_list["active_workspace"]["gateway_id"] == health["gateway_id"]
-            if scenario == "single":
+            if scenario in {"single", "batch"}:
                 source_path = "/api/gateway/config/sources/gateway_mutable_override"
                 document = client.get(source_path).raise_for_status().json()["data"]
                 source = commentjson.loads(document["jsonc"])
@@ -255,6 +271,13 @@ async def test_service_plugin_management_ui_installs_and_edits_each_owner(
         if scenario == "batch":
             assert result["targetFrozen"] and result["partialFailure"] and result["lostResponseQueried"]
             assert result["defaultsOnly"] and result["cancelledWithoutWrite"]
+            assert result["scopedUpdate"] and result["installOnly"]
+            assert plugin_source["calls"] == [
+                {"path": "/catalog", "query": {"query": ["ui.preference-probe"]}},
+                {"path": "/plugin.zip", "query": {}},
+                {"path": "/catalog", "query": {"query": ["ui.preference-probe"]}},
+                {"path": "/plugin.zip", "query": {}},
+            ]
         else:
             assert {"gateway", "workspace", "defaults"} <= set(result["configOwners"])
             assert result["installed"] and result["uninstalled"]

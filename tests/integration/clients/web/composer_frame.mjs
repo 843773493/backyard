@@ -86,11 +86,13 @@ export async function previewComposerFrame({ page, artifacts, sessionId, modelUr
     await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.splitEditorRight'));
     await expect(threads).toHaveCount(2);
     await threads.nth(1).getByTestId('composer-input').fill('右侧分屏。');
+    await expect.poll(() => threads.evaluateAll(nodes => {
+      const [left, right] = nodes.map(node => node.getBoundingClientRect().width);
+      return Math.abs(right - left);
+    }), { message: '两个编辑器组应均分可用区域' }).toBeLessThan(2);
     await inspect('split', threads.nth(1));
     const split = result.layouts.at(-1).composer;
     const rightThread = await threads.nth(1).boundingBox();
-    const leftThread = await threads.first().boundingBox();
-    assert(Math.abs(rightThread.width - leftThread.width) < 2, '两个编辑器组应均分可用区域');
     assert(split.width < result.layouts[0].composer.width, '分屏后边框应跟随输入框收窄');
     assert(split.left >= rightThread.x && split.right <= rightThread.x + rightThread.width, '输入框不得溢出所属编辑器组');
     result.sentAndReplied = true;

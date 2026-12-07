@@ -1,7 +1,7 @@
 import { rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { expect } from 'playwright/test';
-import { writeWorkspaceSettings } from '../settings.mjs';
+import { writeUserSettings } from '../settings.mjs';
 
 const required = name => { const value = process.env[name]; if (!value) throw new Error(`最近历史验收缺少 ${name}`); return value; };
 export async function runRecentHistory({ run, launch }) {
@@ -99,7 +99,7 @@ try {
   result.identities = identities;
   const settings = { 'files.autoSave': 'off', 'search.quickOpen.includeHistory': true,
     'editor.find.seedSearchStringFromSelection': false };
-  await writeWorkspaceSettings({ page, command }, settings);
+  await writeUserSettings({ page, command }, settings);
   const quick = () => page.locator('.quick-input-widget');
   const pick = resource => quick().locator(`[data-quick-input-id="${resource}"]`);
   const selectHistoryOwner = async owner => {
@@ -126,7 +126,7 @@ try {
   const commandId = 'workbench.action.closeAllEditors';
   const commandPick = () => quick().locator(`[data-quick-input-id="${commandId}"]`);
   const exerciseInputMemory = async preserve => {
-    await writeWorkspaceSettings({ page, command }, { ...settings,
+    await writeUserSettings({ page, command }, { ...settings,
       'workbench.quickOpen.preserveInput': preserve, 'workbench.commandPalette.preserveInput': preserve,
       'search.quickAccess.preserveInput': preserve });
     await command('workbench.action.quickOpen', a.publicUri);

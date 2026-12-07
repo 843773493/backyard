@@ -238,10 +238,10 @@ test("本地待确认消息与后端消息共用队列入口，折叠仍保留�
     const [text, setText] = useState("");
     return <textarea value={text} onChange={event => setText(event.target.value)} />;
   }
-  const submission = { count: 1, attention: true, content: <Draft /> };
+  const submission = { rows: [<Draft key="draft" />], attention: true, feedback: null };
   let renderer!: ReactTestRenderer;
   act(() => { renderer = create(<ThreadStatusBar {...props()} conversations={[queued]} submission={submission} />); });
-  expect(renderer.root.findByProps({ "data-status-section": "queue" }).props["aria-label"]).toBe("队列 2");
+  expect(renderer.root.findByProps({ "data-status-section": "queue" }).props["aria-label"]).toBe("队列 1 · 待处理 1");
   expect(renderer.root.findAllByProps({ "data-status-section": "submissions" })).toHaveLength(0);
   act(() => renderer.root.findByType("textarea").props.onChange({ target: { value: "保留的恢复输入" } }));
   click(renderer, "queue");
@@ -250,8 +250,8 @@ test("本地待确认消息与后端消息共用队列入口，折叠仍保留�
   click(renderer, "queue");
   expect(renderer.root.findByType("textarea").props.value).toBe("保留的恢复输入");
   act(() => renderer.update(<ThreadStatusBar {...props()} submission={submission} />));
-  expect(renderer.root.findByProps({ "data-status-section": "queue" }).props["aria-label"]).toBe("队列 1");
-  act(() => renderer.update(<ThreadStatusBar {...props()} submission={{ count: 0, attention: true, content: null }} />));
+  expect(renderer.root.findByProps({ "data-status-section": "queue" }).props["aria-label"]).toBe("待处理 1");
+  act(() => renderer.update(<ThreadStatusBar {...props()} submission={{ ...submission, rows: [] }} />));
   expect(renderer.toJSON()).toBeNull();
   act(() => renderer.unmount());
 });
@@ -300,12 +300,12 @@ test("队列菜单复用投递边界、撤回和清空 writer", async () => {
   const openActions = () => act(() => renderer.root.findAllByProps({ className: "chat-pending-direction-button" })[0]!.props.onClick());
   const action = (text: string) => renderer.root.findAllByProps({ role: "menuitem" }).find(button => button.children.includes(text));
   openActions();
-  expect(renderer.root.findAllByProps({ role: "menuitemradio" })).toHaveLength(3);
+  expect(renderer.root.findAllByType("button").filter(button => button.props.role === "menuitemradio")).toHaveLength(3);
   expect(action("全部撤回")).toBeUndefined();
-  await act(async () => renderer.root.findAllByProps({ role: "menuitemradio" })[1]!.props.onClick());
+  await act(async () => renderer.root.findAllByType("button").filter(button => button.props.role === "menuitemradio")[1]!.props.onClick());
   expect(calls[0]).toEqual([queued.userMessage!.message_id, "after_execution_interrupt", 7]);
-  openActions();
-  await act(async () => action("撤回排队消息")!.props.onClick());
+  await act(async () => renderer.root.findAllByType("button").find(button =>
+    button.props["aria-label"] === "撤回排队消息")!.props.onClick());
   expect(calls[1]).toBe(queued.userMessage!.message_id);
   const second = { ...queued, conversationId: "queued_later", jobId: "job_2",
     userMessage: { ...queued.userMessage!, message_id: "queued_later" } };
@@ -332,7 +332,7 @@ test("边界切换失败只标记原消息，保留原边界，详细原因交�
     <ThreadStatusBar {...props()} conversations={[queued]} queueActions={queueActions} />
   </ComposerDiagnosticsContext.Provider>); });
   act(() => renderer.root.findByProps({ className: "chat-pending-direction-button" }).props.onClick());
-  await act(async () => renderer.root.findAllByProps({ role: "menuitemradio" })[1]!.props.onClick());
+  await act(async () => renderer.root.findAllByType("button").filter(button => button.props.role === "menuitemradio")[1]!.props.onClick());
   expect(renderer.root.findByProps({ className: "chat-pending-direction-button" }).props["aria-label"]).toBe("投递时机：执行结束后");
   expect(renderer.root.findAllByProps({ role: "listitem" })).toHaveLength(1);
   expect(renderer.root.findAllByType("span").filter(node => node.props.role === "alert")).toHaveLength(1);

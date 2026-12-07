@@ -4,9 +4,10 @@ export const editorGroupSourcePaths = [
   'src/vs/platform/editor/common/editor.ts',
   'src/vs/workbench/services/editor/common/editorGroupFinder.ts',
   'src/vs/workbench/browser/parts/editor/editorDropTarget.ts',
+  'src/vs/workbench/browser/parts/editor/modalEditorPart.ts',
 ];
 
-/** 发起组只是原选组算法的起点；锁定、复用、焦点和明确目标仍沿原生规则。 */
+/** 编辑器组沿原生选组、拖放和浮层焦点规则。 */
 export function transformEditorGroups(root, path, source, replaceOnce) {
   if (path === join(root, 'upstream', editorGroupSourcePaths[0])) {
     return replaceOnce(source, 'export interface IEditorOptions {', `export interface IEditorOptions {
@@ -43,6 +44,16 @@ export function transformEditorGroups(root, path, source, replaceOnce) {
           this.dispose();
           return;
         }`);
+  }
+  if (path === join(root, 'upstream', editorGroupSourcePaths[3])) {
+    const capture = `// Capture close keybindings before focused controls can stop propagation.
+		disposables.add(addDisposableListener(modalElement, EventType.KEY_DOWN, e => {
+			const event = new StandardKeyboardEvent(e);`;
+    return replaceOnce(source, capture, `${capture}
+			// 内层菜单先处理 Escape；composedPath 同时覆盖 Shadow DOM 中的原生筛选菜单。
+			if (event.equals(KeyCode.Escape) && e.composedPath().some(node => isHTMLElement(node) && node.getAttribute('role') === 'menu')) {
+				return;
+			}`);
   }
   return source;
 }

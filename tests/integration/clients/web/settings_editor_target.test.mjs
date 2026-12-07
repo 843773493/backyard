@@ -1,5 +1,5 @@
 import { t } from '../../../../src/clients/shared/core/i18n/index.js';
-import { agentSharedGroups, settingsCategories, settingsCategory, settingsGroupLabel } from '../../../../src/clients/workbench/src/settings/categories.js';
+import { agentSharedGroups, clientSettingsSections, isAppearanceSection, settingsCategories, settingsCategory, settingsGroupLabel } from '../../../../src/clients/workbench/src/settings/categories.js';
 import { requireGatewayWorkspaceRequestTarget } from '../../../../src/clients/web/src/api/workspaceIdentity.js';
 import { HttpRequestError } from '../../../../src/clients/web/src/api/http.js';
 import { errorSummary } from '../../../../src/clients/web/src/utils/errorMessage.js';
@@ -203,7 +203,8 @@ const settingsEditorMembers = ['notifySettingsDirty', 'discardSettingsUpdates', 
   'disableAiSearchToggle', 'clearInput', 'dispose', 'onSearchInputChanged', 'triggerSearch', 'createFilterModel',
   'triggerFilterPreferences', 'onDidFinishSearch', 'doLocalSearch', 'doRemoteSearch', 'doAiSearch', 'getLLMRankedResults',
   'searchWithProvider', '_searchPreferencesModel', 'parseSettingFromJSON', 'onDidSettingsTargetChange',
-  'getViewState', '_setOptions', 'showDefinitions', 'showCategory', 'openSettingsFile', 'updateSettingsCategoryFilter', 'leaveSettingsSearch'];
+  'getViewState', 'settingsViewSlot', 'rememberSettingsView', '_setOptions', 'showDefinitions', 'showCategory', 'openSettingsFile',
+  'updateSettingsCategoryFilter', 'leaveSettingsSearch', 'settingsSectionOptions'];
 
 class SearchResultModelBoundary {
   rawResults = [];
@@ -225,12 +226,13 @@ const { AiSearchProvider } = evaluate(await source('workbench/contrib/preference
   });
 const { SettingsEditor2 } = evaluate(await source('workbench/contrib/preferences/browser/settingsEditor2.ts'), ['SettingsEditor2'], {
   EditorPane: EditorPaneBoundary,
+  SettingsTreeSettingElement: class SettingsTreeSettingElement {},
   MODIFIED_SETTING_TAG, SHOW_AI_RESULTS_DISABLED_LABEL: 'No AI results available',
   CancellationTokenSource, SearchResultIdx, SearchResultModel: SearchResultModelBoundary, SettingMatchType, StopWatch,
   isCancellationError, parseQuery: parseSearchQuery,
   EMBEDDINGS_SEARCH_PROVIDER_NAME, LLM_RANKED_SEARCH_PROVIDER_NAME, STRING_MATCH_SEARCH_PROVIDER_NAME,
   TF_IDF_SEARCH_PROVIDER_NAME, FILTER_MODEL_SEARCH_PROVIDER_NAME,
-  ConfigurationEntityView: class {}, settingsHistoryLocation, settingsCategory, t,
+  ConfigurationEntityView: class {}, settingsHistoryLocation, isAppearanceSection, settingsCategory, t,
 }, settingsEditorMembers);
 
 function scenario(name, callback) {
@@ -611,8 +613,9 @@ scenario('分类和目标独立选择，不支持的分类不自动改来源；G
   const local = { gateway_id: 'gateway-entry', connection_kind: 'local', name: '本地' };
   const remote = { gateway_id: 'gateway-remote', gateway_connection_id: 'ssh-remote', connection_kind: 'remote_gateway', name: '远端' };
   const alternate = { ...remote, gateway_connection_id: 'ssh-alternate', name: '远端备用连接' };
-  const { SettingsCategoryNavigation } = evaluate(await source('src/settings/navigation.ts', true), ['targetKey', 'SettingsCategoryNavigation'], {
-    Disposable, MutableDisposable, toDisposable, CancellationTokenSource, isCancellationError, CancellationError, ITargetSettingsContext, agentSharedGroups, settingsCategories, settingsCategory, settingsGroupLabel, settingsSourceScope,
+  const { SettingsCategoryNavigation } = evaluate(await source('src/settings/navigation.ts', true), ['targetKey', 'compactCategories', 'SettingsCategoryNavigation'], {
+    Disposable, MutableDisposable, toDisposable, CancellationTokenSource, isCancellationError, CancellationError, ITargetSettingsContext, agentSharedGroups, clientSettingsSections, settingsCategories, settingsCategory, settingsGroupLabel, settingsSourceScope,
+    ObjectTreeElementCollapseState: { PreserveOrExpanded: 2 },
     IInstantiationService: serviceIdentifier(), IContextViewService: serviceIdentifier(),
     INotificationService: serviceIdentifier(), IEditorProgressService: serviceIdentifier(),
     SettingsTreeGroupElement: class { constructor(id, count, label) { Object.assign(this, { id, count, label, children: [] }); } dispose() {} },
@@ -658,19 +661,21 @@ scenario('分类和目标独立选择，不支持的分类不自动改来源；G
     // 模拟来源切换前后的真实分组：TOC 只保留导航结构，字段模型不跨来源存活。
     const Group = pane.selectedNode.constructor;
     const group = (id, children = []) => Object.assign(new Group(id, 1, id), { children });
-    const clientRoot = group('client-root', [group('editor', [group('font')])]);
+    const clientRoot = group('client-root', [group('commonlyUsed'), group('editor', [group('font')])]);
     const active = pane.context.target;
     pane.context.target = undefined;
     pane.setCategory('client');
     const clientNavigation = pane.decorate(clientRoot, () => []);
-    expect(clientNavigation.every(node => node.collapsed === undefined)).toBe(true);
-    const clientBranch = clientNavigation[0].children[0];
+    expect(clientNavigation[0].collapsed).toBe(2);
+    expect(clientNavigation.slice(1).every(node => node.collapsed === undefined)).toBe(true);
+    expect(clientNavigation[0].children.map(({ element }) => pane.groupId(element.id))).toEqual([...clientSettingsSections]);
+    const clientBranch = clientNavigation[0].children[1];
     expect(clientBranch.element).not.toBe(clientRoot.children[0]);
     pane.context.target = active;
     pane.setCategory('providers');
     const providerRoot = group('provider-root', [group('llm')]);
     const providerNavigation = pane.decorate(providerRoot, () => []);
-    expect(providerNavigation[0].children[0].element).toBe(clientBranch.element);
+    expect(providerNavigation[0].children[1].element).toBe(clientBranch.element);
     expect(providerNavigation[0].element.children).toEqual([]);
     expect(pane.categoryForNode(clientBranch.element).id).toBe('client');
     expect(pane.currentGroup(clientBranch.element.id)).toBeUndefined();
@@ -1552,26 +1557,29 @@ scenario('Pane 取消来源准备后不绑定迟到模型，释放已取得的�
 
 scenario('业务设置沿原生按组视图缓存恢复实体选择，明确查询返回全部设置', () => {
   const pane = new SettingsEditor2(), cached = new Map(), source = { location: { workspace_id: 'workspace-A' } };
+  const resource = URI.parse('vscode-settings:/settings-A');
   let disposed = false;
   Object.assign(pane, {
-    input: { resource: 'settings-A' }, group: { id: 1 }, targetSettingsContext: { target: source },
+    input: { resource }, group: { id: 1 }, targetSettingsContext: { target: source },
+    editorGroupService: { mainPart: { activeGroup: { id: 1 } } },
     inSettingsEditorContextKey: { set() {} }, cancelSettingsSearch() {},
-    entityKind: 'providers', entityView: { selection: { definitionKind: 'providers', definitionId: 'provider-B' }, dispose() { disposed = true; } },
+    entityKind: 'providers', entityView: { selection: { definitionKind: 'providers', definitionId: 'provider-B', definitionModelId: 'model-C' }, dispose() { disposed = true; } },
     entityContainer: { style: {} }, bodyContainer: { style: {} }, searchWidget: { getValue: () => '', setValue() {} },
+    settingsSourceHeader: { querySelector: () => undefined }, isSettingsTreeVisible: () => false,
     settingsTree: { getHTMLElement: () => pane.bodyContainer }, refreshTOCTree() {},
     rootElement: { classList: { toggle() {}, add() {}, remove() {} } }, scopePrompt: {}, managementView: { hide() {}, show() {} },
     settingsNavigation: { selected: 'providers', supportsSource: true, setCategory(category) { this.selected = category; } },
-    settingsTreeModel: {}, settingsTargetsWidget: { settingsTarget: 4 }, viewState: { settingsTarget: 4 },
-    editorMemento: { saveEditorState(group, input, state) { cached.set(`${group.id}:${input.resource}`, state); },
-      loadEditorState(group, input) { return cached.get(`${group.id}:${input.resource}`); } },
+    settingsTreeModel: {}, settingsTargetsWidget: { settingsTarget: 4, updateTarget(value) { this.settingsTarget = value; } }, viewState: { settingsTarget: 4 },
+    editorMemento: { saveEditorState(group, uri, state) { cached.set(`${group.id}:${uri}`, state); },
+      loadEditorState(group, uri) { return cached.get(`${group.id}:${uri}`); } },
     modelDisposables: { add: value => value },
-    instantiationService: { createInstance: () => ({ selection: {}, show(kind, id) { this.selection = { definitionKind: kind, definitionId: id }; },
+    instantiationService: { createInstance: () => ({ selection: {}, show(kind, id, modelId) { this.selection = { definitionKind: kind, definitionId: id, definitionModelId: modelId }; },
       setVisible(visible) { this.visible = visible; } }) },
   });
   pane.clearInput();
   expect(disposed).toBe(true);
-  pane._setOptions({});
-  expect(pane.getViewState()).toMatchObject({ definitionKind: 'providers', definitionId: 'provider-B' });
+  pane._setOptions({ viewState: pane.editorMemento.loadEditorState(...pane.settingsViewSlot(resource)) });
+  expect(pane.getViewState()).toMatchObject({ definitionKind: 'providers', definitionId: 'provider-B', definitionModelId: 'model-C' });
   expect(pane.entityContainer.style.display).toBe('block');
   pane._setOptions({ query: '', viewState: { definitionKind: 'agents' } });
   expect(pane.entityKind).toBeUndefined();
@@ -1579,6 +1587,7 @@ scenario('业务设置沿原生按组视图缓存恢复实体选择，明确查�
   expect(pane.bodyContainer.style.display).toBe('');
   pane.group = { id: 2 };
   pane.settingsNavigation.selected = 'runtime'; // 新组拥有自己的 Pane 和分类选择。
+  expect(pane.editorMemento.loadEditorState(...pane.settingsViewSlot(resource))).toBeUndefined();
   pane._setOptions({});
   expect(pane.entityKind).toBeUndefined();
 });
@@ -1832,8 +1841,8 @@ afterAll(async () => {
 test('设置目录晚到与同分类范围刷新不能覆盖用户已选管理页，显式命令仍可切换', async () => {
   const parsed = await source('src/settings/management/management.tsx', true);
   const { SettingsManagementView } = evaluate(parsed, ['SettingsManagementView'], {
-    Disposable, workspaceContext: { getSnapshot: () => ({ gatewayId: 'local' }) },
-    pageCategory: { connections: 'connections', credentials: 'connections', runtime: 'runtime', diagnostics: 'observability', theme: 'client' },
+    Disposable, isAppearanceSection, workspaceContext: { getSnapshot: () => ({ gatewayId: 'local' }) },
+    pageCategory: { connections: 'connections', credentials: 'connections', runtime: 'runtime', diagnostics: 'observability', appearance: 'client' },
   }, ['show']);
   const view = new SettingsManagementView();
   const bound = { location: { gateway_id: 'local' } };

@@ -37,16 +37,15 @@
 .gateway-settings-content .gateway-control-actions { gap: 6px; }
 .gateway-settings-content .gateway-connection-section-heading > span { flex: 0 0 auto; white-space: nowrap; }
 .gateway-settings-content .gateway-diagnostics-summary { display: flex; flex-wrap: wrap; gap: 16px; }
-.is-appearance .settings-management-header { flex-wrap: wrap; padding-block: 6px; }
-.is-appearance .settings-management-actions .actions-container { flex-wrap: wrap; }
 .appearance-settings {
-  box-sizing: border-box; height: 100%; overflow: auto; padding: 0 clamp(12px, 3%, 24px) 20px;
+  box-sizing: border-box; height: 100%; overflow: auto; padding: 0 24px 20px;
   font-size: 13px; color: var(--bt-text-body);
 }
-.appearance-nav, .appearance-actions, .appearance-background-heading {
+.appearance-settings-group { max-width: 640px; margin: 0 0 18px; }
+.appearance-settings-group > h3 { margin: 6px 0 0; font-size: 15px; }
+.appearance-actions, .appearance-background-heading {
   display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
 }
-.appearance-nav { border-bottom: 1px solid var(--bt-panel-border); padding-bottom: 8px; }
 .appearance-settings .button-with-icon {
   padding: 4px 9px; min-height: 26px; border-radius: 3px; font: inherit;
   color: var(--bt-button-secondary-foreground); background: var(--bt-button-secondary-background);
@@ -54,14 +53,12 @@
 }
 .appearance-settings .button-with-icon:hover:enabled { background: var(--bt-button-secondary-hover-background); }
 .appearance-settings .button-with-icon:disabled { opacity: .56; }
-.appearance-nav .button-with-icon { background: transparent; color: inherit; border-color: transparent; }
-.appearance-nav .button-with-icon[aria-current] { border-color: var(--bt-focus-border); font-weight: 600; }
 .appearance-section { max-width: 640px; margin: 0; padding: 14px 0; border-bottom: 1px solid var(--bt-panel-border); }
-.appearance-section :is(h3, summary) { margin: 0; font-size: inherit; font-weight: 600; }
+.appearance-section :is(h3, h4, summary) { margin: 0; font-size: inherit; font-weight: 600; }
 .appearance-section summary { cursor: pointer; }
 .appearance-section p { margin: 5px 0 9px; color: var(--bt-text-muted); overflow-wrap: anywhere; }
 .appearance-section p[role=alert] { color: inherit; border-inline-start: 2px solid var(--bt-status-danger); padding-inline-start: 8px; }
-.appearance-background-heading { justify-content: space-between; margin-bottom: 6px; }
+.appearance-background-heading { margin-bottom: 6px; }
 .appearance-background-preview {
   display: none; min-height: 72px; margin: 8px 0 12px; border: 1px solid var(--bt-panel-border); border-radius: 4px;
   background-color: var(--bt-input-background);
@@ -107,7 +104,7 @@
 .appearance-settings .gateway-theme-assets small { color: var(--bt-text-muted); }
 .appearance-settings .gateway-theme-assets .gateway-control-actions { grid-column: 1 / -1; }
 
-.settings-editor.boxteam-settings-management .settings-tree-container > .no-results-message { display: none; }
+.settings-editor.boxteam-settings-management:not(.boxteam-settings-show-search) .settings-tree-container > .no-results-message { display: none; }
 
 .compaction-policy-catalog { max-height: min(50vh, 500px); overflow: auto; padding: 12px 24px 16px; font-size: 13px; }
 .compaction-policy-catalog h3, .compaction-policy-catalog h4 { margin: 0; font-size: 13px; font-weight: 600; }

@@ -5,7 +5,7 @@ import { createRuntimeLogger } from "@boxteam/plugin-sdk/logging";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { validateWorkspaceId, verifyWorkspaceIdentity } from "./workspaceIdentity.js";
-import { readProcessStat } from "@boxteam/plugin-sdk/process-lifecycle";
+import { processExists, readProcessStat } from "@boxteam/plugin-sdk/process-lifecycle";
 import { openRealtimeObservation } from "@boxteam/plugin-sdk/realtime";
 import {
   TerminalSession,
@@ -103,6 +103,19 @@ export class TerminalManager {
   }
 
   async restoreRecord(record) {
+    // TODO：0.1.1+boxteam.0.0.50 支持退出后移除。旧正常退出回调在确认 Worker 退出后
+    // 误写回关闭阶段的待核实状态；失败回调会改写 release_reason。这里只收敛已确认退出，
+    // 额外核对原 PID 已消失，不向任何旧 PID 发送停止信号。
+    if (process.platform === "win32"
+      && record.status === "exited"
+      && record.reconciliation_status === "reconcile_required"
+      && record.release_reason === "terminal_plugin_control"
+      && record.ended_at
+      && Number.isInteger(record.exit_code) && record.exit_code >= 0 && record.signal === 0
+      && Number.isInteger(record.os_pid) && record.os_pid > 0
+      && !processExists(record.os_pid)) {
+      return { ...record, reconciliation_status: "verified", updated_at: nowIso() };
+    }
     if (record.status !== "running") {
       return record;
     }

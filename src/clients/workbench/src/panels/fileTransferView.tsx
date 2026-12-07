@@ -73,6 +73,20 @@ function TransferHint<Tag extends 'button' | 'div' | 'span' | 'dd'>({ as, hint, 
   return createElement(as, { ...props, ref: target });
 }
 
+function TransferPath({ as = 'span', path, prefix = '', hint = prefix + path, className }: {
+  as?: 'span' | 'dd';
+  path: string;
+  prefix?: string;
+  hint?: string;
+  className?: string;
+}) {
+  const tailStart = path.slice(0, path.endsWith('/') ? -1 : undefined).lastIndexOf('/') + 1;
+  return <TransferHint as={as} className={className ? `transfer-path ${className}` : 'transfer-path'} hint={hint}>
+    {(prefix || tailStart > 0) && <span>{prefix}{path.slice(0, tailStart)}</span>}
+    <span>{path.slice(tailStart)}</span>
+  </TransferHint>;
+}
+
 function TransferSourceButton({ paths, disabled, retry, onSelect }: {
   paths: readonly string[];
   disabled: boolean;
@@ -122,10 +136,14 @@ function TransferDetails({ transfer, directory, sourceName, error, progress, bus
   const current = Math.min(page, lastPage);
   const start = current * detailPageSize;
   const end = start + detailPageSize;
+  const prefix = `${transfer.workspaceName} · `;
   return <div className="transfer-detail">
     {error && <p className="transfer-problem" role="alert">{error}</p>}
-    <dl><dt>{t(transfer.directory ? 'fileTree.transfer.target' : 'fileTree.transfer.attachment')}</dt><TransferHint as="dd" hint={transfer.directory ?? directory}>{transfer.workspaceName} · {directory}</TransferHint>
-      {transfer.server_source && <><dt>{t('fileTree.transfer.source')}</dt><TransferHint as="dd" hint={transfer.server_source}>{sourceName && `${sourceName} · `}{displayPath(transfer.server_source)}</TransferHint></>}
+    <dl><dt>{t(transfer.directory ? 'fileTree.transfer.target' : 'fileTree.transfer.attachment')}</dt>
+      {transfer.directory ? <TransferPath as="dd" path={directory} prefix={prefix} hint={transfer.directory} />
+        : <TransferHint as="dd" hint={directory}>{prefix}{directory}</TransferHint>}
+      {transfer.server_source && <><dt>{t('fileTree.transfer.source')}</dt>
+        <TransferPath as="dd" path={displayPath(transfer.server_source)} prefix={sourceName ? `${sourceName} · ` : undefined} hint={transfer.server_source} /></>}
       {progress && <><dt>{t('fileTree.transfer.column.progress')}</dt><dd>{progress}</dd></>}
     </dl>
     {view && <div className="transfer-detail-toolbar">
@@ -139,17 +157,17 @@ function TransferDetails({ transfer, directory, sourceName, error, progress, bus
       </div>}
     </div>}
     {view === 'files' && <div className="transfer-detail-items">
-      {files.slice(start, end).map(file => <div className="transfer-detail-item" key={file.path}><TransferHint as="span" className="transfer-detail-path" hint={file.path}>{file.path}</TransferHint>
+      {files.slice(start, end).map(file => <div className="transfer-detail-item" key={file.path}><TransferPath className="transfer-detail-path" path={file.path} />
         <span>{file.confirmed !== file.size ? `${formatByteSize(file.confirmed)} / ` : ''}{formatByteSize(file.size)}</span></div>)}
       {directories.slice(Math.max(0, start - files.length), Math.max(0, end - files.length))
-        .map(path => <div className="transfer-detail-item" key={path}><TransferHint as="span" className="transfer-detail-path" hint={path}>{path}/</TransferHint></div>)}
+        .map(path => <div className="transfer-detail-item" key={path}><TransferPath className="transfer-detail-path" path={`${path}/`} hint={path} /></div>)}
     </div>}
     {view === 'results' && <div className="transfer-detail-items">
       {results.slice(start, end).map(item => {
         const retry = receipt.kind === 'upload' && transferState(transfer) === 'rejected' && (item.state === 'pending' || item.state === 'conflict');
         const relative = retry ? decodeURIComponent(item.path.slice((transfer.directory?.length ?? 0) + 1)) : '';
         return <div className="transfer-detail-item" key={item.path}>
-          <TransferHint as="span" className="transfer-detail-path" hint={item.path}>{displayPath(item.path)}</TransferHint><span>{t(`fileTree.transfer.item.${item.state}`)}</span>
+          <TransferPath className="transfer-detail-path" path={displayPath(item.path)} hint={item.path} /><span>{t(`fileTree.transfer.item.${item.state}`)}</span>
           {item.error && <TransferHint as="span" className="transfer-problem transfer-detail-path" hint={item.error}>{item.error}</TransferHint>}
           {retry && (transfer.server_source
             ? <button type="button" className="transfer-button button-with-icon" disabled={busy} onClick={() => void resume(item.path)}>{t('fileTree.transfer.retry')}</button>
@@ -358,7 +376,8 @@ export function FileTransferViewPanel({ visible, renderToolbar, hover }: { visib
                   <span className="transfer-name">{title}</span>
                   {entryCount > 1 && <small>{t('fileTree.transfer.entryCount', entryCount)}</small>}
                 </TransferHint>
-                <TransferHint as="span" className="transfer-destination" hint={destination}>{destination}</TransferHint>
+                {transfer.directory ? <TransferPath className="transfer-destination" path={directory} prefix={`${transfer.workspaceName} · `} />
+                  : <TransferHint as="span" className="transfer-destination" hint={destination}>{destination}</TransferHint>}
                 <div className="transfer-state">
                   <TransferHint as="span" className="transfer-status" data-tone={tone} hint={status}>{status}</TransferHint>
                   {error && <TransferHint as="span" className="codicon codicon-warning transfer-problem" role="img" aria-label={error} hint={error} />}

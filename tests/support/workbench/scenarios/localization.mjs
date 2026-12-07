@@ -2,7 +2,7 @@ import { writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { expect } from 'playwright/test';
 import { pluginScopeSelector, pluginTargetSelector } from '../service_plugin_controls.mjs';
-import { writeUserSettings, writeWorkspaceSettings } from '../settings.mjs';
+import { writeUserSettings } from '../settings.mjs';
 import { testControl } from '../../e2e_control/browser_client.mjs';
 
 const required = name => { const value = process.env[name]; if (!value) throw new Error(`显示语言验收缺少 ${name}`); return value; };
@@ -140,7 +140,7 @@ try {
   const pane = identity => page.locator(`section.boxteam-thread[data-workspace-id="${identity.workspaceId}"]`
     + `[data-session-id="${identity.sessionId}"][data-thread-id="${identity.threadId}"]`);
   const threadUri = identity => `boxteam://${identity.gatewayId}/workspace/${identity.workspaceId}/resources/session/${identity.sessionId}/threads/${identity.threadId}`;
-  await writeWorkspaceSettings({ page, command }, { 'files.autoSave': 'off' });
+  await writeUserSettings({ page, command }, { 'files.autoSave': 'off' });
   for (const [index, identity] of identities.entries()) {
     await open(threadUri(identity));
     await pane(identity).getByTestId('composer-input').fill(`保留草稿 ${index} {0} /home/alice/file.txt`);
@@ -258,7 +258,7 @@ try {
   await expect(pane(runningIdentity).getByTestId('composer-input')).toBeVisible();
 
   result.phase = 'cancel-dirty-reload';
-  await writeUserSettings({ page, command }, { 'files.hotExit': 'off' });
+  await writeUserSettings({ page, command }, { 'files.autoSave': 'off', 'files.hotExit': 'off' });
   await open(file);
   await chooseLanguage('English');
   const beforeDirtyCancellation = result.reloads.length;
@@ -285,7 +285,7 @@ try {
     await expect(page.locator('html')).toHaveAttribute('lang', 'zh-Hans');
     for (const group of await groups.all()) await expect(group.getByRole('tab', { name: /locale\.txt/ })).toHaveClass(/dirty/);
   }
-  await writeUserSettings({ page, command }, { 'files.hotExit': 'onExitAndWindowClose' });
+  await writeUserSettings({ page, command }, { 'files.autoSave': 'off', 'files.hotExit': 'onExitAndWindowClose' });
   result.dirtyCancellationPreserved = true;
 
   await chooseLanguage('English');

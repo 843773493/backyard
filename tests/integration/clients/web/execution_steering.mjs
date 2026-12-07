@@ -268,8 +268,7 @@ try {
       result.handoffs.push({ scenario: 'queue-admission', elapsedMs: performance.now() - queueStarted });
       expect(queued).toMatchObject({ disposition: 'queued', job_id: null, turn_id: null });
       const queuedRow = section(page).locator('.chat-pending-composer-item').filter({ hasText: '这条普通消息应排队' });
-      await queuedRow.getByRole('button', { name: /^投递时机：/ }).click();
-      await page.getByRole('menuitem', { name: '撤回排队消息', exact: true }).click();
+      await queuedRow.getByRole('button', { name: '撤回排队消息', exact: true }).click();
       await expect(queuedRow).toHaveCount(0);
 
       const supplement = '把检查范围缩到本工作区';
@@ -474,8 +473,7 @@ try {
   await handleD.press('Alt+ArrowDown');
   await expect.poll(async () => (await queuedSnapshot()).requests.slice(0, 3).map(item => item.message_id))
     .toEqual([queuedB.message_id, queuedC.message_id, queuedD.message_id]);
-  await row(page, queuedH).getByRole('button', { name: /^投递时机：/ }).click();
-  await page.getByRole('menuitem', { name: '撤回排队消息', exact: true }).click();
+  await row(page, queuedH).getByRole('button', { name: '撤回排队消息', exact: true }).click();
   await waitDisposition(queuedH, 'withdrawn');
 
   const assertNoKeyboardPost = async () => {

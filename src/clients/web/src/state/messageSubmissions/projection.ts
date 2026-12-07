@@ -22,6 +22,6 @@ export function submissionConversation(record: FrozenMessageSubmission): Convers
 }
 
 export function mergeSubmissionConversation(existing: ConversationView[], conversation: ConversationView | null) {
-  if (!conversation) return existing;
+  if (!conversation || existing.some(item => item.queueOperationId === conversation.pendingSubmissionId)) return existing;
   return [...existing.filter(item => item.pendingSubmissionId !== conversation.pendingSubmissionId), conversation];
 }

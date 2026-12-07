@@ -223,8 +223,9 @@ def _project_responses_reasoning_input(payload: dict[str, Any]) -> None:
     for position, item in enumerate(input_items):
         if not isinstance(item, Mapping) or item.get("type") != "reasoning":
             continue
-        # TODO: 所有兼容 Responses provider 支持 reasoning.content 回放后，移除该字段过滤。
-        reasoning = {key: value for key, value in item.items() if key != "content"}
+        # 本地流式载体的 reasoning 文本及服务端字段只留在历史，
+        # 不属于 Responses 可重放输入；封存与常规继续必须发送同一形状。
+        reasoning = {key: item[key] for key in ("type", "summary", "encrypted_content") if key in item}
         summary = reasoning.get("summary")
         if isinstance(summary, list):
             # 请求摘要片段只接受 type 和 text，流式拼接位置由列表顺序表达。

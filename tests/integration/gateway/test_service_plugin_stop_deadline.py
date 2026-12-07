@@ -78,8 +78,15 @@ def test_slow_shutdown_body_cannot_extend_stop_deadline(
         save([binding])
         original, = status()
         assert original.state == "ready" and original.instance is not None
+        pinned = {**binding, "pinned": True}
+        save([pinned])
+        pinned_slot, = status()
+        assert pinned_slot.binding.pinned and pinned_slot.instance == original.instance
+        old_url = (f"/api/gateway/service-plugins/shutdown.deadline/probe/instances/"
+            f"{original.instance.instance_id}/services/echo/value?package_version=1.0.0")
+        assert client.get(old_url).raise_for_status().json()["instance_id"] == original.instance.instance_id
         started = time.monotonic()
-        save([] if remove_binding else [{**binding, "enabled": False}])
+        save([] if remove_binding else [{**pinned, "enabled": False}])
         elapsed = time.monotonic() - started
         stopped, = status()
         evidence.append({"elapsed_seconds": elapsed, "slot": stopped.model_dump(mode="json")})
@@ -87,12 +94,10 @@ def test_slow_shutdown_body_cannot_extend_stop_deadline(
         assert elapsed < 10, evidence[-1]
         assert stopped.state == "failed"
         if not remove_binding:
-            assert stopped.binding.enabled is False
+            assert stopped.binding.enabled is False and stopped.binding.pinned
         assert stopped.instance == original.instance
         assert "shutdown" in (stopped.error or "") and "已核实退出" in (stopped.error or "")
         assert not psutil.pid_exists(original.instance.process_id)
-        old_url = (f"/api/gateway/service-plugins/shutdown.deadline/probe/instances/"
-            f"{original.instance.instance_id}/services/echo/value?package_version=1.0.0")
         assert client.get(old_url).status_code == 409
         if not remove_binding:
             save([])

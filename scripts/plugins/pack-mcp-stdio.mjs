@@ -43,7 +43,7 @@ export async function packMcpStdio(options) {
   const stage = mkdtempSync(path.join(path.dirname(output), ".mcp-stdio-zip-"));
   try {
     const directory = await buildMcpStdioDirectory({ ...options, output: path.join(stage, "package") });
-    await archivePluginDirectory(directory, output);
+    return await archivePluginDirectory(directory, output, { bundled: options.bundled });
   } finally { rmSync(stage, { recursive: true, force: true }); }
 }
 

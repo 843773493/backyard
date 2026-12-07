@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import platform
 import subprocess
 import sys
@@ -23,6 +24,31 @@ from packaging.utils import NormalizedName, canonicalize_name
 from app.schemas.gateway.service_plugin import PluginPackageTarget
 
 _VALIDATED_PACKAGES: set[tuple[str, tuple[str, ...]]] = set()
+
+
+def validate_gateway_runtime_target(target: PluginPackageTarget | None, *, runtimes: set[str]) -> None:
+    if not runtimes:
+        return
+    from app.gateway.runtime.workspace_process import resolve_python_executable
+
+    node = os.environ.get("BOXTEAM_NODE_BIN")
+    if "node" in runtimes and (not node or not Path(node).is_absolute()):
+        raise ValueError("Node 插件需要 Gateway 配置的绝对 BOXTEAM_NODE_BIN")
+    validate_runtime_target(target, runtimes=runtimes, node_executable=node,
+                            python_executable=resolve_python_executable())
+
+
+def compatible_package_target(target: PluginPackageTarget | None) -> bool:
+    if target is None:
+        return True
+    runtimes = {name for name in ("node", "python") if getattr(target, name) is not None}
+    if not runtimes:
+        return False
+    try:
+        validate_gateway_runtime_target(target, runtimes=runtimes)
+    except ValueError:
+        return False
+    return True
 
 
 def validate_runtime_target(target: PluginPackageTarget | None, *, runtimes: set[str], node_executable: str | None,

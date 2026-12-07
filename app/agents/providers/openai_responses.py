@@ -354,7 +354,11 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
             if block is None:
                 raise RuntimeError("Responses reasoning item 转换失败")
             chunk = ChatGenerationChunk(
-                message=AIMessageChunk(content=[part_state.decorate(block)])
+                message=AIMessageChunk(
+                    content=[part_state.decorate(block)],
+                    response_metadata={"model_source": self.model_source.to_dict()}
+                    if block.get("encrypted_content") and self.model_source is not None else {},
+                ),
             )
             return current_index, current_output_index, current_sub_index, chunk
         if event_type in {"response.completed", "response.incomplete"}:

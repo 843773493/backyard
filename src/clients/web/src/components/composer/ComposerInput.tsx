@@ -28,7 +28,7 @@ export default function ComposerInput({
   const localInputRef = useRef<HTMLTextAreaElement>(null);
   const textareaRef = inputRef ?? localInputRef;
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const disabled = Boolean(input.disabled);
+  const disabled = Boolean(input.disabled || input.readOnly);
   const attachLabel = t("composer.attach");
 
   useLayoutEffect(() => {
@@ -51,7 +51,7 @@ export default function ComposerInput({
         <textarea {...input} ref={textareaRef} rows={1}
           onPaste={event => {
             const files = attachmentFilesFromClipboard(event.clipboardData);
-            if (files.length === 0) return;
+            if (disabled || files.length === 0) return;
             event.preventDefault();
             onAttachFiles(files);
           }}

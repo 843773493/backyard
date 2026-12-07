@@ -29,20 +29,20 @@ const command = id => page.evaluate(async id => {
   await globalThis.workbench.commands.executeCommand(id);
 }, id);
 
-async function verifyWorkspaceSettingsReload() {
-  const openWorkspaceSettings = () => openSettingsFile({ page, command }, "workbench.action.openWorkspaceSettingsFile");
+async function verifyUserSettingsReload() {
+  const openUserSettings = () => openSettingsFile({ page, command }, "workbench.action.openSettingsJson");
   // 使用原版设置编辑器及保存链路；直接刷新，不预先 flush 或改写 IndexedDB。
   for (const fontSize of [16, 19, 17]) {
     const round = { fontSize, phase: "editing" };
     result.settings_reload_rounds.push(round);
-    const dialog = await openWorkspaceSettings();
+    const dialog = await openUserSettings();
     const settings = { "editor.fontSize": fontSize };
     await editSettingsFile(page, dialog, settings);
     const expectedText = JSON.stringify(settings, null, 2);
     await command("workbench.action.files.save");
     round.phase = "reloading";
     await page.reload({ waitUntil: "domcontentloaded" });
-    const reopened = await openWorkspaceSettings();
+    const reopened = await openUserSettings();
     await expect.poll(async () => (await readFilePreviewText(reopened.locator(".monaco-editor"))).trimEnd()).toBe(expectedText);
     const line = reopened.locator(".view-line").first();
     await expect.poll(async () => {
@@ -223,7 +223,7 @@ try {
   const reopened = await filePreviewEditor(page, thread, fileUri);
   await expect.poll(() => readFilePreviewText(reopened)).toBe(native.edited);
   result.native_directory_reopened = true;
-  await verifyWorkspaceSettingsReload();
+  await verifyUserSettingsReload();
   await command("workbench.action.closeModalEditor");
   await expect(page.getByRole("dialog", { name: /settings\.json$/ })).not.toBeVisible();
   const afterSettings = await filePreviewEditor(page, thread, fileUri);

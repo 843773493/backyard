@@ -34,8 +34,7 @@ async function openSession(page) {
 export async function openBackgroundSettings(page) {
   await page.waitForFunction(() => !!globalThis.workbench?.commands);
   await page.evaluate(() => globalThis.workbench.commands.executeCommand('boxteam.appearance.open'));
-  await page.getByRole('button', { name: /^(背景|Background)$/ }).click();
-  const panel = page.locator('.appearance-settings[data-management-page="background"]');
+  const panel = page.locator('.appearance-settings[data-management-page="appearance"]');
   await expect(panel).toBeVisible();
   return panel;
 }

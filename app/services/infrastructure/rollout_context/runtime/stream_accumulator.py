@@ -19,6 +19,7 @@ from app.domain.itemized.identity.item_projection import (
     ItemProjectionIdentity,
     ProjectionGroup,
 )
+from app.domain.itemized.identity.model_source import ModelSource
 from app.domain.itemized.records import CanonicalItemRecord
 from app.services.mapping.agent_content_mapper import (
     extract_agent_stream_content_parts,
@@ -68,6 +69,7 @@ class CanonicalBlockAccumulator:
         )
         self._drafts: dict[str, dict[str, object]] = {}
         self._order: list[str] = []
+        self._model_source: ModelSource | None = None
 
     def bind_execution_id(self, execution_id: str) -> None:
         """在 provider delta 先到达时，将草稿绑定到已登记的 execution。"""
@@ -78,6 +80,11 @@ class CanonicalBlockAccumulator:
     def accept(self, block: Mapping[str, object]) -> None:
         if not isinstance(block, Mapping):
             raise TypeError("normalized provider block 必须是 object")
+        source = block.get("model_source")
+        if isinstance(source, ModelSource):
+            if self._model_source is not None and self._model_source != source:
+                raise ValueError("同一 model call 的 stream item 来源不一致")
+            self._model_source = source
         raw_block_id = block.get("block_id", block.get("id"))
         block_id = _required_text(raw_block_id, "normalized provider block.block_id")
         raw_carrier = block.get("carrier_type")
@@ -158,6 +165,7 @@ class CanonicalBlockAccumulator:
             raise ValueError("first_item_sequence 必须是正整数")
         status = _required_text(status, "status")
         result: list[CanonicalItemRecord] = []
+        extensions = self._model_source.to_extensions() if self._model_source is not None else {}
         # 同一次模型响应的声明在封存边界才确定完整成员；工具回执是独立消息。
         message_size = sum(draft["semantic_kind"] != SemanticKind.TOOL_RESULT
                            for draft in self._drafts.values())
@@ -267,6 +275,7 @@ class CanonicalBlockAccumulator:
                         "invocation_id": self.model_call_id,
                     },
                     payload=payload,
+                    extensions=extensions if semantic != SemanticKind.TOOL_RESULT else {},
                     projection_identity=ItemProjectionIdentity(
                         block_id=block_id,
                         block_index=draft["block_index"],

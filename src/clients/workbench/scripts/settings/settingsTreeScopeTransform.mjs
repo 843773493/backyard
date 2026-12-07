@@ -10,10 +10,22 @@ export const settingsTreeScopeSourcePaths = [
 export function transformSettingsTreeScope(root, path, contents, replaceOnce) {
   const upstream = join(root, 'upstream');
   if (path === join(upstream, settingsTreeScopeSourcePaths[0])) {
+    contents = `import { isDefaultWorkbenchWorkspace, isPlaceholderFolder } from ${JSON.stringify(resolve(root, 'src/workspace/filesystem.js'))};\n` + contents;
+    contents = replaceOnce(contents, '\tget settingsTarget(): SettingsTarget | null {', `\tprivate normalizeTarget(target: SettingsTarget): SettingsTarget {
+		return (target instanceof URI && isPlaceholderFolder(target))
+			|| (target === ConfigurationTarget.WORKSPACE && isDefaultWorkbenchWorkspace(this.contextService.getWorkspace()))
+			? ConfigurationTarget.USER_LOCAL : target;
+	}
+
+	get settingsTarget(): SettingsTarget | null {`);
+    contents = replaceOnce(contents, '\t\tparent: HTMLElement,\n\t\toptions: ISettingsTargetsWidgetOptions', '\t\tprivate readonly parent: HTMLElement,\n\t\toptions: ISettingsTargetsWidgetOptions');
+    contents = replaceOnce(contents, '\t\tthis._settingsTarget = settingsTarget;', '\t\tthis._settingsTarget = settingsTarget === null ? null : this.normalizeTarget(settingsTarget);');
+    contents = replaceOnce(contents, '\tprivate async update(): Promise<void> {',
+      '\tprivate async update(): Promise<void> {\n\t\tthis.parent.hidden = isDefaultWorkbenchWorkspace(this.contextService.getWorkspace());');
     contents = replaceOnce(contents, 'export interface ISettingsTargetsWidgetOptions {',
       'export interface ISettingsTargetsWidgetOptions {\n\tbeforeTargetChange?: () => Promise<void>;');
     contents = replaceOnce(contents, '\tupdateTarget(settingsTarget: SettingsTarget): Promise<void> {',
-      '\tprivate targetChangeVersion = 0;\n\n\tasync updateTarget(settingsTarget: SettingsTarget): Promise<void> {\n\t\tconst version = ++this.targetChangeVersion;');
+      '\tprivate targetChangeVersion = 0;\n\n\tasync updateTarget(settingsTarget: SettingsTarget): Promise<void> {\n\t\tconst version = ++this.targetChangeVersion;\n\t\tsettingsTarget = this.normalizeTarget(settingsTarget);');
     contents = replaceOnce(contents, '\t\tif (!isSameTarget) {\n\t\t\tthis.settingsTarget = settingsTarget;', `		if (!isSameTarget) {
 			if (this.options.beforeTargetChange) {
 				await this.options.beforeTargetChange();

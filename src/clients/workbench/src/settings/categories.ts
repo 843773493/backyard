@@ -5,6 +5,8 @@ import { t } from '../../../shared/core/i18n/index.js';
 export type SettingsScope = 'gateway' | 'backend' | 'workspace';
 export const agentSharedGroups = ['tooling', 'mcp', 'resources'] as const;
 export type AgentSharedGroup = typeof agentSharedGroups[number];
+export const clientSettingsSections = ['appearance', 'commonlyUsed', 'editorAll'] as const;
+export const isAppearanceSection = (section?: string) => section === undefined || section === 'appearance';
 export const settingsCategories = [
   { id: 'client', label: 'settings.category.client', scopes: [], groups: [] },
   { id: 'providers', label: 'workbench.settings.modelsProviders', scopes: ['backend', 'workspace'], groups: [] },
@@ -17,15 +19,14 @@ export const settingsCategories = [
   { id: 'runtime', label: 'settings.category.runtime', scopes: ['backend', 'workspace', 'gateway'], groups: ['runtime', 'context', 'ui', 'features', 'permissions'] },
 ] as const;
 export type SettingsCategory = typeof settingsCategories[number]['id'];
-export type AppearancePage = 'theme' | 'background';
-export type ManagementPage = GatewaySettingsPage | AppearancePage;
+export type ManagementPage = GatewaySettingsPage;
 
 export interface SettingsCategoryOptions {
   settingsCategory?: SettingsCategory;
   settingsGroup?: AgentSharedGroup;
   settingsSection?: string;
   managementPage?: ManagementPage;
-  themePlugin?: { packageId: string; pluginId: string };
+  revealAppearanceAdvanced?: boolean;
   revealConnection?: { id: string };
   revealRuntimeWorkspace?: WorkspaceOwner;
 }
@@ -37,6 +38,7 @@ export function settingsCategory(id: string | undefined) {
 export function settingsGroupLabel(id: string): string {
   const category = settingsCategories.find(category => category.id !== 'runtime' && (category.groups as readonly string[]).includes(id));
   const labels: Record<string, string> = {
+    appearance: 'settings.client.appearance', commonlyUsed: 'settings.client.editor', editorAll: 'settings.client.all',
     tooling: 'settings.editor.groupTools', mcp: 'settings.editor.groupMcp', resources: 'settings.editor.groupResources',
     agents: 'settings.editor.groupAgents', default_agent: 'settings.editor.groupDefaultAgent', workspaces: 'settings.editor.groupConnections',
     logging: 'settings.editor.groupLogging', telemetry: 'settings.editor.groupTelemetry', statistics: 'settings.editor.groupStatistics',

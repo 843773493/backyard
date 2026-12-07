@@ -12,6 +12,7 @@ import { gateway, GatewayRequestError } from '../../workspace/agentApi.js';
 import { createManagementTargetLifecycle, managementGateway } from '../../workspace/managementTarget.js';
 import { workspaceContext } from '../../workspace/workspaceContext.js';
 
+type Acquisition = Omit<InstallPluginRequest, keyof PluginTarget | 'operation_id'>;
 const activePluginInstallations = new Map<string, Promise<void>>();
 export const pluginGatewayLabel = (target: PluginTarget) => t('plugins.nativeGateway', target.gateway_id, target.gateway_connection_id ? t('plugins.connectionSuffix', target.gateway_connection_id) : '');
 
@@ -40,7 +41,7 @@ export async function installPackageFromView(quickInput: IQuickInputService, not
       if (operationId) await observeInstallation(progress, notifications, target, operationId);
       return;
     }
-    let acquisition: Omit<InstallPluginRequest, keyof PluginTarget | 'operation_id'>;
+    let acquisition: Acquisition;
     if (type.kind === 'source') {
       const inventory = await gateway.request<PluginInventoryResultDTO>('/api/gateway/service-plugins/inventory',
         { method: 'POST', body: JSON.stringify(target), signal });
@@ -56,15 +57,8 @@ export async function installPackageFromView(quickInput: IQuickInputService, not
       if (query === undefined) return;
       let cursor: string | undefined, selected: PluginSourceCatalogDTO['items'][number] | undefined, revision: string | undefined;
       while (!selected) {
-        const page = await gateway.request<PluginSourceCatalogDTO>('/api/gateway/service-plugins/source-catalog',
-          { method: 'POST', body: JSON.stringify({ ...target, source_id: source.source.source_id, query, cursor }), signal });
+        const page = await readPluginCatalog(target, source.source.source_id, query, cursor, revision, signal);
         check();
-        if (page.gateway_id !== target.gateway_id || page.source_id !== source.source.source_id) {
-          throw new Error(t('plugins.catalogOwnerMismatch'));
-        }
-        if (revision !== undefined && page.catalog_revision !== revision) {
-          throw new Error(t('plugins.catalogRevisionChanged', revision, page.catalog_revision));
-        }
         revision = page.catalog_revision;
         const items = page.items.map(artifact => ({ label: `${artifact.package_id}@${artifact.package_version}`,
           description: artifact.target ? `${artifact.target.os}/${artifact.target.architecture} · ${artifact.target.system_baseline}` : t('plugins.declarativePackage'), artifact }));
@@ -75,7 +69,6 @@ export async function installPackageFromView(quickInput: IQuickInputService, not
         if (choice.artifact) selected = choice.artifact;
         else cursor = page.next_cursor;
       }
-      if (!revision) throw new Error(t('plugins.catalogRevisionMissing'));
       acquisition = { source_id: source.source.source_id, catalog_revision: revision, artifact: selected,
         development_directory: false, path: '' };
     } else {
@@ -86,9 +79,42 @@ export async function installPackageFromView(quickInput: IQuickInputService, not
       if (!path) return;
       acquisition = { path, development_directory: type.kind === 'directory', artifact: undefined };
     }
-    check();
-    await runPluginInstallation(target, acquisition, notifications, async () => {
-      // 受理前核最后一次资格；受理后只追踪原操作，不撤销或重放安装。
+    await installPluginAcquisition(target, acquisition, progress, notifications, check);
+  } finally {
+    lifecycle.dispose();
+  }
+}
+
+export async function readPluginCatalog(target: PluginTarget, sourceId: string, query: string, cursor: string | undefined,
+  revision: string | undefined, signal: AbortSignal, compatibleOnly = false): Promise<PluginSourceCatalogDTO> {
+  const page = await gateway.request<PluginSourceCatalogDTO>('/api/gateway/service-plugins/source-catalog',
+    { method: 'POST', body: JSON.stringify({ ...target, source_id: sourceId, query, cursor,
+      ...(compatibleOnly ? { compatible_only: true } : {}) }), signal });
+  if (page.gateway_id !== target.gateway_id || page.source_id !== sourceId) throw new Error(t('plugins.catalogOwnerMismatch'));
+  if (!page.catalog_revision) throw new Error(t('plugins.catalogRevisionMissing'));
+  if (revision !== undefined && page.catalog_revision !== revision) {
+    throw new Error(t('plugins.catalogRevisionChanged', revision, page.catalog_revision));
+  }
+  return page;
+}
+
+function installationKey(target: PluginTarget, acquisition: Acquisition): string {
+  const artifact = acquisition.artifact;
+  return JSON.stringify([
+    target.gateway_id, target.gateway_connection_id ?? null,
+    acquisition.source_id ?? null, acquisition.catalog_revision ?? null,
+    artifact ?? [acquisition.development_directory, acquisition.path, acquisition.expected_digest ?? null],
+  ]);
+}
+
+export async function installPluginAcquisition(target: PluginTarget, acquisition: Acquisition,
+  progress: IProgressService, notifications: INotificationService, check: () => void): Promise<void> {
+  check();
+  const key = installationKey(target, acquisition);
+  let pending = activePluginInstallations.get(key);
+  if (!pending) {
+    pending = Promise.resolve().then(async () => {
+      // 受理后只追踪原操作，不撤销或重放安装。
       check();
       const operationId = generateUuid();
       let operation: PluginInstallOperationDTO;
@@ -98,7 +124,6 @@ export async function installPackageFromView(quickInput: IQuickInputService, not
           { method: 'POST', body: JSON.stringify({ ...target, ...acquisition, operation_id: operationId }) }));
       } catch (error) {
         if (error instanceof GatewayRequestError && error.status >= 400 && error.status < 500 && error.status !== 408) throw error;
-        // 明确拒绝保留原原因；响应未确认时仅查询原操作，不能另发安装。
         try { operation = await readInstallation(target, operationId); }
         catch (queryError) {
           throw new AggregateError([error, queryError], t('plugins.installationResponseUnknown', errorMessage(error), errorMessage(queryError), operationId, target.gateway_id));
@@ -106,27 +131,6 @@ export async function installPackageFromView(quickInput: IQuickInputService, not
       }
       await observeInstallation(progress, notifications, target, operationId, operation);
     });
-  } finally {
-    lifecycle.dispose();
-  }
-}
-
-function installationKey(target: PluginTarget, acquisition: Omit<InstallPluginRequest, keyof PluginTarget | 'operation_id'>): string {
-  const artifact = acquisition.artifact;
-  return JSON.stringify([
-    target.gateway_id, target.gateway_connection_id ?? null,
-    acquisition.source_id ?? null, acquisition.catalog_revision ?? null,
-    artifact ?? [acquisition.development_directory, acquisition.path, acquisition.expected_digest ?? null],
-  ]);
-}
-
-async function runPluginInstallation(target: PluginTarget,
-  acquisition: Omit<InstallPluginRequest, keyof PluginTarget | 'operation_id'>,
-  notifications: INotificationService, submit: () => Promise<void>): Promise<void> {
-  const key = installationKey(target, acquisition);
-  let pending = activePluginInstallations.get(key);
-  if (!pending) {
-    pending = Promise.resolve().then(submit);
     activePluginInstallations.set(key, pending);
   } else {
     notifications.info(t('plugins.installationAlreadyPending'));

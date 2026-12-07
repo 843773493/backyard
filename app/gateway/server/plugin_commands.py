@@ -77,7 +77,7 @@ def command_route(request: Request, payload: PluginCommandInstanceRequest, auth:
         binding = PluginBinding(package_id=payload.package_id, package_version=payload.package_version,
             plugin_id=payload.plugin_id, workspace_id=payload.workspace_id, enabled=True)
         slot = owner.slots.get(owner.key(binding))
-        if slot is None or slot.binding != binding:
+        if slot is None or not slot.binding.same_execution(binding):
             raise LookupError("插件绑定不可用或版本已切换")
         if (slot.describe()["state"] != "ready" or slot.receipt is None or slot.stopped.is_set()
             or slot.receipt.instance_id != payload.instance_id):

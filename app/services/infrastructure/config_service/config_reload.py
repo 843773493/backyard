@@ -700,7 +700,7 @@ class ConfigReloadMixin:
             if service.package_version != new_binding.package_version:
                 continue
             params_changed = old_parameters.get(key[0], {}).get(key[1], {}) != new_parameters.get(key[0], {}).get(key[1], {})
-            if old_binding != new_binding or params_changed:
+            if old_binding is None or not old_binding.same_execution(new_binding) or params_changed:
                 changed[key] = (new_binding, old_binding)
         return list(changed.values())
 

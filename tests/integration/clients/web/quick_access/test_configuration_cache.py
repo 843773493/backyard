@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import hashlib
 import json
 import os
@@ -87,7 +88,11 @@ def configuration_assets(
         assert changed == []
     else:
         insertion = json.loads((context.artifacts_dir / "instrumentation.diff.json").read_text(encoding="utf-8"))
-        assert changed == [insertion["file"]]
+        file = insertion["file"]
+        gzip_file = insertion["gzip_file"]
+        assert changed == ([file, gzip_file] if gzip_file else [file])
+        if gzip_file:
+            assert gzip.decompress((assets / gzip_file).read_bytes()) == (assets / file).read_bytes()
     return variant, assets
 
 

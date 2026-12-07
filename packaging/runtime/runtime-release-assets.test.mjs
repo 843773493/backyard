@@ -278,6 +278,7 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
         buildEvents.push("developer-tools.zip");
         assert.deepEqual(JSON.parse(JSON.stringify(options.target)), expectedTarget);
         write(path.relative(fixtureRoot, options.output), `ZIP fixture\n${JSON.stringify(options.target)}\n`);
+        return { package_id: "boxteam.developer-tools", package_version: "0.1.0+bundle.fixture" };
       },
     };
     else if (specifier === "../../scripts/plugins/pack-mcp-stdio.mjs") exports = {
@@ -286,13 +287,14 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
         buildEvents.push("mcp-stdio.zip");
         assert.deepEqual(JSON.parse(JSON.stringify(options.target)), expectedTarget);
         write(path.relative(fixtureRoot, options.output), `ZIP fixture\n${JSON.stringify(options.target)}\n`);
+        return { package_id: "boxteam.mcp-stdio", package_version: "0.1.0+bundle.fixture" };
       },
     };
     else if (specifier === "../../scripts/plugins/pack-alpine-lake.mjs") exports = {
       async packAlpineLake(options) {
         themePackCalls.push(JSON.parse(JSON.stringify(options)));
         const { packAlpineLake } = await import(new URL(specifier, builderUrl).href);
-        await packAlpineLake(options);
+        return await packAlpineLake(options);
       },
     };
     else if (specifier === "./application-sources.mjs") exports = {
@@ -421,15 +423,22 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   const runtimeManifest = JSON.parse(fs.readFileSync(path.join(runtimePackageRoot, "runtime-manifest.json"), "utf8"));
   const themeManifest = JSON.parse(fs.readFileSync(path.join(themeSource, "plugin.jsonc"), "utf8"));
   const themeArchive = "application/resources/plugins/alpine-lake.zip";
-  const developerVersion = `0.1.0+boxteam.${fixtureVersion}`;
-  const themeVersion = `${themeManifest.version}+boxteam.${fixtureVersion}`;
+  const developerVersion = "0.1.0+bundle.fixture";
+  const themeVersion = runtimeManifest.bundled_plugins.find(item => item.package_id === themeManifest.package_id).package_version;
+  assert.equal(themeVersion.split("+bundle.")[0], themeManifest.version);
+  assert.match(themeVersion.split("+bundle.")[1], /^[0-9a-f]{32}$/);
+  const repeat = path.join(runtimePackageRoot, "theme-repeat.zip");
+  const { packAlpineLake } = await import(new URL("../../scripts/plugins/pack-alpine-lake.mjs", builderUrl).href);
+  const sameTheme = await packAlpineLake({ projectRoot: fixtureRoot, output: repeat, bundled: true });
+  assert.equal(sameTheme.package_version, themeVersion, "同一组装内容不因不同发行目录而换号");
+  assert.deepEqual(fs.readFileSync(repeat), fs.readFileSync(path.join(runtimePackageRoot, themeArchive)));
   assert.deepEqual(runtimeManifest.bundled_plugins, [
     { package_id: "boxteam.developer-tools", package_version: developerVersion, archive: "application/resources/plugins/developer-tools.zip" },
     { package_id: themeManifest.package_id, package_version: themeVersion, archive: themeArchive },
   ]);
   const stagedConfig = JSON.parse(fs.readFileSync(path.join(runtimePackageRoot, runtimeManifest.config_resources.gateway_inline), "utf8"));
   assert.equal(stagedConfig.settings.gateway.plugins.workspace_defaults.entries[0].package_version, developerVersion);
-  assert.deepEqual(themePackCalls, [{ ...pluginPackCalls[0][1], packageVersion: themeVersion, output: path.join(runtimePackageRoot, themeArchive) }]);
+  assert.deepEqual(themePackCalls, [{ ...pluginPackCalls[0][1], output: path.join(runtimePackageRoot, themeArchive) }]);
   assert.equal(fs.readFileSync(path.join(runtimePackageRoot, themeArchive)).subarray(0, 4).toString('hex'), '504b0304');
   assert.deepEqual(runtimeManifest.node, { source: "bundled", executable: mode === "linux" ? "node/bin/node" : "node/node.exe" });
   assert.equal(fs.readFileSync(nodeExecutable, "utf8"), "fixture-node");
@@ -439,7 +448,7 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
     ["developer-tools", path.join(runtimePackageRoot, "application/resources/plugins/developer-tools.zip")],
     ["mcp-stdio", path.join(runtimePackageRoot, "application/resources/plugins/mcp-stdio.zip")],
   ].map(([name, output]) => [name, {
-    projectRoot: fixtureRoot, output, target: expectedTarget, packageVersion: developerVersion,
+    projectRoot: fixtureRoot, output, target: expectedTarget, bundled: true,
     bunExecutable, nodeExecutable, nodeGypEntrypoint, uvExecutable, pythonExecutable,
   }]);
   assert.deepEqual(pluginPackCalls, expectedPluginOptions, "两个预构建 ZIP 必须使用同一目标 runtime 与明确工具路径");

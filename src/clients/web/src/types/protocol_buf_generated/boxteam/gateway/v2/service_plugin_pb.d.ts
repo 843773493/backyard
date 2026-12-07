@@ -970,6 +970,11 @@ export declare type PluginBinding = Message<"boxteam.gateway.v2.PluginBinding"> 
    * @generated from field: bool enabled = 5;
    */
   enabled: boolean;
+
+  /**
+   * @generated from field: optional bool pinned = 6;
+   */
+  pinned?: boolean | undefined;
 };
 
 /**
@@ -1241,6 +1246,11 @@ export declare type InstalledPluginPackageDTO = Message<"boxteam.gateway.v2.Inst
    * @generated from field: string digest = 2;
    */
   digest: string;
+
+  /**
+   * @generated from field: optional string bundled_state = 3;
+   */
+  bundledState?: string | undefined;
 };
 
 /**
@@ -1375,6 +1385,11 @@ export declare type PluginSourceCatalogRequest = Message<"boxteam.gateway.v2.Plu
    * @generated from field: optional string cursor = 5;
    */
   cursor?: string | undefined;
+
+  /**
+   * @generated from field: optional bool compatible_only = 6;
+   */
+  compatibleOnly?: boolean | undefined;
 };
 
 /**
@@ -1382,6 +1397,32 @@ export declare type PluginSourceCatalogRequest = Message<"boxteam.gateway.v2.Plu
  * Use `create(PluginSourceCatalogRequestSchema)` to create a new message.
  */
 export declare const PluginSourceCatalogRequestSchema: GenMessage<PluginSourceCatalogRequest>;
+
+/**
+ * @generated from message boxteam.gateway.v2.PluginInventoryRequest
+ */
+export declare type PluginInventoryRequest = Message<"boxteam.gateway.v2.PluginInventoryRequest"> & {
+  /**
+   * @generated from field: string gateway_id = 1;
+   */
+  gatewayId: string;
+
+  /**
+   * @generated from field: optional string gateway_connection_id = 2;
+   */
+  gatewayConnectionId?: string | undefined;
+
+  /**
+   * @generated from field: optional bool compatible_only = 3;
+   */
+  compatibleOnly?: boolean | undefined;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PluginInventoryRequest.
+ * Use `create(PluginInventoryRequestSchema)` to create a new message.
+ */
+export declare const PluginInventoryRequestSchema: GenMessage<PluginInventoryRequest>;
 
 /**
  * @generated from message boxteam.gateway.v2.PluginSourceCatalogDTO

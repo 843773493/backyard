@@ -108,15 +108,11 @@ class RolloutItemsMixin:
     ) -> None:
         """canonical 和工具正文由原 catalog 提供内容身份，不解码或重算正文。"""
         selection = " JOIN fork_selected_items selected ON selected.item_id=item.item_id" if selected_only else ""
-        for revision, digest, length, item_id, producer_call, projection_call in connection.execute(
+        for revision, digest, length, item_id, call_id in connection.execute(
             "SELECT item.source_revision,item.content_hash,item.payload_length,item.item_id,"
-            "json_extract(item.producer_ref_json,'$.model_call_id'),"
             "json_extract(item.projection_manifest_json,'$.projection_identity.model_call_id') "
             "FROM item_catalog item" + selection,
         ):
-            if producer_call is not None and projection_call is not None and producer_call != projection_call:
-                raise ValueError(f"source-mismatch: canonical item 的 ModelCall 身份冲突: {item_id}")
-            call_id = producer_call or projection_call
             if call_id is not None:
                 RolloutItemsMixin._require_canonical_model_call(connection, item_id=item_id, model_call_id=call_id)
             decision = check_resource_target(

@@ -252,7 +252,7 @@ try {
   assert.equal(beforeHistory.items.length, 1);
   assert.equal(beforeHistory.items[0].turn_id, accepted.turn_id);
   assert.ok(beforeHistory.items[0].source_message_ids.includes(accepted.message_id));
-  await command('workbench.action.openWorkspaceSettingsFile');
+  await command('workbench.action.openSettingsJson');
   const settings = page.getByRole('dialog', { name: /settings\.json$/ });
   const editor = settings.locator('.monaco-editor [role="textbox"]');
   await editor.focus(); await editor.press('ControlOrMeta+A');
@@ -268,7 +268,7 @@ try {
   await expect(thread()).toContainText(prompt);
   await expect(thread()).toContainText('发行会话恢复成功。');
   assert.deepEqual(await history(), beforeHistory);
-  await command('workbench.action.openWorkspaceSettingsFile');
+  await command('workbench.action.openSettingsJson');
   const restoredSettings = page.getByRole('dialog', { name: /settings\.json$/ });
   await expect(restoredSettings.locator('.view-lines')).toContainText('"editor.fontSize":19');
   await expect.poll(() => restoredSettings.locator('.view-line').first()

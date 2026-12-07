@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { t } from "../../../../shared/core/i18n/index";
 import { observeThreadExecution } from "../../api/jobs";
 import { queryExecutionSteer, reconcileMessageSubmissions, submitFrozenMessage } from "../../api/session/sessionMessages";
@@ -11,12 +11,22 @@ import { errorMessage } from "../../utils/errorMessage";
 import { ComposerDiagnosticsContext } from "./ComposerDiagnosticsContext";
 import AnchoredOverlay from "../overlays/AnchoredOverlay";
 import TooltipButton, { TooltipText } from "../overlays/TooltipButton";
+import PendingAttachmentBadge from "../chat/pending/PendingAttachmentBadge";
 import type { ThreadSystemNotice } from "../../state/threadStatus";
+import type { ConversationView } from "../../types/frontend";
+
+export interface SubmissionRecoveryView {
+  rows: ReactNode[];
+  attention: boolean;
+  feedback: ReactNode;
+  rejection?: ThreadSystemNotice;
+}
 
 /** 失败输入独立编辑，不覆盖用户后来写下的 Composer 草稿。 */
-export default function MessageSubmissionRecovery({ owner, port, onAccepted, render, teamId }: {
+export default function MessageSubmissionRecovery({ owner, port, onAccepted, render, conversations, teamId }: {
   owner: MessageSubmissionOwner | null; port: number; onAccepted: () => void;
-  render?: (state: { count: number; attention: boolean; content: React.ReactNode; rejection?: ThreadSystemNotice }) => React.ReactNode;
+  render?: (state: SubmissionRecoveryView) => ReactNode;
+  conversations?: readonly ConversationView[];
   /** 团队面板观察本团队发出的补充输入，包括原执行结束后仍待处理的回执。 */
   teamId?: string;
 }) {
@@ -33,6 +43,7 @@ export default function MessageSubmissionRecovery({ owner, port, onAccepted, ren
   const [menuId, setMenuId] = useState<string | null>(null);
   const menuAnchor = useRef<HTMLButtonElement | null>(null);
   const busy = busyKey === key && key !== null;
+  const inQueue = Boolean(render && teamId === undefined);
   useEffect(() => {
     if (!owner || !key) return;
     lifetime.current += 1;
@@ -52,8 +63,22 @@ export default function MessageSubmissionRecovery({ owner, port, onAccepted, ren
     const unsubscribe = subscribeBrowserViews(changed => { if (changed === key) read(); });
     return () => { active = false; lifetime.current += 1; unsubscribe(); };
   }, [key, report]);
+  const sessionId = owner?.sessionId, threadId = owner?.threadId;
+  const received = useMemo(() => new Set(conversations?.flatMap(item =>
+    item.queueOperationId && item.sessionId === sessionId && item.threadId === threadId ? [item.queueOperationId] : [],
+  )), [conversations, sessionId, threadId]);
+  const acknowledged = (record: FrozenMessageSubmission) => record.executionId === undefined
+    && received.has(record.request.operation_id);
+  useEffect(() => {
+    if (!loaded || loaded.key !== key) return;
+    // 权威队列已证明接收成功，即使发送 HTTP 回执迟到或丢失也无需再发请求。
+    for (const record of loaded.records.filter(acknowledged)) {
+      void releaseMessageSubmission(record).catch(error => report(
+        `operation_id=${record.request.operation_id}: ${errorMessage(error)}`));
+    }
+  }, [key, loaded, received, report]);
   const records = loaded?.key === key
-    ? loaded.records.filter(record => teamId === undefined || record.teamId === teamId) : [];
+    ? loaded.records.filter(record => !acknowledged(record) && (teamId === undefined || record.teamId === teamId)) : [];
   const pendingSteersKey = teamId === undefined ? "[]" : JSON.stringify(records.flatMap(record =>
     record.state === "steer_pending" && record.executionId !== undefined
       ? [[record.request.operation_id, record.executionId]] : []));
@@ -110,12 +135,13 @@ export default function MessageSubmissionRecovery({ owner, port, onAccepted, ren
       })
       .finally(() => setBusyKey(current => current === key ? null : current));
   };
-  const attention = failure?.key === key || records.some(record =>
+  const visibleFailure = failure?.key === key && (!failure.operationId || records.some(
+    record => record.request.operation_id === failure.operationId)) ? failure : null;
+  const attention = Boolean(visibleFailure) || records.some(record =>
     record.state === "rejected" || record.state === "steer_not_applied" || Boolean(record.error));
-  const content = !records.length ? null : <div aria-label={t("composer.submission.label")} className="composer-submission-recovery" role="list">
-    {failure?.key === key && failure.detail ? <div role="alert" className="failure-summary">{failure.detail}</div> : null}
-    {records.map(record => {
-      const failed = failure?.key === key && failure.operationId === record.request.operation_id;
+  const feedback = visibleFailure?.detail ? <div role="alert" className="failure-summary">{visibleFailure.detail}</div> : null;
+  const rows = records.map(record => {
+      const failed = visibleFailure?.operationId === record.request.operation_id;
       const rejected = record.state === "rejected";
       const notApplied = record.state === "steer_not_applied";
       const pendingSteer = record.state === "steer_pending";
@@ -124,26 +150,31 @@ export default function MessageSubmissionRecovery({ owner, port, onAccepted, ren
         : record.steerExpiry === "ended" ? "composer.steer.targetEnded" : "composer.steer.not_applied"
         : pendingSteer ? "composer.steer.pending"
           : rejected ? "composer.submission.rejectedStatus" : "composer.submission.waitingStatus");
-      return <div key={record.request.operation_id} className="composer-submission-row" role="listitem"
+      const statusIcon = rejected ? "codicon-error" : notApplied ? "codicon-circle-slash" : "codicon-clock";
+      return <div key={record.request.operation_id}
+      className={inQueue ? "chat-pending-composer-item chat-pending-composer-item-row composer-submission-row" : "composer-submission-row"} role="listitem"
       data-operation-id={record.request.operation_id}>
+      <PendingAttachmentBadge attachments={record.request.message.attachments} />
       <div className="composer-submission-message">
       {rejected ? <textarea aria-label={t("composer.submission.input")}
         rows={1}
         value={edited[record.request.operation_id] ?? record.request.message.content}
         onChange={event => setEdited(current => ({ ...current, [record.request.operation_id]: event.target.value }))} />
-        : <TooltipText tooltip={record.request.message.content}>{record.request.message.content}</TooltipText>}
+        : <TooltipText tooltip={record.request.message.content || undefined}>{record.request.message.content}</TooltipText>}
       {rejected && Boolean(record.request.message.skill_selection?.skill_refs.length) && <label>
         <input type="checkbox" disabled={busy} checked={Boolean(omitSkills[record.request.operation_id])}
           onChange={event => setOmitSkills(current => ({ ...current, [record.request.operation_id]: event.target.checked }))} />
         {t("composer.reference.omitSkills")}
       </label>}
       </div>
-      <TooltipText className={`composer-submission-status${failed ? " needs-attention" : ""}`}
+      <TooltipText className={`composer-submission-status${inQueue ? " chat-pending-state" : ""}${failed ? " needs-attention" : ""}`}
         role={failed ? "alert" : undefined}
+        aria-label={inQueue ? status : undefined}
         tooltip={[record.error ?? (rejected ? t("composer.submission.rejected")
           : record.state === "unconfirmed" ? t("composer.submission.unknown") : status),
-          ...(failed ? [t("composer.operationFailed")] : [])].join("\n")}>
-        {status}
+          ...(failed ? [t("composer.operationFailed")] : [])].filter(Boolean).join("\n")}>
+        {inQueue ? <><span className={`codicon ${statusIcon}`} aria-hidden="true" />
+          <span className="chat-pending-state-label">{status}</span></> : status}
       </TooltipText>
       {!pendingSteer && !notApplied && <TooltipButton type="button" className="composer-submission-action" disabled={busy}
         aria-label={actionLabel} tooltip={actionLabel}
@@ -161,7 +192,8 @@ export default function MessageSubmissionRecovery({ owner, port, onAccepted, ren
           aria-expanded={menuId === record.request.operation_id}
           onClick={event => { menuAnchor.current = event.currentTarget; setMenuId(current => current === record.request.operation_id ? null : record.request.operation_id); }}>
           <span className="codicon codicon-ellipsis" aria-hidden="true" /></TooltipButton>}
-    </div>; })}
+    </div>; });
+  const menu = (
     <AnchoredOverlay open={Boolean(menuRecord)} anchorRef={menuAnchor} placement="top-end" manageFocus onClose={() => setMenuId(null)}>
       {menuRecord ? <div className="composer-view-menu" role="menu" aria-label={t("composer.status.more")}
         onKeyDown={event => {
@@ -181,8 +213,11 @@ export default function MessageSubmissionRecovery({ owner, port, onAccepted, ren
           }}>{t("composer.submission.query")}</button>
       </div> : null}
     </AnchoredOverlay>
-  </div>;
+  );
   const rejected = records.findLast(record => record.state === "rejected");
-  return render ? render({ count: records.length, attention, content,
-    rejection: rejected ? { id: rejected.request.operation_id, kind: "submission", message: rejected.error ?? "" } : undefined }) : content;
+  return render ? <>{render({ rows, attention, feedback,
+    rejection: rejected ? { id: rejected.request.operation_id, kind: "submission", message: rejected.error ?? "" } : undefined })}{menu}</>
+    : rows.length ? <div aria-label={t("composer.submission.label")} className="composer-submission-recovery" role="list">
+      {feedback}{rows}{menu}
+    </div> : null;
 }

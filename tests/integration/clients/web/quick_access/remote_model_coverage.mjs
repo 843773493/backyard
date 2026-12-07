@@ -4,7 +4,7 @@ import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../../harness/js/run-context.mjs';
 import { searchRequest, searchReceipt } from '../../../../support/workbench/search-observation.mjs';
-import { writeWorkspaceSettings } from '../../../../support/workbench/settings.mjs';
+import { writeUserSettings } from '../../../../support/workbench/settings.mjs';
 
 const fixture = JSON.parse(process.env.BOXTEAM_MODEL_COVERAGE_FIXTURE);
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/test_remote_model_coverage.py');
@@ -65,7 +65,7 @@ try {
   result.initialization = { health, registry, targets };
   const settings = { 'files.autoSave': 'off', 'search.maxResults': 4, 'search.useIgnoreFiles': false,
     'workbench.quickOpen.closeOnFocusLost': false };
-  await writeWorkspaceSettings({ page, command }, settings);
+  await writeUserSettings({ page, command }, settings);
   const uri = (index, name = 'a.coverage.txt') => page.evaluate(({ target, name }) => globalThis.workbench.URI.from({
     scheme: 'boxteam-file', authority: target.gatewayId,
     path: `/${target.workspaceId}/${encodeURIComponent(target.rootUri)}/${name}` }).toString(), { target: targets[index], name });
@@ -136,7 +136,7 @@ try {
   expect(requests('only-open-a-with-b-open')).toEqual([]); result.onlyOpenText = await onlyOpen.innerText(); result.onlyOpen = true;
   await command('_workbench.open', await uri(1)); await command('workbench.action.closeActiveEditor');
   await edit('PRIVATE-A-DRAFT\nfirstprogress LOCAL-FIRST');
-  await writeWorkspaceSettings({ page, command }, { ...settings, 'search.maxResults': 3 });
+  await writeUserSettings({ page, command }, { ...settings, 'search.maxResults': 3 });
   const quick = page.locator('.quick-input-widget'), input = quick.locator('input').first();
   const showBoth = async query => {
     await command('workbench.action.quickOpen', '');

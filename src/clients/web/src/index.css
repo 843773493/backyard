@@ -1606,8 +1606,9 @@ body {
   background: var(--bt-toolbar-hover-background);
 }
 
-.composer-actions button[aria-expanded="true"]:not(:disabled) {
-  background: var(--bt-toolbar-active-background);
+.composer-actions button[aria-expanded="true"]:not(:disabled, [aria-disabled="true"]) {
+  background: var(--bt-active-selection-background);
+  color: var(--bt-active-selection-foreground);
 }
 
 .composer-icon-button,

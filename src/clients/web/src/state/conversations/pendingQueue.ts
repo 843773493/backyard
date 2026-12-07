@@ -127,6 +127,7 @@ export function pendingSnapshotToConversations(
       executionId: request.execution_id ?? undefined,
       taskTrigger: request.task_trigger ?? undefined,
       pending: true,
+      queueOperationId: request.operation_id ?? undefined,
       queueDispatchPolicy: request.queue_dispatch_policy,
       enqueueSequence: request.enqueue_sequence,
       waitingReason: request.waiting_reason,

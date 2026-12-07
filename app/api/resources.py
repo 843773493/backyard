@@ -16,6 +16,7 @@ from fastapi.responses import StreamingResponse
 
 from app.abstractions.browser_resources import BrowserRequestError
 from app.abstractions.state_conflict import SessionArchiveConflictError
+from app.api.browser_preview import preview_callback
 from app.api.deps import (
     get_browser_resource_owner,
     get_configured_skill_sources,
@@ -35,6 +36,7 @@ from app.api.event_stream import (
     encode_event,
     stream_events_with_heartbeat,
 )
+from app.core.exceptions import ForbiddenError
 from app.core.resource_uri import (
     ResourceUriGrammarError,
     workspace_agent_spec_display_uri,
@@ -72,6 +74,7 @@ from app.schemas.internal_v2.workspace_resource import (
     WorkspaceResourceDTO,
     WorkspaceResourceListDTO,
 )
+from app.services.business.browser_resources.html_preview import source_for_html
 from app.services.business.browser_resources.owner import BrowserResourceOwner
 from app.services.business.message_service import MessageService
 from app.services.business.terminal_resources.owner import TerminalResourceOwner
@@ -345,17 +348,29 @@ async def create_browser(
 
 @router.post("/{resource_id}/browser-operation", response_model=APIResponse[dict[str, object]])
 async def browser_operation(
-    *, resource_id: str, body: BrowserResourceOperationRequest,
+    *, resource_id: str, body: BrowserResourceOperationRequest, request: Request,
     _: str = Depends(verify_local_token), request_id: str = Depends(get_request_id),
     owner: Annotated[BrowserResourceOwner, Depends(get_browser_resource_owner)],
+    workspace: Annotated[WorkspaceService, Depends(get_workspace_service)],
 ):
-    with _owner_errors():
-        result = await owner.perform(
-            resource_id, action=body.action, payload=body.payload,
-            expected_revision=body.expected_revision,
-            thread=None if body.thread is None else ThreadRef(**body.thread.model_dump()),
-            holder_id=f"request:{request_id}", operation_id=request_id,
-        )
+    async def prepare_html():
+        uri = body.payload.get("uri")
+        if not isinstance(uri, str):
+            raise HTTPException(400, detail="打开 HTML 需要选择工作区文件")
+        return await asyncio.to_thread(source_for_html, workspace, uri, resource_id=resource_id,
+            revision=body.expected_revision, callback=preview_callback(request, workspace.workspace_id))
+
+    try:
+        with _owner_errors():
+            result = await owner.perform(
+                resource_id, action=body.action, payload=body.payload,
+                expected_revision=body.expected_revision,
+                thread=None if body.thread is None else ThreadRef(**body.thread.model_dump()),
+                holder_id=f"request:{request_id}", operation_id=request_id,
+                prepare_html=prepare_html if body.action == "open-html" else None,
+            )
+    except ForbiddenError as error:
+        raise HTTPException(403, detail=str(error)) from error
     result["browser"] = WorkspaceResourceDTO.from_owner(result["browser"])
     return APIResponse(data=result, request_id=request_id)
 

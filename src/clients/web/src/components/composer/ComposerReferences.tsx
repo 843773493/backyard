@@ -136,8 +136,8 @@ export function ComposerSkillChips({ skills, onRemove, disabled }: {
   if (!skills.length) return null;
   return <div className="composer-skill-chips" aria-label={t("composer.reference.skills")}>
     {skills.map(skill => <span className="composer-skill-chip" key={skill.id}>
-      <span className="composer-browser-element-name">{`$${skill.name}`}</span>
-      {onRemove && <TooltipButton type="button" className="composer-browser-element-remove" disabled={disabled}
+      <span className="composer-skill-chip-name">{`$${skill.name}`}</span>
+      {onRemove && <TooltipButton type="button" className="composer-skill-chip-remove" disabled={disabled}
         aria-label={t("composer.reference.removeSkill", skill.name)} tooltip={t("composer.reference.removeSkill", skill.name)}
         onClick={() => onRemove(skill.id)}>
         <span className="codicon codicon-close" aria-hidden="true" />

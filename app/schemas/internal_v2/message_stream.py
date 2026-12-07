@@ -50,6 +50,10 @@ class TranscriptPositionDTO(TranscriptHistoryVersionDTO):
     active_turn_stream_id: str | None
 
 
+class TranscriptSettledDTO(_MessageStreamDTO):
+    job_id: str = Field(min_length=1)
+
+
 class MessageStreamFailureDTO(_MessageStreamDTO):
     code: str = Field(min_length=1)
     message: str = Field(min_length=1)

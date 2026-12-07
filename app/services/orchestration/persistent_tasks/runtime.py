@@ -10,6 +10,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime
+from itertools import islice
 from pathlib import Path
 from typing import Literal
 
@@ -44,6 +45,7 @@ from app.prompting import PromptSection, internal_message_factory
 from app.schemas.event import Event
 from app.schemas.internal_v2.derived_execution import DerivedExecutionSubmitRequest
 from app.schemas.internal_v2.persistent_task import (
+    AutomationTaskDTO,
     PersistentTaskConfigurationDTO,
     PersistentTaskRunDTO,
     SessionGenerationActionDTO,
@@ -97,7 +99,8 @@ class PersistentTaskRuntime:
                  dispatcher: RuntimeSourceDispatcher, sessions: SessionService, events: TaskObservation,
                  clock: Callable[[], datetime], workspace_root: Path, saver: RolloutCheckpointSaver,
                  job_events: JobEventBusProtocol, goals: SessionGoalService, jobs: JobServiceProtocol,
-                 generation: SessionGenerationService, messages: MessageService, trace: TraceEventStore, concurrency: int = 4) -> None:
+                 generation: SessionGenerationService, messages: MessageService, trace: TraceEventStore, concurrency: int = 4,
+                 publish_thread_settled: Callable[[str, str, str], None] | None = None) -> None:
         if concurrency < 1:
             raise ValueError("持久任务并发数必须为正")
         self.goals = goals
@@ -123,16 +126,91 @@ class PersistentTaskRuntime:
         self._saver = saver
         self._job_events = job_events
         self._execution_pending: set[str] = set()
+        self._collecting_sources: set[str] = set()
         self._derived = derived
         self._waiting_checks: dict[str, asyncio.Task[None]] = {}
         self._concurrency = concurrency
         self._wake = asyncio.Event()
         self._closing = False
+        self._scheduling_open: Callable[[], bool] = lambda: True
         self._accepting = False
         self._worker: asyncio.Task[None] | None = None
         self._inflight: dict[str, asyncio.Task[None]] = {}
         self._recovering: set[str] = set()
         self._failure: BaseException | None = None
+        self._thread_handoffs: dict[tuple[str, str], str] = {}
+        self._publish_thread_settled = publish_thread_settled
+
+    def observe_thread_handoff(self, session_id: str, thread_id: str, job_id: str | None) -> None:
+        """接收执行队列没有直接接力的边界；不参与领取或阻塞 Job 结算。"""
+        key = (session_id, thread_id)
+        if job_id is None:
+            self._thread_handoffs.pop(key, None)
+        elif self._accepting:
+            self._thread_handoffs[key] = job_id
+            self._wake.set()
+
+    def _publish_settled_threads(self, deciding: set[tuple[str, str]]) -> None:
+        publish = self._publish_thread_settled
+        if publish is None:
+            return
+        for key, job_id in tuple(self._thread_handoffs.items()):
+            if self.jobs.thread_has_execution_slot(*key):
+                self._thread_handoffs.pop(key)
+            elif key not in deciding:
+                self._thread_handoffs.pop(key)
+                publish(*key, job_id)
+
+    def _automation_continuation_thread(self, task: AutomationTaskDTO) -> tuple[str, str] | None:
+        if task.lifecycle != "active":
+            return None
+        action = task.configuration.action
+        if isinstance(action, SessionGenerationActionDTO):
+            strategy = action.generation.session_strategy
+            target = strategy.target
+            if (strategy.mode == "continue_existing" and target is not None and target.workspace_id == self.store.workspace_id
+                    and target.session_id is not None and target.thread_id is not None):
+                return target.session_id, target.thread_id
+        elif action.delivery_mode == "context_and_run":
+            resource, session_id, thread_id = parse_session_thread_uri(action.target_uri)
+            if thread_id is not None and resource.scope_id == self.store.workspace_id:
+                return session_id, thread_id
+        return None
+
+    def _ready_runs(self, task_id: str) -> list[PersistentTaskRunDTO]:
+        return [run for run in self.store.runs(task_id, pending_only=True) if run.run_id not in self._waiting_actions]
+
+    def _schedule_automations(
+        self, tasks: list[AutomationTaskDTO], paused_tasks: set[str], deciding: set[tuple[str, str]],
+    ) -> None:
+        for task in tasks:
+            task_id = task.task_id
+            if task_id in paused_tasks:
+                continue
+            can_start = (len(self._inflight) < self._concurrency
+                         and task_id not in self._inflight and task_id not in self._waiting_checks)
+            needs_reconcile = task_id in self._recovering or task_id in self._execution_pending
+            if not can_start and not self._thread_handoffs:
+                continue
+            target = self._automation_continuation_thread(task) if self._thread_handoffs else None
+            source_work = task.configuration.trigger.source_uri is not None and (
+                needs_reconcile or task_id in self._collecting_sources
+            )
+            runs = self._ready_runs(task_id) if (
+                (can_start and not needs_reconcile) or (target in self._thread_handoffs and not source_work)
+            ) else []
+            # 同一批待推进的运行用于调度和观察；仅检查不会进入动作准入。
+            if target is not None and target in self._thread_handoffs and (
+                source_work or any(not run.check_only and run.task_revision == task.revision for run in runs)
+            ):
+                deciding.add(target)
+            if can_start and (needs_reconcile or runs):
+                self._execution_pending.discard(task_id)
+                if task.configuration.trigger.source_uri is not None:
+                    self._collecting_sources.add(task_id)
+                running = asyncio.create_task(self._process_task(task_id), name=f"persistent-task:{task_id}")
+                running.add_done_callback(lambda _task: self._wake.set())
+                self._inflight[task_id] = running
 
     def assert_healthy(self) -> None:
         if self._failure is not None:
@@ -196,10 +274,17 @@ class PersistentTaskRuntime:
                     self._queue_goal(GoalWork(job.session_id, kinds[event.type], job=job, owner_id=goal_owner))
                 if terminal:
                     self._queue_goal(GoalWork(job.session_id, job=job, owner_id=goal_owner))
+                    if self._accepting:
+                        for task in self.store.list_automations():
+                            uri = task.configuration.trigger.source_uri
+                            if uri is None or task.lifecycle != "active":
+                                continue
+                            source, session_id, thread_id = parse_session_thread_uri(uri)
+                            if (source.scope_id, session_id, thread_id) == (
+                                self.store.workspace_id, job.session_id, job.thread_id,
+                            ):
+                                self._execution_pending.add(task.task_id)
             self._waiting_actions.clear()
-            if self._accepting:
-                self._execution_pending.update(task.task_id for task in self.store.list_automations()
-                                               if task.configuration.trigger.source_uri is not None and task.lifecycle == "active")
             self._wake.set()
 
     def _queue_goal(self, work: GoalWork, done: asyncio.Future[None] | None = None) -> None:
@@ -215,11 +300,9 @@ class PersistentTaskRuntime:
         self._queue_goal(work, done)
         await asyncio.shield(done)
 
-    async def _process_application(self, key: str) -> None:
+    async def _process_application(self, key: str, queue: deque[tuple[GoalWork, asyncio.Future[None] | None]]) -> None:
         # 每次只推进一个工作项，与其他任务共享有界槽位，防止长 Goal 独占 worker。
-        work, done = self._application_work[key].popleft()
-        if not self._application_work[key]:
-            del self._application_work[key]
+        work, done = queue[0]
         request_token = set_current_request_id(work.request_id)
         gateway_token = set_current_gateway_id(work.gateway_id)
         try:
@@ -239,6 +322,9 @@ class PersistentTaskRuntime:
         finally:
             reset_current_gateway_id(gateway_token)
             reset_current_request_id(request_token)
+            queue.popleft()
+            if not queue:
+                self._application_work.pop(key, None)
         if work.recovering:
             assert work.goal is not None
             self._recovering.discard(work.goal.goal_id)
@@ -246,7 +332,7 @@ class PersistentTaskRuntime:
 
     @asynccontextmanager
     async def action_admission(self) -> AsyncIterator[bool]:
-        if not self._accepting:
+        if not self._accepting or not self._scheduling_open():
             yield False
             return
         self._active_actions += 1
@@ -315,13 +401,15 @@ class PersistentTaskRuntime:
         self.store.publish_task(task_id, run_id)
         self._wake.set()
 
-    async def start(self) -> None:
+    async def start(self, *, scheduling_open: Callable[[], bool] | None = None) -> None:
         if self._worker is not None:
             raise RuntimeError("持久任务 worker 已启动")
         initialized: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         self._closing = False
         self._failure = None
         self._waiting_actions.clear()
+        if scheduling_open is not None:
+            self._scheduling_open = scheduling_open
         self._worker = asyncio.create_task(self._run(initialized), name="persistent-task-runtime")
         self._worker.add_done_callback(self._finished)
         await initialized
@@ -379,23 +467,39 @@ class PersistentTaskRuntime:
                         observer.result()
                 if self._closing and not self._application_work and not self._inflight:
                     break
-                for key in tuple(self._application_work):
-                    if not self._closing and self._goal_work_paused(self._application_work[key][0][0]):
+                dispatch = self._accepting and self._scheduling_open()
+                deciding: set[tuple[str, str]] = set()
+                for key, queue in self._application_work.items():
+                    if dispatch and self._thread_handoffs:
+                        goal = self.store.goal_read(queue[0][0].session_id)
+                        if goal is not None:
+                            target = (goal.session_id, goal.thread_id)
+                            if (target in self._thread_handoffs and not self.jobs.advancement_paused(*target)
+                                    and any(item.continuation_thread(goal) is not None for item, _ in queue)):
+                                deciding.add(target)
+                    running_count = int(key in self._inflight)
+                    if len(queue) == running_count:
+                        continue
+                    work = queue[running_count][0]
+                    if not self._closing and (
+                        self._goal_work_paused(work) or (work.kind == "idle" and not self._scheduling_open())
+                    ):
                         # 原 Goal 修改已落盘；回执只表示工作已接受，保留原队列待恢复。
-                        for _work, done in self._application_work[key]:
+                        for _work, done in islice(queue, running_count, None):
                             if done is not None and not done.done():
                                 done.set_result(None)
                         continue
-                    if key not in self._inflight and len(self._inflight) < self._concurrency:
-                        running = asyncio.create_task(self._process_application(key), name=f"persistent-task:{key}")
+                    if not running_count and len(self._inflight) < self._concurrency:
+                        running = asyncio.create_task(self._process_application(key, queue), name=f"persistent-task:{key}")
                         running.add_done_callback(lambda _task: self._wake.set())
                         self._inflight[key] = running
-                tasks = self.store.list_automations() if self._accepting else []
-                paused_tasks = {task.task_id for task in tasks if self._configuration_paused(task.configuration)}
-                if self._accepting:
+                paused_tasks: set[str] = set()
+                if dispatch:
                     # 在同一 topology 边界确认写入目标并接收计划运行。
                     async with self._sessions.automation_admission(set()):
-                        for task in self.store.list_automations():
+                        tasks = self.store.list_automations()
+                        paused_tasks = {task.task_id for task in tasks if self._configuration_paused(task.configuration)}
+                        for task in tasks:
                             if task.lifecycle != "active":
                                 continue
                             try:
@@ -406,18 +510,10 @@ class PersistentTaskRuntime:
                         scheduled = self.store.schedule_due(self.clock(), excluded_task_ids=paused_tasks)
                     for task_id, run_id in scheduled:
                         self.notify(task_id, run_id)
-                for task in tasks:
-                    if task.task_id in paused_tasks or task.task_id in self._inflight or task.task_id in self._waiting_checks:
-                        continue
-                    if len(self._inflight) >= self._concurrency:
-                        break
-                    if (task.task_id in self._recovering or task.task_id in self._execution_pending
-                            or any(run.run_id not in self._waiting_actions for run in self.store.runs(task.task_id, pending_only=True))):
-                        self._execution_pending.discard(task.task_id)
-                        running = asyncio.create_task(self._process_task(task.task_id), name=f"persistent-task:{task.task_id}")
-                        running.add_done_callback(lambda _task: self._wake.set())
-                        self._inflight[task.task_id] = running
-                next_run = self.store.next_schedule_at(excluded_task_ids=paused_tasks) if self._accepting else None
+                    self._schedule_automations(tasks, paused_tasks, deciding)
+                    if not self._wake.is_set():
+                        self._publish_settled_threads(deciding)
+                next_run = self.store.next_schedule_at(excluded_task_ids=paused_tasks) if dispatch else None
                 if next_run is None:
                     await self._wake.wait()
                 else:
@@ -437,11 +533,14 @@ class PersistentTaskRuntime:
             raise
         finally:
             await self._job_events.unregister_durable_listener(self.on_event)
-            for queue in self._application_work.values():
-                for _work, done in queue:
+            for key, queue in self._application_work.items():
+                for index, (_work, done) in enumerate(queue):
+                    if index == 0 and key in self._inflight:
+                        continue  # 已启动的工作交还自己的回执。
                     if done is not None and not done.done():
                         done.set_exception(failure or RuntimeError("持久任务 worker 已停止"))
             self._application_work.clear()
+            self._thread_handoffs.clear()
             # 不取消已接受的 Job；当前动作走原身份结算后再归还运行时。
             errors: list[BaseException] = []
             if self._inflight:
@@ -460,11 +559,12 @@ class PersistentTaskRuntime:
     async def _process_task(self, task_id: str) -> None:
         if task_id in self._recovering:
             await observe_phase(task_id, "task.recovery.started", details={"task_id": task_id})
-        await settle_task(self, task_id, self._usage_pending.pop(task_id, set()))
-        await self._collect_execution_completions(task_id)
-        for run in self.store.runs(task_id, pending_only=True):
-            if run.run_id in self._waiting_actions:
-                continue
+        try:
+            await settle_task(self, task_id, self._usage_pending.pop(task_id, set()))
+            await self._collect_execution_completions(task_id)
+        finally:
+            self._collecting_sources.discard(task_id)
+        for run in self._ready_runs(task_id):
             if self._closing:
                 return
             async with self.action_admission() as admitted:

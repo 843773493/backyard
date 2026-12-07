@@ -211,7 +211,9 @@ describe("浏览器设备模拟协议", () => {
     expect(parseClientMessage(JSON.stringify({
       type: "captureScreenshot",
       browserId: "browser_1",
-    })).type).toBe("captureScreenshot");
+      pageId: "page_1",
+      frameId: 23,
+    }))).toMatchObject({ type: "captureScreenshot", pageId: "page_1", frameId: 23 });
     expect(parseClientMessage(JSON.stringify({
       type: "command",
       browserId: "browser_1",

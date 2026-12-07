@@ -256,6 +256,7 @@ def workspace_config_policy() -> ConfigPolicyRegistry:
             ConfigPolicyRule("/network", "next_job", "next_job"),
             ConfigPolicyRule("/network/**", "next_job", "next_job"),
             ConfigPolicyRule("/runtime/session_stop/**", "immediate_read", "current"),
+            ConfigPolicyRule("/runtime/browser/recording_max_bytes", "immediate_read", "current"),
             ConfigPolicyRule("/ui/default_model", "next_session", "next_session"),
             ConfigPolicyRule("/ui/default_orchestration", "next_session", "next_session"),
             ConfigPolicyRule("/ui/max_concurrent_agents", "next_session", "next_session"),

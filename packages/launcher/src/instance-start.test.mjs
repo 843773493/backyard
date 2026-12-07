@@ -28,7 +28,7 @@ async function observeCli(cliUrl, home, manifestPath, events, gate, args) {
   const originalSpawnSync = childProcess.spawnSync;
   childProcess.spawnSync = (command, args, options) => {
     if (args[0] !== "-m" || args[1] !== "configs.boxteam") return originalSpawnSync(command, args, options);
-    fs.appendFileSync(events, "initialize\n");
+    fs.appendFileSync(events, args.includes("--gateway-startup") ? "initialize-for-gateway\n" : "initialize\n");
     return { status: 0, stdout: "fixture initialized", stderr: "" };
   };
   childProcess.spawn = () => {
@@ -137,7 +137,7 @@ for (const scenario of ["wait", "simultaneous", "startup-failure"]) test(`两个
       expect(await waiter.closed).toBe(1);
       expect(owner.stderr).toContain("Gateway 就绪前退出");
       expect(waiter.stderr).toMatch(/未就绪|已退出或被替换/);
-      expect(readFileSync(f.events, "utf8").trim().split("\n")).toEqual(["initialize", "gateway", "health"]);
+      expect(readFileSync(f.events, "utf8").trim().split("\n")).toEqual(["initialize-for-gateway", "gateway", "health"]);
       expect(readLauncherLock(f.home)).toBeNull();
       return;
     }
@@ -161,7 +161,7 @@ for (const scenario of ["wait", "simultaneous", "startup-failure"]) test(`两个
     expect(readFileSync(path.join(f.home, "state/launcher.lock"))).toEqual(identity);
     const connected = launch("npm");
     expect(await connected.closed).toBe(0);
-    expect(readFileSync(f.events, "utf8").trim().split("\n")).toEqual(["initialize", "gateway", "health"]);
+    expect(readFileSync(f.events, "utf8").trim().split("\n")).toEqual(["initialize-for-gateway", "gateway", "health"]);
     owner.child.send("finish gateway");
     expect(await owner.closed).toBe(0);
     expect(readLauncherLock(f.home)).toBeNull();

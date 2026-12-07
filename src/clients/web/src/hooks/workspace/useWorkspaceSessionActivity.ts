@@ -1,5 +1,5 @@
 import { gatewayWorkspaceKey, nullableGatewayWorkspaceKey } from "../../api/workspaceIdentity";
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import {
   registerWorkspaceObservation,
   useWorkspaceObservationState,
@@ -9,8 +9,6 @@ import {
   SessionActivityCursorGoneError,
   streamSessionActivity,
 } from "../../api/session/sessionActivity";
-import { cloneMaps } from "../../state/appStateMaps";
-import { sessionScopeKey } from "../../state/session/sessionScope";
 import type { SessionActivity } from "../../types/backend";
 import type { SetAppState } from "../contentViewLoaderTypes";
 import { refreshWorkspaceSessionList } from "../sessionEventStream/sessionRefresh";
@@ -22,42 +20,16 @@ import { waitForReconnect } from "../sessionEventStream/waitForReconnect";
 import { errorMessage } from "../../utils/errorMessage";
 import type { GatewayWorkspaceRequestTarget } from "../../api/workspaceIdentity";
 
-function markActivity(
-  event: SessionActivity,
-  workspaceId: string,
-  currentSessionCacheKey: string | null,
-  setState: SetAppState,
-): void {
-  const cacheKey = sessionScopeKey(workspaceId, event.session_id);
-  setState((previous) => {
-    if (
-      cacheKey === currentSessionCacheKey
-      && document.visibilityState === "visible"
-      && document.hasFocus()
-    ) {
-      return previous;
-    }
-    if (previous.unreadSessionKeys.has(cacheKey)) return previous;
-    const next = cloneMaps(previous);
-    next.unreadSessionKeys.add(cacheKey);
-    return next;
-  });
-}
-
 export function useWorkspaceSessionActivity({
   apiPort,
   workspaceTarget,
-  currentSessionCacheKey,
   setState,
 }: {
   apiPort: number | null;
   workspaceTarget: GatewayWorkspaceRequestTarget | null;
-  currentSessionCacheKey: string | null;
   setState: SetAppState;
 }): void {
   const observationState = useWorkspaceObservationState(nullableGatewayWorkspaceKey(workspaceTarget));
-  const currentSessionCacheKeyRef = useRef(currentSessionCacheKey);
-  currentSessionCacheKeyRef.current = currentSessionCacheKey;
 
   useEffect(() => {
     if (apiPort === null || !workspaceTarget || observationState.paused) return;
@@ -91,16 +63,10 @@ export function useWorkspaceSessionActivity({
       }, 120);
     };
 
-    const receive = (event: SessionActivity, nextCursor: number) => {
+    const receive = (_event: SessionActivity, nextCursor: number) => {
       if (nextCursor <= cursor) return;
       cursor = nextCursor;
       cursorRecoveryAttempt = 0;
-      markActivity(
-        event,
-        workspaceId,
-        currentSessionCacheKeyRef.current,
-        setState,
-      );
       scheduleSessionRefresh();
     };
 

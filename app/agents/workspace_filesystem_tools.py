@@ -66,7 +66,7 @@ class _ToolSchema(BaseModel):
 
 class WorkspaceReadFileSchema(_ToolSchema):
     path: str = Field(
-        description="File target: a workspace-relative/native path or a resource URI returned by glob."
+        description="A specific file path (workspace-relative or native) or a resource URI for a file. Use glob for directories."
     )
     line_offset: int = Field(
         default=1,

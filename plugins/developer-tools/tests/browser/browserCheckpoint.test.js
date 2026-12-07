@@ -18,6 +18,7 @@ describe("浏览器检查点的运行时失败", () => {
         goto: stage === "restore_navigation" ? fail : async () => undefined,
       };
       browser.context = {
+        route: async () => undefined,
         storageState: stage === "capture_context" ? fail : async () => ({}),
         newPage: stage === "create_page" ? fail : async () => page,
       };
@@ -62,5 +63,35 @@ describe("浏览器检查点恢复地址", () => {
       requested_url: "https://unreachable.example.test/",
       navigation_error: { message: "ERR_CONNECTION_REFUSED" },
     })).toBe("https://unreachable.example.test/");
+  });
+
+  test("被拒的内部预览重定向不能作为冷恢复的导航目标", () => {
+    const preview = "https://old.boxteam-preview.invalid/workspace-document/other-document.html";
+    expect(checkpointRestoreUrl({
+      url: "chrome-error://chromewebdata/", requested_url: preview, navigation_error: { message: "拒绝" },
+    })).toBe("about:blank");
+    expect(checkpointRestoreUrl({
+      url: "https://example.test/", requested_url: preview, navigation_error: { message: "拒绝" },
+    })).toBe("https://example.test/");
+  });
+
+  test("保存被拒的内部导航时只记录原网页，不记录临时地址", async () => {
+    const preview = "https://old.boxteam-preview.invalid/workspace-document/other-document.html";
+    const original = "https://example.test/";
+    const browser = new BrowserSession({ manager: {}, record: {
+      browser_id: "browser_preview_checkpoint", status: "running", reconciliation_status: "verified",
+    } });
+    browser.context = {
+      storageState: async () => ({ cookies: [], origins: [{ origin: new URL(preview).origin }] }),
+    };
+    browser.pageEntries.set("page_preview", {
+      pageId: "page_preview", requestedUrl: preview, navigationError: { requested_url: preview },
+      page: { isClosed: () => false, url: () => original, title: async () => "网页", evaluate: async () => ({}) },
+    });
+    browser.record.navigation_error = { requested_url: preview };
+    const checkpoint = await captureBrowserCheckpoint(browser);
+    expect(checkpointRestoreUrl(checkpoint.pages[0])).toBe(original);
+    expect(JSON.stringify(checkpoint)).not.toContain("boxteam-preview.invalid");
+    expect(browser.toRecord().navigation_error).toBeNull();
   });
 });

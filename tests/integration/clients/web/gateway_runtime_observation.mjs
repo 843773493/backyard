@@ -156,14 +156,25 @@ try {
   assert.equal(await page.locator('.tabs-container .tab').count(), settingsTabs, '配置范围跳转不能另开设置 Tab');
   result.retentionOwner = fixture.gatewayId;
   result.retentionFromWorkspace = true;
-  result.phase = 'original-product-about';
-  const about = command('workbench.action.showAboutDialog');
-  await expect(modal).toContainText(fixture.product.nameLong);
-  await expect(modal).toContainText(fixture.product.version);
+  result.phase = 'product-about';
+  const menubar = page.locator('.part.titlebar').getByRole('menubar');
+  const help = menubar.getByRole('menuitem', { name: '帮助', exact: true });
+  if (!await help.isVisible()) await menubar.getByRole('menuitem', { name: '更多', exact: true }).click();
+  await help.click({ delay: 150 });
+  // 原生菜单延迟挂载 mouseup，避免打开子菜单的点击误触发动作。
+  await page.getByRole('menuitem', { name: `关于 ${fixture.product.nameLong}`, exact: true }).click({ delay: 150 });
+  const modal = page.getByRole('dialog').filter({ hasText: fixture.product.nameLong });
+  await expect(modal).toContainText(`版本：${fixture.product.version}`);
   await expect(modal).toContainText(fixture.product.commit);
   await expect(modal).toContainText(fixture.product.date);
-  await page.keyboard.press('Escape');
-  await about;
+  await expect(modal).toContainText('客户端：Web 端');
+  await modal.getByRole('button', { name: /^复制/ }).click();
+  await expect(modal).toBeHidden();
+  const aboutText = [
+    fixture.product.nameLong, `版本：${fixture.product.version}`, `提交：${fixture.product.commit}`,
+    `提交时间：${fixture.product.date}`, '客户端：Web 端', 'User Agent: ' + await page.evaluate(() => navigator.userAgent),
+  ].join('\n');
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(aboutText);
   result.product = fixture.product;
   assert.deepEqual(result.pageErrors, []); assert.deepEqual(result.unexpectedCalls, []);
   result.phase = 'completed';

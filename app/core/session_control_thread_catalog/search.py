@@ -57,7 +57,7 @@ def read_thread_name_page(
                 created_at=datetime.fromisoformat(main["created_at"]),
             ))
     title = (
-        "COALESCE(member.title, CASE WHEN creation.purpose = 'fork' "
+        "COALESCE(member.title, CASE WHEN creation.purpose IN ('fork', 'workspace_copy') "
         "THEN json_extract(creation.request_intent_json, '$.display_title') END)"
     )
     predicates = ["thread.kind = 'child'", "thread.thread_id > ?"]

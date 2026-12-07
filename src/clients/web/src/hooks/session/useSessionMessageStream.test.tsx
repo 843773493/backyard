@@ -4,7 +4,7 @@ import { HttpRequestError } from "../../api/http";
 import { afterEach, describe, expect, jest, mock, spyOn, test } from "bun:test";
 import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
-import { useSessionMessageStream } from "./useSessionMessageStream";
+import { observeTranscript, useSessionMessageStream } from "./useSessionMessageStream";
 import * as messageStreamApi from "../../api/stream/sessionMessageStream";
 import * as api from "../../api";
 import { SESSION_STREAM_MAX_RECONNECT_ATTEMPTS } from "../sessionEventStream/sessionEventStreamPolicy";
@@ -53,7 +53,6 @@ function minimalState(): AppState {
     sessionTraceHistoryBySession: new Map(),
     pendingConversations: new Map(),
     activeJobIdsBySession: new Map(),
-    unreadSessionKeys: new Set(),
     sessionViewStates: new Map(),
     sessionAttachmentSummaries: new Map(),
     sessionsByWorkspace: new Map(),
@@ -345,9 +344,11 @@ describe("useSessionMessageStream 有界重连", () => {
     expect(signals[0]!.aborted).toBe(true);
   });
 
-  test("显式重新同步撤销旧订阅，只为原 Thread 建立一次新订阅", async () => {
+  test("标签页仍观察正文时，显式重新同步也只重建一次共享订阅", async () => {
     installGatewayTestWindow(49_760);
     const sessionId = "ses_reload_status";
+    const threadId = "thr_00000000400070008000000000000002";
+    const sessionCacheKey = sessionScopeKey(WORKSPACE_KEY, sessionId);
     const mirror = createAppStateMirror(minimalState());
     mirror.current().sessionsByWorkspace.set(WORKSPACE_KEY, [
       { session_id: sessionId, thread_id: "thr_00000000400070008000000000000002" } as NonNullable<AppState["currentSession"]>,
@@ -358,21 +359,27 @@ describe("useSessionMessageStream 有界重连", () => {
       await new Promise<void>(resolve => options!.signal!.addEventListener("abort", () => resolve(), { once: true }));
     });
     function Harness({ reloadNonce }: { reloadNonce: number }) {
-      useSessionMessageStream({ apiPort: 49_760, sessionId, threadId: "thr_00000000400070008000000000000002",
-        workspaceId: WORKSPACE_KEY, sessionCacheKey: sessionScopeKey(WORKSPACE_KEY, sessionId),
+      useSessionMessageStream({ apiPort: 49_760, sessionId, threadId,
+        workspaceId: WORKSPACE_KEY, sessionCacheKey,
         setState: mirror.setState, reconcileHistory, reloadNonce });
       return null;
     }
     let renderer!: ReactTestRenderer;
-    await act(async () => { renderer = create(<Harness reloadNonce={0} />); await new Promise(resolve => setTimeout(resolve, 150)); });
-    expect(signals).toHaveLength(1);
-    await act(async () => { renderer.update(<Harness reloadNonce={1} />); await new Promise(resolve => setTimeout(resolve, 150)); });
-    expect(signals).toHaveLength(2);
-    expect(signals[0]!.aborted).toBe(true);
-    expect(signals[1]!.aborted).toBe(false);
-    await act(async () => { renderer.update(<Harness reloadNonce={1} />); await new Promise(resolve => setTimeout(resolve, 150)); });
-    expect(signals).toHaveLength(2);
-    act(() => renderer.unmount());
+    const releaseTab = observeTranscript(49_760, { sessionId, threadId, sessionCacheKey, workspaceId: WORKSPACE_KEY }, { newOutput: () => {} });
+    try {
+      await act(async () => { renderer = create(<Harness reloadNonce={0} />); await new Promise(resolve => setTimeout(resolve, 150)); });
+      expect(signals).toHaveLength(1);
+      await act(async () => { renderer.update(<Harness reloadNonce={1} />); await new Promise(resolve => setTimeout(resolve, 150)); });
+      expect(signals).toHaveLength(2);
+      expect(signals[0]!.aborted).toBe(true);
+      expect(signals[1]!.aborted).toBe(false);
+      await act(async () => { renderer.update(<Harness reloadNonce={1} />); await new Promise(resolve => setTimeout(resolve, 150)); });
+      expect(signals).toHaveLength(2);
+      act(() => renderer.unmount());
+      expect(signals[1]!.aborted).toBe(false);
+    } finally {
+      releaseTab();
+    }
     expect(signals[1]!.aborted).toBe(true);
   });
 

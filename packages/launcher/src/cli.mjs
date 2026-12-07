@@ -265,6 +265,7 @@ export async function main(args, { onReady } = {}) {
     launcherLogger.info(`日志: ${serviceLog.path}`);
     const bootstrap = initializeUserConfiguration({
       runtime,
+      args: ["--gateway-startup"],
       environment: {
         ...environment,
         BOXTEAM_HOME: boxteamHome,

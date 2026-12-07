@@ -169,13 +169,10 @@ def get_user_env_path() -> Path:
     return get_user_config_root() / ".env"
 
 
-def get_user_workspace_root() -> Path:
-    """获取用户级持久工作区根目录。优先使用显式配置，未配置时回退到用户主目录下的隐藏目录。"""
-    configured_root = os.environ.get("BOXTEAM_USER_WORKSPACE_ROOT")
-    if configured_root:
-        return Path(configured_root).expanduser().resolve()
-
-    return get_boxteam_home() / "boxteam_workspace"
+def resolve_default_workspace_root(boxteam_home: Path) -> Path:
+    """仅在没有首次安装选址时，从 Launcher 参数解析初始工作区根。"""
+    configured = os.environ.get("BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT") or os.environ.get("BOXTEAM_USER_WORKSPACE_ROOT")
+    return Path(configured).expanduser().resolve() if configured else boxteam_home / "boxteam_workspace"
 
 
 def get_gateway_root() -> Path:
@@ -412,7 +409,7 @@ def _resolve_native_path(path: Path) -> Path:
         return path.resolve()
     except RuntimeError as error:
         raise RuntimeError(failure_detail(
-            error, stage="native-path-resolution", label="文件路径解析失败",
+            error, stage="native-path-resolution", label="文件路径解析失败", include_reason=False,
         )) from error
 
 

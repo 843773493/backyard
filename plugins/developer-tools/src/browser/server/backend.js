@@ -204,6 +204,7 @@ function wsClient(socket) {
       this.frameDeliveryPaused = paused;
       frameFlow.discardPending();
     },
+    acknowledgedFrame(frameId) { return frameFlow.acknowledgedFrame(frameId); },
     acknowledgeFrame(frameId, metrics) {
       return frameFlow.acknowledge(frameId, metrics);
     },
@@ -350,6 +351,25 @@ async function main() {
           sendJson(response, 200, { data: manager.issueTransportGrant(browserId, {
             ownerRevision: payload.owner_revision, association: payload.association,
           }) });
+          return;
+        }
+
+        if (request.method === "POST" && action === "recording") {
+          const browser = manager.get(browserId);
+          const { command, max_bytes } = await readJson(request);
+          if (isAgentRequest(request)) throw new Error("录制仅供工作区用户操作");
+          sendJson(response, 200, {
+            data: await runHttpOperation(request, browser, action, () => browser.controlRecording(command, max_bytes), { visible: false }),
+          });
+          return;
+        }
+        if (request.method === "POST" && action === "open-html") {
+          const browser = manager.get(browserId);
+          const payload = await readJson(request);
+          if (isAgentRequest(request)) throw new Error("工作区 HTML 预览仅供用户操作");
+          sendJson(response, 200, {
+            data: await runHttpOperation(request, browser, action, () => browser.openHtml(payload)),
+          });
           return;
         }
 
@@ -628,6 +648,7 @@ async function main() {
     }
     let attachedBrowser = null;
     let queued = Promise.resolve();
+    let savingScreenshot = false;
 
     // 撤销后的事件只丢弃旧连接输出；输入仍由 assertTransport 明确拒绝。
     const canSend = () => attachedBrowser?.transportAuthorized(client) === true;
@@ -685,7 +706,7 @@ async function main() {
       return result;
     }
 
-    async function handleMessage(message) {
+    async function handleMessage(message, displayFrame = null) {
       if (message.type === "attach") {
         await detach(false);
         const browser = manager.get(message.browserId);
@@ -694,7 +715,6 @@ async function main() {
         browser.transports.set(client, grant);
         attachedBrowser = browser;
         browser.assertTransport(client);
-        browser.on("frame", onFrame);
         browser.on("state", onState);
         browser.on("participant-pointer", onParticipantPointer);
         const output = await browser.runInteractiveOperation({
@@ -702,6 +722,8 @@ async function main() {
         }, () => browser.attachClient(client));
         browser.assertTransport(client);
         client.sendJson({ type: "attached", browserId: browser.id, state: output });
+        browser.on("frame", onFrame);
+        await browser.sendCurrentFrame(client);
         return;
       }
 
@@ -795,6 +817,7 @@ async function main() {
           type: message.type === "selectElement" ? "elementSelected" : "elementHovered",
           browserId: browser.id,
           mode: message.mode === "rich" ? "rich" : "basic",
+          clientOperationId: message.clientOperationId,
           element,
         });
         return;
@@ -854,14 +877,13 @@ async function main() {
         const output = await runUserOperation(
           message,
           "capture-screenshot",
-          async () => ({ result: await browser.captureClientScreenshot() }),
+          async () => ({ result: await browser.saveDisplayScreenshot(displayFrame) }),
           { visible: false, interactive: true },
         );
         client.sendJson({
           type: "screenshotResult",
           browserId: browser.id,
-          mimeType: "image/png",
-          data: output.result.toString("base64"),
+          capture: output.result,
         });
         return;
       }
@@ -905,6 +927,7 @@ async function main() {
       client.sendJson({
         type: "error",
         message: visibleMessage,
+        requestType: message.type,
         ...(error?.code ? { code: error.code } : {}),
       });
     }
@@ -943,6 +966,7 @@ async function main() {
         client.acknowledgeFrame(message.frameId, {
           decodeMs: message.decodeMs,
           drawMs: message.drawMs,
+          displayed: message.displayed,
         });
         return;
       }
@@ -960,6 +984,22 @@ async function main() {
         && message.action === "move"
         && !message.clientOperationId) {
         pointerMoves.offer(message);
+        return;
+      }
+      if (message.type === "captureScreenshot") {
+        const frame = client.acknowledgedFrame(message.frameId);
+        if (!canSend() || !frame || frame.browserId !== message.browserId || frame.pageId !== message.pageId) {
+          reportMessageError(message, new Error("未能确认所见画面，截图未保存"));
+          return;
+        }
+        if (savingScreenshot) {
+          reportMessageError(message, new Error("已有截图正在保存"));
+          return;
+        }
+        savingScreenshot = true;
+        void handleMessage(message, frame)
+          .catch(error => reportMessageError(message, error))
+          .finally(() => { savingScreenshot = false; });
         return;
       }
       enqueueMessage(message);

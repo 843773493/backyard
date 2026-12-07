@@ -1,7 +1,6 @@
 import { t } from '../../../../../shared/core/i18n/index.js';
 import type { Session } from "../../../types/backend";
 import type { AppState } from "../../../types/frontend";
-import { cloneMaps } from "../../../state/appStateMaps";
 import { applySessionListConvergence } from "../../../state/session/sessions";
 import { appendFrontendEvent } from "../../../state/traceEvents";
 import { resetAgentStateFields } from "../../runtime/useAgentStateSnapshot";
@@ -38,7 +37,6 @@ export function applySessionSelectionTransition(
   eventPayload: Record<string, unknown>,
 ): void {
   next.threadSelection = null;
-  next.unreadSessionKeys.delete(cacheKey);
   next.llmRequestLogs = [];
   next.llmRequestLogsLoadedAt = null;
   next.llmRequestLogsLoading = previous.contentView === "requests";
@@ -61,15 +59,6 @@ export function applySessionSelectionTransition(
     selected.title,
     cacheKey,
   );
-}
-
-/** 把一条会话标记为已读的唯一出口。原本 selectSession 与 selectWorkspaceSession
- * 各写一份逐字相同的 setState 块，未读判定与写回必须只有一处。 */
-export function clearUnreadSessionKey(state: AppState, cacheKey: string): AppState {
-  if (!state.unreadSessionKeys.has(cacheKey)) return state;
-  const next = cloneMaps(state);
-  next.unreadSessionKeys.delete(cacheKey);
-  return next;
 }
 
 /**

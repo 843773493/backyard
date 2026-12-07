@@ -194,7 +194,10 @@ class ManagedBackendGroupActions:
                     if (action == "stop" or member_id not in desired_ids) and (
                         member_target.system_default or not member_target.removable
                     ):
-                        raise PermissionError(f"默认工作区不能关闭或移出: {member_target.name}")
+                        raise PermissionError(
+                            f"请先将其他工作区设为默认: {member_target.name}"
+                            if member_target.system_default else f"此工作区不可关闭或移出: {member_target.name}"
+                        )
                 if owner.process is None:
                     if desired is None and not remove_target:
                         raise ValueError("Backend 完整组尚未启动；使用完整组 start 恢复")

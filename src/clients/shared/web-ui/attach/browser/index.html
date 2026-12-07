@@ -49,32 +49,28 @@
           const status = document.querySelector("#status-line");
           const targetUrl = address.value.trim();
           if (!targetUrl) {
-            status.title = "请输入要打开的 URL";
-            status.setAttribute("aria-label", "请输入要打开的 URL");
+            status.textContent = "请输入要打开的 URL";
+            status.hidden = false;
             status.classList.add("error");
             return;
           }
           window.BOXTEAM_BROWSER_EARLY_URL = targetUrl;
-          status.title = "浏览器正在初始化，将在连接后打开该地址";
-          status.setAttribute("aria-label", "浏览器正在初始化，将在连接后打开该地址");
+          status.textContent = "浏览器正在初始化，将在连接后打开该地址";
+          status.hidden = false;
           status.classList.remove("error");
         });
         window.setTimeout(() => {
           if (window.BOXTEAM_BROWSER_CLIENT_READY === true) {
             return;
           }
-          const badge = document.querySelector("#attach-state-badge");
           const status = document.querySelector("#status-line");
           const overlay = document.querySelector("#screen-overlay");
-          badge.className = "attach-state-badge failed";
-          badge.title = "初始化失败";
-          badge.setAttribute("aria-label", "初始化失败");
           const failure = initializationFailures.at(-1);
           const statusMessage = failure
             ? `浏览器界面初始化失败：${failure}；请点击画面区域重新加载`
             : "浏览器界面初始化失败，请点击画面区域重新加载";
-          status.title = statusMessage;
-          status.setAttribute("aria-label", statusMessage);
+          status.textContent = statusMessage;
+          status.hidden = false;
           status.classList.add("error");
           overlay.textContent = "初始化失败，点击重新加载";
           overlay.style.cursor = "pointer";
@@ -88,19 +84,14 @@
   </head>
   <body>
     <main class="browser-shell">
-      <span id="browser-id" hidden></span>
-      <span id="ai-control-badge" hidden></span>
 
       <div class="browser-layout">
         <section class="browser-main-column">
-          <nav id="browser-tabs" class="browser-tabs" aria-label="浏览器标签页">
-            <div id="browser-tab-list" class="browser-tab-list"></div>
-            <button id="new-tab-button" class="new-tab-button" type="button" title="新建标签页" aria-label="新建标签页">
-              <span class="codicon codicon-add" aria-hidden="true"></span>
-            </button>
-          </nav>
-
           <form id="url-form" class="url-toolbar">
+            <button id="return-to-resources" class="icon-button" type="button" title="返回运行与连接" aria-label="返回运行与连接" hidden>
+              <span class="codicon codicon-list-tree" aria-hidden="true"></span>
+            </button>
+            <span id="browser-navigation-anchor" hidden></span>
             <button id="back-button" class="icon-button" type="button" title="后退" aria-label="后退">
               <span class="codicon codicon-arrow-left" aria-hidden="true"></span>
             </button>
@@ -114,26 +105,57 @@
             <button id="go-button" class="icon-button send-button" type="submit" title="打开地址" aria-label="打开地址">
               <span class="codicon codicon-debug-start" aria-hidden="true"></span>
             </button>
-            <div class="url-toolbar-actions" aria-label="浏览器控制">
-              <button id="status-line" class="status-button" type="button" title="正在初始化浏览器连接…" aria-label="正在初始化浏览器连接…" role="status">
-                <span class="codicon codicon-info" aria-hidden="true"></span>
+            <details id="browser-pages" class="browser-control">
+              <summary class="icon-button" title="切换网页" aria-label="切换网页">
+                <span class="codicon codicon-multiple-windows" aria-hidden="true"></span>
+              </summary>
+              <div class="browser-popover">
+                <div id="browser-tab-list" class="browser-tab-list"></div>
+                <button id="new-tab-button" type="button">
+                  <span class="codicon codicon-add" aria-hidden="true"></span> 新建网页
+                </button>
+              </div>
+            </details>
+            <button id="element-picker-toggle" class="icon-button" type="button" title="选择页面元素" aria-label="选择页面元素" aria-pressed="false">
+              <span class="codicon codicon-inspect" aria-hidden="true"></span>
+            </button>
+            <button id="maximize-browser" class="icon-button" type="button" title="放大浏览器" aria-label="放大浏览器" aria-pressed="false" hidden>
+              <span class="codicon codicon-screen-full" aria-hidden="true"></span>
+            </button>
+            <details id="browser-recording" class="browser-control" hidden>
+              <summary class="icon-button" aria-label="管理录制">
+                <span class="codicon codicon-record" aria-hidden="true"></span>
+              </summary>
+              <div class="browser-popover">
+                <p id="browser-recording-status" role="status"></p>
+                <button type="button" data-recording-action="pause">暂停录制</button>
+                <button type="button" data-recording-action="resume">继续录制</button>
+                <button type="button" data-recording-action="stop">停止并保存</button>
+              </div>
+            </details>
+            <details id="browser-tools" class="browser-control">
+              <summary class="icon-button" title="浏览器操作" aria-label="浏览器操作">
+                <span class="codicon codicon-ellipsis" aria-hidden="true"></span>
+              </summary>
+              <div class="browser-popover browser-tools-popover">
+              <p id="status-line" role="status" hidden></p>
+              <button id="open-browser-editor" class="icon-button" type="button" aria-label="在编辑器中打开" hidden>
+                <span class="codicon codicon-open-preview" aria-hidden="true"></span> 在编辑器中打开
               </button>
-              <button id="attach-state-badge" class="attach-state-badge attaching" type="button" title="正在初始化" aria-label="正在初始化">
-                <span class="codicon codicon-circle-filled" aria-hidden="true"></span>
+              <div id="compact-browser-navigation"></div>
+              <button id="choose-browser-html" type="button" class="icon-button" hidden>
+                <span class="codicon codicon-file-code" aria-hidden="true"></span> 打开 HTML 文件…
+              </button>
+              <button id="browse-browser-captures" type="button" class="icon-button" hidden>
+                <span class="codicon codicon-folder-opened" aria-hidden="true"></span> 截图与录制…
+              </button>
+              <button id="open-browser-find" class="icon-button" type="button" aria-label="在页面中查找">
+                <span class="codicon codicon-search" aria-hidden="true"></span> 在页面中查找
               </button>
               <button id="agent-lock-toggle" class="icon-button" type="button" title="锁定 AI 操作" aria-label="锁定 AI 操作" aria-pressed="false">
                 <span class="codicon codicon-unlock icon-agent-unlocked" aria-hidden="true"></span>
                 <span class="codicon codicon-lock icon-agent-locked" aria-hidden="true"></span>
                 <span class="sr-only">锁定 AI 操作</span>
-              </button>
-              <button id="element-picker-toggle" class="icon-button" type="button" title="选择页面元素" aria-label="选择页面元素">
-                <span class="codicon codicon-inspect" aria-hidden="true"></span>
-                <span class="sr-only">选择页面元素</span>
-              </button>
-              <button id="element-picker-add-toggle" class="icon-button element-picker-add-toggle" type="button" title="选择元素+" aria-label="选择元素+">
-                <span class="codicon codicon-inspect" aria-hidden="true"></span>
-                <span class="element-picker-add-mark" aria-hidden="true">＋</span>
-                <span class="sr-only">选择元素+</span>
               </button>
               <button id="copy-browser-logs" class="icon-button" type="button" title="复制日志" aria-label="复制日志">
                 <span class="codicon codicon-output" aria-hidden="true"></span>
@@ -160,8 +182,16 @@
                 <span class="codicon codicon-trash" aria-hidden="true"></span>
                 <span class="sr-only">删除浏览器记录</span>
               </button>
-            </div>
-            <div class="device-toolbar" aria-label="浏览器设备模拟">
+              <button id="device-screenshot-button" type="button" class="icon-button" aria-label="截图 (F8)" aria-keyshortcuts="F8">
+                <span class="codicon codicon-device-camera" aria-hidden="true"></span> 截图 <kbd>F8</kbd>
+              </button>
+              <button id="saved-browser-capture" type="button" aria-label="下载已保存的画面" hidden></button>
+              <button type="button" data-recording-action="start">
+                <span class="codicon codicon-record" aria-hidden="true"></span> 开始录制
+              </button>
+              <button id="saved-browser-recording" type="button" hidden>下载已保存的录制</button>
+              <details class="browser-tool-section device-toolbar">
+                <summary>设备与画面</summary>
             <label class="device-profile-field">
               <span>设备</span>
               <select id="device-profile-select" aria-label="选择浏览器设备">
@@ -211,18 +241,18 @@
               <div class="device-menu-popover device-settings-popover">
                 <label>用户代理<input id="device-ua-input" type="text" placeholder="跟随设备默认值" /></label>
                 <label class="checkbox-row"><input id="device-touch-input" type="checkbox" /> 模拟触摸</label>
-                <button id="device-screenshot-button" type="button">截图</button>
                 <button id="device-reset-button" type="button">重置尺寸和模拟</button>
               </div>
             </details>
-            <span id="device-summary" class="device-summary">桌面 · 1280×800 · DPR 1</span>
-            </div>
+              </details>
+              <details id="download-shelf" class="download-shelf" hidden>
+                <summary id="download-summary">下载</summary>
+                <div id="download-list" class="download-list"></div>
+              </details>
+              </div>
+            </details>
           </form>
 
-          <details id="download-shelf" class="download-shelf" hidden>
-            <summary id="download-summary">下载</summary>
-            <div id="download-list" class="download-list"></div>
-          </details>
           <form id="find-bar" class="find-bar" hidden>
             <input id="find-input" type="search" autocomplete="off" placeholder="在页面中查找" aria-label="在页面中查找" />
             <button id="find-previous" type="button" title="上一个匹配项" aria-label="上一个匹配项">
@@ -254,6 +284,14 @@
                 </div>
               </div>
             </div>
+            <details id="element-selection" class="element-selection" hidden>
+              <summary id="element-selection-label"></summary>
+              <div class="browser-popover">
+                <button id="copy-element-content" type="button">复制元素内容</button>
+                <button id="copy-element-details" type="button">复制元素详情</button>
+                <button id="clear-element-selection" type="button">清除选择</button>
+              </div>
+            </details>
             <div id="screen-overlay" class="screen-overlay">正在连接浏览器…</div>
           </section>
           <dialog id="browser-modal" class="browser-modal">

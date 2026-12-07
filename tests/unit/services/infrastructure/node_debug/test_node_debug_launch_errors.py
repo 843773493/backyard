@@ -35,6 +35,7 @@ from app.services.infrastructure.node_debug.service import NodeDebugService
 from app.services.infrastructure.node_debug.session.session_store import (
     NodeDebugSessionStore,
 )
+from configs.installer import install_workspace_configuration
 from tests.support.node_debug_dependencies import (
     node_debug_binding_snapshot,
     node_debug_file_paths,
@@ -68,6 +69,7 @@ class DebugLaunchContext:
 @pytest.fixture
 async def debug_launch_context(tmp_path: Path) -> AsyncIterator[DebugLaunchContext]:
     with build_catalog_workspace(tmp_path / "workspace") as workspace:
+        install_workspace_configuration(workspace_root=workspace.workspace_root)
         session_id = await workspace.create_session("启动错误边界")
         (workspace.workspace_root / "entry.mjs").write_text("console.log(42);\n")
         store = NodeDebugSessionStore(workspace.resolver)

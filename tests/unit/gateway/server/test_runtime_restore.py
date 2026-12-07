@@ -81,7 +81,7 @@ def startup_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> StartupCase
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(bootstrap, "get_gateway_root", lambda: case.gateway_root)
     monkeypatch.setattr(bootstrap, "get_project_root", lambda: tmp_path)
-    monkeypatch.setattr(bootstrap, "_default_workspace_root", lambda: case.default_root)
+    monkeypatch.setenv("BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT", str(case.default_root))
     monkeypatch.setattr(bootstrap, "load_gateway_config", lambda: GatewayConfig())
     def identity(_project, root, **_):
         if not root.is_dir():
@@ -290,7 +290,7 @@ async def test_gateway_start_restores_all_desired_managed_workspaces(startup_cas
     await bootstrap._restore_managed_local_runtimes(
         registry=registry, default_workspace_id=defaults[0].workspace_id,
     )
-    assert startup_case.validated_roots == [(expected_roots, False)] * 2
+    assert startup_case.validated_roots == [(expected_roots, False)]
     assert len(startup_case.started) == 2
     assert registry.has_runtime(defaults[0].workspace_id)
     restored_owner = registry.backend_owner(running[0].workspace_id)
@@ -612,7 +612,7 @@ async def test_configured_remote_with_manual_connection_requires_reconciliation(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("desired_running", [True, False])
-@pytest.mark.parametrize("failure", ["root-missing", "uuid-mismatch", "owner-missing"])
+@pytest.mark.parametrize("failure", ["uuid-mismatch", "owner-missing"])
 async def test_cold_restore_rejects_invalid_binding_before_any_write_or_process(
     startup_case, persisted_targets, desired_running, failure, monkeypatch,
 ) -> None:
@@ -625,10 +625,10 @@ async def test_cold_restore_rejects_invalid_binding_before_any_write_or_process(
     before = registry._storage_path.read_bytes()
     revision = registry.registry_revision
     default_calls = []
-    def default_root():
+    def default_root(_home):
         default_calls.append(True)
         raise AssertionError("无效 binding 不得解析或创建默认工作区")
-    monkeypatch.setattr(bootstrap, "_default_workspace_root", default_root)
+    monkeypatch.setattr(bootstrap, "resolve_default_workspace_root", default_root)
     with pytest.raises((RuntimeError, FileNotFoundError), match="目录不存在|UUID|完整成员集合"):
         await bootstrap.create_registry()
     assert registry._storage_path.read_bytes() == before
@@ -641,8 +641,10 @@ async def test_cold_restore_rejects_invalid_binding_before_any_write_or_process(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("desired_running", [True, False])
-@pytest.mark.parametrize("storage", ["sqlite", "json-migration"])
-@pytest.mark.parametrize("failure", ["root-missing", "identity-missing", "uuid-mismatch", "owner-missing"])
+@pytest.mark.parametrize(("storage", "failure"), [
+    (storage, failure) for storage in ("sqlite", "json-migration")
+    for failure in ("identity-missing", "uuid-mismatch", "owner-missing")
+] + [("json-migration", "root-missing")])
 async def test_cold_restore_real_identity_cli_preserves_registry_on_invalid_binding(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     desired_running: bool, storage: str, failure: str,
@@ -888,3 +890,86 @@ async def test_default_publication_observer_error_defers_cleanup_to_startup_owne
         registry.close()
     assert backend.events.count("close:backend") == 1
     assert auxiliary.events.count("close:auxiliary") == 1
+
+
+@pytest.mark.asyncio
+async def test_initial_managed_registration_never_publishes_a_target_without_owner(
+    startup_case, monkeypatch,
+) -> None:
+    with GatewayStateStore(path=startup_case.gateway_root / "gateway.sqlite") as store:
+        commit = type(store).replace_workspace_registry
+        observed = []
+
+        def check_membership(state, payload, **kwargs):
+            revision = commit(state, payload, **kwargs)
+            managed = {target["workspace_id"] for target in payload["targets"] if target["managed"]}
+            members = {member["workspace_id"] for owner in payload["managed_backends"] for member in owner["members"]}
+            observed.append((managed, members))
+            return revision
+
+        monkeypatch.setattr(type(store), "replace_workspace_registry", check_membership)
+        registry = await bootstrap.create_registry(state_store=store)
+        try:
+            original = registry.local_default_workspace()
+            assert original is not None
+            assert observed and all(managed == members for managed, members in observed)
+            assert {original.workspace_id} in [managed for managed, _ in observed]
+        finally:
+            registry.close()
+
+
+@pytest.mark.asyncio
+async def test_default_change_preserves_launch_binding_and_offline_registration(
+    startup_case, monkeypatch,
+) -> None:
+    config = GatewayConfig()
+    monkeypatch.setenv("BOXTEAM_DEFAULT_BACKEND_PORT", "41000")
+    with GatewayStateStore(path=startup_case.gateway_root / "gateway.sqlite") as store:
+        registry = await bootstrap.create_registry(config, store)
+        original = registry.local_default_workspace()
+        root = startup_case.default_root.with_name("project")
+        root.mkdir()
+        candidate_id = "00000000-0000-4000-8000-000000000011"
+        startup_case.identities[root] = candidate_id
+        candidate = registry.upsert(WorkspaceTarget(
+            gateway_id=registry.gateway_id, workspace_id=candidate_id, root_path=str(root),
+            name="project", backend_url="", connection_kind="local", managed=True, desired_running=True,
+        ), activate=False)
+        graph = ManagedBackendOwner(ManagedBackendContract(
+            gateway_id=registry.gateway_id, owner_id="project-owner", generation="project-generation",
+            members=(ManagedBackendMember(candidate_id),), backend_url="",
+        ))
+        registry.register_backend_owner(graph)
+        with pytest.raises(ValueError, match="未就绪"):
+            await registry.set_default_workspace(candidate_id, original.workspace_id)
+        await bootstrap._restore_managed_local_runtimes(registry=registry, default_workspace_id=original.workspace_id)
+        original = registry.resolve(original.key)
+        candidate = registry.resolve(candidate.key)
+        assert graph.process is not None
+        process, generation, active = graph.process, graph.contract.generation, registry.active_workspace
+        with pytest.raises(PermissionError, match="先将其他"):
+            registry.validate_target_removal(original.key, owner="manual_crud")
+        await registry.set_default_workspace(candidate_id, original.workspace_id)
+        assert registry.local_default_workspace() is candidate
+        assert (graph.process, graph.contract.generation, registry.active_workspace) == (process, generation, active)
+        with pytest.raises(ValueError, match="已变化"):
+            await registry.set_default_workspace(original.workspace_id, original.workspace_id)
+        assert registry.validate_target_removal(original.key, owner="manual_crud") is original
+        registry.close()
+
+        # 根只是隔离测试同父目录改名，不允许根据 Launcher 的 home 自动替代现在的默认。
+        root.rename(root.with_name("project-offline"))
+        cold = await bootstrap.create_registry(config, store)
+        try:
+            offline = cold.local_default_workspace()
+            assert offline is not None and offline.workspace_id == candidate_id
+            assert offline.root_path == str(root) and offline.connection_error
+            assert not root.exists()
+            await bootstrap._restore_managed_local_runtimes(registry=cold, default_workspace_id=candidate_id)
+            assert cold.has_runtime(original.workspace_id)
+            assert not cold.has_runtime(candidate_id)
+            assert startup_case.started[-1][1]["preferred_backend_port"] == 41000
+            await cold.set_default_workspace(original.workspace_id, candidate_id)
+            assert cold.local_default_workspace().workspace_id == original.workspace_id
+        finally:
+            cold.close()

@@ -81,7 +81,6 @@ function state(): AppState {
     pendingConversations: new Map(),
     pendingQueueVersions: new Map(),
     activeJobIdsBySession: new Map(),
-    unreadSessionKeys: new Set(),
     sessionAttachmentSummaries: new Map(),
     sessionsByWorkspace: new Map(),
     sessionGatewayWorkspaceById: new Map(),

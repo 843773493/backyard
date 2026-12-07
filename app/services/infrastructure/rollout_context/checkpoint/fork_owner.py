@@ -6,7 +6,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from contextlib import nullcontext
+import sqlite3
+from contextlib import closing, nullcontext
 from dataclasses import replace
 
 from app.abstractions.session_context import SessionForkTransportProtocol
@@ -22,15 +23,20 @@ from app.core.session_catalog_store.contracts import ForkSourceCaptureRecord
 from app.core.session_catalog_store.creation_envelope import (
     compute_session_creation_preimage_hash,
 )
+from app.core.session_catalog_store.workspace_copy import WorkspaceCopyConflict
 from app.core.session_control_store import SessionControlStore, ThreadCreationRecord
 from app.core.session_lifecycle_gate import NavigationTopologyGate, SessionLifecycleGate
 from app.core.shielded_cleanup import run_sync_shielded
+from app.core.sqlite_state import sqlite_file_uri
 from app.core.thread_creation import compute_thread_creation_preimage_hash
 from app.core.trace_middleware import get_current_gateway_id
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.schemas.internal_v2.session import (
     SessionForkRequest,
     SessionForkResourceChoice,
+)
+from app.schemas.internal_v2.session_navigation.copy_scope import (
+    SessionCopyRolloutPoint,
 )
 from app.services.infrastructure.rollout_context.checkpoint.fork_copy import (
     CheckpointForkCopy,
@@ -47,9 +53,13 @@ from app.services.infrastructure.rollout_context.fork.snapshot_copy import (
     recover_target_snapshot_publication,
 )
 from app.services.infrastructure.rollout_context.fork.source_capture import (
+    IncompleteForkSourceCaptureError,
     capture_directory,
     read_captured_snapshot,
     remove_captured_snapshot,
+)
+from app.services.infrastructure.rollout_context.fork.source_snapshot import (
+    ForkSourceSnapshot,
 )
 from app.services.infrastructure.rollout_context.fork.transfer import (
     import_captured_artifact,
@@ -514,49 +524,155 @@ class CheckpointForkOwner:
                 source_point=source_snapshot.source_point,
             )
             await observe_phase(operation_id, "copy.source.captured")
-            result = await self.copy._afork_from_snapshot(
-                source_session_id=source_session_id,
-                source_uri=source_uri,
-                target_session_id=target_session_id,
-                source_owner=source_owner,
-                target_owner=target_owner,
-                source_snapshot=source_snapshot,
-                fork_id=fork_id,
-                materialization_id=materialization_id,
-                mode=mode,
-                anchor_mode=anchor_mode,
-                relationship=relationship,
-                checkpoint_ns=checkpoint_ns,
-                source_preflight=source_preflight,
-                capture_record=capture,
+            result = await self._install_captured_history(
+                capture, source_snapshot, source_owner=source_owner, target_owner=target_owner,
+                source_uri=source_uri, mode=mode, anchor_mode=anchor_mode, relationship=relationship,
+                checkpoint_ns=checkpoint_ns, source_preflight=source_preflight,
                 creation_record=creation_record or thread_creation_record,
-            )
-            await observe_phase(operation_id, "fork.target_committed", details={
-                "fork_id": fork_id, "source_session_id": source_session_id,
-                "target_session_id": target_session_id,
-                "target_index_relative_locator": str(self._storage.storage.index_path(
-                    target_session_id, checkpoint_ns, thread_id=target_owner.thread_id,
-                ).relative_to(self._storage.storage.sessions_dir.parent)),
-            })
-            if relationship == "pinned":
-                await self.recovery.activate_pinned_fork_retention(capture)
-            await asyncio.to_thread(
-                self._storage.forks.complete_fork_materialization,
-                materialization_id=materialization_id,
-                target_session_id=target_session_id,
-                target_thread_id=target_owner.thread_id,
-                checkpoint_ns=checkpoint_ns,
-            )
-            await asyncio.to_thread(
-                finalize_target_snapshot_publication, self._storage.storage,
-                target_session_id=target_session_id, target_thread_id=target_owner.thread_id,
-                checkpoint_ns=checkpoint_ns, materialization_id=materialization_id,
             )
             catalog.finish_fork_source_capture(operation_id, state="materialized")
             if creation_record is None and thread_creation_record is None and self.source.attachment_store is not None:
                 await self.source.attachment_store.finalize_copy_attachments(capture, publication_preimage_hash=capture.preimage_hash)
             remove_captured_snapshot(self._storage.storage.sessions_dir, capture)
             return replace(result, journal_state="committed")
+
+    async def _install_captured_history(
+        self, capture_record: ForkSourceCaptureRecord, source_snapshot: ForkSourceSnapshot,
+        *, source_owner: MutationIntentOwner, target_owner: MutationIntentOwner,
+        source_uri: str, mode: str, anchor_mode: str, relationship: str, checkpoint_ns: str,
+        source_preflight: RolloutForkResult | None,
+        creation_record: SessionCreationRecord | ThreadCreationRecord | None,
+    ) -> RolloutForkResult:
+        operation_id = capture_record.copy_operation_id
+        fork_id, materialization_id = capture_record.fork_id, capture_record.materialization_id
+        source_session_id, target_session_id = source_owner.session_id, target_owner.session_id
+        result = await self.copy._afork_from_snapshot(
+            source_session_id=source_session_id,
+            source_uri=source_uri,
+            target_session_id=target_session_id,
+            source_owner=source_owner,
+            target_owner=target_owner,
+            source_snapshot=source_snapshot,
+            fork_id=fork_id,
+            materialization_id=materialization_id,
+            mode=mode,
+            anchor_mode=anchor_mode,
+            relationship=relationship,
+            checkpoint_ns=checkpoint_ns,
+            source_preflight=source_preflight,
+            capture_record=capture_record,
+            creation_record=creation_record,
+        )
+        await observe_phase(operation_id, "fork.target_committed", details={
+            "fork_id": fork_id, "source_session_id": source_session_id,
+            "target_session_id": target_session_id,
+            "target_index_relative_locator": str(self._storage.storage.index_path(
+                target_session_id, checkpoint_ns, thread_id=target_owner.thread_id,
+            ).relative_to(self._storage.storage.sessions_dir.parent)),
+        })
+        if relationship == "pinned":
+            await self.recovery.activate_pinned_fork_retention(capture_record)
+        await asyncio.to_thread(
+            self._storage.forks.complete_fork_materialization,
+            materialization_id=materialization_id,
+            target_session_id=target_session_id,
+            target_thread_id=target_owner.thread_id,
+            checkpoint_ns=checkpoint_ns,
+        )
+        await asyncio.to_thread(
+            finalize_target_snapshot_publication, self._storage.storage,
+            target_session_id=target_session_id, target_thread_id=target_owner.thread_id,
+            checkpoint_ns=checkpoint_ns, materialization_id=materialization_id,
+        )
+        return result
+
+    async def install_workspace_copy_history(
+        self, *, creation: SessionCreationRecord, target_thread_id: str, source_workspace_id: str,
+        source_owner: MutationIntentOwner, point: SessionCopyRolloutPoint, capture_key: str,
+        request: SessionForkRequest, transport: SessionForkTransportProtocol,
+    ) -> ForkSourceCaptureRecord:
+        """分块传输并安装精确历史；Session 可见性和附件结算仍由上层创建 owner 决定。"""
+        storage = self._storage.storage
+        catalog = self._storage.forks._catalog_store()
+        target = MutationIntentOwner(session_id=creation.session_id, thread_id=target_thread_id)
+        with storage.fork_paths.prepared_fork_target_scope(creation, thread_id=target_thread_id):
+            capture = catalog.reserve_fork_source_capture(
+                copy_operation_id=capture_key, creation_key=capture_key, workspace_copy_creation_key=creation.session_creation_idempotency_key,
+                source_session_id=source_owner.session_id, source_thread_id=source_owner.thread_id,
+                target_session_id=target.session_id, target_thread_id=target.thread_id, source_external=True,
+                request={
+                    "source_uri": request.source_uri, "source_view_id": point.view_id,
+                    "source_view_revision": point.view_revision, "anchor_item_id": None, "mode": "full_rollout_copy",
+                    "anchor_mode": "inclusive", "relationship": "detached", "checkpoint_ns": "",
+                    "creation_kind": "new_session_main", "resources": [choice.model_dump(mode="json") for choice in request.resources],
+                    "source_storage_domain_id": source_workspace_id, "target_storage_domain_id": creation.workspace_id,
+                    "target_gateway_id": get_current_gateway_id(), "target_main_thread_id": creation.main_thread_id,
+                    "creation_preimage_hash": creation.preimage_hash,
+                },
+            )
+            if capture.state == "materialized":
+                self.verify_installed_copy_history(capture)
+                return capture
+            if capture.state == "aborted":
+                raise WorkspaceCopyConflict("已中止的来源快照不能在同一操作重新捕获")
+            root = capture_directory(storage.sessions_dir, capture)
+            source_snapshot = None
+            if root.exists() or root.is_symlink():
+                try:
+                    source_snapshot, marker_hash = await run_sync_shielded(read_captured_snapshot, storage.sessions_dir, capture)
+                except IncompleteForkSourceCaptureError:
+                    # 仅清理本 owner 尚未完整接收的一份副本。同身份的来源快照仍然独立持久。
+                    await run_sync_shielded(remove_captured_snapshot, storage.sessions_dir, capture)
+            if source_snapshot is None:
+                if capture.state != "preparing":
+                    raise WorkspaceCopyConflict("已冻结的导入快照丢失，不能重新读取变化后的来源")
+                source_snapshot, marker_hash = await import_captured_artifact(transport, request, storage.sessions_dir, capture)
+            with closing(sqlite3.connect(
+                sqlite_file_uri(source_snapshot.captured_root / "rollout/index.sqlite") + "?mode=ro&immutable=1", uri=True,
+            )) as frozen:
+                position = frozen.execute(
+                    "SELECT rollout_id, history_view_revision, last_item_sequence FROM database_meta WHERE singleton_id = 1",
+                ).fetchone()
+            if position != (point.rollout_id, point.view_revision, point.committed_sequence):
+                raise WorkspaceCopyConflict("来源 rollout 与本批已冻结的历史位置不一致")
+            if any(snapshot.availability != "available" for snapshot in source_snapshot.attachments):
+                raise WorkspaceCopyConflict("来源历史引用的附件无法完整复制")
+            if source_snapshot.attachments:
+                if self.source.attachment_store is None:
+                    raise RuntimeError("会话导入缺少目标 AttachmentBlobStore")
+                await self.source.attachment_store.accept_fork_import(
+                    replace(capture, snapshot_sha256=source_snapshot.snapshot_sha256, marker_sha256=marker_hash),
+                    source_snapshot.attachments,
+                )
+            capture = catalog.mark_fork_source_captured(
+                capture, snapshot_sha256=source_snapshot.snapshot_sha256, marker_sha256=marker_hash,
+                source_point=source_snapshot.source_point,
+            )
+            await self._install_captured_history(
+                capture, source_snapshot, source_owner=source_owner, target_owner=target, source_uri=request.source_uri,
+                mode="full_rollout_copy", relationship="detached", anchor_mode="inclusive", checkpoint_ns="",
+                source_preflight=RolloutForkResult(point.checkpoint_id, point.view_id, point.view_revision),
+                creation_record=creation,
+            )
+            catalog.finish_fork_source_capture(capture_key, state="materialized")
+            await run_sync_shielded(remove_captured_snapshot, storage.sessions_dir, capture)
+            return catalog.get_fork_source_capture(copy_operation_id=capture_key)
+
+    def verify_installed_copy_history(
+        self, capture: ForkSourceCaptureRecord, *, prepared_session: SessionCreationRecord | None = None,
+    ) -> None:
+        storage = self._storage.storage
+        scope = storage.fork_paths.prepared_fork_target_scope(
+            prepared_session, thread_id=capture.target_thread_id,
+        ) if prepared_session is not None else nullcontext()
+        with scope, storage._connect(capture.target_thread_id, "", session_id=capture.target_session_id, read_only=True) as connection:
+            proof = connection.execute(
+                "SELECT status, source_snapshot_sha256 FROM fork_materializations "
+                "WHERE materialization_id=? AND target_session_id=? AND target_thread_id=? AND checkpoint_ns=''",
+                (capture.materialization_id, capture.target_session_id, capture.target_thread_id),
+            ).fetchone()
+        if proof != ("committed", capture.snapshot_sha256):
+            raise RuntimeError("目标 Thread 缺少本次导入的完整历史回执")
 
     async def export_source_capture(self, expected: ForkSourceCaptureRecord) -> ForkSourceCaptureRecord:
         """来源 owner 按目标冻结 identity 导出既有 artifact，重试不回读 live source。"""

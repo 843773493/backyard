@@ -196,7 +196,6 @@ function appState(): AppState {
     activeJobIdsBySession: new Map([
       [SESSION_CACHE_KEY, ACTIVE_JOB_ID],
     ]),
-    unreadSessionKeys: new Set(),
     status: "正在处理",
     error: null,
     isBootstrapping: false,

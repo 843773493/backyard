@@ -384,6 +384,7 @@ async def start_managed_backend_runtime(
     startup_contracts: dict[str, dict[str, object]] | None = None,
     preserve_adopted_processes_on_failure: bool = False,
     preserve_generation: bool = False,
+    start_drained: bool = False,
 ) -> tuple[ManagedBackendContract, dict[str, WorkspaceRuntime]]:
     """唯一 owner 持有启动句柄；完整候选合同仅由 registry 公布。"""
     previous = mount_contract or owner.contract
@@ -446,7 +447,10 @@ async def start_managed_backend_runtime(
                 project_root=project_root, mounts=tuple(startup_mounts), backend_generation=contract.generation,
                 port=port, log_dir=log_dir,
                 logging_startup=registry.runtime_logging_startup(),
-                extra_env={"BOXTEAM_DEFAULT_SKILL_GROUPS": json.dumps(list(default_skill_groups), ensure_ascii=False, separators=(",", ":"))},
+                extra_env={
+                    "BOXTEAM_DEFAULT_SKILL_GROUPS": json.dumps(list(default_skill_groups), ensure_ascii=False, separators=(",", ":")),
+                    **({"BOXTEAM_BACKEND_START_DRAINED": "1"} if start_drained else {}),
+                },
                 debug_port=contract.debug_port, connection_drain_timeout_seconds=connection_drain_timeout_seconds,
             )
             owner.set_process(started)

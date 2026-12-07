@@ -12,7 +12,7 @@ from app.abstractions.workspace_resources import (
 
 BrowserAction = Literal[
     "read", "navigate", "click", "hover", "type", "drag", "dialog", "screenshot", "run",
-    "resource-policy", "freeze", "wake", "discard", "device-profile", "agent-lock",
+    "resource-policy", "freeze", "wake", "discard", "device-profile", "agent-lock", "recording", "open-html",
 ]
 
 

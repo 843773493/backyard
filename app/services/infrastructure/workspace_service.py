@@ -17,7 +17,6 @@ from app.core.atomic_fs import native_io_path
 from app.core.failures import mark_public_failure
 from app.core.hashing import sha256_hex
 from app.core.path_utils import (
-    get_user_workspace_root,
     get_workspace_root,
 )
 from app.core.resource_uri import file_uri_child, file_uri_root
@@ -114,7 +113,6 @@ class WorkspaceService:
         ).expanduser().resolve()
         self._workspace_id: str | None = None
         self.root_path = str(self._workspace_root)
-        self.user_workspace_root = str(get_user_workspace_root())
         self.name = os.path.basename(self.root_path)
         self._config_service = config_service
         self._attachment_uploads = attachment_uploads

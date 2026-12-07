@@ -63,6 +63,10 @@ async function setup(search = '') {
 test('首次面板默认本地的默认工作区，无视已激活远端工作区', async () => {
   const fixture = await setup(); fixture.createOwner();
   expect(fixture.selected().workspace_id).toBe('home');
+  workspaceContext.publish({ ...workspaceContext.getSnapshot(), workspaces: fixture.workspaces.map(item => ({
+    ...item, system_default: item.workspace_id === 'other',
+  })) });
+  expect(fixture.selected().workspace_id).toBe('home');
   expect(workspaceContext.getSnapshot().activeId).toBe('remote/remote-workspace');
   expect(fixture.openView).not.toHaveBeenCalled();
 });

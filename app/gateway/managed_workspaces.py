@@ -14,6 +14,11 @@ from app.gateway.registry import (
     WorkspaceTarget,
 )
 from app.gateway.runtime.controller import GatewayWorkspaceRuntimeController
+from app.gateway.runtime.managed_backend import (
+    ManagedBackendContract,
+    ManagedBackendMember,
+    ManagedBackendOwner,
+)
 from app.gateway.runtime.service_plugins.runtime import (
     GatewayPluginRuntime,
     workspace_default_bindings,
@@ -91,13 +96,18 @@ async def create_direct_managed_workspace(
                     ValueError("所选工作区已经由当前 Gateway 托管"),
                     "所选工作区已添加，请从资源管理器打开已有工作区。",
                 )
+            owner = ManagedBackendOwner(ManagedBackendContract(
+                gateway_id=registry.gateway_id, owner_id=f"backend_owner_{create_uuid_hex()}",
+                generation=f"backend_generation_{create_uuid_hex()}",
+                members=(ManagedBackendMember(workspace_id),), backend_url="",
+            ))
             return registry.upsert(WorkspaceTarget(
                 gateway_id=registry.gateway_id, workspace_id=workspace_id,
                 name=name or workspace_root.name or "workspace", name_customized=bool(name),
                 root_path=str(workspace_root), backend_url="", connection_kind="local",
                 owner="manual", managed=True,
                 plugin_creation=frozen.model_dump(mode="json") if frozen is not None else None,
-            ), activate=False)
+            ), activate=False, initial_owner=owner)
 
         # 身份 CLI 已可能创建目录；取消也须完成登记，保留冻结输入供原生命周期重试／删除。
         registration = asyncio.create_task(register())
@@ -126,8 +136,7 @@ async def remove_direct_managed_workspace(
     target = registry.resolve(workspace_id)
     if target.gateway_id != registry.gateway_id or target.connection_kind != "local" or not target.managed:
         raise ValueError(f"工作区不属于当前 Gateway 的直接托管目标: {workspace_id}")
-    if not target.removable or target.system_default:
-        raise PermissionError(f"默认工作区不能删除: {target.name}")
+    registry.validate_target_removal(target.key, owner="manual_crud")
     direct_managed_targets = [
         item
         for item in registry.targets()

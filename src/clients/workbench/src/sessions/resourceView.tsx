@@ -1,3 +1,4 @@
+import { BROWSE_BROWSER_CAPTURES, CHOOSE_BROWSER_HTML, OPEN_BROWSER_EDITOR } from "../resources/browserEditor.js";
 import { gatewayWorkspaceKey } from "../../../web/src/api/workspaceIdentity.js";
 import { t } from '../../../shared/core/i18n/index.js';
 import { registerInputDropTarget } from '../../upstream/src/vs/workbench/browser/dnd.js';
@@ -48,7 +49,7 @@ function registerFileDropTarget(element: HTMLElement): () => void {
 
 /** 文件树、变更审阅和资源操作均使用旧前端完整组件。 */
 export function ResourceView({ input, runtime, editors, groupId, commands, active, attachment, filePreview, ratio, onUpdate, onFileOpenMenu, reportRequest, taskIntent, onForkThread, onError,
-  childrenSnapshot: children, archiveScope, onToggleArchiveScope, teamFilter, onTeamFilterChange }: {
+  childrenSnapshot: children, archiveScope, onToggleArchiveScope, teamFilter, onTeamFilterChange, onBrowserViewChange }: {
   input: ThreadInput; runtime: Runtime; editors: IEditorService; groupId: number; commands: ICommandService; active: boolean; attachment: AttachmentRef | null; ratio: number; onUpdate: () => void;
   filePreview: ReturnType<typeof useWorkspacePreviewTabs>;
   onFileOpenMenu: FileOpenMenuHandler;
@@ -61,6 +62,7 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
   onToggleArchiveScope: () => void;
   teamFilter: string;
   onTeamFilterChange: (filter: string) => void;
+  onBrowserViewChange: (view: "closed" | "shown" | "maximized") => void;
 }) {
   const owner = input.owner;
   const { state, content } = runtime;
@@ -72,6 +74,11 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
   const [expanded, setExpanded] = useState(input.fileTreeExpandedPaths);
   const persistExpanded = (paths: string[]) => { input.fileTreeExpandedPaths = paths; setExpanded(paths); };
   const [preview, setPreview] = useState<WorkspaceRuntimePreviewTab | null>(null);
+  const [browserMaximized, setBrowserMaximized] = useState(false);
+  const browser = tab === 'resources' && input.resourcesVisible && preview?.previewType === 'browser' ? preview : null;
+  useEffect(() => {
+    onBrowserViewChange(browser ? browserMaximized ? 'maximized' : 'shown' : 'closed');
+  }, [browser, browserMaximized, onBrowserViewChange]);
   const thread = { session_id: owner.sessionId, thread_id: owner.threadId };
   const visible = input.resourcesVisible && active;
   const [markdownSource, setMarkdownSource] = useState(false);
@@ -115,6 +122,7 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
   const openRuntime = (kind: 'terminal' | 'browser', id: string) => {
     const path = `${kind}://${id}`;
     const base = { path, name: id, attachUrl: buildGatewayAttachUrl(kind, owner.workspaceKey, id, true, thread) };
+    setBrowserMaximized(false);
     setPreview(kind === 'terminal' ? { ...base, previewType: kind, terminalId: id } : { ...base, previewType: kind, browserId: id });
     input.resourceTab = 'connections'; onUpdate();
   };
@@ -135,6 +143,18 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
       pinned: true, ...(debug ? { viewState: { resourcesVisible: true, resourceTab: 'debug' } } : {}),
     }, groupId).catch((cause: unknown) => onError(String(cause)));
   };
+  if (browser) return <div className="native-thread-resources native-thread-browser" style={{ flexGrow: ratio }}>
+    {active ? <WorkspaceRuntimePreviewArea tab={browser} onClose={async () => setPreview(null)}
+      onChooseBrowserHtml={() => commands.executeCommand<string | undefined>(CHOOSE_BROWSER_HTML, owner)}
+      onBrowseBrowserCaptures={() => void commands.executeCommand(BROWSE_BROWSER_CAPTURES, owner)}
+      onOpenBrowserEditor={() => void commands.executeCommand(OPEN_BROWSER_EDITOR, owner, browser.browserId, thread, groupId)
+        .then(opened => { if (opened) setPreview(current => current === browser ? null : current); })
+        .catch((cause: unknown) => onError(String(cause)))}
+      browserView={{ maximized: browserMaximized, onAction: action => {
+        if (action === 'return') { setBrowserMaximized(false); setPreview(null); }
+        if (action === 'maximize') setBrowserMaximized(value => !value);
+      } }} /> : null}
+  </div>;
   return <div className="native-thread-resources" hidden={!input.resourcesVisible} style={{ flexGrow: ratio }}>
     <WorkspaceEditorHeader auxiliaryTab={tab} tabOrder={order} onReorderAuxiliaryTabs={setOrder} onSelectAuxiliaryTab={value => {
       input.resourceTab = value === 'goal' ? 'tasks' : value === 'resources' ? 'connections' : value;
@@ -180,7 +200,7 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
       attachmentPreview={attachment ? <WorkspaceAttachmentPreview attachment={attachment} apiPort={0} workspaceId={owner.workspaceKey} sessionId={owner.sessionId} threadId={owner.threadId}
         onDirectoryShortcutUpdated={() => setFileTreeSettingsVersion(value => value + 1)} /> : null}
       taskPanel={<TaskView owner={owner} sessionId={owner.sessionId} editors={editors} active={visible && tab === 'goal'} intent={taskIntent} />}
-      runtimePreview={preview ? <WorkspaceRuntimePreviewArea tab={preview} onClose={async () => setPreview(null)} /> : null}
+      runtimePreview={preview?.previewType === 'terminal' ? <WorkspaceRuntimePreviewArea tab={preview} onClose={async () => setPreview(null)} /> : null}
       debugPanel={<NodeDebugWorkbench apiPort={0} workspaceId={owner.workspaceKey} sessionId={owner.sessionId}
         threadId={owner.threadId} mainThreadId={state.currentSession?.thread_id ?? null} activeFilePath={null}
         nodeDebugController={debug} sessions={state.currentSession ? [state.currentSession] : []} compact
@@ -269,7 +289,7 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
         onOwnerControl={controlOwnerResource}
         onCreateConnection={async (kind, target) => {
           if (target.session_id !== owner.sessionId || target.thread_id !== owner.threadId) throw new Error(t('thread.resources.connectionOwnerMismatch'));
-          const created = await createSessionConnection(0, owner.workspaceKey, target, kind);
+          const created = await createSessionConnection(0, owner.workspaceKey, target, kind, { width: 1120, height: 900 });
           const result = await content.refreshSessionResources(owner.sessionId, { force: true });
           if (result !== 'loaded') throw new Error(t('thread.resources.connectionRefreshIncomplete'));
           openRuntime(created.kind, created.resourceId);

@@ -15,6 +15,7 @@ import pytest
 
 from app.core.resource_uri import file_uri_child, file_uri_root, parse_resource_uri
 from tests.harness.python.run_context import TestRunContext
+from tests.harness.python.web_workbench import source_workbench_assets
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - 显式导入模块级正式产物装具
 )
@@ -39,10 +40,11 @@ from tests.support.workspaces import (
 
 
 @pytest.fixture(autouse=True)
-def local_model_metadata(request, monkeypatch, web_workbench_assets):
+def local_model_metadata(request, monkeypatch):
     # 本场景不使用外部模型；避免 LiteLLM 首次导入联网更新价格表阻塞页面初始化。
     monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "true")
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(web_workbench_assets))
+    assets = source_workbench_assets(request, os.getenv("BOXTEAM_SOURCE_WEB_ASSETS"))
+    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
     context = TestRunContext.from_test_file(Path(request.node.path))
     monkeypatch.setenv("BOXTEAM_BROWSER_RUNTIME_PATH", str(context.runtime_root_for_node(request.node.nodeid) / "browser"))
 
@@ -150,7 +152,8 @@ async def test_unregistered_directory_browser_edit_and_shortcut_reopen(communica
 @pytest.mark.asyncio
 async def test_chat_file_references_preserve_native_and_uri_targets(communication_case):
     case = communication_case
-    local = case.workspace / "reference-target.ts"
+    local = case.workspace / "debug" / "参考 %2F" / "reference-target.ts"
+    local.parent.mkdir(parents=True, exist_ok=True)
     local.write_text("本地原件\n定位第二行\n", encoding="utf-8")
     external = case.workspace.parent / "引用 外部%2F"
     external.mkdir(exist_ok=True)
@@ -164,6 +167,11 @@ async def test_chat_file_references_preserve_native_and_uri_targets(communicatio
     assert local_response.status_code == 200, local_response.text
     assert native_response.status_code == 200, native_response.text
     local_uri, native_uri = local_response.json()["data"]["path"], native_response.json()["data"]["path"]
+    listing = await case.client.get("/api/gateway/workspaces")
+    assert listing.status_code == 200, listing.text
+    workspace = next(item for item in listing.json()["data"]["items"]
+                     if item["workspace_id"] == parse_resource_uri(local_uri).scope_id)
+    workspace_name = workspace["name"]
     private = case.workspace / ".boxteam/cache/private-boundary.txt"
     private.parent.mkdir(parents=True, exist_ok=True)
     private.write_text("private boundary original", encoding="utf-8")
@@ -178,7 +186,8 @@ async def test_chat_file_references_preserve_native_and_uri_targets(communicatio
     assert public_tree.status_code == 200, public_tree.text
     assert ".boxteam" not in {item["name"] for item in public_tree.json()["data"]["items"]}
     references = [
-        {"label": "相对文件", "target": local.name, "uri": local_uri, "content": local.read_text()},
+        {"label": "相对文件", "target": local.relative_to(case.workspace).as_posix(), "uri": local_uri,
+         "content": local.read_text(), "breadcrumbs": [workspace_name, "debug", local.parent.name, local.name]},
         {"label": "原生绝对", "target": str(local), "uri": local_uri, "content": local.read_text()},
         {"label": "资源地址", "target": local_uri, "uri": local_uri, "content": local.read_text()},
         {"label": "外部原生", "target": str(native), "uri": native_uri, "content": native.read_text()},
@@ -198,7 +207,7 @@ async def test_chat_file_references_preserve_native_and_uri_targets(communicatio
     assert response.status_code == 200, response.text
     await _completed(case.client, response.json()["data"]["job_id"])
     result = await _browse(case, {"session_id": session_id, "session_title": title,
-        "references": references, "missing": missing, "directory": str(external)},
+        "references": references, "missing": missing, "directory": str(external), "gateway_id": workspace["gateway_id"]},
         case.artifacts / f"run-{os.getpid()}/references")
     assert result["references"] == [item["uri"] for item in references]
     assert result["page_errors"] == []

@@ -128,6 +128,23 @@ class CreateGatewayManagedWorkspaceRequest(CreateFederationManagedWorkspaceReque
     )
 
 
+class GatewayWorkspaceCopyConfirmation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_catalog_revision: int = Field(ge=0)
+    source_backend_generation: str = Field(min_length=1)
+    target_backend_generation: str = Field(min_length=1)
+
+
+class GatewayWorkspaceCopyPreviewDTO(GatewayWorkspaceCopyConfirmation):
+    source_workspace_id: str
+    target_workspace_id: str
+    session_count: int
+    archived_session_count: int
+    unavailable_session_count: int
+    folder_count: int
+
+
 class GatewayWorkspaceListDTO(BaseModel):
     active_workspace: GatewaySearchWorkspaceOwnerDTO | None = None
     items: list[GatewayWorkspaceDTO] = Field(default_factory=list)

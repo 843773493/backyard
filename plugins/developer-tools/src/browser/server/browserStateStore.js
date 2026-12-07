@@ -1,7 +1,7 @@
 import { createRuntimeLogger } from "@boxteam/plugin-sdk/logging";
 
 import path from "node:path";
-import { mkdir, opendir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, open, opendir, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 
 const logger = createRuntimeLogger("browser", "browser.browserStateStore");
@@ -65,6 +65,8 @@ export class BrowserStateStore {
     this.stateDir = path.join(this.workspaceRoot, ".boxteam", "browser-manager");
     this.screenshotDir = path.join(this.stateDir, "screenshots");
     this.downloadDir = path.join(this.stateDir, "downloads");
+    this.captureDir = path.join(this.stateDir, "captures");
+    this.captureStagingDir = path.join(this.captureDir, ".pending");
     this.checkpointDir = path.join(this.stateDir, "checkpoints");
     this.stateFile = path.join(this.stateDir, "browsers.json");
     this.checkpointLimits = { ...DEFAULT_CHECKPOINT_LIMITS, ...checkpointLimits };
@@ -408,6 +410,67 @@ export class BrowserStateStore {
       );
       wrapped.code = writeError?.code || "browser_records_write_failed";
       throw wrapped;
+    }
+  }
+
+  async assertCaptureDirectory() {
+    const root = await realpath(this.workspaceRoot);
+    const expected = path.join(root, path.relative(this.workspaceRoot, this.captureStagingDir));
+    if (await realpath(this.captureStagingDir) !== expected) {
+      throw new Error("浏览器产物目录指向工作区外或符号链接");
+    }
+  }
+
+  async openCapture(extension) {
+    const day = new Date().toISOString().slice(0, 10);
+    const id = `${day}-${randomUUID()}${extension}`;
+    const pending = path.join(this.captureStagingDir, id);
+    await mkdir(this.captureStagingDir, { recursive: true, mode: 0o700 });
+    await this.assertCaptureDirectory();
+    const file = await open(pending, "wx", 0o600);
+    return {
+      id, file,
+      publish: async () => {
+        await file.close();
+        await this.assertCaptureDirectory();
+        await rename(pending, path.join(this.captureDir, id));
+      },
+      discard: async () => {
+        await file.close();
+        await this.assertCaptureDirectory();
+        await rm(pending, { force: true });
+      },
+    };
+  }
+
+  async saveDisplayScreenshot(frame) {
+    const target = await this.openCapture(".jpg");
+    try {
+      await target.file.writeFile(frame.jpeg);
+      await target.publish();
+    } catch (cause) {
+      await target.discard().catch(error => {
+        throw new AggregateError([cause, error], "浏览器截图保存和临时文件清理失败", { cause });
+      });
+      throw cause;
+    }
+    return { id: target.id, bytes: frame.jpeg.byteLength, mediaType: "image/jpeg" };
+  }
+
+  async pruneAbandonedCaptures() {
+    let directory;
+    try {
+      await this.assertCaptureDirectory();
+      directory = await opendir(this.captureStagingDir);
+    } catch (error) {
+      if (error.code === "ENOENT") return;
+      throw error;
+    }
+    // 在 Browser Manager 尚未准入任何新的写入前调用，不扫描已发布文件。
+    for await (const entry of directory) {
+      if (entry.isFile() && /^\d{4}-\d{2}-\d{2}-[a-f\d-]{36}\.(jpg|webm)$/.test(entry.name)) {
+        await rm(path.join(this.captureStagingDir, entry.name));
+      }
     }
   }
 

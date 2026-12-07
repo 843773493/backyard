@@ -465,6 +465,25 @@ def test_install_rejects_invalid_contribution_contracts(
         _install_manifest(tmp_path, manifest)
 
 
+def test_installed_manifest_uses_the_same_skill_tool_admission(
+    tmp_path: Path, configured_node_bin: str,
+) -> None:
+    manifest = _manifest()
+    manifest["plugins"][0]["contributes"]["skills"][0]["tool_bindings"] = [
+        {"tool_id": "openBrowserPage", "contract_version": 1},
+    ]
+    _install_manifest(tmp_path, manifest)
+    store = PluginPackageStore(tmp_path / "installed")
+    package, version = "example.tools", "1.0.0"
+    installed = store.get(package, version)
+    metadata_path = installed.root / ".boxteam-plugin.json"
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    metadata["manifest"]["plugins"][0]["contributes"]["skills"][0]["tool_bindings"][0]["tool_id"] = "arbitrary.tool"
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+    with pytest.raises(ValueError, match="未列入产品批准集合"):
+        store.get(package, version)
+
+
 @pytest.fixture
 def channel_manifest() -> dict[str, object]:
     manifest = _manifest()

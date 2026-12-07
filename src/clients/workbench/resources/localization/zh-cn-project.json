@@ -1,5 +1,14 @@
 {
   "contents": {
+    "vs/workbench/browser/actions/windowActions": {
+      "boxteamAbout": "关于 {0}",
+      "miBoxteamAbout": "关于 {0}(&&A)"
+    },
+    "vs/workbench/browser/parts/dialogs/dialog": {
+      "boxteamDesktopClient": "桌面端（Electron {0}）",
+      "boxteamWebClient": "Web 端",
+      "boxteamAboutDetails": "版本：{0}\n提交：{1}\n提交时间：{2}\n客户端：{3}"
+    },
     "vs/workbench/contrib/chat/common/model/chatSessionStore": {
       "chatSessionStore.writeError": "无法序列化聊天会话。关闭窗口后这条会话会丢失。请报告此问题。\n\n{0}"
     },

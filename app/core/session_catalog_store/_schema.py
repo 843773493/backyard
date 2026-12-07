@@ -53,6 +53,10 @@ _IDX_NODES_SESSION_LIST_DDL = load_sql(__package__, "migrations/idx_nodes_sessio
 # 可见性提交点（node 行在本表同事务内插入）。
 _CREATION_RECORDS_TABLE_DDL = load_sql(__package__, "migrations/session_creation_records.sql")
 
+_WORKSPACE_COPY_TABLES = ("workspace_copy_operations", "workspace_copy_entries")
+_WORKSPACE_COPY_OBJECTS = (*_WORKSPACE_COPY_TABLES, "idx_workspace_copy_capture_owner", "idx_workspace_copy_progress")
+_WORKSPACE_COPY_DDLS = tuple(load_sql(__package__, f"migrations/{name}.sql") for name in _WORKSPACE_COPY_OBJECTS)
+
 _FORK_SOURCE_CAPTURES_TABLE_DDL = load_sql(__package__, "migrations/fork_source_captures.sql")
 
 # 导航队列与node事实同库：物理结构由catalog一次初始化，业务owner不补建空表。

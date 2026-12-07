@@ -34,7 +34,7 @@ _ACTION_METHODS = {
     "read": "GET", "navigate": "POST", "click": "POST", "hover": "POST", "type": "POST",
     "drag": "POST", "dialog": "POST", "screenshot": "POST", "run": "POST",
     "resource-policy": "PATCH", "freeze": "POST", "wake": "POST", "discard": "POST",
-    "device-profile": "PATCH", "agent-lock": "PATCH",
+    "device-profile": "PATCH", "agent-lock": "PATCH", "recording": "POST", "open-html": "POST",
 }
 
 
@@ -114,6 +114,12 @@ class BrowserManagerClient:
     ) -> dict[str, object]:
         if action not in _ACTION_METHODS:
             raise ValueError(f"Browser 不支持操作: {action}")
+        if action == "recording":
+            if actor != "user:http" or payload.get("command") not in ("start", "pause", "resume", "stop"):
+                raise ValueError("无效的浏览器录制操作")
+            payload = {"command": payload["command"]}
+            if payload["command"] == "start":
+                payload["max_bytes"] = self._config_service.get_browser_recording_max_bytes()
         result = await self._request_data(
             _ACTION_METHODS[action], f"/api/browsers/{browser_id}/{action}",
             None if action == "read" else payload, actor=actor,

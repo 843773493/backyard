@@ -144,7 +144,8 @@ class ThreadCreationRecordMixin:
             raise ValueError(f"thread creation state 非法: {state}")
         rows = self._connection.execute(
             f"SELECT {_THREAD_CREATION_RECORD_COLUMNS} FROM thread_creation_records "
-            "WHERE request_intent_json IS NOT NULL" + (" AND state=?" if state is not None else "")
+            "WHERE purpose IN ('fork','task') AND request_intent_json IS NOT NULL"
+            + (" AND state=?" if state is not None else "")
             + (" AND child_thread_id IN (SELECT thread_id FROM thread_catalog WHERE archived_at IS NULL)" if active_threads_only else "")
             + " ORDER BY thread_creation_idempotency_key",
             (state,) if state is not None else (),
@@ -318,7 +319,7 @@ class ThreadCreationRecordMixin:
         self._validate_optional_frozen_json_text(task_seed, "task_seed")
         self._validate_optional_frozen_json_text(task_reference, "task_reference")
         self._validate_optional_frozen_json_text(request_intent_json, "request_intent_json")
-        if purpose not in {"task", "fork"}:
+        if purpose not in {"task", "fork", "workspace_copy"}:
             raise ValueError(f"thread creation purpose 非法: {purpose}")
         if fork_delivery_request_id is not None:
             if not isinstance(fork_delivery_request_id, str):
@@ -328,6 +329,12 @@ class ThreadCreationRecordMixin:
         if purpose == "fork" and (initial_state != "idle" or delegation_id is not None
                                   or task_seed is not None or request_intent_json is None):
             raise ValueError("fork child 必须 idle、没有 delegation/seed，并冻结完整请求")
+        if purpose == "workspace_copy" and (
+            initial_state != "idle" or any(value is not None for value in (
+                delegation_id, collaboration_member, task_seed, task_reference,
+            ))
+        ):
+            raise ValueError("导入的 Thread 不能创建任务、委派或运行意图")
         if purpose == "task" and request_intent_json is not None and (
             initial_state != "running" or delegation_id is None or task_seed is None
             or task_reference is None or collaboration_member is None

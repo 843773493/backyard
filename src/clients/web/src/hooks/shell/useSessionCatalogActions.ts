@@ -1,5 +1,5 @@
 import { t } from '../../../../shared/core/i18n/index.js';
-import { gatewayWorkspaceKey, nullableGatewayWorkspaceKey, workspaceOwnerFromKey } from "../../api/workspaceIdentity";
+import { gatewayWorkspaceKey, localDefaultWorkspaceKey, workspaceOwnerFromKey } from "../../api/workspaceIdentity";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { browserUuid } from "../../utils/browserUuid";
 import { catalogOutboxParentCreation } from "../../state/session/sessionCatalogOutbox";
@@ -140,11 +140,10 @@ export function useSessionCatalogActions({
       setNameDialog(null);
       setNameDialogError(null);
     }
-    // 顶部“新建会话”属于当前 Gateway 工作区；只有尚未激活工作区时
-    // 才回退到系统默认 home，避免从测试/远程工作区误建到 home。
+    // 显式和已激活目标优先；只有都缺省时才使用入口 Gateway 的当前默认。
     const targetWorkspaceId = workspaceId
       ?? activeGatewayWorkspaceId
-      ?? nullableGatewayWorkspaceKey(gatewayWorkspaces.find((workspace) => workspace.system_default));
+      ?? localDefaultWorkspaceKey(gatewayWorkspaces);
     if (!targetWorkspaceId) {
       const error = new Error(t('navigation.sessions.defaultWorkspaceMissing'));
       setStatus(t('navigation.sessions.createError', error.message));

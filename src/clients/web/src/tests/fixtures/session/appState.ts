@@ -28,7 +28,6 @@ interface SessionHookStateOverrides {
   pendingConversations?: Map<string, unknown>;
   pendingQueueVersions?: Map<string, Map<string, number>>;
   activeJobIdsBySession?: Map<string, string>;
-  unreadSessionKeys?: Set<string>;
   sessionAttachmentSummaries?: Map<string, unknown>;
 }
 
@@ -50,7 +49,6 @@ export function createSessionHookState(
     pendingConversations = new Map(),
     pendingQueueVersions = new Map(),
     activeJobIdsBySession = new Map(),
-    unreadSessionKeys = new Set(),
     sessionAttachmentSummaries = new Map(),
   } = overrides;
   return {
@@ -63,7 +61,6 @@ export function createSessionHookState(
     pendingConversations,
     pendingQueueVersions,
     activeJobIdsBySession,
-    unreadSessionKeys,
     activeGatewayWorkspaceId: workspaceId,
     currentSession,
     currentSessionWorkspaceId: workspaceId,

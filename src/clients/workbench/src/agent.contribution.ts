@@ -16,6 +16,7 @@ import { IViewsService } from '../upstream/src/vs/workbench/services/views/commo
 import { McpServersListView } from '../upstream/src/vs/workbench/contrib/mcp/browser/mcpServersView.js';
 import './panels/workspacePanelState.js';
 import './workspace/workspaceIdentityRecovery.js';
+import './workspace/workspaceFileLabels.js';
 import './shell/localData.js';
 import './search/searchService.js';
 import './settings/sources/commands.js';

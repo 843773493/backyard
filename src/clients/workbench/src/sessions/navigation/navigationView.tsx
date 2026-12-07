@@ -1,8 +1,9 @@
+import { setDefaultGatewayWorkspace } from '../../../../web/src/gatewayApi.js';
 import { listArchivedSessions } from '../../../../web/src/api/session/sessionCatalogOperations.js';
 import { useArchiveFilter, useArchivePage } from './useArchivePage.js';
 import { t } from '../../../../shared/core/i18n/index.js';
 import { gatewayWorkspaceKey, workspaceOwnerFromKey } from "../../../../web/src/api/workspaceIdentity.js";
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import AgentSessionsPanel, { type SessionNavigationActions } from '../../../../web/src/components/panels/sessionPanels/AgentSessionsPanel.js';
 import WarmConfirmProvider, { useWarmConfirm } from '../../../../web/src/components/shell/WarmConfirmProvider.js';
@@ -10,6 +11,7 @@ import SessionNameDialog from '../../../../web/src/components/overlays/SessionNa
 import ModalDialog from '../../../../web/src/components/overlays/ModalDialog.js';
 import SessionContextForkDialog from '../../../../web/src/components/overlays/SessionContextForkDialog.js';
 import ChannelBindingDialog from '../../../../web/src/components/workspace/gateway/channels/ChannelBindingDialog.js';
+import WorkspaceMigrationDialog from '../../../../web/src/components/workspace/WorkspaceMigrationDialog.js';
 import type { WorkspaceDetailsTarget } from '../../../../web/src/components/workspace/WorkspaceDetailsDialog.js';
 import { useSessionCatalogActions } from '../../../../web/src/hooks/shell/useSessionCatalogActions.js';
 import { useSessionInformationClipboard } from '../../../../web/src/hooks/session/useSessionInformationClipboard.js';
@@ -29,6 +31,7 @@ import { IStorageService, WillSaveStateReason } from '../../../upstream/src/vs/p
 import type { ICommandService } from '../../../upstream/src/vs/platform/commands/common/commands.js';
 import { DeferredPromise } from '../../../upstream/src/vs/base/common/async.js';
 import { ThreadInput } from '../threadInput.js';
+import { threadAttention } from '../threadAttention.js';
 import { ThreadPane, type ThreadEditorOptions } from '../threadPane.js';
 import { workspaceContext } from '../../workspace/workspaceContext.js';
 import { ReactSurface } from '../../react/surface.js';
@@ -43,7 +46,7 @@ import { sessionActionCommands, type SessionAction, type SessionActionHandlers }
 import type { SessionForkSourceSelection } from '../../../../web/src/hooks/shell/useSessionForkDialog.js';
 import { formatDateTime } from '../../../../web/src/utils/format.js';
 
-function NavigationView({ editors, groups, notifications, storage, commands, bindWorkspaceActions, bindSessionActions, bindGatewayActions, bindNavigationActions, catalogReveal, archiveMount }: {
+function NavigationView({ editors, groups, notifications, storage, commands, bindWorkspaceActions, bindSessionActions, bindGatewayActions, bindNavigationActions, catalogReveal, archiveMount, revealFolder }: {
   editors: IEditorService; groups: IEditorGroupsService; notifications: INotificationService;
   storage: IStorageService;
   commands: ICommandService;
@@ -53,6 +56,7 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
   bindNavigationActions: (actions?: SessionNavigationActions) => void;
   catalogReveal?: CatalogRevealRequest;
   archiveMount?: HTMLElement;
+  revealFolder: (target: GatewayWorkspace, nodeId: string, revision: number) => Promise<void>;
 }) {
   const confirm = useWarmConfirm();
   const [archiveWorkspace, setArchiveWorkspace] = useState<string | null>(null);
@@ -62,10 +66,11 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
     next.set(key, (previous.get(key) ?? 0) + 1);
     return next;
   }), []);
+  const [migrationSourceKey, setMigrationSource] = useState<string | null>(null);
   const [workspaceDetails, setWorkspaceDetails] = useState<WorkspaceDetailsTarget | null>(null);
   const [diagnostic, setDiagnostic] = useState<{ title: string; detail: string } | null>(null);
   const [channelTarget, setChannelTarget] = useState<(GatewayWorkspaceRequestTarget & { session_id: string; entryGatewayId: string; sessionTitle?: string; workspaceName: string }) | null>(null);
-  const [activeEditor, setActiveEditor] = useState(() => editors.activeEditor);
+  const unreadSessions = useSyncExternalStore(threadAttention.subscribe, threadAttention.unreadSessions);
   const [selectedSessionKey, setSelectedSessionKey] = useState<string | null>(() => {
     const input = editors.activeEditor;
     return input instanceof ThreadInput && input.owner.workspaceKey
@@ -114,11 +119,23 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
       }
     }));
   }, [editors, storage, invalidateArchive]);
-  const activeSessionCacheKey = activeEditor instanceof ThreadInput && activeEditor.owner.workspaceKey
-    ? sessionScopeKey(activeEditor.owner.workspaceKey, activeEditor.owner.sessionId) : null;
-  const runtime = useNavigationRuntime(created, notifyError, refreshEditors, activeSessionCacheKey);
+  const runtime = useNavigationRuntime(created, notifyError, refreshEditors);
   const selectionIntent = runtime.selectionIntentRef;
   const { state, setStatus, reportError, setActiveSession, clearActiveSession } = runtime;
+  const migrationSource = state.gatewayWorkspaces.find(item => gatewayWorkspaceKey(item) === migrationSourceKey);
+  const setDefaultWorkspace = async (workspaceKey: string) => {
+    const target = requireGatewayWorkspaceRequestTarget(state.gatewayWorkspaces, workspaceKey);
+    const current = state.gatewayWorkspaces.find(item =>
+      item.gateway_id === target.gateway_id && item.connection_kind === 'local' && item.system_default);
+    if (!current) throw new Error(t('navigation.workspace.defaultMissing'));
+    if (!await confirm({
+      title: t('navigation.workspace.setDefault'),
+      message: t('navigation.workspace.confirmDefault', current.name, target.name),
+      confirmText: t('navigation.workspace.setDefault'), danger: false,
+    })) return;
+    await setDefaultGatewayWorkspace(0, workspaceKey, current.workspace_id);
+    setStatus(t('navigation.workspace.defaultChanged', target.name));
+  };
   const archivedTarget = state.gatewayWorkspaces.find(item => gatewayWorkspaceKey(item) === archiveWorkspace)
     ?? state.gatewayWorkspaces.find(item => gatewayWorkspaceKey(item) === state.activeGatewayWorkspaceId)
     ?? (state.gatewayWorkspaces.length === 1 ? state.gatewayWorkspaces[0] : undefined);
@@ -139,6 +156,7 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
   useEffect(() => onGatewayTokenInvalidated(0, () => {
     setArchiveWorkspace(null);
     setWorkspaceDetails(null);
+    setMigrationSource(null);
     setChannelTarget(null);
   }), []);
   useEffect(() => {
@@ -207,7 +225,6 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
       if (selection?.group === group && selection.editor === input) return;
       selectionIntent.current++;
       selection = undefined;
-      setActiveEditor(input);
       setSelectedSessionKey(input instanceof ThreadInput && input.owner.workspaceKey
         ? sessionScopeKey(input.owner.workspaceKey, input.owner.sessionId) : null);
       openRequests.current.clear();
@@ -272,6 +289,7 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
       activeGatewayWorkspaceId={state.activeGatewayWorkspaceId} removingGatewayWorkspaceIds={state.removingGatewayWorkspaceIds}
       workspaceSwitching={state.workspaceSwitching} onActivateWorkspace={activateWorkspace} onSetWorkspaceParent={runtime.setWorkspaceParent}
       onRefreshWorkspaceSessions={runtime.refreshGatewayWorkspaceSessions} onRemoveWorkspace={actions.removeWorkspace}
+      onSetDefaultWorkspace={setDefaultWorkspace} onMigrateWorkspace={setMigrationSource}
       onAddWorkspace={runtime.addManagedGatewayWorkspace} onOpenGatewayControl={() => {
         void commands.executeCommand('boxteam.gateway.connections').catch(cause => reportError(String(cause)));
       }}
@@ -282,7 +300,7 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
       onCopySessionInformation={copySession} onCopyWorkspaceInformation={copyWorkspace} onSelectWorkspaceSession={openSession}
       onPinSession={(workspaceKey, sessionId) => { void openSession(workspaceKey, sessionId, { pinned: true, sideBySide: gesture.current.sideBySide }).catch(cause => reportError(String(cause))); }}
       sessionAttachmentSummaries={state.sessionAttachmentSummaries}
-      activeJobIdsBySession={state.activeJobIdsBySession} unreadSessionKeys={state.unreadSessionKeys}
+      activeJobIdsBySession={state.activeJobIdsBySession} unreadSessionKeys={unreadSessions}
       onCreateSession={actions.createSessionInCatalog}
       onCreateSessionFolder={actions.createSessionFolder} onSessionFolderDeleted={async workspaceKey => {
         await runtime.refreshGatewayWorkspaceSessions(workspaceKey); actions.invalidateSessionCatalog(workspaceKey);
@@ -309,6 +327,9 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
       /> : <p>{archivedTarget ? t('workbench.sessionAction.workspaceUnavailable', archivedTarget.status)
         : t(state.isBootstrapping ? 'thread.archive.loadingSessions' : 'thread.archive.noWorkspace')}</p>}
     </section>, archiveMount) : null}
+    {migrationSource ? <WorkspaceMigrationDialog key={migrationSourceKey} apiPort={0} source={migrationSource}
+      workspaces={state.gatewayWorkspaces} onClose={() => setMigrationSource(null)}
+      onReveal={(target, nodeId, revision) => { void revealFolder(target, nodeId, revision).catch(cause => reportError(String(cause))); }} /> : null}
     <SessionNameDialog open={actions.nameDialog !== null} title={t('navigation.sessions.rename')} label={t('navigation.sessions.name')} initialValue={actions.nameDialog?.initialTitle ?? ''}
       confirmText={t('navigation.save')} submitting={actions.nameDialogSubmitting} error={actions.nameDialogError} onCancel={actions.closeNameDialog} onSubmit={actions.submitNameDialog} />
     <SessionContextForkDialog state={actions.forkDialog} workspaces={state.gatewayWorkspaces} onCancel={actions.closeForkDialog} onSubmit={actions.submitForkDialog} onSelectionChange={actions.updateForkDialogSelection} />
@@ -402,7 +423,8 @@ export class NavigationSurface {
     this.render = (catalogReveal = this.catalogReveal) => { this.catalogReveal = catalogReveal; this.surface.render(<WarmConfirmProvider><NavigationView editors={editors} groups={groups}
       notifications={notifications} storage={storage} commands={commands} bindWorkspaceActions={bindWorkspaceActions} bindSessionActions={bindSessionActions}
       bindGatewayActions={bindGatewayActions} bindNavigationActions={bindNavigationActions} catalogReveal={catalogReveal}
-      archiveMount={this.archiveMount} /></WarmConfirmProvider>); };
+      archiveMount={this.archiveMount}
+      revealFolder={(target, nodeId, revision) => this.revealFolder(target, nodeId, true, revision)} /></WarmConfirmProvider>); };
     this.render();
   }
   focus(): void { this.surface.focus('.session-resource-main-action, button'); }
@@ -435,12 +457,12 @@ export class NavigationSurface {
     if (!this.sessionActions) throw new Error(t('navigation.sessions.navigationClosedAction'));
     await this.sessionActions[action](sessionId, title, workspaceKey, assertAccess, source);
   }
-  revealFolder(target: GatewayWorkspaceRequestTarget, nodeId: string, focus: boolean): Promise<void> {
+  revealFolder(target: GatewayWorkspaceRequestTarget, nodeId: string, focus: boolean, minimumCatalogRevision?: number): Promise<void> {
     this.reveal?.abort(new Error(t('navigation.catalog.revealSuperseded')));
     const controller = this.reveal = new AbortController();
     return new Promise<void>((complete, fail) => {
       controller.signal.addEventListener('abort', () => fail(controller.signal.reason), { once: true });
-      this.render({ target, nodeId, focus, signal: controller.signal, complete, fail });
+      this.render({ target, nodeId, focus, minimumCatalogRevision, signal: controller.signal, complete, fail });
     }).finally(() => {
       controller.abort();
       if (this.reveal === controller) this.reveal = undefined;

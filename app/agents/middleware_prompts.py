@@ -33,11 +33,13 @@ FILESYSTEM_SYSTEM_PROMPT = (
     "Use the available filesystem tools according to their schemas. Read existing files before "
     "editing them, preserve the repository's conventions, and inspect large results in bounded chunks. "
     "Do not grep or glob the .boxteam runtime directory; it contains session logs, streams, and traces. "
-    "Prefer standard workspace-relative paths for every model-facing filesystem path. Use `.` for the "
-    "workspace root and paths such as `src/main.js` for files; this is the unambiguous recommended "
-    "form and stays valid when the workspace moves. Native paths and resource URIs resolve at the fixed target owner; "
+    "Prefer workspace-relative paths. `.` denotes the workspace root directory, not a file to read. "
+    "Use `glob({})` to list the first directory level or supply a nonempty pattern for recursive discovery. "
+    "Pass a specific file path such as `src/main.js` or a resource URI for a file to `read_file`. "
+    "If the intended file is unclear, ask which file to read. "
+    "Native paths and resource URIs resolve at the fixed target owner; "
     "external targets require the target owner's native-directory capability and otherwise fail explicitly without redirection. "
-    "glob({}) lists the first directory level; a nonempty pattern finds files recursively. Results include coverage and truncation_reason. "
+    "File query results include coverage and truncation_reason. "
     "Workspace file URIs returned by glob and grep can be passed unchanged to "
     "read_file, write_file, edit_file, and workspace source-debugging tools. Skill directory/file URIs support glob/read_file/grep "
     "without activation or tracking; only `skill_load` by name activates instructions. "
@@ -59,7 +61,7 @@ FILESYSTEM_SYSTEM_PROMPT = (
 
 FILESYSTEM_TOOL_DESCRIPTIONS = {
     "read_file": (
-        "Read a workspace-relative/native file or reusable resource URI, including exact attachment/tool-output URIs. "
+        "Read one file, not a directory. Use a file path or a resource URI for a file, including exact attachment/tool-output URIs. "
         "Text uses 1-indexed line_offset and optional max_lines. "
         "Images, audio, video and PDFs return multimodal content without pagination; media must fit both byte budgets. "
         "Images return a bounded first-frame preview with EXIF orientation applied; the original file is preserved. "

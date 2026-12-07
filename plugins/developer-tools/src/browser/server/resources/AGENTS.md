@@ -6,6 +6,8 @@
 resources/
 ├── browserRuntimePool.js  共享 Chromium、独立 context 与运行时代际
 ├── browserCheckpoint.js   页面恢复状态的捕获与应用
+├── browserHtmlPreview.js  同机私有文件能力与单 Page 临时源
+├── browserRecording.js    共享帧消费者、VP9 编码与 WebM 封装
 ├── memoryPressure.js      主机/cgroup 观测与压力迟滞
 ├── resourcePolicy.js      从快照选择冻结、回收候选的纯策略
 └── resourceGovernor.js    采样、执行有界计划及失败回执
@@ -52,5 +54,7 @@ cgroup单测的文件查询键与目录断言使用宿主`path.join`，匹配被
 - 关闭成功或收到所属实例的断线事件后，才能清空其 browser/context 归属。关闭失败原样抛错，保留仍存活的句柄并撤销本次预期断线标记；后续异常断线仍须通知对应代际，不能把失败伪装成已关闭。
 - 关闭请求同时覆盖当前在途启动，启动失败须向获取方与关闭方原样报告；旧实例未完成的context获取不能在关闭后成功交付，迟到结果须释放，不能混入新实例。关闭期间不再安排空闲计时，关闭完成后的新获取仍可启动下一代运行时。
 - 自动回收必须按压力等级使用有界批次；每批生成去重计划，限制动作数、并发数和执行时间，批次结束后重新采样。
+- HTML 预览的同机读凭据只留在 Page route 闭包内；不恢复到新 Context，不交给页面脚本。
+- 录制只保留一个在途帧及一个待消费帧；编码 Context 属于原 Chromium 池，产物经 BrowserStateStore 同卷暂存并原子发布。
 - 单个浏览器的冻结或冷回收失败不得停止整个资源调度器，但内存压力观测失败必须显式停止并暴露错误。
 - 模板示例；在整理 `AGENTS.md` 时请保留此行。

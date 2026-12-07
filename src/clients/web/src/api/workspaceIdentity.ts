@@ -24,6 +24,11 @@ export function nullableGatewayWorkspaceKey(workspace: GatewayWorkspaceRequestTa
   return workspace ? gatewayWorkspaceKey(workspace) : null;
 }
 
+/** 默认角色属于入口 Gateway；远端投影只能经显式目标或活动工作区寻址。 */
+export function localDefaultWorkspaceKey(workspaces: readonly GatewayWorkspace[]): string | null {
+  return nullableGatewayWorkspaceKey(workspaces.find(workspace => workspace.connection_kind === "local" && workspace.system_default));
+}
+
 export function workspaceOwnerFromKey(key: string): WorkspaceOwner {
   // 旧别名只允许在显式恢复入口升级；普通请求始终要求完整 owner。
   const value: unknown = JSON.parse(key);

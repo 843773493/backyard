@@ -8,6 +8,7 @@ import MarkdownContent, {
 } from "./MarkdownContent";
 import { ProcessActivity } from "./turn/TurnActivitySummary";
 import OriginalToolRow from "./ToolRow";
+import { responseItemsToTimelineItems } from "../../state/timeline/responseItems";
 import ProgressiveUserMessage, {
   LARGE_USER_MESSAGE_RENDER_LIMIT,
 } from "./turn/ProgressiveUserMessage";
@@ -108,7 +109,37 @@ describe("渐进 Markdown 渲染", () => {
 });
 
 describe("折叠详情按需解析", () => {
-  test("工具详情加载失败时展开并显示原因，而不是静默停在折叠态", async () => {
+  test("后续思考更新不补读已展开的实时工具失败结果", async () => {
+    const parts = [{
+      id: "live-read", kind: "tool_result" as const, projection: "streaming" as const,
+      status: "failed" as const, tool_call_id: "read-call", tool_name: "read_file",
+      result: "目录不能作为文件读取", source: { message_sequence: 0, model_call_id: "model-first" },
+    }];
+    const row = () => {
+      const [item] = responseItemsToTimelineItems(parts);
+      if (item.kind !== "aggregated_tool") throw new Error("缺少实时工具行");
+      return <ToolRow showRawDetails={false} item={item}
+        onLoadDetails={async () => { loads++; }} />;
+    };
+    let loads = 0;
+    let renderer!: ReactTestRenderer;
+    await act(async () => { renderer = create(row()); });
+    const header = () => renderer.root.findByProps({ className: "chat-tool-summary" });
+    try {
+      await act(async () => { header().props.onClick(); });
+      // 后续流帧会重新派生工具行以及补读回调。
+      await act(async () => { renderer.update(row()); });
+      expect(loads).toBe(0);
+      expect(header().props["aria-expanded"]).toBe(true);
+      expect(header().props["aria-busy"]).toBe(false);
+      expect(renderer.root.findByProps({ className: "chat-tool-preview" }).children.join(""))
+        .toContain("目录不能作为文件读取");
+    } finally { act(() => renderer.unmount()); }
+  });
+
+  test("历史工具摘要在补读时保留预览，补读失败后显示原因", async () => {
+    let rejectDetails!: (reason: Error) => void;
+    const load = new Promise<void>((_, reject) => { rejectDetails = reject; });
     let renderer: ReactTestRenderer | null = null;
     await act(async () => {
       renderer = create(
@@ -120,15 +151,18 @@ describe("折叠详情按需解析", () => {
             toolName: "custom_tool",
             toolCallId: "call-load-failure",
             inputText: "",
-            resultText: "",
+            resultText: "已有错误摘要",
             timestamp: null,
             rawStart: {},
             rawEnd: {},
             active: false,
+            failed: true,
+            responseSources: [{
+              id: "tool-load-failure", kind: "tool_result", projection: "summary",
+              source: { item_id: "item-tool-load-failure", message_sequence: 1 },
+            }],
           }}
-          onLoadDetails={async () => {
-            throw new Error("详情读取超时");
-          }}
+          onLoadDetails={() => load}
         />,
       );
     });
@@ -138,8 +172,12 @@ describe("折叠详情按需解析", () => {
       await summary.props.onClick();
     });
 
-    // 失败必须可见：展开且带 role=alert 的原因文案，不能只留下停止的转圈。
     expect(summary.props["aria-expanded"]).toBe(true);
+    expect(summary.props["aria-busy"]).toBe(true);
+    expect(renderer!.root.findByProps({ className: "chat-tool-preview" }).children.join("")).toContain("已有错误摘要");
+    expect(renderer!.root.findByProps({ className: "codicon codicon-error" })).toBeTruthy();
+    await act(async () => { rejectDetails(new Error("详情读取超时")); });
+    expect(summary.props["aria-busy"]).toBe(false);
     const alert = renderer!.root.findAll(
       (node) => node.props.role === "alert",
     );

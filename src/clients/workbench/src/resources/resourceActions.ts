@@ -76,7 +76,8 @@ export async function resourceReference(resource: URI, resourceOwner?: ResourceR
     });
     assertAccess();
     const sameScope = address.scope === 'workspace' ? address.scope_id === owner.workspaceId
-      : (configuration || resource.scheme === 'boxteam') && address.kind === 'config'
+      : resource.scheme === 'boxteam-file' && address.scope === 'gateway' && address.kind === 'files' && address.scope_id === owner.gatewayId
+        || (configuration || resource.scheme === 'boxteam') && address.kind === 'config'
         && (address.scope === 'inline' || address.scope === 'user' || address.scope === 'gateway' && address.scope_id === owner.gatewayId)
         || resource.scheme === 'boxteam-source' && address.scope === 'gateway' && address.kind === 'skills' && address.scope_id === owner.gatewayId;
     if (address.gateway_id !== owner.gatewayId || !sameScope) {

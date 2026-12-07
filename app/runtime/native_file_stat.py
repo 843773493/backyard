@@ -1,4 +1,4 @@
-"""按原 Node/libuv 的创建时间语义读取平台文件元数据。"""
+"""读取标准 stat 未覆盖的平台文件元数据。"""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import errno
 import math
 import os
 import sys
+from functools import cache
 from pathlib import Path
 
 
@@ -49,3 +50,23 @@ def birthtime_milliseconds(path: Path, metadata: os.stat_result, *, follow_symli
         raise OSError(error, os.strerror(error), str(path))
     # libuv 对成功 statx 直接读取零初始化 btime；文件系统未提供出生时间时保留其 0。
     return date_milliseconds(result.btime.seconds * 1_000_000_000 + result.btime.nanoseconds)
+
+
+@cache
+def _darwin_listxattr():
+    import ctypes
+
+    query = ctypes.CDLL(None, use_errno=True).listxattr
+    query.argtypes = (ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int)
+    query.restype = ctypes.c_ssize_t
+    return query, ctypes.get_errno
+
+
+def require_no_darwin_extended_attributes(path: Path) -> None:
+    """macOS 的 shutil 不交付扩展属性（包括 Finder metadata、资源叉）。"""
+    query, get_errno = _darwin_listxattr()
+    size = query(os.fsencode(path), None, 0, 1)  # XATTR_NOFOLLOW
+    if size > 0:
+        raise ValueError(f"工作区条目包含无法保真的扩展属性: {path}")
+    if size < 0 and (error := get_errno()) != errno.ENOTSUP:
+        raise OSError(error, os.strerror(error), str(path))

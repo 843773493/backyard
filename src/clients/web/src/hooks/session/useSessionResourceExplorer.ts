@@ -886,6 +886,8 @@ export function useSessionResourceExplorer({
     workspaceId: string,
     parentNodeId?: string | null,
     append = false,
+    minimumCatalogRevision?: number,
+    signal?: AbortSignal,
   ): Promise<SessionCatalogPage | undefined> => {
     const outbox = readCatalogOutbox(workspaceId);
     const parent = outbox ? catalogOutboxParentCreation(outbox, parentNodeId ?? null) : null;
@@ -893,7 +895,7 @@ export function useSessionResourceExplorer({
     const resolvedParent = parent?.parentNodeId ?? parentNodeId ?? null;
     try {
       const pages = await refreshCatalogWorkspace(workspaceId, {
-        additionalParentNodeIds: [resolvedParent], reuseConfirmedBranches: true,
+        additionalParentNodeIds: [resolvedParent], reuseConfirmedBranches: true, minimumCatalogRevision, signal,
         ...(append ? { appendParentNodeId: resolvedParent } : {}),
       });
       return pages.find((page) => page.parent_node_id === resolvedParent);
@@ -1006,6 +1008,8 @@ export function useSessionResourceExplorer({
     workspaceId: string,
     parentNodeId: string | null,
     targetNodeId: string,
+    minimumCatalogRevision = 0,
+    signal?: AbortSignal,
   ) => {
     const key = branchKey(workspaceId, parentNodeId);
     const pendingRequest = [...branchInFlightRequestsRef.current.entries()]
@@ -1014,15 +1018,16 @@ export function useSessionResourceExplorer({
       await pendingRequest;
     }
     const loaded = branchesRef.current.get(key);
-    if (loaded?.items.some((item) => item.node_id === targetNodeId)) {
+    if (loaded && (loaded.catalog_revision ?? 0) >= minimumCatalogRevision
+      && loaded.items.some((item) => item.node_id === targetNodeId)) {
       return;
     }
     let refreshedPage: SessionCatalogPage | undefined;
-    if (loaded && !loaded.cursor) {
+    if (loaded && (!loaded.cursor || (loaded.catalog_revision ?? 0) < minimumCatalogRevision)) {
       // “已加载且没有 cursor”只代表某个时间点的完整第一页，不代表目标节点
       // 永远不存在。创建会话、目录移动等操作可能刚刚更新了权威索引，此时
       // 必须重新读取该分支，再决定目标确实不存在并报告错误。
-      refreshedPage = await loadBranch(workspaceId, parentNodeId);
+      refreshedPage = await loadBranch(workspaceId, parentNodeId, false, minimumCatalogRevision, signal);
       if (refreshedPage?.items.some((item) => item.node_id === targetNodeId)) {
         return;
       }
@@ -1040,7 +1045,7 @@ export function useSessionResourceExplorer({
       );
     }
     const visitedCursors = new Set<string>();
-    let page = effectiveLoaded ?? await loadBranch(workspaceId, parentNodeId);
+    let page = effectiveLoaded ?? await loadBranch(workspaceId, parentNodeId, false, minimumCatalogRevision, signal);
     while (page && !page.items.some((item) => item.node_id === targetNodeId)) {
       if (!page.cursor) {
         throw new Error(t('navigation.catalog.revealNodeMissingAtEnd', workspaceId, targetNodeId));
@@ -1049,7 +1054,7 @@ export function useSessionResourceExplorer({
         throw new Error(t('navigation.catalog.cursorCycle', workspaceId, page.cursor));
       }
       visitedCursors.add(page.cursor);
-      page = await loadBranch(workspaceId, parentNodeId, true);
+      page = await loadBranch(workspaceId, parentNodeId, true, minimumCatalogRevision, signal);
     }
   }, [loadBranch]);
 
@@ -1094,6 +1099,8 @@ export function useSessionResourceExplorer({
     workspaceId: string,
     breadcrumbNodeIds: string[],
     targetKind: "folder" | "session",
+    minimumCatalogRevision?: number,
+    signal?: AbortSignal,
   ) => {
     const idsToExpand = new Set<string>([`workspace:${workspaceId}`]);
     const currentNavigation = navigationRef.current;
@@ -1109,7 +1116,8 @@ export function useSessionResourceExplorer({
     }
     let parentNodeId: string | null = null;
     for (const [index, nodeId] of breadcrumbNodeIds.entries()) {
-      await loadBranchUntilNode(workspaceId, parentNodeId, nodeId);
+      signal?.throwIfAborted();
+      await loadBranchUntilNode(workspaceId, parentNodeId, nodeId, minimumCatalogRevision, signal);
       const isTarget = index === breadcrumbNodeIds.length - 1;
       if (!isTarget || targetKind === "folder") {
         idsToExpand.add(`catalog:${workspaceId}:${nodeId}`);
@@ -1120,7 +1128,7 @@ export function useSessionResourceExplorer({
     if (targetKind === "folder" && breadcrumbNodeIds.length > 0) {
       await loadBranch(
         workspaceId,
-        breadcrumbNodeIds[breadcrumbNodeIds.length - 1],
+        breadcrumbNodeIds[breadcrumbNodeIds.length - 1], false, minimumCatalogRevision, signal,
       );
     }
   }, [loadBranch, loadBranchUntilNode]);

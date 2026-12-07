@@ -60,7 +60,10 @@ def test_deferred_name_rejection_is_safe_business_input(
     assert "debug-secret" not in str(failure) and "input_value" not in str(failure)
     assert isinstance(failure.__cause__, ValidationError)
     assert failure.__cause__.errors()[0]["input"] == value.strip()
-    assert sum(bool(record.exc_info and record.exc_info[1] is failure.__cause__) for record in caplog.records) == 1
+    error_code = failure.__cause__.errors()[0]["type"]
+    diagnostics = [record.getMessage() for record in caplog.records if "stage=node-debug-configuration-name" in record.getMessage()]
+    assert len(diagnostics) == 1 and error_code in diagnostics[0]
+    assert "debug-secret" not in diagnostics[0] and "input_value" not in diagnostics[0]
     assert _configuration(configuration_factory, name="  入口调试  ").name == "入口调试"
 
 
@@ -155,19 +158,16 @@ def test_whitespace_name_keeps_existing_business_rejection_without_write(
 def test_diagnostic_sink_failure_does_not_replace_naming_rejection(
     configuration_factory: NodeDebugConfigurationFactory, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    original_errors: list[ValidationError] = []
     sink_error = OSError(5, "日志不可写", "/private/debug-secret/service.log")
+    sink = Mock(side_effect=sink_error)
 
-    def fail_log(*args: object, **kwargs: object) -> None:
-        error = kwargs["exc_info"]
-        assert isinstance(error, ValidationError)
-        original_errors.append(error)
-        raise sink_error
-
-    monkeypatch.setattr(failures.logger, "error", fail_log)
+    monkeypatch.setattr(failures.logger, "error", sink)
     with pytest.raises(ValueError) as captured:
         _configuration(configuration_factory, name=NATIVE_PATHS[0] * 40)
     assert "diagnostic_sink_error=OSError" in str(captured.value)
     assert "debug-secret" not in str(captured.value)
-    assert len(original_errors) == 1 and captured.value.__cause__ is original_errors[0]
-    assert str(sink_error) in "\n".join(original_errors[0].__notes__)
+    sink.assert_called_once()
+    cause = captured.value.__cause__
+    assert isinstance(cause, ValidationError)
+    assert cause.errors()[0]["type"] == "string_too_long"
+    assert str(sink_error) in "\n".join(cause.__notes__)

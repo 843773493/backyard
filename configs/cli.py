@@ -13,7 +13,7 @@ from typing import cast
 from boxteam_plugin_sdk.logging_contract import load_runtime_log_contract
 from dotenv import load_dotenv
 
-from app.core.path_utils import resolve_boxteam_home
+from app.core.path_utils import resolve_boxteam_home, resolve_default_workspace_root
 from app.core.user_storage_migration import migrate_user_storage_layout
 from configs.diagnostics import diagnose_configuration, diagnostic_error
 from configs.gateway_development_assets import install_gateway_development_assets
@@ -50,13 +50,7 @@ def _layout_schema_sources(
     )
 
 
-def _prepare_storage(*, home: Path, boxteam_home: Path, preview: bool = False) -> None:
-    configured_default_workspace = os.environ.get("BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT")
-    default_workspace_root = (
-        Path(configured_default_workspace or boxteam_home / "boxteam_workspace")
-        .expanduser()
-        .resolve()
-    )
+def _prepare_storage(*, home: Path, boxteam_home: Path, default_workspace_root: Path, preview: bool = False) -> None:
     migrate_user_storage_layout(
         home=home,
         boxteam_home=boxteam_home,
@@ -70,6 +64,7 @@ def _prepare_startup_configuration(
     home: Path,
     boxteam_home: Path,
     config_root: Path,
+    gateway_root: Path,
     workspace: Path | None,
     project_root: Path | None,
     preview: bool = False,
@@ -85,10 +80,14 @@ def _prepare_startup_configuration(
     from configs.maintenance.startup import _registry, prepare_startup_migrations
 
     gateway_schema, workspace_schema = _layout_schema_sources(project_root)
-    gateway_root = (Path(os.environ["BOXTEAM_GATEWAY_ROOT"]) if os.environ.get("BOXTEAM_GATEWAY_ROOT")
-                    else boxteam_home / "state/gateway").expanduser().resolve()
     default_home = boxteam_home == (home / ".boxteams").resolve()
-    default_root = Path(os.environ.get("BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT") or boxteam_home / "boxteam_workspace")
+    registered = _registry(gateway_root)
+    bootstrap_item = next((
+        item for item in cast(list[dict[str, object]], registered["targets"])
+        if item.get("owner") == "system" and item.get("connection_kind") == "local"
+    ), None) if registered is not None else None
+    default_root = (Path(cast(str, bootstrap_item["root_path"]))
+                    if bootstrap_item is not None else resolve_default_workspace_root(boxteam_home))
     legacy_gateway_root = default_root.expanduser().resolve() / ".boxteam/gateway"
     old_sources = [home / ".boxteam" / name for name in ("boxteam.jsonc", "config.schema.jsonc", "web_ui_settings.json")]
     old_sources.append(legacy_gateway_root)
@@ -122,7 +121,7 @@ def _prepare_startup_configuration(
         workspace_root=root, workspace_schema_path=workspace_schema,
     )) is not None]
     if default_home:
-        _prepare_storage(home=home, boxteam_home=boxteam_home, preview=True)
+        _prepare_storage(home=home, boxteam_home=boxteam_home, default_workspace_root=default_root, preview=True)
     layout_required = user_plan is not None or bool(workspace_plans) or default_home and any(path.exists() for path in old_sources)
     migrated_user = migrated_workspace = False
     if layout_required:
@@ -157,7 +156,7 @@ def _prepare_startup_configuration(
                             _lock_databases([legacy_gateway_root / "gateway.sqlite"], source_access)
                     else:
                         _lock_databases([legacy_gateway_root / "gateway.sqlite"], stack)
-                _prepare_storage(home=home, boxteam_home=boxteam_home)
+                _prepare_storage(home=home, boxteam_home=boxteam_home, default_workspace_root=default_root)
             migrated_user = migrate_legacy_user_configuration(
                 config_root=config_root, gateway_schema_path=gateway_schema,
                 workspace_schema_path=workspace_schema,
@@ -172,7 +171,8 @@ def _prepare_startup_configuration(
         preview=preview, allow_incompatible_workspaces=allow_incompatible_workspaces,
     )
     return {"migrated_user_layout": migrated_user, "migrated_workspace_layout": migrated_workspace,
-            "upgrades": upgrades}
+            "upgrades": upgrades,
+            **({"default_workspace_bootstrap_path": str(default_root)} if registered is None and not preview else {})}
 
 
 def _validate_installed_configuration(
@@ -309,6 +309,7 @@ def main() -> None:
     parser.add_argument("--workspace", type=Path)
     parser.add_argument("--migration-workspace", type=Path, action="append", default=[])
     parser.add_argument("--preview", action="store_true")
+    parser.add_argument("--gateway-startup", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--verify-remote", action="store_true", help="身份预检时通过既有凭据和 SSH 隧道只读核验远端，不自动配对或启动服务")
     parser.add_argument("--recovery-output", type=Path, help="身份迁移成功后导出供客户端显式导入的恢复材料")
     parser.add_argument("--restore", action="store_true", help="恢复对应维护操作最近一次迁移的原件")
@@ -321,6 +322,10 @@ def main() -> None:
         help="显式用普通静态模板重建 Gateway 与 Workspace 用户配置",
     )
     args = parser.parse_args()
+    if args.gateway_startup and (
+        args.action not in {"initialize", "install-source-development"} or args.preview or args.force or args.workspace
+    ):
+        parser.error("--gateway-startup 仅用于启动所属 Gateway，不执行显式维护")
     if args.verify_remote and args.action not in {"preview-workspace-identity", "migrate-workspace-identity"}:
         parser.error("--verify-remote 只用于工作区身份维护")
     if args.recovery_output is not None and args.action != "migrate-workspace-identity":
@@ -357,10 +362,12 @@ def main() -> None:
         return
     startup = {}
     if args.action in {"initialize", "install-source-development", "migrate"}:
+        gateway_root = Path(os.environ.get("BOXTEAM_GATEWAY_ROOT") or boxteam_home / "state/gateway").expanduser().resolve()
         startup = _prepare_startup_configuration(
             home=home,
             boxteam_home=boxteam_home,
             config_root=config_root,
+            gateway_root=gateway_root,
             workspace=args.workspace,
             project_root=project_root,
             preview=args.preview,
@@ -451,13 +458,14 @@ def main() -> None:
     if args.action == "install-source-development":
         local_only = _environment_flag(DEV_LOCAL_ONLY_ENV)
         development_root = cast(Path, project_root)
+        bootstrap_workspace = startup.get("default_workspace_bootstrap_path")
         installation = install_source_development_configuration(
             project_root=development_root,
             config_root=config_root,
             local_only=local_only,
             force=args.force,
             bundled_packages=args.bundled_plugins,
-            workspace_root=args.workspace,
+            workspace_root=args.workspace or (Path(bootstrap_workspace) if args.gateway_startup and isinstance(bootstrap_workspace, str) else None),
         )
         gateway_development_assets = _environment_flag(
             GATEWAY_DEVELOPMENT_ASSETS_ENV

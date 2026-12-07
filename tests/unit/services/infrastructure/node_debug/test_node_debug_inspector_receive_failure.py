@@ -63,4 +63,5 @@ async def test_plugin_transport_io_error_reaches_pending_inspector_command(
     assert "PermissionError" in str(caught.value) and "errno=13" in str(caught.value)
     assert runtime.inspector.pending_commands == {}
     assert runtime.status == "failed"
-    assert any(record.exc_info and record.exc_info[1] is native for record in caplog.records)
+    assert native.filename not in str(caught.value)
+    assert sum(str(native) in record.getMessage() for record in caplog.records) == 1

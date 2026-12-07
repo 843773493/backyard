@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import AsyncMock
+from urllib.parse import urlencode
 
 import pytest
+from starlette.websockets import WebSocket
 
+from app.api import node_debug
 from app.schemas.internal_v2.node_debug import (
     NodeDebugDebuggerContributionDTO,
     NodeDebugStateDTO,
@@ -24,6 +28,7 @@ from app.services.infrastructure.node_debug.runtime_state import (
     DebugDelivery,
     NodeDebugPluginRuntimeProtocol,
     NodeDebugRuntime,
+    confirm_target_exit,
 )
 from app.services.infrastructure.node_debug.service import NodeDebugService
 from app.services.infrastructure.node_debug.session import lifecycle_entry
@@ -126,6 +131,58 @@ async def test_close_without_exit_observation_still_rejects_unknown_target(
     assert not runtime.target_exited
     assert runtime.status == "reconcile_required"
     assert events.pending_count == 0, "停止结果未知不能伪造终态"
+
+
+async def test_dap_receives_exit_published_during_websocket_handshake(
+    service: NodeDebugService, runtimes: tuple[NodeDebugRuntime, NodeDebugRuntime],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime = runtimes[0]
+    binding = node_debug_binding_snapshot()
+    runtime.debugger_binding = binding
+    service._runtimes[_OWNER] = runtime
+    monkeypatch.setattr(service, "_workspace_id", binding.workspace_id)
+    monkeypatch.setattr(node_debug, "verify_local_token", lambda _token: None)
+    frames: list[dict[str, object]] = []
+    terminated = asyncio.Event()
+    connected = False
+    initialized = False
+
+    async def receive() -> dict:
+        nonlocal connected, initialized
+        if not connected:
+            connected = True
+            return {"type": "websocket.connect"}
+        if not initialized:
+            initialized = True
+            await asyncio.sleep(0)  # 先给已登记的终态投递一次运行机会。
+            return {"type": "websocket.receive", "text": '{"seq":1,"type":"request","command":"initialize"}'}
+        await terminated.wait()
+        return {"type": "websocket.disconnect", "code": 1000}
+
+    async def send(message: dict) -> None:
+        if message["type"] == "websocket.accept":
+            confirm_target_exit(runtime, 0)
+        elif message["type"] == "websocket.send":
+            frame = json.loads(message["text"])
+            frames.append(frame)
+            if frame.get("event") == "terminated":
+                terminated.set()
+
+    target = {"gateway_id": binding.gateway_id, "workspace_id": binding.workspace_id,
+              "session_id": runtime.session_id, "thread_id": runtime.thread_id}
+    socket = WebSocket({
+        "type": "websocket", "query_string": urlencode(target).encode(),
+        "headers": [(b"x-boxteam-gateway-id", binding.gateway_id.encode()),
+                    (b"x-boxteam-workspace-id", binding.workspace_id.encode())],
+    }, receive, send)
+    async with asyncio.timeout(2):
+        await node_debug.node_debug_dap(socket, runtime.run_id, service)
+    assert [(frame["type"], frame.get("event") or frame.get("command")) for frame in frames] == [
+        ("response", "initialize"), ("event", "exited"), ("event", "terminated"),
+    ]
+    assert frames[0]["success"] is True
+    assert not runtime.dap_subscribers
 
 
 async def test_close_captures_start_before_runtime_exists_and_drains_other_owner(

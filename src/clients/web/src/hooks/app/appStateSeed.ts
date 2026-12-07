@@ -1,9 +1,6 @@
 import { createDefaultWebUiSettings } from "../../state/uiSettings/preferences";
 import { DEFAULT_BACKEND_PORT } from "../../api";
 import type { AppState } from "../../types/frontend";
-import {
-  readUnreadSessionKeys,
-} from "../../state/storage";
 
 // 首次渲染只用默认展示设置；异步引导随后从浏览器 IndexedDB 读取偏好。
 export const INITIAL_APP_STATE: AppState = {
@@ -48,7 +45,6 @@ export const INITIAL_APP_STATE: AppState = {
   pendingConversations: new Map(),
   pendingQueueVersions: new Map(),
   activeJobIdsBySession: new Map(),
-  unreadSessionKeys: readUnreadSessionKeys(),
   status: "准备就绪",
   error: null,
   isBootstrapping: true,

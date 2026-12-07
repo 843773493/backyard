@@ -98,7 +98,6 @@ function state(currentSession: Session | null): AppState {
     eventQueuesBySession: new Map(),
     pendingConversations: new Map(),
     activeJobIdsBySession: new Map(),
-    unreadSessionKeys: new Set(),
     sessionAttachmentSummaries: new Map(),
     sessionsByWorkspace: new Map(),
     sessionGatewayWorkspaceById: new Map(),

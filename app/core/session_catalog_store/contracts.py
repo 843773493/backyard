@@ -28,7 +28,7 @@ from app.core.session_catalog_store.validators import (
 )
 
 SessionKind = Literal["normal", "context_fork"]
-SessionCreationPurpose = SessionKind
+SessionCreationPurpose = Literal["normal", "context_fork", "workspace_copy"]
 
 
 class SessionGenerationOriginDTO(BaseModel):

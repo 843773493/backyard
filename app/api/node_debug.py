@@ -42,10 +42,10 @@ from app.schemas.internal_v2.node_debug import (
     NodeDebugStateDTO,
 )
 from app.schemas.internal_v2.sse import event_responses
-from app.services.infrastructure.node_debug.runtime_state import DebugDelivery
 from app.services.infrastructure.node_debug.service import NodeDebugService
 from app.services.infrastructure.node_debug.session.dap_protocol import (
     NodeDebugDAPSession,
+    NodeDebugDAPUnavailable,
 )
 
 # NodeDebug API 接收 Session-only 或显式 canonical SessionThread 身份；
@@ -103,20 +103,21 @@ async def node_debug_dap(
             or workspace_id != expected_workspace or not session_id or not thread_id):
         await websocket.close(code=1008, reason="debug owner identity mismatch")
         return
-    if service._workspace_id != workspace_id:
-        await websocket.close(code=1008, reason="debug workspace owner unavailable")
+    try:
+        dap = service.open_dap(gateway_id=gateway_id, workspace_id=workspace_id,
+                               session_id=session_id, thread_id=thread_id, run_id=run_id)
+    except NodeDebugDAPUnavailable as error:
+        await websocket.close(code=1008, reason=str(error))
         return
-    runtime = service._runtimes.get((session_id, thread_id))
-    if (runtime is None or runtime.run_id != run_id or runtime.debugger_binding is None
-            or runtime.debugger_binding.gateway_id != gateway_id
-            or runtime.debugger_binding.workspace_id != workspace_id):
-        await websocket.close(code=1008, reason="debug run owner mismatch")
-        return
-    await websocket.accept()
-    dap = NodeDebugDAPSession(service, runtime)
-    queue = DebugDelivery()
-    runtime.dap_subscribers.add(queue)
+    # owner 先注册观察，再等待握手；其间产生的控制或终态不能丢。
+    with dap:
+        await websocket.accept()
+        await _pump_dap(websocket, dap)
+
+
+async def _pump_dap(websocket: WebSocket, dap: NodeDebugDAPSession) -> None:
     sending = asyncio.Lock()
+    initialized = asyncio.Event()
 
     async def send(message: dict[str, object]) -> None:
         async with asyncio.timeout(10):
@@ -128,26 +129,21 @@ async def node_debug_dap(
             message = json.loads(await websocket.receive_text())
             response = await dap.dispatch(message)
             await send(response)
+            if response["command"] == "initialize":
+                initialized.set()
             if isinstance(message, dict) and message.get("command") == "launch":
                 await send(dap.event("initialized", {}))
 
     async def send_events() -> None:
-        while True:
-            dropped, event = await queue.read()
-            if dropped:
-                await send(dap.event("output", {"category": "console", "output": f"[调试输出缺口：省略 {dropped} 条]\n"}))
-            if event is None:
-                if queue.closed.is_set():
-                    return
-                continue
-            name = event.get("event")
-            body = event.get("body")
-            if isinstance(name, str) and isinstance(body, dict):
-                await send(dap.event(name, body))
+        # 握手前登记的终态先保存在 owner 队列，等 DAP 初始化回执发完才交付。
+        await initialized.wait()
+        async with aclosing(dap.events()) as source:
+            async for event in source:
+                await send(event)
 
     try:
-        await run_channel(receive_requests(), send_events(), queue.closed.wait())
-        if queue.closed.is_set():
+        await run_channel(receive_requests(), send_events(), dap.wait_overloaded())
+        if dap.overloaded:
             async with asyncio.timeout(2):
                 await websocket.close(code=1013, reason="dap_observer_overloaded")
     except WebSocketDisconnect:
@@ -157,12 +153,8 @@ async def node_debug_dap(
             await websocket.close(code=1013, reason="dap_observer_stalled")
     except (json.JSONDecodeError, TypeError, ValueError, RuntimeError) as error:
         if websocket.client_state.name == "CONNECTED":
-            await websocket.send_json({"seq": dap._next_seq(), "type": "event", "event": "output",
-                "body": {"category": "stderr", "output": f"DAP 请求失败：{error}\n"}})
+            await websocket.send_json(dap.event("output", {"category": "stderr", "output": f"DAP 请求失败：{error}\n"}))
             await websocket.close(code=1008, reason="invalid DAP request")
-    finally:
-        runtime.dap_subscribers.discard(queue)
-        queue.close(discard=True)
 
 
 @router.get(

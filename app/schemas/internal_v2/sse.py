@@ -33,7 +33,10 @@ from app.schemas.internal_v2.mcp import (
     McpServerListResponseDTO,
 )
 from app.schemas.internal_v2.message import ExecutionSteerReceiptDTO
-from app.schemas.internal_v2.message_stream import TranscriptPositionDTO
+from app.schemas.internal_v2.message_stream import (
+    TranscriptPositionDTO,
+    TranscriptSettledDTO,
+)
 from app.schemas.internal_v2.node_debug import NodeDebugStateDTO
 from app.schemas.internal_v2.pending_request import PendingRequestListDTO
 from app.schemas.internal_v2.persistent_task import (
@@ -44,6 +47,7 @@ from app.schemas.internal_v2.session import (
     ThreadCompactionStatusDTO,
     ThreadSelectionDTO,
 )
+from app.schemas.internal_v2.session_navigation.copy_scope import WorkspaceCopyProgress
 from app.schemas.internal_v2.session_navigation.operations import NavigationSnapshotDTO
 from app.schemas.internal_v2.tool_test import ToolTestRunDTO, ToolTestUnconfirmedDTO
 from app.schemas.internal_v2.trace import TraceEventDTO
@@ -75,7 +79,9 @@ SSE_EVENT_MODELS: dict[str, type[BaseModel]] = {
         McpConnectionOperationResponseDTO,
         TraceEventDTO,
         TranscriptPositionDTO,
+        TranscriptSettledDTO,
         NavigationSnapshotDTO,
+        WorkspaceCopyProgress,
         WorkspaceResourceChangesDTO,
         UserQuestionSummaryDTO,
         WorkspaceFileChangeBatchDTO,

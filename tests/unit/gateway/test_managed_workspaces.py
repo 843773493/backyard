@@ -613,7 +613,7 @@ async def test_remove_direct_managed_workspace_rejects_default_and_external_targ
         activate=False,
     )
 
-    with pytest.raises(PermissionError, match="默认工作区"):
+    with pytest.raises(PermissionError, match="请先将其他工作区设为默认"):
         await remove_direct_managed_workspace(registry, "00000000-0000-4000-8000-000000000001", controller=controlled_controller_factory(registry), request_id="default")
     with pytest.raises(ValueError, match="直接托管"):
         await remove_direct_managed_workspace(registry, "00000000-0000-4000-8000-000000000002", controller=controlled_controller_factory(registry), request_id="external")

@@ -1102,7 +1102,9 @@ def _build_app_container(
         events=TaskObservation(job_event_bus.event_channel_service, workspace_id), clock=clock_ports.wall,
         workspace_root=resolved_workspace_root, saver=checkpointer, job_events=job_event_bus,
         goals=goal_service, jobs=job_service, generation=session_generation_service, messages=message_service, trace=trace_event_store,
+        publish_thread_settled=message_stream_store.publish_thread_settled,
     )
+    job_service.bind_thread_handoff_observer(persistent_task_runtime.observe_thread_handoff)
     persistent_task_service = PersistentTaskService(runtime=persistent_task_runtime, sessions=session_service)
     dependency_provider.set_persistent_task_service(persistent_task_service)
 

@@ -37,3 +37,7 @@
 
 .composer-read-only { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 4px 8px; color: var(--bt-text-muted); }
 .composer-read-only > button { margin-inline-start: auto; }
+
+.native-thread-layout.browser-maximized > .native-thread-conversation { display: none; }
+.native-thread-layout.browser-maximized > .native-thread-browser { flex-grow: 1 !important; border-left: 0; }
+.native-thread-browser > .workspace-runtime-preview { flex: 1 1 0; min-height: 0; border: 0; }

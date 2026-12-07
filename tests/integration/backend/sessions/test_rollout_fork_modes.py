@@ -3157,6 +3157,8 @@ async def test_successor_fork_keeps_original_a_and_b_history_after_both_sources_
     assert (await fork_context.sessions.list(limit=100)).total == 1
 
     # A、B 物理节点均已删除；冷 Saver 只从 C 本地读取两种原执行 scope。
+    catalog = fork_context.sessions.path_resolver.catalog_store
+    assert catalog.get_model_cache_affinity_id(current.session_id, workspace_id=current.workspace_id) == original_nodes[0][0]
     cold = RolloutCheckpointSaver(fork_context.sessions.path_resolver.sessions_root)
     for snapshot, registration, activation, details, resource_payload in expected_history:
         assert cold._storage.assemblies.get_context_assembly(
@@ -5166,6 +5168,9 @@ async def test_distinct_live_fork_owners_verify_scope_before_capture(
                 target_catalog.get_creation_record(key)
         else:
             result = await target_context.forks.fork(request)
+            assert target_catalog.get_model_cache_affinity_id(
+                result.session.session_id, workspace_id=target.workspace_id,
+            ) == result.session.session_id
             assert result.export_release is not None and result.export_release.state == "confirmed"
             assert len(result.resources) == 1 and result.resources[0].action == "copy_snapshot"
             assert result.resources[0].availability == "available"

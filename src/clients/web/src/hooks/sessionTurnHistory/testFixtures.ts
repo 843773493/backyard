@@ -154,7 +154,6 @@ export function appState(): AppState {
     pendingConversations: new Map(),
     pendingQueueVersions: new Map(),
     activeJobIdsBySession: new Map(),
-    unreadSessionKeys: new Set(),
     sessionAttachmentSummaries: new Map(),
     turnTimelinesBySession: new Map(),
     sessionHistoryReloadNonce: 0,

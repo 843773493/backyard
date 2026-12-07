@@ -13,7 +13,7 @@ import {
   resolveWorkspaceFileReferences,
 } from "../../api";
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
-import type { WorkspaceFileDownloadTarget } from "../../api/workspaceFilesystem";
+import { getWorkspaceRawFileMimeType, type WorkspaceFileDownloadTarget } from "../../api/workspaceFilesystem";
 import { getFileTransferHost } from "../../utils/fileTransferHost";
 import type { WorkspaceFileContent, WorkspaceFileNode } from "../../types/backend";
 import {
@@ -41,6 +41,7 @@ interface WorkspaceFileReferenceContextValue {
     resolution: Extract<WorkspaceFileReferenceResolution, { status: "resolved" }>,
   ) => void | Promise<void>;
   openInEditor: (target: string, exact?: boolean) => Promise<void>;
+  copyReferenceUri: (target: string, exact?: boolean) => Promise<void>;
   openInFiles?: (target: string, exact?: boolean) => Promise<void>;
   download: (target: WorkspaceFileDownloadTarget) => Promise<void>;
   downloadReference: (target: string) => Promise<void>;
@@ -136,17 +137,37 @@ const WorkspaceFileReferenceContext = createContext<WorkspaceFileReferenceContex
   null,
 );
 
+/** 相对简写的同名查找在预览与复制中使用同一规则，显式目标不改投。 */
+async function lookupReference<T>(
+  apiPort: number, workspaceId: string, path: string, exact: boolean,
+  read: (path: string) => Promise<T>,
+): Promise<T> {
+  try {
+    return await read(path);
+  } catch (error) {
+    if (exact || !(error instanceof HttpRequestError && error.status === 404)
+        || isExplicitWorkspaceFileTarget(path) || path.includes("\\")
+        || path.split("/").includes("..")) throw error;
+    const lookup = await findUniqueWorkspaceFilePath(apiPort, workspaceId, path);
+    if (lookup.status === "missing") throw error;
+    if (lookup.status === "ambiguous") throw new Error(t("workspace.fileReference.ambiguousName", path));
+    return read(lookup.path);
+  }
+}
+
 export function WorkspaceFileReferenceProvider({
   apiPort,
   workspaceId,
   onOpen,
   onOpenInFiles,
+  onCopyUri,
   children,
 }: {
   apiPort: number;
   workspaceId: string | null;
   onOpen: (reference: WorkspaceFileReference) => void | Promise<void>;
   onOpenInFiles?: (content: WorkspaceFileContent, reference: WorkspaceFileReference) => void;
+  onCopyUri: (path: string) => Promise<void>;
   children: React.ReactNode;
 }) {
   const resolve = useCallback(
@@ -166,20 +187,8 @@ export function WorkspaceFileReferenceProvider({
       }
       const request = (async (): Promise<WorkspaceFileLookup> => {
           try {
-            try {
-              return { status: "resolved", content: await getWorkspaceFileContent(apiPort, reference.path, workspaceId) };
-            } catch (error: unknown) {
-              if (exact || !(error instanceof HttpRequestError && error.status === 404)
-                  || isExplicitWorkspaceFileTarget(reference.path) || reference.path.includes("\\")
-                  || reference.path.split("/").includes("..")) throw error;
-            }
-            // 仅不存在的相对简写保留唯一文件名查找；显式目标失败绝不改投同名文件。
-            const lookup = await findUniqueWorkspaceFilePath(apiPort, workspaceId, reference.path);
-            if (lookup.status === "missing") return { status: "missing" };
-            if (lookup.status === "ambiguous") {
-              return { status: "error", message: t("workspace.fileReference.ambiguousName", reference.path) };
-            }
-            return { status: "resolved", content: await getWorkspaceFileContent(apiPort, lookup.path, workspaceId) };
+            return { status: "resolved", content: await lookupReference(apiPort, workspaceId, reference.path, exact,
+              path => getWorkspaceFileContent(apiPort, path, workspaceId)) };
           } catch (error: unknown) {
             return !exact && error instanceof HttpRequestError && error.status === 404
               ? { status: "missing" }
@@ -241,13 +250,26 @@ export function WorkspaceFileReferenceProvider({
     const [path] = await resolveWorkspaceFileReferences(apiPort, [reference.path], workspaceId);
     await onOpen({ ...reference, path });
   }, [apiPort, onOpen, requireTextFile, workspaceId]);
+  const copyReferenceUri = useCallback(async (target: string, exact = false) => {
+    if (!workspaceId) throw new Error(t("workspace.fileReference.missingWorkspace"));
+    const reference = parseWorkspaceFileReference(target);
+    if (!reference) throw new Error(t("chat.file.notFound", target));
+    // 非精确文本简写可能指向唯一同名文件，只检查响应头，不读取正文。
+    const path = !exact && isWorkspaceTextFilePath(reference.path) && !isExplicitWorkspaceFileTarget(reference.path)
+      ? await lookupReference(apiPort, workspaceId, reference.path, exact, async path => {
+        await getWorkspaceRawFileMimeType(apiPort, path, workspaceId);
+        return path;
+      }) : reference.path;
+    const [uri] = await resolveWorkspaceFileReferences(apiPort, [path], workspaceId);
+    await onCopyUri(uri);
+  }, [apiPort, onCopyUri, workspaceId]);
   const value = useMemo(() => ({
-    apiPort, workspaceId, resolve, open, openInEditor, download, downloadReference,
+    apiPort, workspaceId, resolve, open, openInEditor, download, downloadReference, copyReferenceUri,
     openInFiles: onOpenInFiles ? async (target: string, exact?: boolean) => {
       const result = await requireTextFile(target, exact);
       onOpenInFiles(result.content, result.reference);
     } : undefined,
-  }), [apiPort, workspaceId, resolve, open, openInEditor, download, downloadReference, onOpenInFiles, requireTextFile]);
+  }), [apiPort, workspaceId, resolve, open, openInEditor, download, downloadReference, copyReferenceUri, onOpenInFiles, requireTextFile]);
   return (
     <WorkspaceFileReferenceContext.Provider value={value}>
       {children}

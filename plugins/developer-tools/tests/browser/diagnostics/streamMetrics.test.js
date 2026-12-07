@@ -44,7 +44,8 @@ for (const clockShiftMs of [-60_000, 0, 60_000]) {
 
     // 通过真实attach设置计时起点，再让手动首帧与CDP后续帧共用采样入口。
     const attached = await browser.attachClient(client);
-    const observedMetrics = [attached.stream_metrics];
+    await browser.sendCurrentFrame(client);
+    const observedMetrics = [browser.snapshot().stream_metrics];
     let sessionId = 0;
     for (const [elapsedMs, bytes, correctionCount] of [[1_000, 200, 2], [5_000, 300, 3], [5_001, 400, 4]]) {
       elapsedClockMs = 1_080.75 + elapsedMs;

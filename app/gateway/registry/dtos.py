@@ -20,7 +20,7 @@ from app.schemas.gateway.workspaces import (
     GatewayWorkspaceDTO,
 )
 
-from .core import WorkspaceTarget
+from .core import WorkspaceKey, WorkspaceTarget
 
 if TYPE_CHECKING:
     from app.gateway.runtime.managed_backend import ManagedBackendContract
@@ -34,10 +34,14 @@ class RegistryDtosMixin:
         key = self._active_workspace
         return GatewaySearchWorkspaceOwnerDTO(gateway_id=key[0], workspace_id=key[1]) if key is not None else None
 
-    async def list_dtos(self, *, check_health: bool = True) -> list[GatewayWorkspaceDTO]:
+    async def list_dtos(
+        self, *, check_health: bool = True, workspace_keys: set[WorkspaceKey] | None = None,
+    ) -> list[GatewayWorkspaceDTO]:
         registry = cast("GatewayWorkspaceRegistry", self)
         active_workspace = self._active_workspace
-        targets = list(self._targets.values())
+        targets = [target for key, target in self._targets.items() if workspace_keys is None or key in workspace_keys]
+        if not targets:
+            return []
         backend_owners = tuple((owner, owner.contract) for owner in self._backend_owners.values())
         backend_by_workspace_id = {
             (contract.gateway_id, workspace_id): (owner, contract)
@@ -45,6 +49,7 @@ class RegistryDtosMixin:
             for workspace_id in contract.workspace_ids
         }
         backend_mount_digests: dict[str, str] = {}
+        workspace_health_rejected: set[WorkspaceKey] = set()
 
         def expected_backend_mount_digest(
             contract: ManagedBackendContract,
@@ -139,6 +144,8 @@ class RegistryDtosMixin:
                             workspace_service_status = "ready"
                             workspace_service_error = None
                         else:
+                            # 后端已经响应；工作区自己的检查失败不能使共享进程及其它路由退役。
+                            workspace_health_rejected.add(target.key)
                             status = "offline"
                             workspace_service_status = "offline"
                             workspace_service_error = (
@@ -223,7 +230,7 @@ class RegistryDtosMixin:
                     status=status,
                     active=target.key == active_workspace,
                     managed=target.managed,
-                    removable=target.removable,
+                    removable=target.removable and not target.system_default,
                     system_default=target.system_default,
                     runtime_action=(
                         (
@@ -267,7 +274,7 @@ class RegistryDtosMixin:
                         for connection_id in target.remote_gateway_connection_ids
                         for remote_connection in (self.remote_gateway_connection(connection_id),)
                     ],
-                    connection_error=target.connection_error,
+                    connection_error=workspace_service_error if target.key in workspace_health_rejected else target.connection_error,
                     services=service_statuses,
                     checked_at=datetime.now(UTC).isoformat(),
                 )
@@ -275,9 +282,14 @@ class RegistryDtosMixin:
             items = list(await asyncio.gather(*(build_dto(target) for target in targets)))
             by_id = {(item.gateway_id, item.workspace_id): item for item in items}
             for owner, contract in backend_owners:
+                members = [
+                    by_id[key] for workspace_id in contract.workspace_ids
+                    if (key := (contract.gateway_id, workspace_id)) in by_id
+                ]
                 failed = [
-                    by_id[(contract.gateway_id, workspace_id)] for workspace_id in contract.workspace_ids
-                    if any(service.status == "offline" for service in by_id[(contract.gateway_id, workspace_id)].services.values())
+                    item for item in members
+                    if (item.gateway_id, item.workspace_id) not in workspace_health_rejected
+                    and item.services["workspace_api"].status == "offline"
                 ]
                 if failed:
                     error = owner.error or "; ".join(
@@ -290,8 +302,7 @@ class RegistryDtosMixin:
                         and owner.process is not None and owner.error != error
                     ):
                         self.mark_backend_error(owner, error)
-                    for workspace_id in contract.workspace_ids:
-                        item = by_id[(contract.gateway_id, workspace_id)]
+                    for item in members:
                         item.status = "offline"
                         item.connection_error = error
                         item.services["workspace_api"].status = "offline"

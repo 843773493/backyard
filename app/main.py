@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse
 from app.api.agents import model_plans_router
 from app.api.agents import router as agents_router
 from app.api.artifacts import router as artifacts_router
+from app.api.browser_preview import router as browser_preview_router
 from app.api.compaction_policy import router as compaction_policy_router
 from app.api.config import router as config_router
 from app.api.context import router as context_router
@@ -38,7 +39,10 @@ from app.api.runtime_control import router as runtime_control_router
 from app.api.search import router as search_router
 from app.api.service_plugins import router as service_plugins_router
 from app.api.session_activity import router as session_activity_router
-from app.api.session_navigation import router as session_navigation_router
+from app.api.session_navigation import (
+    workspace_copy_router,
+    router as session_navigation_router,
+)
 from app.api.session_turns import router as session_turns_router
 from app.api.sessions import router as sessions_router
 from app.api.tools import router as tools_router
@@ -110,6 +114,8 @@ async def lifespan(application: FastAPI):
             # 先登记已构造容器，再检查配置；校验失败不能遗留资源。
             workspace = WorkspaceLifespan(container)
             lifecycle.workspaces.append(workspace)
+            if os.environ.get("BOXTEAM_BACKEND_START_DRAINED") == "1":
+                container.runtime_service.hold_startup_execution()
             await workspace.start()
             logger.info("Workspace 挂载 ready: workspace_id=%s elapsed=%.3fs",
                         workspace_id, time.monotonic() - mount_started)
@@ -286,6 +292,14 @@ def workspace_path_identity(workspace_id: str) -> str:
 
 
 # 直接装配到最终路径，避免中间 APIRouter 重复构建全部依赖和响应字段。
+app.include_router(
+    browser_preview_router, prefix="/api/internal/workspaces/{workspace_id}",
+    dependencies=[Depends(workspace_container_scope)],
+)
+app.include_router(
+    workspace_copy_router, prefix="/api/internal/workspaces/{workspace_id}",
+    dependencies=[Depends(workspace_container_scope)],
+)
 for router in workspace_routers:
     app.include_router(
         router,

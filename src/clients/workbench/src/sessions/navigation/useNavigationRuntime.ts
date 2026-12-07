@@ -1,9 +1,9 @@
 import { t } from '../../../../shared/core/i18n/index.js';
-import { gatewayWorkspaceKey, nullableGatewayWorkspaceKey } from "../../../../web/src/api/workspaceIdentity.js";
+import { gatewayWorkspaceKey, localDefaultWorkspaceKey, nullableGatewayWorkspaceKey } from "../../../../web/src/api/workspaceIdentity.js";
 import { browserGatewayId, getBrowserUiSettings } from "../../../../web/src/hooks/settings/browserUiSettings.js";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { getSession } from '../../../../web/src/api.js';
-import { listGatewayWorkspaces } from '../../../../web/src/gatewayApi.js';
+import { listGatewayWorkspaces, watchGatewayManagementTargets } from '../../../../web/src/gatewayApi.js';
 import { INITIAL_APP_STATE } from '../../../../web/src/hooks/app/appStateSeed.js';
 import { cloneMaps } from '../../../../web/src/state/appStateMaps.js';
 import { withFreshGatewayWorkspaceList } from '../../../../web/src/state/gatewayWorkspaceState.js';
@@ -18,7 +18,6 @@ import { useGatewayWorkspaceRuntimeLifecycle } from '../../../../web/src/hooks/g
 import { useWorkspaceRefreshOrchestration } from '../../../../web/src/hooks/workspace/useWorkspaceRefreshOrchestration.js';
 import { useUiSettingsController } from '../../../../web/src/hooks/settings/useUiSettingsController.js';
 import { useWorkspaceSessionActivity } from '../../../../web/src/hooks/workspace/useWorkspaceSessionActivity.js';
-import { useUnreadSessionTracking } from '../../../../web/src/hooks/session/useUnreadSessionTracking.js';
 import { requireGatewayWorkspaceRequestTarget, type GatewayWorkspaceRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
 import type { AppState } from '../../../../web/src/types/frontend.js';
 import type { Session, WebUiSettings } from '../../../../web/src/types/backend.js';
@@ -30,7 +29,6 @@ export function useNavigationRuntime(
   onSessionCreated: (session: Session, workspaceKey: string | null) => Promise<void>,
   onError: (message: string) => void,
   refreshSessionOwner: (target: GatewayWorkspaceRequestTarget, signal: AbortSignal) => Promise<void>,
-  currentSessionCacheKey: string | null,
 ) {
   const [state, setState] = useState<AppState>(() => ({ ...cloneMaps(INITIAL_APP_STATE), apiPort: 0 }));
   useEffect(() => {
@@ -76,6 +74,39 @@ export function useNavigationRuntime(
     void refreshSessions().catch(cause => reportError(t('navigation.initializationError', String(cause))));
     return invalidateWorkspaceRefreshes;
   }, [refreshSessions, invalidateWorkspaceRefreshes, reportError]);
+  const gatewayReady = !state.isBootstrapping;
+  useEffect(() => {
+    if (!gatewayReady) return;
+    const subscription = new AbortController();
+    let revision: number | undefined;
+    let refresh: Promise<void> | undefined;
+    void watchGatewayManagementTargets(0, snapshot => {
+      if (revision === snapshot.revision) return;
+      revision = snapshot.revision;
+      if (refresh) return;
+      refresh = queue.enqueue(async () => {
+        let observed: number | undefined;
+        do {
+          if (subscription.signal.aborted) return;
+          observed = revision;
+          const request = gatewayListRequestRef.current;
+          const registry = await listGatewayWorkspaces(0, { signal: subscription.signal });
+          if (!subscription.signal.aborted && request === gatewayListRequestRef.current && observed === revision) {
+            setState(previous => {
+              const next = withFreshGatewayWorkspaceList(previous, registry.items);
+              if (registry.items.some(item => gatewayWorkspaceKey(item) === previous.activeGatewayWorkspaceId)) return next;
+              return { ...next, activeGatewayWorkspaceId: nullableGatewayWorkspaceKey(registry.active_workspace) };
+            });
+          }
+        } while (observed !== revision);
+      }).catch(cause => {
+        if (!subscription.signal.aborted) reportError(String(cause));
+      }).finally(() => { refresh = undefined; });
+    }, subscription.signal).catch(cause => {
+      if (!subscription.signal.aborted) reportError(String(cause));
+    });
+    return () => subscription.abort();
+  }, [gatewayReady, queue, reportError]);
   const refreshGatewayWorkspaceStatuses = useCallback(async () => { await refreshSessions(); }, [refreshSessions]);
   const orchestration = useWorkspaceRefreshOrchestration({
     apiPort: 0, gatewayWorkspaces: state.gatewayWorkspaces, setState, refreshSessions,
@@ -97,7 +128,7 @@ export function useNavigationRuntime(
   const setWorkspaceParent = useGatewayWorkspaceHierarchy(0, setState, gatewayListRequestRef, queue.enqueue, selectionIntentRef);
   const context = { apiPort: 0, currentSession: state.currentSession, activeGatewayWorkspaceId: state.activeGatewayWorkspaceId,
     currentSessionGatewayWorkspaceId: state.currentSessionWorkspaceId,
-    defaultGatewayWorkspaceId: nullableGatewayWorkspaceKey(state.gatewayWorkspaces.find(item => item.system_default)),
+    defaultGatewayWorkspaceId: localDefaultWorkspaceKey(state.gatewayWorkspaces),
     readState, setState, abortCurrentStream: invalidateWorkspaceRefreshes, invalidateAgentState: invalidateWorkspaceRefreshes,
     sessionCatalogOutboxRuntime: catalog,
     workspaceRequestTargets: state.gatewayWorkspaces, selectionIntentRef, onSessionCreated };
@@ -115,11 +146,10 @@ export function useNavigationRuntime(
     if (request === activeSessionRequest.current) setState(previous => ({ ...previous, currentSession: session, currentSessionWorkspaceId: workspaceKey }));
     return session;
   }, []);
-  useUnreadSessionTracking({ unreadSessionKeys: state.unreadSessionKeys, currentSessionCacheKey, setState });
   const activityWorkspace = state.activeGatewayWorkspaceId
     ? requireGatewayWorkspaceRequestTarget(state.gatewayWorkspaces, state.activeGatewayWorkspaceId) : null;
   useWorkspaceSessionActivity({ apiPort: 0, workspaceTarget: activityWorkspace?.status === 'ready' ? activityWorkspace : null,
-    currentSessionCacheKey, setState });
+    setState });
   return { state, setState, setStatus, reportError, setActiveSession, clearActiveSession, catalog, catalogSnapshot, selectionIntentRef,
     updateUiSettings, setWorkspaceParent, ...activation, ...orchestration, ...lifecycle, ...mutations, ...creation, ...sessionActions };
 }

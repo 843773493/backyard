@@ -6,17 +6,19 @@ export function installPointerDrag(
   className: string,
   onMove: (event: PointerEvent) => void,
   onFinish: () => void,
+  documentOwner: Document = document,
 ): () => void {
+  const windowOwner = documentOwner.defaultView!;
   const finish = () => {
-    window.removeEventListener("pointermove", onMove);
-    window.removeEventListener("pointerup", finish);
-    window.removeEventListener("pointercancel", finish);
-    document.body.classList.remove(className);
+    windowOwner.removeEventListener("pointermove", onMove);
+    windowOwner.removeEventListener("pointerup", finish);
+    windowOwner.removeEventListener("pointercancel", finish);
+    documentOwner.body.classList.remove(className);
     onFinish();
   };
-  document.body.classList.add(className);
-  window.addEventListener("pointermove", onMove);
-  window.addEventListener("pointerup", finish);
-  window.addEventListener("pointercancel", finish);
+  documentOwner.body.classList.add(className);
+  windowOwner.addEventListener("pointermove", onMove);
+  windowOwner.addEventListener("pointerup", finish);
+  windowOwner.addEventListener("pointercancel", finish);
   return finish;
 }

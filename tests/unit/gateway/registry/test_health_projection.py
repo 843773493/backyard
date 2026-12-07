@@ -371,6 +371,55 @@ async def test_health_timeout_keeps_published_routes_and_recovers_on_next_check(
 
 
 @pytest.mark.asyncio
+async def test_workspace_health_http_failure_does_not_retire_shared_backend(
+    backend_dto_case: tuple[GatewayWorkspaceRegistry, ManagedBackendGraph],
+    health_registry_state: GatewayStateStore,
+    health_list_http: Callable[..., Awaitable[httpx.Response]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    registry, graph = backend_dto_case
+    failing, healthy = graph.targets
+    client_type = httpx.AsyncClient
+    before = health_registry_state.load_workspace_registry()
+    leases = [registry.route_lease(member.key) for member in graph.targets]
+    rejected = True
+
+    def response(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/config/reload-status":
+            return httpx.Response(200, json={"data": {"healthy": True}})
+        workspace_id = request.headers["X-BoxTeam-Workspace-Id"]
+        if rejected and workspace_id == failing.workspace_id:
+            return httpx.Response(500, json={"detail": "工作区自己的运行任务失败"})
+        return httpx.Response(200, json={
+            "status": "ok", "workspace_id": workspace_id,
+            "backend_generation": graph.owner.contract.generation,
+            "mount_manifest_digest": mounted_workspace_manifest_digest(registry.resolve_backend_mounts(graph.owner.contract)),
+        })
+
+    monkeypatch.setattr("app.gateway.registry.httpx.AsyncClient", lambda **options: client_type(
+        **options, transport=httpx.MockTransport(response),
+    ))
+    items = (await health_list_http(registry)).json()["data"]["items"]
+    by_id = {item["workspace_id"]: item for item in items}
+    assert by_id[failing.workspace_id]["status"] == "offline"
+    assert by_id[failing.workspace_id]["connection_error"] == (
+        by_id[failing.workspace_id]["services"]["workspace_api"]["error"]
+    ) == "健康检查返回 HTTP 500"
+    assert by_id[healthy.workspace_id]["status"] == "ready" and by_id[healthy.workspace_id]["connection_error"] is None
+    assert graph.owner.error is None and health_registry_state.load_workspace_registry() == before
+    for lease in leases:
+        key = (lease.gateway_id, lease.workspace_id)
+        assert not lease.invalidated.is_set()
+        assert registry.resolve_service_url(key, "workspace_api") == graph.owner.contract.backend_url
+
+    rejected = False
+    items = await registry.list_dtos(workspace_keys={failing.key})
+    assert [(item.workspace_id, item.status, item.connection_error) for item in items] == [
+        (failing.workspace_id, "ready", None),
+    ]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("fault", ["process-exit", "connection-refused"])
 async def test_confirmed_backend_failure_still_invalidates_group_routes(
     backend_dto_case: tuple[GatewayWorkspaceRegistry, ManagedBackendGraph],

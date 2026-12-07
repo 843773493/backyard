@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal
+from collections.abc import AsyncIterator
+from types import TracebackType
+from typing import TYPE_CHECKING, Literal, Self
 
 from app.schemas.internal_v2.node_debug import (
     NodeDebugClearBreakpointActionRequest,
@@ -13,11 +15,18 @@ from app.schemas.internal_v2.node_debug import (
     NodeDebugSetBreakpointActionRequest,
     NodeDebugSetBreakpointParams,
 )
-from app.services.infrastructure.node_debug.runtime_state import publish_dap_event
+from app.services.infrastructure.node_debug.runtime_state import (
+    DebugDelivery,
+    publish_dap_event,
+)
 
 if TYPE_CHECKING:
     from app.services.infrastructure.node_debug.runtime_state import NodeDebugRuntime
     from app.services.infrastructure.node_debug.service import NodeDebugService
+
+
+class NodeDebugDAPUnavailable(PermissionError):
+    """请求身份与当前可订阅的调试 owner 不匹配。"""
 
 
 class NodeDebugDAPSession:
@@ -30,6 +39,36 @@ class NodeDebugDAPSession:
         self._scopes: dict[int, tuple[str, int, int]] = {}
         self._reference = 1
         self._request_pause_generation = runtime.pause_generation
+        self._delivery = DebugDelivery()
+
+    def __enter__(self) -> Self:
+        self._runtime.dap_subscribers.add(self._delivery)
+        return self
+
+    def __exit__(self, _type: type[BaseException] | None, _error: BaseException | None,
+                 _traceback: TracebackType | None) -> None:
+        self._runtime.dap_subscribers.discard(self._delivery)
+        self._delivery.close(discard=True)
+
+    @property
+    def overloaded(self) -> bool:
+        return self._delivery.closed.is_set()
+
+    async def wait_overloaded(self) -> None:
+        await self._delivery.closed.wait()
+
+    async def events(self) -> AsyncIterator[dict[str, object]]:
+        while True:
+            dropped, event = await self._delivery.read()
+            if dropped:
+                yield self.event("output", {"category": "console", "output": f"[调试输出缺口：省略 {dropped} 条]\n"})
+            if event is None:
+                if self.overloaded:
+                    return
+                continue
+            name, body = event.get("event"), event.get("body")
+            if isinstance(name, str) and isinstance(body, dict):
+                yield self.event(name, body)
 
     async def dispatch(self, message: object) -> dict[str, object]:
         if not isinstance(message, dict) or message.get("type") != "request":

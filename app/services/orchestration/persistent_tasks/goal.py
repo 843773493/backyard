@@ -44,6 +44,12 @@ class GoalWork:
     recovering: bool = False
     owner_id: str | None = None
 
+    def continuation_thread(self, goal: SessionGoalStateDTO | None) -> tuple[str, str] | None:
+        if (self.kind != "idle" or goal is None or goal.status != GoalStatus.active
+                or (self.job is not None and self.job.thread_id != goal.thread_id)):
+            return None
+        return self.session_id, goal.thread_id
+
 
 async def prepare_goal_context(runtime: PersistentTaskRuntime, admission: ExecutionAdmission) -> bool:
     """批次闭合之后结算已提交调用；返回本次是否只允许无工具收尾。"""
@@ -235,9 +241,7 @@ async def process_goal_work(runtime: PersistentTaskRuntime, work: GoalWork) -> N
             goal = await goals.get(work.session_id)
             if running or goal is None:
                 return
-        if goal.status != GoalStatus.active:
-            return
-        if work.job is not None and work.job.thread_id != goal.thread_id:
+        if work.continuation_thread(goal) is None:
             return
         async with jobs.thread_input_admission(work.session_id, goal.thread_id):
             queue = await run_sync_shielded(runtime._saver.execution_queue_snapshot, work.session_id, goal.thread_id)

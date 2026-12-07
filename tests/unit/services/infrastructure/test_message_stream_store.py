@@ -23,6 +23,7 @@ from app.core.session_control_store import SessionControlStore
 from app.schemas.internal_v2.message_stream import (
     TranscriptHistoryVersionDTO,
     TranscriptPositionDTO,
+    TranscriptSettledDTO,
 )
 from app.services.infrastructure.message_stream_store import (
     MessageStreamCursorAheadError,
@@ -570,6 +571,44 @@ async def test_thread_observer_rechecks_transitions_during_initial_history_read(
         assert opened["turn_stream_id"] == next_stream.turn_stream_id
     assert store._thread_observers == {}
     assert store._subscriptions == {}
+
+
+@pytest.mark.asyncio
+async def test_thread_settled_follows_terminal_records_and_survives_resubscription(
+    message_stream_store: MessageStreamStoreCase,
+) -> None:
+    store, resolver, session_id = message_stream_store
+    thread_id = resolver.main_thread_id(session_id)
+    version = TranscriptHistoryVersionDTO(projection_epoch=1, history_view_revision=0)
+    def observe():
+        return store.thread_records(
+            session_id=session_id, thread_id=thread_id, turn_stream_id=None, after_seq=0,
+            read_history_version=AsyncMock(return_value=version),
+        )
+
+    writer = await store.open(session_id=session_id, thread_id=thread_id, turn_id="settle", job_id="job_first")
+    async with asyncio.timeout(5), aclosing(observe()) as records:
+        assert await anext(records) == TranscriptPositionDTO(
+            **version.model_dump(), active_turn_stream_id=writer.turn_stream_id,
+        )
+        opened = await anext(records)
+        assert isinstance(opened, dict) and opened["type"] == "stream.opened"
+        await writer.commit("stream.completed", {"status": "completed"})
+        store.publish_thread_settled(session_id, thread_id, "job_first")
+        terminal = await anext(records)
+        assert isinstance(terminal, dict) and terminal["type"] == "stream.snapshot"
+        assert terminal["payload"]["stream_status"] == "completed" and terminal["job_id"] == "job_first"
+        assert await anext(records) == TranscriptPositionDTO(**version.model_dump(), active_turn_stream_id=None)
+        assert await anext(records) == TranscriptSettledDTO(job_id="job_first")
+    async with asyncio.timeout(5), aclosing(observe()) as reconnected:
+        assert await anext(reconnected) == TranscriptPositionDTO(**version.model_dump(), active_turn_stream_id=None)
+        assert await anext(reconnected) == TranscriptSettledDTO(job_id="job_first")
+        writer = await store.open(session_id=session_id, thread_id=thread_id, turn_id="settle-next", job_id="job_next")
+        assert await anext(reconnected) == TranscriptPositionDTO(
+            **version.model_dump(), active_turn_stream_id=writer.turn_stream_id,
+        )
+        opened = await anext(reconnected)
+        assert isinstance(opened, dict) and opened["type"] == "stream.opened"
 
 
 @pytest.mark.asyncio

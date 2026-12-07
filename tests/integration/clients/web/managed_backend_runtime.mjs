@@ -28,7 +28,7 @@ try {
     executablePath: required("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"), headless: true,
   });
   scope.addCleanup("Backend 运行时 Chromium", () => browser.close());
-  const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
+  const context = await browser.newContext({ viewport: { width: 1600, height: 1000 }, permissions: ["clipboard-read", "clipboard-write"] });
   scope.addCleanup("Backend 运行时 context", () => context.close());
   page = await context.newPage();
   page.on("pageerror", (error) => result.errors.push(error.message));
@@ -61,18 +61,21 @@ try {
   const dialog = page.getByRole("dialog").filter({ has: page.locator(".workspace-dialog-actions") });
   async function openRuntime() {
     await expect(page.locator("#workbench .monaco-workbench")).toBeVisible();
-    await page.getByRole("button", { name: "添加工作区", exact: true }).click();
-    await page.getByRole("dialog", { name: "选择工作区所在设备", exact: true })
-      .getByRole("button", { name: "连接新的远程主机…", exact: true }).click();
-    const control = page.locator(".settings-editor:visible");
     const started = performance.now();
-    await control.getByRole("treeitem", { name: /运行与高级设置/ }).first().click();
-    await control.getByRole("button", { name: "服务运行时", exact: true }).click();
+    await page.evaluate(gatewayId => globalThis.workbench.commands.executeCommand("boxteam.gateway.runtime", gatewayId), fixture.gatewayId);
     await expect(panel).toBeVisible();
-    await expect(panel.getByLabel("当前完整成员", { exact: true }).filter({ hasText: fixture.primaryId })).toBeVisible();
+    await expect(primaryArticle().getByRole("button", { name: "复制运行时诊断" })).toBeVisible();
     result.first_available_ms ??= performance.now() - started;
   }
   const primaryArticle = () => panel.locator("article").filter({ has: page.locator("h2").filter({ hasText: fixture.primaryName }) }).first();
+  async function expectRuntimeDiagnostic(generation, memberIds) {
+    const article = primaryArticle();
+    for (const id of [fixture.gatewayId, generation, ...memberIds]) await expect(article).not.toContainText(id);
+    await article.getByRole("button", { name: /^(复制运行时诊断|已复制)$/ }).click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain(generation);
+    const diagnostic = await page.evaluate(() => navigator.clipboard.readText());
+    for (const id of [fixture.gatewayId, ...memberIds]) check(diagnostic.includes(id), "复制的诊断缺少 " + id);
+  }
   async function confirm(action) {
     await dialog.waitFor({ state: "visible" });
     const text = await dialog.innerText();
@@ -112,8 +115,7 @@ try {
 
   phase = "cancel";
   const before = (await api("/api/gateway/workspaces")).items.find((item) => item.workspace_id === fixture.primaryId);
-  await expect(primaryArticle()).toContainText(fixture.gatewayId);
-  await expect(primaryArticle()).toContainText(before.backend_generation);
+  await expectRuntimeDiagnostic(before.backend_generation, [fixture.primaryId]);
   await primaryArticle().getByRole("button", { name: "安全重启", exact: true }).click();
   const cancelText = await confirm("cancel-singleton");
   const afterCancel = (await api("/api/gateway/workspaces")).items.find((item) => item.workspace_id === fixture.primaryId);
@@ -136,9 +138,9 @@ try {
   await expect(panel.locator("article")).toHaveCount(1);
   const members = primaryArticle().getByLabel("当前完整成员", { exact: true });
   await expect(members.getByRole("listitem")).toHaveCount(2);
-  await expect(members).toContainText(fixture.primaryId);
-  await expect(members).toContainText(fixture.secondaryId);
-  await expect(primaryArticle()).toContainText(result.joined.backend_generation);
+  await expect(members).toContainText(fixture.primaryName);
+  await expect(members).toContainText(fixture.secondaryName);
+  await expectRuntimeDiagnostic(result.joined.backend_generation, [fixture.primaryId, fixture.secondaryId]);
   await page.screenshot({ path: screenshotPath.replace(/\.png$/, "-group.png"), fullPage: true });
 
   // 本切片沿用原工作区摘要，不新增运行详情 API；只量化这一代表列表。
@@ -191,7 +193,7 @@ try {
   check(result.blocked.blockers.some((item) => item.workspace_id === fixture.secondaryId && item.kind === "proxy_stream"),
     "blocker 丢失另一成员的工作区 ID");
   await panel.getByRole("alert").filter({ hasText: fixture.secondaryId }).waitFor({ state: "visible" });
-  await expect(primaryArticle()).toContainText(blockedGeneration);
+  await expectRuntimeDiagnostic(blockedGeneration, [fixture.primaryId, fixture.secondaryId]);
   check(!result.requests.some(request => request.path.endsWith("/restart-force")), "blocked 自动触发了强制操作");
 
   phase = "force";

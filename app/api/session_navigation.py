@@ -2,16 +2,26 @@ from __future__ import annotations
 
 from contextlib import aclosing
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
-from boxteam_plugin_sdk.http import get_request_id
+from boxteam_plugin_sdk.http import (
+    get_request_id,
+    verify_local_control_request,
+    verify_runtime_control_token,
+)
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import FiniteFloat, ValidationError
 
+from app.abstractions.job_service import JobServiceProtocol
+from app.abstractions.session_context import WorkspaceSessionContextAccessError
 from app.api.deps import (
+    get_job_service,
+    get_rollout_checkpoint_saver,
     get_session_catalog_service,
+    get_session_context_fork_service,
     get_session_generation_service,
+    get_session_service,
     get_workspace_search_service,
     verify_local_token,
 )
@@ -28,6 +38,7 @@ from app.api.event_stream import (
 )
 from app.core.exceptions import NotFoundError
 from app.core.failures import report_failure
+from app.core.session_catalog_store.workspace_copy import WorkspaceCopyConflict
 from app.core.session_control_thread_catalog.search import (
     ThreadCatalogRevisionChangedError,
 )
@@ -47,6 +58,15 @@ from app.schemas.internal_v2.session_navigation import (
     SessionCatalogVersionDTO,
     SessionGenerationCapabilitiesDTO,
 )
+from app.schemas.internal_v2.session_navigation.copy_scope import (
+    BeginWorkspaceCopy,
+    SessionCopyCapturePlan,
+    SessionCopyScope,
+    WorkspaceCopyFailure,
+    WorkspaceCopyNodeRequest,
+    WorkspaceCopyProgress,
+    WorkspaceCopyStatus,
+)
 from app.schemas.internal_v2.session_navigation.models import (
     SessionGenerationPreviewDTO,
     SessionGenerationPreviewRequest,
@@ -65,8 +85,16 @@ from app.schemas.internal_v2.session_navigation.thread_search import (
 )
 from app.schemas.internal_v2.sse import event_responses
 from app.services.business.search.service import WorkspaceSearchService
+from app.services.business.session_context_fork_service import SessionContextForkService
 from app.services.business.session_generation import SessionGenerationService
 from app.services.business.session_navigation.catalog_query import CatalogCursorError
+from app.services.business.session_navigation.copy_source import (
+    SessionCopySourceBusy,
+    read_session_copy_plan,
+)
+from app.services.business.session_navigation.copy_target import (
+    WorkspaceSessionCopyOwner,
+)
 from app.services.business.session_navigation.name_search_budget import (
     NAME_SEARCH_DEADLINE_HEADER,
 )
@@ -78,9 +106,16 @@ from app.services.business.session_navigation.queue_store import (
     NavigationMutationConflictError,
     NavigationQueueOwnerError,
 )
+from app.services.business.session_navigation.read_service import (
+    SessionCopyScopeChangedError,
+)
 from app.services.business.session_navigation.service import SessionCatalogService
 from app.services.business.session_navigation.thread_search import (
     ThreadSearchCursorError,
+)
+from app.services.business.session_service import SessionService
+from app.services.infrastructure.rollout_context.checkpoint.saver import (
+    RolloutCheckpointSaver,
 )
 
 router = APIRouter(tags=["session-navigation"])
@@ -293,6 +328,114 @@ async def list_archived_sessions(
     return APIResponse(data=result, request_id=request_id)
 
 
+workspace_copy_router = APIRouter(
+    include_in_schema=False,
+    dependencies=[Depends(verify_local_control_request), Depends(verify_runtime_control_token)],
+)
+
+
+@workspace_copy_router.get("/session-catalog/copy-scope", response_model=APIResponse[SessionCopyScope])
+async def read_session_copy_scope(
+    request_id: Annotated[str, Depends(get_request_id)],
+    service: Annotated[SessionCatalogService, Depends(get_session_catalog_service)],
+    expected_catalog_revision: Annotated[int | None, Query(ge=0)] = None,
+) -> APIResponse[SessionCopyScope]:
+    try:
+        scope = await service.freeze_copy_scope(expected_catalog_revision=expected_catalog_revision)
+    except SessionCopyScopeChangedError as error:
+        raise state_conflict_http_error(error) from error
+    return APIResponse(data=scope, request_id=request_id)
+
+
+@workspace_copy_router.get("/session-catalog/copy-source/{session_id}", response_model=APIResponse[SessionCopyCapturePlan])
+async def read_session_capture_plan(
+    session_id: CanonicalSessionId,
+    expected_node_revision: Annotated[int, Query(ge=1)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    sessions: Annotated[SessionService, Depends(get_session_service)],
+    jobs: Annotated[JobServiceProtocol, Depends(get_job_service)],
+    checkpoint: Annotated[RolloutCheckpointSaver, Depends(get_rollout_checkpoint_saver)],
+) -> APIResponse[SessionCopyCapturePlan]:
+    try:
+        plan = await read_session_copy_plan(
+            sessions, jobs, checkpoint.forks.source, session_id=session_id, expected_node_revision=expected_node_revision,
+        )
+    except (KeyError, NotFoundError) as error:
+        raise not_found_http_error(error) from error
+    except SessionCopySourceBusy as error:
+        raise HTTPException(409, detail={"code": "workspace_copy_source_busy", "message": str(error)}) from error
+    except ValueError as error:
+        # 冻结坐标或这个 Thread 的历史无效，只拒绝所属会话，不中断其余节点导入。
+        raise state_conflict_http_error(error) from error
+    return APIResponse(data=plan, request_id=request_id)
+
+
+CopyService = Annotated[SessionContextForkService, Depends(get_session_context_fork_service)]
+CopyTraceId = Annotated[str, Depends(get_request_id)]
+
+
+@workspace_copy_router.put("/session-catalog/copies/{operation_id}", response_model=APIResponse[WorkspaceCopyStatus])
+async def begin_workspace_copy(operation_id: str, payload: BeginWorkspaceCopy, service: CopyService, request_id: CopyTraceId):
+    try:
+        status = await service.workspace_copy.begin(operation_id, payload)
+    except (ValueError, RuntimeError) as error:
+        raise state_conflict_http_error(error) from error
+    return APIResponse(data=status, request_id=request_id)
+
+
+@workspace_copy_router.get("/session-catalog/copies/{operation_id}", response_model=APIResponse[WorkspaceCopyStatus])
+async def get_workspace_copy(operation_id: str, service: CopyService, request_id: CopyTraceId):
+    try:
+        status = await service.workspace_copy.status(operation_id)
+    except KeyError as error:
+        raise not_found_http_error(error) from error
+    return APIResponse(data=status, request_id=request_id)
+
+
+@workspace_copy_router.delete("/session-catalog/copies/{operation_id}", response_model=APIResponse[WorkspaceCopyStatus])
+async def cancel_workspace_copy(operation_id: str, service: CopyService, request_id: CopyTraceId):
+    try:
+        status = await service.workspace_copy.cancel(operation_id)
+    except KeyError as error:
+        raise not_found_http_error(error) from error
+    return APIResponse(data=status, request_id=request_id)
+
+
+@workspace_copy_router.post("/session-catalog/copies/{operation_id}/failure", response_model=APIResponse[bool])
+async def report_workspace_copy_failure(operation_id: str, payload: WorkspaceCopyFailure, service: CopyService, request_id: CopyTraceId):
+    await service.workspace_copy.record_failure(operation_id, payload)
+    return APIResponse(data=True, request_id=request_id)
+
+
+@workspace_copy_router.post("/session-catalog/copies/{operation_id}/step/{step}", response_model=APIResponse[bool])
+async def advance_workspace_copy(
+    operation_id: str, step: Literal["folder", "prepare", "publish"],
+    payload: WorkspaceCopyNodeRequest, service: CopyService, request_id: CopyTraceId,
+):
+    owner = service.workspace_copy
+    try:
+        if step == "folder":
+            await owner.publish_folder(operation_id, payload.source_node_id or "")
+        elif payload.source_node_id is None:
+            raise ValueError("会话步骤必须绑定冻结的来源会话")
+        elif step == "prepare":
+            await owner.prepare(operation_id, payload.source_node_id, payload.plan, delivery_request_id=request_id)
+        else:
+            await owner.finish(operation_id, payload.source_node_id)
+    except (KeyError, NotFoundError) as error:
+        raise not_found_http_error(error) from error
+    except WorkspaceCopyConflict as error:
+        raise HTTPException(409, detail={"code": error.code, "message": str(error)}) from error
+    except WorkspaceSessionContextAccessError as error:
+        # 传输结果未知时保留原捕获身份；只有 owner 明确拒绝才记单项失败。
+        if not error.owner_rejected:
+            raise HTTPException(502, detail=str(error)) from error
+        raise state_conflict_http_error(error) from error
+    except ValueError as error:
+        raise state_conflict_http_error(error) from error
+    return APIResponse(data=True, request_id=request_id)
+
+
 @router.get("/session-catalog/version", response_model=APIResponse[SessionCatalogVersionDTO])
 async def get_session_catalog_version(
     request_id: Annotated[str, Depends(get_request_id)],
@@ -444,15 +587,26 @@ async def search_session_catalog(
     return APIResponse(data=result, request_id=request_id)
 
 
-@router.get("/session-catalog/snapshot/events", response_class=StreamingResponse, responses=event_responses("目录快照变更", {"session_navigation": NavigationSnapshotDTO}))
+@router.get("/session-catalog/snapshot/events", response_class=StreamingResponse, responses=event_responses(
+    "目录快照变更", {"session_navigation": NavigationSnapshotDTO, "workspace_copy_progress": WorkspaceCopyProgress},
+))
 async def session_catalog_snapshot_events(
     _: Annotated[str, Depends(verify_local_token)],
     service: Annotated[SessionCatalogService, Depends(get_session_catalog_service)],
+    copies: CopyService,
+    copy_operation_id: Annotated[str | None, Query(pattern=r"^copy_[0-9a-f]{32}$")] = None,
 ):
-    return StreamingResponse(_stream_navigation_changes(service), media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS)
+    return StreamingResponse(
+        _stream_navigation_changes(service, copies.workspace_copy, copy_operation_id),
+        media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS,
+    )
 
 
-async def _stream_navigation_changes(service: SessionCatalogService):
+async def _stream_navigation_changes(
+    service: SessionCatalogService, copies: WorkspaceSessionCopyOwner, copy_operation_id: str | None,
+):
+    revision = None
+    previous = None
     async with aclosing(stream_events_with_heartbeat(
         service.navigation_changes(), heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS,
         close_source_on_exit=True,
@@ -462,3 +616,10 @@ async def _stream_navigation_changes(service: SessionCatalogService):
                 yield snapshot
             else:
                 yield encode_event('session_navigation', snapshot)
+                if copy_operation_id is not None:
+                    progress = await copies.progress(copy_operation_id, after_revision=revision, previous=previous)
+                    if progress is not None:
+                        revision, current = progress
+                        if current != previous:
+                            previous = current
+                            yield encode_event("workspace_copy_progress", current)

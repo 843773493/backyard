@@ -176,6 +176,7 @@ export class BrowserManager {
       throw new Error("Browser 工作区 UUID 与权威身份文件不一致");
     }
     const records = await this.stateStore.readRecords();
+    await this.stateStore.pruneAbandonedCaptures();
     await this.stateStore.verifyCheckpointSizes();
     if (records === null) {
       await this.persist();
@@ -352,7 +353,7 @@ export class BrowserManager {
     forStop = false,
   } = {}) {
     const session = this.get(id);
-    session.syncOwnerRevision(transportOwnerRevision);
+    await session.syncOwnerRevision(transportOwnerRevision);
     for (const [token, grant] of this.transportGrants) {
       if (grant.browserId === id && grant.transportOwnerRevision !== transportOwnerRevision) this.transportGrants.delete(token);
     }
@@ -483,7 +484,7 @@ export class BrowserManager {
               reconciliation_status: "unknown",
               title,
               url: normalizeBrowserUrl(url),
-              viewport: viewport || { ...deviceState.viewport },
+              viewport_override: viewport,
               device_profile: deviceState.id,
               device_orientation: deviceState.orientation,
               device_scale_factor: deviceState.deviceScaleFactor,

@@ -46,6 +46,37 @@ type MessageStreamResponseEntity =
     id: string;
   };
 
+function responseBlockKind(block: MessageStreamBlock): TurnResponseItem["kind"] {
+  return block.redacted || block.carrier_type === "redacted_thinking"
+    ? "reasoning_encrypted"
+    : ["text", "output_text", "refusal"].includes(block.carrier_type)
+      ? "text"
+      : block.carrier_type === "reasoning_items"
+        ? "reasoning_summary"
+        : ["reasoning", "reasoning_content", "thinking"].includes(block.carrier_type)
+          ? "reasoning" : "content";
+}
+
+/** 只计入刚变得可见的模型正文；同一块后续添字不再产生提醒。 */
+export function hasNewMessageStreamOutput(
+  previous: MessageStreamState | null,
+  current: MessageStreamState,
+): boolean {
+  const prior = previous?.turnStreamId === current.turnStreamId ? previous.blocks : undefined;
+  if (prior === current.blocks) return false;
+  const visible = (block: MessageStreamBlock) => {
+    if (block.projection === "intermediate" || block.projection === "superseded") return false;
+    const kind = responseBlockKind(block);
+    return (kind === "text" || kind === "content") && (/\S/.test(block.text) || block.items.length > 0);
+  };
+  return current.blocks.some((block, index) => {
+    const sameSlot = prior?.[index];
+    if (block === sameSlot || !visible(block)) return false;
+    const old = sameSlot?.block_id === block.block_id ? sameSlot : prior?.find(candidate => candidate.block_id === block.block_id);
+    return !old || !visible(old);
+  });
+}
+
 /**
  * 展示层的工具状态，语义与 state 层 `toolExecutionStatusValue` 有意不同：
  * state 层把 outcome_unknown/provider_error 收敛为 `completed`，以便与后端
@@ -142,14 +173,7 @@ export function messageStreamToResponseItems(
     if (entity.kind === "block") {
       const block = entity.value;
       if (block.projection === "intermediate" || block.projection === "superseded") continue;
-      const kind = block.redacted || block.carrier_type === "redacted_thinking"
-        ? "reasoning_encrypted"
-        : ["text", "output_text", "refusal"].includes(block.carrier_type)
-          ? "text"
-          : block.carrier_type === "reasoning_items"
-            ? "reasoning_summary"
-            : ["reasoning", "reasoning_content", "thinking"].includes(block.carrier_type)
-              ? "reasoning" : "content";
+      const kind = responseBlockKind(block);
       const structuredText = block.items
         .map((item) => stringValue(item.text) ?? stringValue(item.content) ?? stringValue(item.summary) ?? "")
         .filter(Boolean)

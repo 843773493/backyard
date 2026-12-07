@@ -148,4 +148,7 @@ async def test_persistent_resources_through_real_workbench(
         assert facts["unload_associations_removed"] is True
         assert facts["other_thread_attach_detach"] is True
         assert facts["session_deleted_resources_accessible"] is True
+        assert facts["retained_browser_editor"] is True
+        assert facts["restored_browser_editor"] == {"movedToGroup": 2, "resource_id": facts["browser_id"]}
+        assert facts["no_browser_replacement"] is True
         assert facts["conflict_shown_and_owner_refetched"] is True

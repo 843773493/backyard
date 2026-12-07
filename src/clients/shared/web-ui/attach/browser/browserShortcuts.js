@@ -5,6 +5,7 @@ export function createBrowserShortcuts({
   findPrevious,
   findClose,
   activePageId,
+  captureScreenshot,
   command,
 }) {
   function runFind(backwards = false) {
@@ -34,6 +35,11 @@ export function createBrowserShortcuts({
   return function handleBrowserShortcut(event) {
     const shortcut = event.ctrlKey || event.metaKey;
     const key = event.key.toLowerCase();
+    // 单键避免在识别截图之前已把组合键的修饰键送给远端。
+    if (!event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey && event.code === "F8") {
+      if (!event.repeat) captureScreenshot();
+      return true;
+    }
     if (shortcut && key === "l") {
       addressInput.focus();
       addressInput.select();

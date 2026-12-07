@@ -27,6 +27,7 @@ from app.gateway.plugins.dependencies import (
     validate_gateway_runtime_target,
     validate_prebuilt_dependencies,
 )
+from app.gateway.plugins.extension_points import validate_plugin_admission
 from app.gateway.plugins.theme_assets import validate_theme_assets
 from app.schemas.gateway.service_plugin import (
     PluginPackageManifest,
@@ -427,7 +428,14 @@ def _parse_manifest(raw: bytes) -> PluginPackageManifest:
     value = commentjson.loads(raw.decode("utf-8"))
     if not isinstance(value, dict):
         raise TypeError("plugin.jsonc 必须是对象")
-    return PluginPackageManifest.model_validate(value)
+    return _admit_manifest(value)
+
+
+def _admit_manifest(value: object) -> PluginPackageManifest:
+    manifest = PluginPackageManifest.model_validate(value)
+    for plugin in manifest.plugins:
+        validate_plugin_admission(plugin)
+    return manifest
 
 
 def _validate_package_files(manifest: PluginPackageManifest, names: Iterable[str], open_file: Callable[[str], BinaryIO]) -> None:
@@ -552,7 +560,7 @@ def _read_installed(path: Path) -> InstalledPluginPackage:
     if metadata_path.is_symlink():
         raise RuntimeError("已安装插件元数据不能是符号链接")
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-    manifest = PluginPackageManifest.model_validate(metadata["manifest"])
+    manifest = _admit_manifest(metadata["manifest"])
     if path.name != manifest.version or path.parent.name != manifest.package_id:
         raise RuntimeError("已安装插件目录与 package_id/version 不一致")
     return InstalledPluginPackage(manifest=manifest, digest=metadata["digest"], root=path,

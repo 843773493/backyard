@@ -1,139 +1,114 @@
 import * as dom from '../../upstream/src/vs/base/browser/dom.js';
 import { ActionBar } from '../../upstream/src/vs/base/browser/ui/actionbar/actionbar.js';
-import { InlineEditInputBox } from '../../upstream/src/vs/workbench/browser/parts/views/inlineEditInputBox.js';
-import { SelectBox } from '../../upstream/src/vs/base/browser/ui/selectBox/selectBox.js';
 import { getDefaultHoverDelegate } from '../../upstream/src/vs/base/browser/ui/hover/hoverDelegateFactory.js';
 import type { ITableColumn, ITableRenderer } from '../../upstream/src/vs/base/browser/ui/table/table.js';
 import type { IAction } from '../../upstream/src/vs/base/common/actions.js';
 import { DisposableStore } from '../../upstream/src/vs/base/common/lifecycle.js';
-import type { IContextViewService } from '../../upstream/src/vs/platform/contextview/browser/contextView.js';
 import type { IHoverService } from '../../upstream/src/vs/platform/hover/browser/hover.js';
-import type { IInstantiationService } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
-import { defaultSelectBoxStyles } from '../../upstream/src/vs/platform/theme/browser/defaultStyles.js';
 import { t } from '../../../shared/core/i18n/index.js';
-import { ADD, NEW, type Field, type PortModel, type Row } from './model.js';
+import { ADD, type Draft, type PortModel, type Row } from './model.js';
 
-export type Column = Field | 'state' | 'details';
-export const columns: readonly { field: Column; label: string; min: number; weight: number }[] = [
-  { field: 'state', label: '', min: 32, weight: 32 },
-  { field: 'label', label: 'hostPorts.name', min: 100, weight: 125 },
-  { field: 'listenerHost', label: 'hostPorts.listener', min: 110, weight: 130 },
-  { field: 'listenerAddress', label: 'hostPorts.listenAddress', min: 110, weight: 125 },
-  { field: 'listenerPort', label: 'hostPorts.listenPort', min: 80, weight: 80 },
-  { field: 'destinationHost', label: 'hostPorts.destination', min: 110, weight: 130 },
-  { field: 'destinationAddress', label: 'hostPorts.serviceAddress', min: 110, weight: 125 },
-  { field: 'destinationPort', label: 'hostPorts.servicePort', min: 80, weight: 80 },
-  { field: 'protocol', label: 'hostPorts.protocol', min: 70, weight: 75 },
-  { field: 'details', label: 'hostPorts.details', min: 180, weight: 320 },
-];
-export interface Edit { id: string; field: Field; value: string }
+type Column = 'state' | 'label' | 'route' | 'actions';
+export type Side = 'listener' | 'destination';
 export interface GridDelegate {
   model: PortModel;
-  editing(): Edit | undefined;
-  beginEdit(id: string, field: Field): void;
-  finishEdit(value: string, next: -1 | 0 | 1): void;
-  cancelEdit(): void;
-  actions(id: string, field: Column): IAction[];
+  toggleAction(id: string): IAction;
+  menuAction(id: string, anchor: HTMLElement): IAction;
 }
-interface Template { root: HTMLElement; label: HTMLElement; actions: ActionBar; lifetime: DisposableStore; cell: DisposableStore }
+interface Template { root: HTMLElement; label: HTMLElement; actions?: ActionBar; lifetime: DisposableStore; cell: DisposableStore }
 
-export function gridColumns(): ITableColumn<Row, Row>[] {
-  return columns.map(column => ({ label: column.label ? t(column.label) : '', weight: column.weight,
-    minimumWidth: column.min, maximumWidth: column.field === 'state' ? 32 : undefined, templateId: `port-${column.field}`,
-    project: row => row }));
+export function gridColumns(): (ITableColumn<Row, Row> & { templateId: Column })[] {
+  return [
+    { label: '', weight: 28, minimumWidth: 28, maximumWidth: 28, templateId: 'state', project: row => row },
+    { label: t('hostPorts.name'), tooltip: t('hostPorts.nameHint'), weight: 100, minimumWidth: 102, templateId: 'label', project: row => row },
+    { label: t('hostPorts.route'), tooltip: t('hostPorts.routeHint'), weight: 400, minimumWidth: 112, templateId: 'route', project: row => row },
+    { label: '', weight: 30, minimumWidth: 30, maximumWidth: 30, templateId: 'actions', project: row => row },
+  ];
 }
 
-/** 虚拟行只渲染单行控件，复用上游输入、选择器、ActionBar 与 Hover。 */
+export function formatEndpoint(model: PortModel, values: Draft, side: Side): string {
+  const address = values[`${side}Address`];
+  return `${model.hostLabel(values[`${side}Host`])} · ${address.includes(':') ? `[${address}]` : address}:${values[`${side}Port`] || '—'}`;
+}
+
+export function describeRule(model: PortModel, id: string): string {
+  const values = model.values(id);
+  const item = model.item(id);
+  const process = item?.service_process;
+  return [
+    `${t('hostPorts.entry')}: ${formatEndpoint(model, values, 'listener')}`,
+    `${t('hostPorts.target')}: ${formatEndpoint(model, values, 'destination')}`,
+    `${t('hostPorts.protocol')}: ${values.protocol.toUpperCase()}`,
+    model.error(id) || (process ? `${t('hostPorts.details')}: ${t('hostPorts.processName', process.name, process.pid)}`
+      : item?.status === 'active' ? t('hostPorts.processUnavailable') : ''),
+  ].filter(Boolean).join('\n');
+}
+
+/** 同一张虚拟表随面板宽度压缩端点摘要。 */
 export class PortRenderer implements ITableRenderer<Row, Template> {
-  readonly templateId: string;
-  constructor(private readonly field: Column, private readonly owner: GridDelegate, private readonly contexts: IContextViewService, private readonly hover: IHoverService, private readonly instantiation: IInstantiationService) { this.templateId = `port-${field}`; }
+  readonly templateId: Column;
+  constructor(
+    field: Column, private readonly owner: GridDelegate, private readonly hover: IHoverService,
+  ) { this.templateId = field; }
 
   renderTemplate(container: HTMLElement): Template {
-    const root = dom.append(container, dom.$('.port-grid-cell'));
+    const root = dom.append(container, dom.$(`.port-grid-cell.port-grid-${this.templateId}`));
     const label = dom.append(root, dom.$('span.port-grid-label'));
-    const actionNode = dom.append(root, dom.$('.port-grid-actions'));
     const lifetime = new DisposableStore();
-    return { root, label, actions: lifetime.add(new ActionBar(actionNode)), lifetime, cell: lifetime.add(new DisposableStore()) };
+    const actions = this.templateId === 'state' || this.templateId === 'actions'
+      ? lifetime.add(new ActionBar(dom.append(root, dom.$('.port-grid-action')))) : undefined;
+    return { root, label, actions, lifetime, cell: lifetime.add(new DisposableStore()) };
   }
 
   renderElement(row: Row, _index: number, template: Template): void {
-    const field = this.field;
-    template.cell.clear(); template.actions.clear(); template.label.replaceChildren();
-    template.label.classList.remove('select-container');
+    const column = this.templateId;
     const { model } = this.owner;
-    const details = field === 'details' ? model.details(row.id) : undefined;
+    template.cell.clear(); template.actions?.clear(); template.label.replaceChildren();
     template.root.dataset.portId = row.id;
-    template.root.dataset.field = field;
-    template.root.classList.toggle('port-grid-state', field === 'state');
-    template.root.classList.toggle('port-grid-error', !!details?.failed);
+    template.root.dataset.field = column;
     template.root.classList.toggle('port-grid-add', row.id === ADD);
-    const edit = this.owner.editing();
-    const editing = row.id !== ADD && edit?.id === row.id && edit.field === field;
-    template.root.classList.toggle('port-grid-editing', editing);
-    if (editing) {
-      this.renderEditor(edit, template);
+    if (row.id === ADD) {
+      if (column === 'label') template.label.textContent = t('hostPorts.add');
       return;
     }
-    let text = '';
-    if (row.id === ADD) text = field === 'label' ? t('hostPorts.add') : '';
-    else if (field === 'details') text = details!.text;
-    else if (field !== 'state') {
-      const value = model.values(row.id)[field];
-      text = field === 'listenerHost' || field === 'destinationHost' ? model.hostLabel(value)
-        : field === 'protocol' ? value.toUpperCase() : value || (field === 'label' ? t(row.id === NEW ? 'hostPorts.unsaved' : 'hostPorts.unnamed') : '—');
-    }
-    template.label.textContent = text;
-    if (text) {
-      const host = field === 'listenerHost' || field === 'destinationHost' ? model.hosts.find(host => host.host_id === model.values(row.id)[field]) : undefined;
-      const detail = details?.hover ?? (host ? `${text} · ${host.kind === 'local' ? t('hostPorts.gatewayMachine') : host.description}` : text);
-      template.cell.add(this.hover.setupManagedHover(getDefaultHoverDelegate('mouse'), template.label, detail));
-    }
-    if (row.id !== ADD && field !== 'state' && field !== 'details') {
-      template.cell.add(dom.addDisposableListener(template.root, 'dblclick', event => {
-        event.preventDefault(); event.stopPropagation(); this.owner.beginEdit(row.id, field);
-      }));
-    }
-    const actions = this.owner.actions(row.id, field);
-    template.actions.push(actions, { icon: true, label: false });
-    if (field === 'state' && row.id !== ADD) {
-      const item = model.item(row.id);
-      const state = model.busy.has(row.id) ? t('hostPorts.starting') : item?.retrying ? t('hostPorts.retrying') : t(`hostPorts.${item?.status ?? 'unsaved'}`);
-      template.cell.add(this.hover.setupManagedHover(getDefaultHoverDelegate('mouse'), template.root, `${state} · ${t('hostPorts.stateHint')}`));
+    const item = model.item(row.id);
+    const error = model.error(row.id);
+    const state = t(`hostPorts.${model.busy.has(row.id) ? 'starting' : item?.retrying ? 'retrying' : item?.status ?? 'stopped'}`);
+    if (column === 'state') {
+      template.actions!.push(this.owner.toggleAction(row.id), { icon: true, label: false });
+      this.showHover(template, template.root, `${state}\n${error || t('hostPorts.stateHint')}`);
+    } else if (column === 'actions') {
+      template.actions!.push(this.owner.menuAction(row.id, template.actions!.domNode), { icon: true, label: false });
+    } else if (column === 'label') {
+      const name = model.name(row.id);
+      const title = dom.append(template.label, dom.$('span.port-rule-name', undefined, name));
+      this.showHover(template, title, `${name}\n\n${t('hostPorts.nameHint')}`);
+      if (error || item?.retrying) {
+        const badge = dom.append(template.label, dom.$('small.port-rule-status', undefined, item?.retrying ? state : t('hostPorts.error')));
+        this.showHover(template, badge, error || state);
+      }
+    } else {
+      const values = model.values(row.id);
+      dom.append(template.label, dom.$('span.port-route-entry-caption', undefined, t('hostPorts.entry')));
+      this.renderEndpoint(template.label, values, 'listener');
+      dom.append(template.label, dom.$('span.port-route-arrow.codicon.codicon-arrow-right', { 'aria-hidden': 'true' }));
+      this.renderEndpoint(template.label, values, 'destination');
+      this.showHover(template, template.label, describeRule(model, row.id));
     }
   }
 
-  private renderEditor(edit: Edit, template: Template): void {
-    const label = t(columns.find(column => column.field === edit.field)!.label);
-    const host = edit.field === 'listenerHost' || edit.field === 'destinationHost';
-    if (host || edit.field === 'protocol') {
-      const options = host ? this.owner.model.hosts.map(item => ({ value: item.host_id,
-        text: `${item.label}${item.kind === 'local' ? ` · ${t('hostPorts.gatewayMachine')}` : ''}`, description: item.description }))
-        : ['tcp', 'http', 'https'].map(value => ({ value, text: value.toUpperCase(), description: '' }));
-      const select = template.cell.add(new SelectBox(options, options.findIndex(option => option.value === edit.value), this.contexts, defaultSelectBoxStyles, { ariaLabel: label }));
-      select.render(template.label);
-      template.cell.add(select.onDidSelect(event => this.owner.finishEdit(options[event.index].value, 0)));
-      template.cell.add(dom.addDisposableListener(template.label, 'keydown', event => {
-        if (event.key === 'Escape') { event.stopPropagation(); this.owner.cancelEdit(); }
-        else if (event.key === 'Tab') { event.preventDefault(); event.stopPropagation(); this.owner.finishEdit(edit.value, event.shiftKey ? -1 : 1); }
-      }));
-    } else {
-      const editor = template.cell.add(this.instantiation.createInstance(InlineEditInputBox, template.label, {
-        startingValue: edit.value,
-        validationMessage: () => null,
-        onFinish: async (value, accepted) => { if (accepted) await this.owner.finishEdit(value, 0); else this.owner.cancelEdit(); },
-      }, { ariaLabel: label }));
-      const input = editor.inputBox;
-      template.cell.add(input.onDidChange(value => { edit.value = value; }));
-      template.cell.add(dom.addDisposableListener(input.inputElement, 'keydown', event => {
-        if (event.key === 'Tab' && !event.isComposing) {
-          event.preventDefault(); event.stopPropagation();
-          const value = input.value;
-          editor.dispose();
-          this.owner.finishEdit(value, event.shiftKey ? -1 : 1);
-        }
-      }));
-    }
+  private renderEndpoint(label: HTMLElement, values: Draft, side: Side): void {
+    const endpoint = dom.append(label, dom.$(`span.port-route-endpoint.port-route-${side}`));
+    const address = values[`${side}Address`];
+    dom.append(endpoint, dom.$('span.port-route-host', undefined, this.owner.model.hostLabel(values[`${side}Host`])));
+    dom.append(endpoint, dom.$('span.port-route-address', undefined, address.includes(':') ? `[${address}]` : address));
+    dom.append(endpoint, dom.$('span.port-route-port', undefined, `:${values[`${side}Port`] || '—'}`));
   }
+
+  private showHover(template: Template, element: HTMLElement, content: string): void {
+    template.cell.add(this.hover.setupManagedHover(getDefaultHoverDelegate('mouse'), element, content));
+  }
+
   disposeElement(_element: Row, _index: number, template: Template): void { template.cell.clear(); }
   disposeTemplate(template: Template): void { template.lifetime.dispose(); }
 }

@@ -2,6 +2,7 @@ import { EditorInput } from '../../upstream/src/vs/workbench/common/editor/edito
 import { t } from '../../../shared/core/i18n/index.js';
 import { URI } from '../../upstream/src/vs/base/common/uri.js';
 import { Emitter } from '../../upstream/src/vs/base/common/event.js';
+import { Codicon } from '../../upstream/src/vs/base/common/codicons.js';
 import { IEditorSerializer, IUntypedEditorInput, isResourceEditorInput, Verbosity } from '../../upstream/src/vs/workbench/common/editor.js';
 import { IInstantiationService } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { gateway, type ThreadOwner } from '../workspace/agentApi.js';
@@ -11,6 +12,7 @@ import { gatewayWorkspaceKey, requireGatewayWorkspaceRequestTarget } from '../..
 import type { IResourceEditorInput } from '../../upstream/src/vs/platform/editor/common/editor.js';
 import type { GatewayWorkspace, Session, WebUiLayoutSettings } from '../../../web/src/types/backend.js';
 import type { TurnAttachmentDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import { threadAttention } from './threadAttention.js';
 
 export type ThreadResourceTab = 'files' | 'changes' | 'tasks' | 'connections' | 'threads' | 'debug';
 interface ThreadViewState {
@@ -42,6 +44,7 @@ export class UnavailableThreadInput extends EditorInput {
   get typeId(): string { return ThreadInput.ID; }
   override get editorId(): string { return ThreadInput.ID; }
   override getName(): string { return this.title; }
+  override getIcon() { return Codicon.commentDiscussion; }
 }
 
 export class ThreadInput extends EditorInput {
@@ -64,6 +67,9 @@ export class ThreadInput extends EditorInput {
     super();
     this.resource = URI.from({ scheme: 'boxteam-thread', authority: owner.gatewayId,
       path: `/${owner.workspaceId}/${owner.sessionId}/${owner.threadId}` });
+    this._register(threadAttention.onDidChange(key => {
+      if (key === this.resource.toString()) this._onDidChangeLabel.fire();
+    }));
     this._register({ dispose: onGatewayTokenInvalidated(0, () => { this.presentationGateway = undefined; }) });
     this._register({ dispose: workspaceContext.subscribe(() => {
       if (this.presentationGateway !== workspaceContext.getSnapshot().gatewayId) this.presentationGateway = undefined;
@@ -105,6 +111,17 @@ export class ThreadInput extends EditorInput {
   get typeId(): string { return ThreadInput.ID; }
   override get editorId(): string { return ThreadInput.ID; }
   override getName(): string { return this.owner.title; }
+  override getIcon() { return Codicon.commentDiscussion; }
+  override getLabelExtraClasses(): string[] {
+    const key = this.resource.toString();
+    const classes = [threadAttention.tabKeyClass(key)];
+    if (threadAttention.has(key)) classes.push('boxteam-thread-unread');
+    return classes;
+  }
+  override getAriaLabel(): string {
+    return threadAttention.has(this.resource.toString())
+      ? `${this.getName()}, ${t('thread.attention.newReply')}` : this.getName();
+  }
   setTitle(title: string): void { if (this.owner.title !== title) { this.owner.title = title; this._onDidChangeLabel.fire(); } }
   get latestSession(): Session | undefined { return this.refreshedSession; }
   rememberPresentation(session: Session, gatewayId: string): void {

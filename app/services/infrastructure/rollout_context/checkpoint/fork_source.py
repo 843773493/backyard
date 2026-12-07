@@ -36,6 +36,9 @@ from app.schemas.internal_v2.session import (
     ForkItemSelector,
     SessionForkResourceSourceDTO,
 )
+from app.schemas.internal_v2.session_navigation.copy_scope import (
+    SessionCopyRolloutPoint,
+)
 from app.services.infrastructure.attachment_blob_catalog.store import (
     AttachmentBlobStore,
 )
@@ -74,6 +77,9 @@ from app.services.infrastructure.rollout_context.fork.source_snapshot import (
 from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
     read_local_scopes,
     require_historical_scope,
+)
+from app.services.infrastructure.rollout_context.storage.primitives import (
+    RolloutNotMaterializedError,
 )
 
 if TYPE_CHECKING:
@@ -230,6 +236,9 @@ class CheckpointForkSource:
                         anchor_item_id=point.anchor_item_id, anchor_mode=point.anchor_mode,
                     )
                 else:
+                    # 已失效的完整历史选点在碰大文件之前拒绝；读租约覆盖随后复制。
+                    with self._context_reader.open_snapshot(source_session_id, source_owner.thread_id, checkpoint_ns) as head:
+                        point = resolve(head.connection)
                     capture = partial(
                         capture_fork_rollout_snapshot, self._storage,
                         source_session_id=source_session_id, source_thread_id=source_owner.thread_id,
@@ -252,7 +261,9 @@ class CheckpointForkSource:
                 captured_root=rollout_snapshot.captured_root,
             ):
                 if not prefix:
-                    point = resolve()
+                    frozen_point = resolve()
+                    if frozen_point != point:
+                        raise RuntimeError("source-mismatch: 完整 rollout 冻结坐标与读租约内选点不一致")
                 if point.source_view_id is None or point.source_view_revision is None:
                     raise RuntimeError("source-mismatch: captured resource selection 缺少 view")
                 stage = rollout_snapshot.captured_root / "rollout"
@@ -381,6 +392,32 @@ class CheckpointForkSource:
                     source_view_revision=source_view_revision if mode != "view_prefix_fork" else None,
                     anchor_item_id=anchor_item_id, anchor_mode=anchor_mode, checkpoint_ns=checkpoint_ns,
                 )
+
+    async def read_full_copy_point(
+        self, source_owner: MutationIntentOwner,
+    ) -> SessionCopyRolloutPoint | None:
+        """调用方持有源 Session 准入；空 Thread 不经过 Fork 的物化型预检。"""
+        session_id, thread_id = source_owner.session_id, source_owner.thread_id
+        try:
+            async with self._context_reader.read_lease(session_id, thread_id):
+                with self._context_reader.open_snapshot(session_id, thread_id) as snapshot:
+                    point = self._resolve_fork_source(
+                        source_session_id=session_id, source_thread_id=thread_id,
+                        mode="full_rollout_copy", source_view_id=None, source_view_revision=None,
+                        anchor_item_id=None, anchor_mode="inclusive", checkpoint_ns="",
+                        read_connection=snapshot.connection,
+                    )
+                    return SessionCopyRolloutPoint(
+                        rollout_id=snapshot.manifest.rollout_id, view_id=point.source_view_id,
+                        view_revision=snapshot.manifest.history_view_revision,
+                        checkpoint_id=point.source_checkpoint_id, committed_sequence=snapshot.manifest.committed_sequence,
+                        attachment_uris=tuple(uri for uri, _ in _attachment_references(snapshot.connection.execute(
+                            "SELECT DISTINCT resource_uri,1 FROM item_resource_references "
+                            "WHERE resource_kind='attachment' ORDER BY resource_uri",
+                        ))),
+                    )
+        except RolloutNotMaterializedError:
+            return None
 
     def _project_display_resources(
         self, connection: sqlite3.Connection, *, source_owner: MutationIntentOwner,

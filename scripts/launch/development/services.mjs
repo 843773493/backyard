@@ -136,13 +136,12 @@ function installDevelopmentConfiguration(environment, bundledPlugins) {
       JSON.stringify(bundledPlugins),
       "--project-root",
       projectRoot,
-      "--workspace",
-      defaultWorkspaceRoot,
+      ...(serviceMode === "backend" ? ["--workspace", defaultWorkspaceRoot] : ["--gateway-startup"]),
     ],
     {
       cwd: projectRoot,
-      env: environment,
-      stdout: "inherit",
+      env: { ...environment, PYTHONIOENCODING: "utf-8" },
+      stdout: "pipe",
       stderr: "inherit",
     },
   );
@@ -151,9 +150,12 @@ function installDevelopmentConfiguration(environment, bundledPlugins) {
       `源码开发配置安装失败: exit=${String(result.exitCode)}`,
     );
   }
+  const output = new TextDecoder().decode(result.stdout).trim();
+  process.stdout.write(`${output}\n`);
+  return JSON.parse(output).default_workspace_bootstrap_path;
 }
 
-function installNodeDebugFixture() {
+function installNodeDebugFixture(workspaceRoot) {
   const sourcePath = path.join(
     projectRoot,
     "scripts",
@@ -163,7 +165,7 @@ function installNodeDebugFixture() {
     "node-debug-fixture.mjs",
   );
   const targetPath = path.join(
-    defaultWorkspaceRoot,
+    workspaceRoot,
     "debug",
     "node-debug-fixture.mjs",
   );
@@ -393,7 +395,7 @@ async function main() {
   ]) {
     requirePath(targetPath, label);
   }
-  mkdirSync(defaultWorkspaceRoot, { recursive: true });
+  if (serviceMode === "backend") mkdirSync(defaultWorkspaceRoot, { recursive: true });
   if (serviceMode === "all" || serviceMode === "gateway") assertNoExistingLauncher();
   assertDevelopmentPortsAvailable();
   await assertDevelopmentPortsBindable(selectedPorts(), listenHost);
@@ -418,7 +420,6 @@ async function main() {
     BOXTEAM_DEVELOPMENT_RESTART_CWD: frontendRoot,
     BOXTEAM_PYTHON_BIN: pythonBin,
     BOXTEAM_NODE_BIN: nodeBin,
-    BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT: defaultWorkspaceRoot,
     BOXTEAM_DEV_PORT_OFFSET: String(portOffset),
     BOXTEAM_DEV_FRONTEND_PORT: String(ports.frontend),
     BOXTEAM_DEV_LISTEN_HOST: listenHost,
@@ -433,9 +434,9 @@ async function main() {
       `frontend_root=${frontendRoot} backend_root=${projectRoot} ` +
       `boxteam_home=${boxteamHome}\n`,
   );
-  installDevelopmentConfiguration(environment, bundledPlugins);
+  const bootstrapWorkspaceRoot = installDevelopmentConfiguration(environment, bundledPlugins);
   const backendWorkspaceId =
-    serviceMode === "backend" || serviceMode === "all"
+    serviceMode === "backend"
       ? resolveBackendWorkspaceId({
           environment, projectRoot, workspaceRoot: defaultWorkspaceRoot,
           pythonExecutable: pythonBin,
@@ -481,7 +482,7 @@ async function main() {
   } else if (serviceMode === "web") {
     processes.push(spawnProcess("bun", workbenchArguments, webRoot, environment));
   } else {
-    if (serviceMode === "all") installNodeDebugFixture();
+    if (serviceMode === "all" && bootstrapWorkspaceRoot) installNodeDebugFixture(bootstrapWorkspaceRoot);
     gatewayProcess = spawnProcess(
       nodeBin,
       [

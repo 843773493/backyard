@@ -136,6 +136,7 @@ def start_gateway_process(
     boxteam_home: Path | None = None,
     artifacts_dir: Path | None = None,
     asgi_app: str = "app.gateway.main:app",
+    bootstrap_workspace: bool = True,
 ) -> GatewayProcess:
     ensure_local_port_available(port, service_name="Gateway")
     project_root = Path.cwd().resolve()
@@ -151,7 +152,11 @@ def start_gateway_process(
     # 测试 Gateway 的全局状态必须跟随隔离的 BOXTEAM_HOME，不能继承宿主环境的路径。
     env.pop("BOXTEAM_GATEWAY_ROOT", None)
     env["BOXTEAM_PROJECT_ROOT"] = str(project_root)
-    env["BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT"] = str(workspace_root)
+    if bootstrap_workspace:
+        env["BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT"] = str(workspace_root)
+    else:
+        env.pop("BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT", None)
+        env.pop("BOXTEAM_USER_WORKSPACE_ROOT", None)
     env["BOXTEAM_GATEWAY_URL"] = f"http://127.0.0.1:{port}"
     env.pop("BOXTEAM_DEFAULT_BACKEND_URL", None)
     env["PYTHONUNBUFFERED"] = "1"

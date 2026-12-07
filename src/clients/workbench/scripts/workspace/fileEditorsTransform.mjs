@@ -6,6 +6,9 @@ export const fileEditorsSourcePaths = [
   'src/vs/workbench/services/textmodelResolver/common/textModelResolverService.ts',
   'src/vs/workbench/browser/parts/editor/editorGroupView.ts',
   'src/vs/workbench/browser/parts/editor/editorPanes.ts',
+  'src/vs/workbench/browser/parts/editor/breadcrumbsControl.ts',
+  'src/vs/workbench/browser/parts/editor/breadcrumbsModel.ts',
+  'src/vs/workbench/browser/parts/editor/breadcrumbsPicker.ts',
   'src/vs/workbench/browser/parts/editor/editorWithViewState.ts',
   'src/vs/workbench/contrib/mediaPreview/browser/imagePreviewEditor.ts',
   'src/vs/workbench/contrib/files/browser/editors/fileEditorInput.ts',
@@ -14,6 +17,27 @@ export const fileEditorsSourcePaths = [
 
 export function transformFileEditors(root, path, contents, replaceOnce) {
     const upstream = join(root, 'upstream');
+    if (path === join(upstream, 'src/vs/workbench/browser/parts/editor/breadcrumbsControl.ts')) {
+      const marker = 'container.classList.add(FileKind[this.element.kind].toLowerCase());';
+      contents = replaceOnce(contents, marker, `${marker}
+if (this.element.kind === FileKind.ROOT_FOLDER && this.element.uri.scheme === 'boxteam-file') container.classList.add('boxteam-workspace-root');`);
+    }
+    if (path === join(upstream, 'src/vs/workbench/browser/parts/editor/breadcrumbsModel.ts')) {
+      // 工作区显示根只留一个，即使原生窗口也挂载了同一目录。名称中有斜杠也仍是一个节点。
+      const marker = 'let uriPrefix: URI | null = uri;';
+      contents = replaceOnce(contents, marker, `const workspaceFileHome = uri.scheme === 'boxteam-file' ? info.home : undefined;
+if (workspaceFileHome) info.folder = undefined;
+${marker}`);
+      contents = replaceOnce(contents, 'if (info.home) {',
+        `if (workspaceFileHome) {
+  info.path.unshift(new FileElement(workspaceFileHome, FileKind.ROOT_FOLDER, this._labelService.getUriLabel(workspaceFileHome)));
+} else if (info.home) {`);
+    }
+    if (path === join(upstream, 'src/vs/workbench/browser/parts/editor/breadcrumbsPicker.ts')) {
+      // 产品工作区节点始终打开所属文件根，不读取原生窗口挂载的工作区列表。
+      contents = replaceOnce(contents, 'input = this._workspaceService.getWorkspace();',
+        "input = uri.scheme === 'boxteam-file' ? uri : this._workspaceService.getWorkspace();");
+    }
     if (path === join(upstream, 'src/vs/workbench/services/editor/browser/editorResolverService.ts')) {
       const entry = 'async resolveEditor(editor: IUntypedEditorInput, preferredGroup: PreferredGroup | undefined): Promise<ResolvedEditor> {';
       contents = replaceOnce(contents, entry, `${entry}\n[editor] = await canonicalWorkspaceFileInputs([editor], this);`);

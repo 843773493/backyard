@@ -73,14 +73,13 @@ function transitionSession(onCommand = () => undefined) {
     const page = {
       isClosed: () => false, title: async () => pageId, url: () => "about:blank",
       evaluate: async () => ({ scroll_x: 0, scroll_y: 0, controls: [], session_storage: { available: false } }),
+      evaluateHandle: async () => ({ evaluate: async callback => callback([]), dispose: async () => undefined }),
     };
     const cdpSession = { send: async (method, params) => {
       commands.push([pageId, method, params]);
       onCommand(pageId, method, params);
       if (method === "Page.setWebLifecycleState") state.lifecycle = params.state;
       if (method === "Emulation.setScriptExecutionDisabled") state.disabled = params.value;
-      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: pageId } } };
-      if (method === "CSS.createStyleSheet") return { styleSheetId: `style_${pageId}` };
     } };
     browser.pageEntries.set(pageId, { pageId, page, cdpSession, webSockets: new Set() });
   }
@@ -207,6 +206,7 @@ describe("浏览器启动的运行时错误归属", () => {
     });
     const cdp = Object.assign(new EventEmitter(), { send: (method) => at(method) });
     const context = Object.assign(new EventEmitter(), {
+      route: async () => undefined,
       newPage: () => at("create_page", page), newCDPSession: async () => cdp,
     });
     browser.record.status = "created";
@@ -371,7 +371,7 @@ describe("浏览器资源生命周期错误归属", () => {
     },
   );
 
-  test.each(["create_page", "close_page", "Page.stopLoading", "Page.captureScreenshot"])(
+  test.each(["create_page", "close_page", "Page.stopLoading"])(
     "页面控制的原生错误保留身份、分类和原因: %s", async (stage) => {
       const cause = Object.assign(new Error(String.raw`EACCES C:\private\chromium\profile`), { code: "EACCES", statusCode: 503 });
       const { browser } = liveSession();
@@ -381,7 +381,7 @@ describe("浏览器资源生命周期错误归属", () => {
       browser.cdpSession.send = fail;
       const operations = {
         create_page: () => browser.createPage(), close_page: () => browser.closePage(browser.activePageId),
-        "Page.stopLoading": () => browser.stopLoading(), "Page.captureScreenshot": () => browser.captureClientScreenshot(),
+        "Page.stopLoading": () => browser.stopLoading(),
       };
       const logged = spyOn(process.stderr, "write").mockImplementation(() => undefined);
       try {
@@ -399,16 +399,19 @@ describe("浏览器资源生命周期错误归属", () => {
     },
   );
 
-  test("客户端截图仍返回原始PNG字节，停止加载不改变活动标签页", async () => {
+  test("保存用户所见 JPEG 不调用 CDP；同页过期文档不能保存", async () => {
     const { browser, cdpCalls } = liveSession();
-    const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-    browser.cdpSession.send = async (method, params) => {
-      cdpCalls.push({ method, params });
-      return { data: png.toString("base64") };
-    };
-    expect(await browser.captureClientScreenshot()).toEqual(png);
+    const jpeg = Buffer.from([255, 216, 255, 217]);
+    const writes = [];
+    browser.manager.stateStore.saveDisplayScreenshot = async frame => { writes.push(frame.jpeg); };
+    browser.documentRevision = 12;
+    const frame = { pageId: browser.activePageId, documentRevision: 12, jpeg };
+    await browser.saveDisplayScreenshot(frame);
+    browser.documentRevision += 1;
+    await expect(browser.saveDisplayScreenshot(frame)).rejects.toThrow("截图未保存");
+    expect(writes).toEqual([jpeg]);
     expect(await browser.stopLoading()).toMatchObject({ status: "running", active_page_id: "page_device" });
-    expect(cdpCalls.map((call) => call.method)).toEqual(["Page.captureScreenshot", "Page.stopLoading"]);
+    expect(cdpCalls.map((call) => call.method)).toEqual(["Page.stopLoading"]);
   });
 
   test.each(["Page.stopScreencast", "reset_pointer", "Page.startScreencast", "sync_page", "Page.captureScreenshot"])(
@@ -551,7 +554,10 @@ describe("浏览器统一操作队列", () => {
       version: 1, browser_id: browser.id, pages: [{ page_id: "page_restore" }], storage_state: {},
     });
     browser.manager.runtimePool = {
-      acquireContext: async () => ({ browser: {}, context: { newPage: async () => { throw new Error("新页恢复失败"); } } }),
+      acquireContext: async () => ({ browser: {}, context: {
+        route: async () => undefined,
+        newPage: async () => { throw new Error("新页恢复失败"); },
+      } }),
       releaseContext: async () => {
         releases += 1;
         if (releaseFailed) throw new Error("运行时释放失败");
@@ -1107,6 +1113,34 @@ describe("浏览器统一操作队列", () => {
     await browser.detachClient(clients[0]);
     expect(browser.streaming).toBe(false);
     expect(browser.clients.has(clients[1])).toBe(true);
+  });
+
+  test("AI 锁跟随已授权的持有者连接，不因单个分屏退出而开始宽限，也不复活已过期的锁", async () => {
+    const { browser } = liveSession();
+    browser.wake = async () => undefined;
+    browser.startScreencast = async () => undefined;
+    browser.boostScreencast = () => undefined;
+    const participantId = "user_lock_connection";
+    const first = { participantId };
+    const split = { participantId };
+    for (const client of [first, split]) {
+      browser.transports.set(client, { transportOwnerRevision: 1 });
+      await browser.attachClient(client);
+    }
+    await browser.setAgentAccessLocked(true, participantId);
+    const elapsed = new Date(0).toISOString();
+    browser.record.agent_lock_expires_at = elapsed;
+    expect(() => browser.assertAgentAccessAllowed()).toThrow("用户锁定了浏览器");
+    await browser.detachClient(first);
+    expect(browser.record.agent_lock_expires_at).toBe(elapsed);
+    expect(browser.snapshot().agent_lock_owner_id).toBe(participantId);
+    await browser.detachClient(split);
+    expect(Date.parse(browser.snapshot().agent_lock_expires_at)).toBeGreaterThan(Date.now());
+    browser.record.agent_lock_expires_at = elapsed;
+    browser.transports.set(first, { transportOwnerRevision: 1 });
+    await browser.attachClient(first);
+    expect(browser.snapshot().agent_access_locked).toBe(false);
+    expect(() => browser.assertAgentAccessAllowed()).not.toThrow();
   });
 
   test("降档切换尚未完成时的用户输入最终保留交互档", async () => {
@@ -1682,27 +1716,6 @@ describe("浏览器统一操作队列", () => {
 
     expect(browser.resourcePolicySnapshot().resource_soft_protection_reasons)
       .not.toContain("media_playing:page_media");
-  });
-
-  test("恢复渲染后丢弃旧文档的冻结样式表ID", async () => {
-    const browser = session();
-    const commands = [];
-    const entry = {
-      freezeStyleSheetId: "stylesheet_old_document",
-      cdpSession: {
-        send: async (method, params) => {
-          commands.push([method, params]);
-        },
-      },
-    };
-
-    await browser.resumePageRendering(entry);
-
-    expect(entry.freezeStyleSheetId).toBeNull();
-    expect(commands.at(-1)).toEqual([
-      "CSS.setStyleSheetText",
-      { styleSheetId: "stylesheet_old_document", text: "" },
-    ]);
   });
 
   test("关闭请求等待进行中的资源转换且阻止新操作", async () => {

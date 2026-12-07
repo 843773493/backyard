@@ -469,6 +469,19 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "browser": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "recording_max_bytes": {
+              "type": "integer",
+              "minimum": 262144,
+              "maximum": 9007199254740991,
+              "default": 1000000000,
+              "description": "单次浏览器录制的最大文件字节数，含 WebM 容器。开始时读取，修改仅影响新录制。"
+            }
+          }
+        },
         "agent": {
           "$ref": "#/$defs/agentRuntimeConfig"
         },
@@ -2418,6 +2431,12 @@
     },
     {
       "pattern": "/runtime/session_stop/**",
+      "policy": "immediate_read",
+      "activation_scope": "current",
+      "identity_key": null
+    },
+    {
+      "pattern": "/runtime/browser/recording_max_bytes",
       "policy": "immediate_read",
       "activation_scope": "current",
       "identity_key": null

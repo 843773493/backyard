@@ -52,6 +52,7 @@ from app.core.session_catalog_store._schema import (
     _NODES_ARCHIVE_COLUMN_DDL,
     _NODES_TABLE_DDL,
     _SUBTREE_DELETE_RECORDS_TABLE_DDL,
+    _WORKSPACE_COPY_DDLS,
 )
 from app.core.session_catalog_store.backup import CatalogBackupMixin
 from app.core.session_catalog_store.contracts import (
@@ -88,6 +89,7 @@ from app.core.session_catalog_store.validators import (
     validate_path_budget,
     validate_storage_relative_locator,
 )
+from app.core.session_catalog_store.workspace_copy import WorkspaceCopyMixin
 from app.core.sqlite_state import (
     SQLITE_BUSY_TIMEOUT_MS,
     sqlite_file_uri,
@@ -123,6 +125,7 @@ class SessionCatalogStore(
     SubtreeDeleteMixin,
     CatalogQueriesMixin,
     CatalogBackupMixin,
+    WorkspaceCopyMixin,
 ):
     """session-catalog.sqlite 的 nodes 表与 creation record journal 基础设施。
 
@@ -136,7 +139,7 @@ class SessionCatalogStore(
         "boxteam.version:session.catalog.sqlite",
         "boxteam.contract-files:_schema.py",
         "boxteam.contract-files:migrations/*.sql",
-    ] = 15
+    ] = 17
 
     def __init__(self, database_path: Path, sessions_root: Path, *, read_only: bool = False) -> None:
         self.database_path = database_path.expanduser().resolve()
@@ -317,6 +320,9 @@ class SessionCatalogStore(
                 self._connection.execute(trigger_ddl)
             for queue_ddl in _NAVIGATION_QUEUE_DDLS:
                 self._connection.execute(queue_ddl)
+            if current == 0:
+                for copy_ddl in _WORKSPACE_COPY_DDLS:
+                    self._connection.execute(copy_ddl)
             self._connection.execute(_IDX_NAVIGATION_ARCHIVE_TARGET_DDL)
             if current != self.SCHEMA_VERSION:
                 self._connection.execute(

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from asyncio import timeout
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 
 from app.abstractions.browser_resources import BrowserAction, BrowserTransport
 from app.abstractions.workspace_resources import ResourceSnapshot, RetentionScope
+from app.core.exceptions import ForbiddenError
+from app.services.business.browser_resources.html_preview import PreviewSource
 from app.services.business.browser_resources.operations import BrowserOperations
 from app.services.business.workspace_resources.creation import create_resource
 from app.services.business.workspace_resources.operations import (
@@ -72,6 +74,7 @@ class BrowserResourceOwner(WorkspaceResourceOwner):
         self, resource_id: str, *, action: BrowserAction, payload: ResourceSnapshot,
         expected_revision: int, holder_id: str, operation_id: str,
         thread: ThreadRef | None = None,
+        prepare_html: Callable[[], Awaitable[PreviewSource]] | None = None,
     ) -> ResourceSnapshot:
         # 准入共用一次预算；真实动作仍使用原传输期限，包括 run 的显式 timeoutMs。
         # TODO(5.4)：原生写盘和不合作取消须结算，准入预算不保证整个动作可强制终止。
@@ -102,6 +105,16 @@ class BrowserResourceOwner(WorkspaceResourceOwner):
                     f"resource_id={resource_id}, action={action}, "
                     f"holder_id={holder_id}, operation_id={operation_id}；未派发本次动作"
                 ) from error
+            if action == "open-html":
+                if prepare_html is None:
+                    raise ValueError("未提供工作区 HTML 预览来源")
+                payload = (await prepare_html()).transport_payload()
             return await BrowserOperations.call_locked(
                 self, record, action, payload, actor="user:http", lease_id=lease_id, operation=None,
             )
+
+    def assert_preview_revision(self, resource_id: str, revision: int) -> None:
+        # 回调位于原导航的 resource lock 内；只读取该 owner 已发布的版本，不重入操作准入。
+        record = self._store.get(resource_id)
+        if record is None or record.owner_revision != revision or record.status != "running":
+            raise ForbiddenError("浏览器 HTML 预览授权已撤销")

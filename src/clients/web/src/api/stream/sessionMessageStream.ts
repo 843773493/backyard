@@ -1,5 +1,5 @@
 import { defineRealtimeEvent } from "../../../../../shared/realtime.js";
-import { validateTranscriptPositionDTO } from "../../../../../shared/sseRuntimeValidators.js";
+import { validateTranscriptPositionDTO, validateTranscriptSettledDTO } from "../../../../../shared/sseRuntimeValidators.js";
 import { workspaceHeader } from "../http";
 import type { MessageStreamEvent, MessageStreamEventType } from "../../state/messageStream/index";
 import { stringValue } from "../../state/messageStream/state";
@@ -20,6 +20,7 @@ export async function streamThreadTranscript(
     signal: AbortSignal;
     cursor: () => { turnStreamId: string; afterSeq: number } | null;
     onHistoryVersion: (version: TranscriptHistoryVersion) => void;
+    onSettled: (jobId: string) => void;
     onEvent: (event: MessageStreamEvent) => void;
     onDisconnected: (error: unknown) => void;
   },
@@ -46,6 +47,10 @@ export async function streamThreadTranscript(
         }
         return position;
       }, options.onHistoryVersion),
+      "transcript.settled": defineRealtimeEvent(data => {
+        if (!validateTranscriptSettledDTO(data)) throw new Error("Thread 调度收敛记录无效");
+        return (data as { job_id: string }).job_id;
+      }, options.onSettled),
       "*": defineRealtimeEvent((data, frame) => {
         const event = validateMessageStreamEvent(data);
         if (event.session_id !== owner.sessionId || event.thread_id !== owner.threadId

@@ -49,8 +49,11 @@ class GatewayCommunicationClient:
         deadline = loop.time() + self._connection.resolve_timeout_seconds()
         request_id = require_current_request_id("通信 startup Gateway ready")
         headers = {"X-Local-Token": get_gateway_local_token(), "X-Request-ID": request_id}
+        workspace_health = f"/api/v1/workspaces/{workspace_id}/health"
         async with httpx.AsyncClient(base_url=self._connection.resolve_gateway_url(), trust_env=False, headers=headers) as client:
-            for path in ("/api/gateway/health", "/api/gateway/workspaces?check_health=true"):
+            for path in ("/api/gateway/health", workspace_health):
+                workspace_probe = path == workspace_health
+                target_headers = {"X-BoxTeam-Target-Gateway-Id": gateway_id} if workspace_probe else None
                 context = f"gateway_id={gateway_id}, workspace_id={workspace_id}, path={path}, request_id={request_id}"
                 last_detail = "stage=startup_readiness, status=not_received"
                 last_failure: httpx.RequestError | None = None
@@ -62,7 +65,7 @@ class GatewayCommunicationClient:
                         logger.error("%s；原始响应=%s", detail, last_response.text[:2000] if last_response is not None else None, exc_info=last_failure)
                         raise RuntimeError(detail) from last_failure
                     try:
-                        response = await client.get(path, timeout=remaining)
+                        response = await client.get(path, headers=target_headers, timeout=remaining)
                     except httpx.RequestError as error:
                         last_detail = f"stage=connection, error_type={type(error).__name__}"
                         if not isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout)):
@@ -77,33 +80,32 @@ class GatewayCommunicationClient:
                     try:
                         response.raise_for_status()
                     except httpx.HTTPStatusError as error:
+                        if (workspace_probe and response.status_code in {502, 503}
+                                and response.headers.get("X-Request-ID") == request_id):
+                            # 原代理可能尚未公布源路由，或后端还没监听；不读取全局诊断来推断。
+                            last_detail = f"stage=backend_readiness, status={response.status_code}"
+                            last_failure, last_response = error, response
+                            await asyncio.sleep(min(0.1, max(deadline - loop.time(), 0)))
+                            continue
                         detail = f"通信 startup HTTP 失败: {context}, stage=http_response, status={response.status_code}"
                         logger.error("%s；原始响应=%s", detail, response.text[:2000], exc_info=error)
                         raise httpx.HTTPStatusError(detail, request=error.request, response=response) from error
-                    last_failure, last_response = None, response
                     value = response.json()
-                    if not isinstance(value, dict) or value.get("request_id") != request_id or response.headers.get("X-Request-ID") != request_id or not isinstance(value.get("data"), dict):
-                        raise RuntimeError("通信 startup 恢复响应的 request_id/data 漂移")
-                    data = value["data"]
-                    if path == "/api/gateway/health":
+                    if not isinstance(value, dict) or response.headers.get("X-Request-ID") != request_id:
+                        raise RuntimeError("通信 startup 恢复响应的 request_id/正文漂移")
+                    if not workspace_probe:
+                        data = value.get("data")
+                        if value.get("request_id") != request_id or not isinstance(data, dict):
+                            raise RuntimeError("通信 startup Gateway 响应的 request_id/data 漂移")
                         if data.get("gateway_id") != gateway_id:
                             raise RuntimeError("通信 startup 恢复连接的 Gateway 身份漂移")
-                        break
-                    items = data.get("items")
-                    if not isinstance(items, list):
-                        raise TypeError("通信 startup 恢复缺少工作区就绪列表")
-                    matches = [item for item in items if isinstance(item, dict) and item.get("connection_kind") == "local" and item.get("workspace_id") == workspace_id and item.get("gateway_id") == gateway_id]
-                    if len(matches) != 1:
-                        raise RuntimeError("通信 startup 恢复的源 backend 身份未唯一注册")
-                    status = matches[0].get("status")
-                    if status == "ready":
-                        break
-                    if status != "offline":
+                    elif value.get("workspace_id") != workspace_id:
+                        raise RuntimeError("通信 startup 恢复的源 Workspace 身份漂移")
+                    elif (status := value.get("status")) != "ok":
                         detail = f"通信 startup 恢复的源 backend 状态非法: {context}, stage=backend_status_validation, status_type={type(status).__name__}"
                         logger.error("%s；原始响应=%s", detail, response.text[:2000])
                         raise RuntimeError(detail)
-                    last_detail = "stage=backend_readiness, status=offline"
-                    await asyncio.sleep(min(0.1, max(deadline - loop.time(), 0)))
+                    break
 
     async def _request(self, path: str, body: dict[str, object], *, timeout: float | None = None) -> dict[str, object]:
         request_id = require_current_request_id("GatewayCommunicationClient")

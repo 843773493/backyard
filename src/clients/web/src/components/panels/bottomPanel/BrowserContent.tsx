@@ -12,27 +12,33 @@ import WorkspaceRuntimePreviewArea from "../../workspace/WorkspaceRuntimePreview
 import { useWarmConfirm } from "../../shell/WarmConfirmProvider";
 
 /** 工作区 Browser 入口；资源行、预览与权威控制器均和现有产品共用。 */
-export function BrowserContent({ controller, workspaceId, currentThread, selectedId, onSelect, renderToolbar }: {
+export function BrowserContent({ controller, workspaceId, currentThread, active, selectedId, onSelect, renderToolbar,
+  onOpenEditor, onChooseHtml, onBrowseCaptures }: {
   controller: WorkspaceResourcesController;
   workspaceId: string;
   currentThread: ResourceThreadRef | null;
+  active: boolean;
   selectedId: string | null;
   onSelect: (resourceId: string | null) => void;
   renderToolbar: RenderPanelToolbar;
+  onOpenEditor: (resourceId: string, thread?: ResourceThreadRef) => void;
+  onChooseHtml: () => Promise<string | undefined>;
+  onBrowseCaptures: () => void;
 }) {
   const confirm = useWarmConfirm();
   const [notice, setNotice] = useState<string | null>(null);
   const [retention, setRetention] = useState<"thread" | "workspace">("workspace");
   const selected = controller.items.find(item => item.resource_id === selectedId);
+  const thread = selected?.retention_scope === "thread"
+    ? selected.thread_associations.find(ref => ref.session_id === currentThread?.session_id && ref.thread_id === currentThread.thread_id)
+    : undefined;
   const preview = useMemo(() => {
     if (!selected || selected.status !== "running" || selected.reconciliation_status !== "verified") return null;
-    const thread = selected.retention_scope === "workspace" ? undefined
-      : selected.thread_associations.find(ref => ref.session_id === currentThread?.session_id && ref.thread_id === currentThread.thread_id);
     if (selected.retention_scope === "thread" && !thread) return null;
     return { previewType: "browser" as const, browserId: selected.resource_id, path: `browser://${selected.resource_id}`,
       name: String(selected.metadata?.title ?? selected.resource_id),
       attachUrl: buildGatewayAttachUrl("browser", workspaceId, selected.resource_id, true, thread) };
-  }, [selected, workspaceId, currentThread]);
+  }, [selected, workspaceId, thread]);
 
   const control = async (resource: WorkspaceResourceDTO, action: ResourceAction, thread?: ResourceThreadRef) => {
     if (action === "delete" && !await confirm({
@@ -58,6 +64,7 @@ export function BrowserContent({ controller, workspaceId, currentThread, selecte
         disabled: !currentThread || controller.mutating, run: create },
       { id: 'refresh', kind: 'action', primary: true, label: t("bottom.browser.refreshWorkspace"), icon: 'refresh',
         disabled: controller.loading, run: () => controller.refresh() },
+      { id: 'captures', kind: 'action', label: '截图与录制…', icon: 'folder-opened', run: onBrowseCaptures },
       { id: 'retention', kind: 'select', label: t("bottom.browser.retentionScope"), icon: 'pin', value: retention,
         options: [{ value: 'workspace', label: t("bottom.common.keepForWorkspace") }, { value: 'thread', label: t("bottom.common.temporaryBrowser") }],
         onChange: value => setRetention(value as 'thread' | 'workspace') },
@@ -85,7 +92,8 @@ export function BrowserContent({ controller, workspaceId, currentThread, selecte
           onReplaceBrowser={currentThread ? () => void create() : undefined} />)}
         {!controller.loading && !controller.items.length ? <p>{t("bottom.browser.empty")}</p> : null}
       </div>
-      {preview ? <WorkspaceRuntimePreviewArea tab={preview} onClose={async () => onSelect(null)} /> : null}
+      {active && preview ? <WorkspaceRuntimePreviewArea tab={preview} onClose={async () => onSelect(null)}
+        onChooseBrowserHtml={onChooseHtml} onOpenBrowserEditor={() => onOpenEditor(preview.browserId, thread)} /> : null}
     </div>
   </section>;
 }

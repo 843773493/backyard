@@ -6,7 +6,7 @@ import json
 from collections.abc import Iterator
 from importlib.resources import files
 from pathlib import PurePosixPath
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
 import boxteam_plugin_sdk.commands as _plugin_commands
 from boxteam_plugin_sdk.tool_ui import PluginServiceUi
@@ -317,17 +317,14 @@ class ServicePluginManifest(_PluginValue):
 
     @model_validator(mode="after")
     def runtime_fields_match(self) -> ServicePluginManifest:
-        from app.gateway.plugins.extension_points import (
-            PRODUCT_APPROVED_SKILL_TOOL_IDS,
-            validate_extension_requirements,
-        )
-
-        validate_extension_requirements(self.requires)
         requirements = {item.extension_point: item.version for item in self.requires}
         if len(requirements) != len(self.requires):
             raise ValueError("requires 中扩展点不得重复")
+        points = get_args(ExtensionPoint)
+        if unknown_point := next((name for name in requirements if name not in points), None):
+            raise ValueError(f"插件声明了未知或未开放的扩展点: {unknown_point}")
         contribution_points = {
-            name for name in ExtensionPoint.__args__
+            name for name in points
             if (getattr(self.contributes, name) is not None if name == "configuration"
                 else bool(getattr(self.contributes, name)))
         }
@@ -357,12 +354,7 @@ class ServicePluginManifest(_PluginValue):
                 raise ValueError("通道 provider ID 必须位于本插件命名空间内")
         for skill in self.contributes.skills:
             for binding in skill.tool_bindings:
-                if binding.service_id is None:
-                    if binding.tool_id not in PRODUCT_APPROVED_SKILL_TOOL_IDS:
-                        raise ValueError(
-                            f"Skill 工具没有服务来源，也未列入产品批准集合: {binding.tool_id}"
-                        )
-                elif binding.service_id not in service_ids:
+                if binding.service_id is not None and binding.service_id not in service_ids:
                     raise ValueError(f"Skill 工具关联引用了本插件未导出的服务: {binding.service_id}")
         if self.runtime is None:
             if self.entrypoint is not None or self.management_protocol_version is not None:

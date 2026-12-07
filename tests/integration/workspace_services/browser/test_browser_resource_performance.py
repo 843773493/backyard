@@ -140,7 +140,8 @@ def _process_tree_cpu_seconds(root_pid: int) -> float:
     return seconds
 
 
-def _cpu_percent(root_pid: int, duration_seconds: float = 1.0) -> float:
+def _cpu_percent(root_pid: int, duration_seconds: float = 3.0) -> float:
+    # /proc 的 CPU 时间按 tick 计；在 1 秒窗口内一个 tick 就可能越过冻结比例门槛。
     start = _process_tree_cpu_seconds(root_pid)
     started_at = time.monotonic()
     time.sleep(duration_seconds)

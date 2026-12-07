@@ -233,7 +233,6 @@ export interface AppState {
   pendingConversations: Map<string, ConversationView[]>;
   pendingQueueVersions: Map<string, Map<string, number>>;
   activeJobIdsBySession: Map<string, string>;
-  unreadSessionKeys: Set<string>;
   status: string;
   error: string | null;
   isBootstrapping: boolean;

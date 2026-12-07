@@ -24,7 +24,7 @@ const targetGatewayId = params.get("target_gateway_id");
 const gatewayMode = Boolean(workspaceId);
 const ownerApiBase = window.location.origin;
 let ownerResource = null;
-let grantLoading = false;
+let attachRequest = null;
 let browserService = null;
 const participantStorageKey = `boxteam-browser-participant:${workspaceId || "local"}:${browserId || "unknown"}`;
 let participantId = window.sessionStorage.getItem(participantStorageKey);
@@ -37,10 +37,12 @@ let backendRequestHeaders = {};
 document.documentElement.classList.toggle("embedded-browser", params.get("embedded") === "1");
 
 const browserShell = document.querySelector(".browser-shell");
-const browserIdElement = document.querySelector("#browser-id");
-const attachStateBadge = document.querySelector("#attach-state-badge");
-const aiControlBadge = document.querySelector("#ai-control-badge");
 const statusLine = document.querySelector("#status-line");
+const browserTools = document.querySelector("#browser-tools");
+const browserToolsSummary = browserTools.querySelector("summary");
+const browserPages = document.querySelector("#browser-pages");
+const elementSelection = document.querySelector("#element-selection");
+const elementSelectionLabel = document.querySelector("#element-selection-label");
 const attachToggle = document.querySelector("#attach-toggle");
 const attachToggleLabel = attachToggle.querySelector(".sr-only");
 const refreshStateButton = document.querySelector("#refresh-state");
@@ -50,7 +52,6 @@ const deleteBrowserButton = document.querySelector("#delete-browser");
 const agentLockToggle = document.querySelector("#agent-lock-toggle");
 const agentLockToggleLabel = agentLockToggle.querySelector(".sr-only");
 const elementPickerToggle = document.querySelector("#element-picker-toggle");
-const elementPickerAddToggle = document.querySelector("#element-picker-add-toggle");
 const copyBrowserLogsButton = document.querySelector("#copy-browser-logs");
 const backButton = document.querySelector("#back-button");
 const forwardButton = document.querySelector("#forward-button");
@@ -73,8 +74,12 @@ const deviceSettingsMenu = document.querySelector("#device-settings-menu");
 const deviceUaInput = document.querySelector("#device-ua-input");
 const deviceTouchInput = document.querySelector("#device-touch-input");
 const deviceScreenshotButton = document.querySelector("#device-screenshot-button");
+const savedCaptureButton = document.querySelector("#saved-browser-capture");
+const recordingControl = document.querySelector("#browser-recording");
+const recordingStatus = document.querySelector("#browser-recording-status");
+const recordingButtons = [...document.querySelectorAll("[data-recording-action]")];
+const savedRecordingButton = document.querySelector("#saved-browser-recording");
 const deviceResetButton = document.querySelector("#device-reset-button");
-const deviceSummary = document.querySelector("#device-summary");
 const browserTabList = document.querySelector("#browser-tab-list");
 const newTabButton = document.querySelector("#new-tab-button");
 const downloadShelf = document.querySelector("#download-shelf");
@@ -125,35 +130,41 @@ let manualDetach = false;
 let reconnectTimer = null;
 let reconnectAttempt = 0;
 let currentStatus = null;
-let statusPollTimer = null;
 let visible = false;
-let resumeLoading = false;
 // 当前 attach 页面的解码序号；切页也递增以废弃旧结果，不是后端 frameId。
 let frameDecodeSequence = 0;
 let pendingFrame = null;
 let renderingFrame = false;
 let pickingElement = false;
-let pickingMode = null;
+let selectedElement = null;
+let pendingElementSelection = null;
+let displayedFrame = null;
+let savedCapture = null;
+let recording = null;
+let recordingRequestInFlight = false;
+let capturePending = false;
 let browserToolLogs = [];
 let inspectTimer = null;
 let pendingInspectPoint = null;
 let agentAccessLocked = false;
 let agentLockOwnerId = null;
-let agentLockHeartbeatTimer = null;
+let agentLockExpiryTimer;
 let clientOperationSequence = 0;
 let pendingNavigationUrl = null;
 let browserModalUi = null;
 let collaborationUi = null;
 let handleBrowserShortcut = null;
 let currentActivePageId = null;
-let currentToolPageUrl = null;
+let currentDocumentRevision = null;
+let currentPreviewFile = null;
+let selectingHtml = false;
 let waitingForFramePageId = null;
-let currentNavigationError = null;
+let currentBlockingMessage = "";
 /** @type {{width: number, height: number}} 远端页面的 CSS 视口，不是 JPEG 或画布后备像素尺寸。 */
 let remoteViewport = { width: 1280, height: 800 };
 let remoteViewportInitialized = false;
 let viewportInputsDirty = false;
-let fitViewportToWindow = false;
+let fitViewportToWindow = true;
 let autoFitSuppressed = false;
 let viewportZoom = 1;
 let viewportDrag = null;
@@ -183,10 +194,11 @@ function layoutScreen() {
     && !autoFitSuppressed;
   const scale = autoFit || fitViewportToWindow
     ? Math.min(
-      (containerWidth - 32) / viewport.width,
-      (containerHeight - 32) / viewport.height,
+      containerWidth / viewport.width,
+      containerHeight / viewport.height,
     )
     : viewportZoom;
+  screenScroll.classList.toggle("fit-screen", autoFit || fitViewportToWindow);
   deviceFitButton.setAttribute("aria-pressed", String(autoFit || fitViewportToWindow));
   deviceFitButton.title = autoFit || fitViewportToWindow
     ? "适应窗口"
@@ -196,9 +208,9 @@ function layoutScreen() {
   screenContent.style.width = `${contentWidth}px`;
   screenContent.style.height = `${contentHeight}px`;
   if (viewportDrag === null && viewportDisplayPosition === null) {
-    const canCenter = contentWidth <= containerWidth - 32 && contentHeight <= containerHeight - 32;
-    screenContent.style.left = canCenter ? "50%" : "16px";
-    screenContent.style.top = canCenter ? "50%" : "16px";
+    const canCenter = contentWidth <= containerWidth && contentHeight <= containerHeight;
+    screenContent.style.left = canCenter ? "50%" : "0";
+    screenContent.style.top = canCenter ? "50%" : "0";
     screenContent.style.transform = canCenter ? "translate(-50%, -50%)" : "none";
   } else if (viewportDisplayPosition) {
     screenContent.style.left = `${viewportDisplayPosition.x}px`;
@@ -218,13 +230,15 @@ function setDebugVisibility(open) {
 }
 
 function setStatus(message, error = false) {
-  statusLine.title = message;
-  statusLine.setAttribute("aria-label", message);
+  statusLine.textContent = message;
+  statusLine.hidden = !message;
+  browserToolsSummary.classList.toggle("has-error", error);
   statusLine.dataset.status = message;
   statusLine.classList.toggle("error", error);
 }
 
 function setRemoteViewport(viewport, pixelRatio = 1) {
+  const viewportChanged = remoteViewport.width !== viewport.width || remoteViewport.height !== viewport.height;
   remoteViewport = {
     width: viewport.width,
     height: viewport.height,
@@ -232,17 +246,14 @@ function setRemoteViewport(viewport, pixelRatio = 1) {
   remoteViewportInitialized = true;
   const pixelWidth = Math.max(1, Math.round(viewport.width * pixelRatio));
   const pixelHeight = Math.max(1, Math.round(viewport.height * pixelRatio));
-  const canvasSizeChanged = canvas.width !== pixelWidth || canvas.height !== pixelHeight;
-  if (canvasSizeChanged) {
-    awaitingDeviceFrame = true;
-    matchingDeviceFrameCount = 0;
-    firstDeviceFrameProfile = null;
+  if (viewportChanged || canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
     canvas.width = pixelWidth;
     canvas.height = pixelHeight;
     clearCanvas();
     if (attached && currentStatus === "running") {
+      waitingForFramePageId = currentActivePageId;
       overlay.hidden = false;
-      overlay.textContent = "正在加载设备画面…";
+      overlay.textContent = currentBlockingMessage || "正在加载浏览器画面…";
     }
   }
   layoutScreen();
@@ -334,17 +345,10 @@ function setAttachButtonMode(mode) {
   };
   const label = labels[mode] || labels.detached;
   attachToggle.classList.toggle("is-attached", mode === "attached");
+  attachToggle.dataset.mode = mode;
   attachToggle.title = label;
   attachToggle.setAttribute("aria-label", label);
   attachToggleLabel.textContent = label;
-  const stateLabel = mode === "attached"
-    ? "已连接"
-    : mode === "attaching"
-      ? "连接中"
-      : "未连接";
-  attachStateBadge.className = `attach-state-badge ${mode}`;
-  attachStateBadge.title = stateLabel;
-  attachStateBadge.setAttribute("aria-label", stateLabel);
 }
 
 function updateControls() {
@@ -353,7 +357,7 @@ function updateControls() {
   const addressAvailable = hasBrowserId
     && !deleted
     && !["closed", "failed", "lost", "deleted", "invalid"].includes(currentStatus);
-  attachToggle.disabled = !hasBrowserId || deleted || !running;
+  attachToggle.disabled = !hasBrowserId || deleted;
   refreshStateButton.disabled = !hasBrowserId || deleted;
   closeBrowserButton.disabled = !hasBrowserId || deleted || !running;
   deleteBrowserButton.disabled = !hasBrowserId || deleted;
@@ -373,11 +377,11 @@ function updateControls() {
   deviceUaInput.disabled = !hasBrowserId || !attached || deleted || !running;
   deviceTouchInput.disabled = !hasBrowserId || !attached || deleted || !running;
   deviceScreenshotButton.disabled = !hasBrowserId || !attached || deleted || !running;
+  for (const button of recordingButtons) button.disabled = !attached || !running || recordingRequestInFlight;
   deviceResetButton.disabled = !hasBrowserId || !attached || deleted || !running;
   deviceRotateButton.disabled = !hasBrowserId || !attached || deleted || !running
     || currentDeviceProfile?.is_mobile !== true;
   elementPickerToggle.disabled = !hasBrowserId || !attached || deleted || !running;
-  elementPickerAddToggle.disabled = !hasBrowserId || !attached || deleted || !running;
   copyBrowserLogsButton.disabled = !hasBrowserId || deleted;
   agentLockToggle.disabled = !hasBrowserId
     || deleted
@@ -390,28 +394,6 @@ function updateControls() {
 
 let currentDeviceProfile = null;
 let currentDeviceOrientation = "portrait";
-let awaitingDeviceFrame = false;
-let matchingDeviceFrameCount = 0;
-let firstDeviceFrameProfile = null;
-
-function canvasFrameProfile() {
-  const data = context.getImageData(0, 0, canvas.width, canvas.height).data;
-  const step = Math.max(4, Math.floor(data.length / 512));
-  let hash = 2_166_136_261;
-  let sampleCount = 0;
-  let sampleSum = 0;
-  for (let index = 0; index < data.length; index += step) {
-    const value = data[index];
-    sampleSum += value;
-    sampleCount += 1;
-    hash ^= value;
-    hash = Math.imul(hash, 16_777_619);
-  }
-  return {
-    hash: hash >>> 0,
-    average: sampleSum / sampleCount,
-  };
-}
 
 function renderDeviceState(snapshot) {
   const profiles = Array.isArray(snapshot.device_profiles) ? snapshot.device_profiles : [];
@@ -493,9 +475,6 @@ function renderDeviceState(snapshot) {
   const touch = snapshot.touch_simulation_enabled
     ?? snapshot.device_emulation?.touch_simulation
     ?? false;
-  deviceSummary.textContent = `${profile?.label || profileId} · ${viewport.width}×${viewport.height}`
-    + ` · DPR ${pixelRatio}${orientation === "landscape" ? " · 横向" : " · 纵向"}`
-    + (touch ? " · 触摸" : "");
   deviceRotateButton.title = orientation === "landscape" ? "切换为纵向" : "切换为横向";
   deviceRotateButton.setAttribute("aria-label", deviceRotateButton.title);
   debugPageLabel.textContent = `${snapshot.title || "无标题"} · ${shortUrlLabel(snapshot.url || "about:blank")}`;
@@ -592,10 +571,11 @@ function renderDebugSnapshot(snapshot) {
   }
 }
 
-function setAgentAccessLocked(locked, ownerId = null) {
-  const ownedByCurrentUser = locked === true && ownerId === participantId;
-  const ownershipChanged = agentAccessLocked !== (locked === true) || agentLockOwnerId !== ownerId;
-  agentAccessLocked = locked === true;
+function setAgentAccessLocked(locked, ownerId = null, expiresAt = null) {
+  window.clearTimeout(agentLockExpiryTimer);
+  const remaining = expiresAt ? Date.parse(expiresAt) - Date.now() : null;
+  agentAccessLocked = locked === true && (remaining === null || remaining > 0);
+  const ownedByCurrentUser = agentAccessLocked && ownerId === participantId;
   agentLockOwnerId = agentAccessLocked ? ownerId : null;
   const label = agentAccessLocked
     ? ownedByCurrentUser ? "允许 AI 操作" : "另一位用户已锁定 AI"
@@ -609,18 +589,12 @@ function setAgentAccessLocked(locked, ownerId = null) {
       : "另一位用户已锁定 AI 操作"
     : "当前用户和 AI 均可操作；点击锁定 AI";
   agentLockToggleLabel.textContent = label;
-  aiControlBadge.hidden = !agentAccessLocked;
-  aiControlBadge.textContent = ownedByCurrentUser ? "AI 已由你锁定" : "AI 已由另一位用户锁定";
-  if (ownershipChanged) {
-    if (agentLockHeartbeatTimer !== null) {
-      window.clearInterval(agentLockHeartbeatTimer);
-      agentLockHeartbeatTimer = null;
-    }
-    if (ownedByCurrentUser) {
-      agentLockHeartbeatTimer = window.setInterval(() => {
-        void requestAgentLock(true, { silent: true });
-      }, 20_000);
-    }
+  if (agentAccessLocked && remaining !== null) {
+    // 只按 owner 通知的截止时间更新展示；任何新操作仍由 owner 核验。
+    agentLockExpiryTimer = window.setTimeout(() => {
+      setAgentAccessLocked(false);
+      updateControls();
+    }, remaining);
   }
 }
 
@@ -629,33 +603,27 @@ function clearElementHighlight() {
   elementHighlightLabel.textContent = "";
 }
 
-function setPickingElement(active, mode = pickingMode) {
+function clearSelectedElement() {
+  selectedElement = null;
+  pendingElementSelection = null;
+  elementSelection.hidden = true;
+  elementSelection.open = false;
+  clearElementHighlight();
+}
+
+function setPickingElement(active) {
   pickingElement = active;
-  pickingMode = active ? (mode === "rich" ? "rich" : "basic") : null;
   elementPickerToggle.classList.toggle("is-active", active);
   elementPickerToggle.setAttribute("aria-pressed", String(active));
-  elementPickerToggle.title = active
-    ? "退出元素选择 (Esc)"
-    : "选择页面元素";
-  elementPickerAddToggle.classList.toggle("is-active", active && pickingMode === "rich");
-  elementPickerAddToggle.setAttribute("aria-pressed", String(active && pickingMode === "rich"));
-  elementPickerAddToggle.title = active && pickingMode === "rich"
-    ? "退出元素选择 (Esc)"
-    : "选择元素+";
+  elementPickerToggle.title = active ? "退出元素选择 (Esc)" : "选择页面元素";
   canvas.classList.toggle("is-picking", active);
-  if (!active) {
-    clearElementHighlight();
-  }
-  setStatus(active
-    ? pickingMode === "rich"
-      ? "选择元素+已开启：悬停预览，点击复制完整元素上下文，点击按钮或按 Esc 退出"
-      : "选择元素已开启：悬停预览，点击选择元素，点击按钮或按 Esc 退出"
-    : "已退出元素选择");
+  if (!active) pendingElementSelection = null;
+  if (active || !selectedElement) clearSelectedElement();
 }
 
 function drawElementHighlight(element) {
-  if (!pickingElement || !element?.bounds || remoteViewport.width <= 0 || remoteViewport.height <= 0) {
-    clearElementHighlight();
+  if ((!pickingElement && !selectedElement) || !element?.bounds) {
+    if (!selectedElement) clearElementHighlight();
     return;
   }
   const { x, y, width, height } = element.bounds;
@@ -667,57 +635,35 @@ function drawElementHighlight(element) {
   elementHighlight.hidden = false;
 }
 
-function postBrowserMessage(message) {
-  if (window.parent !== window) {
-    window.parent.postMessage(message, window.location.origin);
-    return;
-  }
-  const channel = new BroadcastChannel("boxteam-browser-elements");
-  channel.postMessage(message);
-  channel.close();
-}
-
-function announceSelectedElement(element, mode = pickingMode) {
+function announceSelectedElement(element) {
+  if (!pickingElement) return;
   if (!element) {
     setStatus("该位置没有可选择的页面元素", true);
-    addBrowserToolLog("error", "元素选择失败：没有命中页面元素");
     return;
   }
-  const selectionMode = mode === "rich" ? "rich" : "basic";
-  const selectionMessage = {
-    type: "boxteam:browser-element-selected",
-    workspaceId,
-    browserId,
-    element,
-    mode: selectionMode,
-  };
-  postBrowserMessage(selectionMessage);
-  // VS Code 选中一次元素后会结束拾取会话，避免后续普通点击误触发新的选择。
+  selectedElement = element;
   setPickingElement(false);
-  const selectedMessage = selectionMode === "rich"
-    ? `已选择 <${element.tag}> 元素并生成完整上下文`
-    : `已选择 <${element.tag}> 元素`;
-  setStatus(selectedMessage);
-  addBrowserToolLog("info", `${selectedMessage}: ${element.selector || element.tag}`);
-  const clipboardText = selectionMode === "rich"
-    ? formatBrowserElementClipboard([element])
-    : formatBrowserElementBasicClipboard(element);
-  void collaborationUi.copyText(clipboardText)
-    .then(() => {
-      const copiedMessage = selectionMode === "rich"
-        ? "已复制 VS Code 格式的完整元素上下文到本地剪贴板"
-        : "已复制元素内容到本地剪贴板";
-      setStatus(copiedMessage);
-      addBrowserToolLog("info", copiedMessage);
-    })
-    .catch((error) => {
-      const message = `复制失败：${error instanceof Error ? error.message : String(error)}`;
-      setStatus(message, true);
-      addBrowserToolLog("error", message);
-    });
+  drawElementHighlight(element);
+  elementSelectionLabel.textContent = elementHighlightLabel.textContent;
+  elementSelection.hidden = false;
+}
+
+async function copySelectedElement(details) {
+  if (!selectedElement) return;
+  try {
+    await collaborationUi.copyText(details
+      ? formatBrowserElementClipboard([selectedElement])
+      : formatBrowserElementBasicClipboard(selectedElement));
+    elementSelection.open = false;
+    elementSelectionLabel.focus({ preventScroll: true });
+    setStatus("已复制选中元素");
+  } catch (error) {
+    setStatus(`复制失败：${error instanceof Error ? error.message : String(error)}`, true);
+  }
 }
 
 function clearCanvas() {
+  displayedFrame = null;
   context.fillStyle = "#11161d";
   context.fillRect(0, 0, canvas.width, canvas.height);
 }
@@ -726,23 +672,19 @@ function describeSnapshot(snapshot) {
   if (snapshot.navigation_error?.message) {
     return snapshot.navigation_error.message;
   }
-  const viewers = Number(snapshot.client_count || 0);
-  const viewerLabel = viewers > 0 ? ` · ${viewers} 位用户已连接` : "";
   const operation = snapshot.active_operation;
   const operationLabel = operation?.actor?.startsWith("agent")
     ? ` · AI 正在执行 ${operation.action}`
     : operation?.actor?.startsWith("user:") && operation.actor !== `user:${participantId}`
       ? ` · 另一位用户正在执行 ${operation.action}`
       : "";
-  return `${statusLabel(snapshot.status)}${viewerLabel}${operationLabel}`;
+  return operationLabel || (snapshot.status !== "running" ? statusLabel(snapshot.status) : "");
 }
 
 function overlayLabelForSnapshot(snapshot) {
-  if (snapshot.navigation_error?.message) {
-    return snapshot.navigation_error.message;
-  }
-  if (attached && snapshot.status === "running" && (waitingForFramePageId || awaitingDeviceFrame)) {
-    return awaitingDeviceFrame ? "正在加载设备画面…" : "正在加载标签页画面…";
+  if (currentBlockingMessage) return currentBlockingMessage;
+  if (attached && snapshot.status === "running" && waitingForFramePageId) {
+    return "正在加载浏览器画面…";
   }
   if (attached && snapshot.status === "running") {
     return "";
@@ -758,14 +700,18 @@ function overlayLabelForSnapshot(snapshot) {
 
 function applyState(snapshot) {
   currentStatus = snapshot.status;
-  currentNavigationError = snapshot.navigation_error || null;
+  currentBlockingMessage = snapshot.navigation_error?.message
+    || (snapshot.preview_reopen && !snapshot.preview_file ? `请重新打开 HTML：${snapshot.preview_reopen}` : "");
   const nextActivePageId = snapshot.active_page_id || snapshot.page_id || null;
   const pageChanged = currentActivePageId !== null
     && (nextActivePageId !== currentActivePageId
-      || (currentToolPageUrl !== null && snapshot.url !== currentToolPageUrl));
+      || (currentDocumentRevision !== null && snapshot.document_revision !== currentDocumentRevision));
   if (pageChanged || nextActivePageId !== currentActivePageId) {
     const hadActivePage = currentActivePageId !== null;
     currentActivePageId = nextActivePageId;
+    clearSelectedElement();
+    setPickingElement(false);
+    capturePending = false;
     if (hadActivePage && pageChanged) {
       addBrowserToolLog("info", "页面已变化，工具已就绪");
     }
@@ -774,42 +720,27 @@ function applyState(snapshot) {
     frameDecodeSequence += 1;
     clearCanvas();
   }
-  currentToolPageUrl = snapshot.url || null;
-  setAgentAccessLocked(snapshot.agent_access_locked, snapshot.agent_lock_owner_id || null);
+  currentDocumentRevision = snapshot.document_revision ?? null;
+  currentPreviewFile = snapshot.preview_file || null;
+  setAgentAccessLocked(snapshot.agent_access_locked, snapshot.agent_lock_owner_id, snapshot.agent_lock_expires_at);
   renderBrowserTabs(snapshot);
   renderDownloads(snapshot);
-  browserIdElement.textContent = `${snapshot.browser_id} · ${snapshot.title || "无标题"}`;
+  if (attached) renderRecording(snapshot.recording ?? null);
   if (document.activeElement !== addressInput) {
-    addressInput.value = snapshot.url || "";
-    addressInput.title = snapshot.url || "";
+    addressInput.value = currentPreviewFile || (snapshot.preview_reopen ? "" : snapshot.url || "");
+    addressInput.placeholder = snapshot.preview_reopen ? "请重新打开工作区 HTML 文件" : "";
   }
   overlay.hidden = attached
     && snapshot.status === "running"
     && !waitingForFramePageId
-    && !awaitingDeviceFrame
-    && !snapshot.navigation_error;
+    && !currentBlockingMessage;
   overlay.textContent = overlayLabelForSnapshot(snapshot);
-  const badgeMode = attached
-    ? "attached"
-    : socket?.readyState === WebSocket.CONNECTING
-      ? "attaching"
-    : snapshot.status === "running"
-      ? "detached"
-      : snapshot.status;
-  attachStateBadge.className = `attach-state-badge ${badgeMode}`;
-  const badgeLabel = attached
-    ? "已连接"
-    : socket?.readyState === WebSocket.CONNECTING
-      ? "连接中"
-    : snapshot.status === "running"
-      ? "未连接"
-      : statusLabel(snapshot.status);
-  attachStateBadge.title = badgeLabel;
-  attachStateBadge.setAttribute("aria-label", badgeLabel);
   setStatus(
     describeSnapshot(snapshot),
     ["failed", "lost"].includes(snapshot.status) || Boolean(snapshot.navigation_error),
   );
+  if (snapshot.recording?.phase === "failed") setStatus(`录制失败：${snapshot.recording.message}`, true);
+  else if (snapshot.preview_reopen && !snapshot.preview_file) setStatus(`请重新打开 HTML：${snapshot.preview_reopen}`);
   renderDeviceState(snapshot);
   browserModalUi.sync(snapshot);
   updateControls();
@@ -871,6 +802,7 @@ function renderBrowserTabs(snapshot) {
     activate.textContent = page.title || "新标签页";
     activate.disabled = page.active;
     activate.addEventListener("click", () => {
+      browserPages.open = false;
       command("activatePage", { pageId: page.page_id });
     });
 
@@ -899,14 +831,8 @@ function markDeleted(message = "浏览器页面已删除或不存在", snapshot 
   socket = null;
   cancelReconnect();
   setAttachButtonMode("detached");
-  if (browserId) {
-    browserIdElement.textContent = `${browserId} · ${statusLabel("deleted")}`;
-  }
   overlay.hidden = false;
   overlay.textContent = "已删除";
-  attachStateBadge.className = "attach-state-badge deleted";
-  attachStateBadge.title = "已删除";
-  attachStateBadge.setAttribute("aria-label", "已删除");
   setStatus(message);
   if (snapshot) {
     addressInput.value = snapshot.url || "";
@@ -927,16 +853,12 @@ function sendIfAttached(message) {
   }
   const needsAck = message.type !== "inspectElement"
     && !(message.type === "pointer" && message.action === "move");
-  send({
-    browserId,
-    ...message,
-    ...(needsAck
-      ? { clientOperationId: `${participantId}:${++clientOperationSequence}` }
-      : {}),
-  });
+  const clientOperationId = needsAck ? `${participantId}:${++clientOperationSequence}` : undefined;
+  send({ browserId, ...message, ...(clientOperationId ? { clientOperationId } : {}) });
+  return clientOperationId;
 }
 
-function acknowledgeFrame(message, { decodeMs = 0, drawMs = 0 } = {}) {
+function acknowledgeFrame(message, { decodeMs = 0, drawMs = 0, displayed = false } = {}) {
   if (!socket || socket.readyState !== WebSocket.OPEN || !browserId) {
     return;
   }
@@ -947,14 +869,15 @@ function acknowledgeFrame(message, { decodeMs = 0, drawMs = 0 } = {}) {
     type: "frameAck",
     browserId,
     frameId: message.frameId,
+    displayed,
     decodeMs: Number(Math.max(0, decodeMs).toFixed(2)),
     drawMs: Number(Math.max(0, drawMs).toFixed(2)),
   });
 }
 
-async function ownerRequest(suffix = "", body = undefined) {
+async function ownerRequest(suffix = "", body = undefined, signal = undefined) {
   const response = await fetch(`${ownerApiBase}/api/v1/resources/${encodeURIComponent(browserId)}${suffix}`, {
-    method: body === undefined ? "GET" : "POST", cache: "no-store",
+    method: body === undefined ? "GET" : "POST", cache: "no-store", signal,
     headers: { ...backendRequestHeaders, "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -972,7 +895,8 @@ function acceptOwnerResource(resource) {
   ownerResource = resource;
   const snapshot = { ...resource.metadata, ...resource, browser_id: resource.resource_id };
   if (resource.status === "deleted") markDeleted("浏览器页面已删除", snapshot);
-  else applyState(snapshot);
+  // 连接期间画面、文档代次和录制仅消费专用传输；HTTP 读只更新权限版本。
+  else if (!attached || snapshot.status !== "running") applyState(snapshot);
   return snapshot;
 }
 
@@ -1023,25 +947,6 @@ async function syncBrowserState() {
   }
 }
 
-function startStatusPolling() {
-  if (statusPollTimer !== null || !visible || deleted) {
-    return;
-  }
-  const timer = window.setTimeout(async () => {
-    try {
-      await syncBrowserState();
-    } catch (error) {
-      setStatus(error instanceof Error ? error.message : String(error), true);
-    } finally {
-      if (statusPollTimer === timer) {
-        statusPollTimer = null;
-        startStatusPolling();
-      }
-    }
-  }, 2000);
-  statusPollTimer = timer;
-}
-
 function cancelReconnect() {
   if (reconnectTimer !== null) {
     window.clearTimeout(reconnectTimer);
@@ -1065,9 +970,16 @@ function scheduleReconnect(reason) {
   }, delay);
 }
 
-function detach() {
-  manualDetach = true;
+function detach(explicit = true) {
+  capturePending = false;
+  frameDecodeSequence += 1;
+  pendingFrame = null;
+  clearCanvas();
+  if (explicit) manualDetach = true;
+  attachRequest?.abort();
+  attachRequest = null;
   cancelReconnect();
+  clearSelectedElement();
   setPickingElement(false);
   if (socket && socket.readyState === WebSocket.OPEN && browserId) {
     send({ type: "detach", browserId });
@@ -1078,15 +990,12 @@ function detach() {
   setAttachButtonMode("detached");
   overlay.hidden = false;
   overlay.textContent = "已断开";
-  attachStateBadge.className = "attach-state-badge detached";
-  attachStateBadge.title = "未连接";
-  attachStateBadge.setAttribute("aria-label", "未连接");
   setStatus("已断开连接，浏览器页面仍在后台运行");
   updateControls();
 }
 
 function drawFrame(message) {
-  if (!visible || (message.pageId && currentActivePageId && message.pageId !== currentActivePageId)) {
+  if (!visible || message.pageId !== currentActivePageId || message.documentRevision !== currentDocumentRevision) {
     acknowledgeFrame(message);
     return;
   }
@@ -1115,13 +1024,16 @@ async function renderLatestFrame() {
       const decodeMs = performance.now() - decodeStartedAtPerformanceMs;
       if (pendingFrame
         || decodeSequence !== frameDecodeSequence
-        || (message.pageId && currentActivePageId && message.pageId !== currentActivePageId)) {
+        || message.pageId !== currentActivePageId || message.documentRevision !== currentDocumentRevision) {
         bitmap.close();
         acknowledgeFrame(message, { decodeMs });
         continue;
       }
-      if (remoteViewportInitialized
-        && (message.width !== remoteViewport.width || message.height !== remoteViewport.height)) {
+      const pixelWidth = message.pixelWidth || message.width;
+      const pixelHeight = message.pixelHeight || message.height;
+      // 设备与文档身份吻合即可显示静态帧；亮度或后续重绘不是就绪信号。
+      if (remoteViewportInitialized && (message.width !== remoteViewport.width
+        || message.height !== remoteViewport.height || pixelWidth !== canvas.width || pixelHeight !== canvas.height)) {
         bitmap.close();
         acknowledgeFrame(message, { decodeMs });
         continue;
@@ -1133,35 +1045,16 @@ async function renderLatestFrame() {
         );
       }
       layoutScreen();
-      const pixelWidth = message.pixelWidth || message.width;
-      const pixelHeight = message.pixelHeight || message.height;
-      if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
-        canvas.width = pixelWidth;
-        canvas.height = pixelHeight;
-      }
       const drawStartedAtPerformanceMs = performance.now();
       context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
       const drawMs = performance.now() - drawStartedAtPerformanceMs;
       bitmap.close();
-      acknowledgeFrame(message, { decodeMs, drawMs });
       waitingForFramePageId = null;
-      if (awaitingDeviceFrame) {
-        matchingDeviceFrameCount += 1;
-        const profile = canvasFrameProfile();
-        if (firstDeviceFrameProfile === null) {
-          firstDeviceFrameProfile = profile;
-        }
-        const averageDelta = Math.abs(profile.average - firstDeviceFrameProfile.average);
-        if (profile.average >= 200
-          || averageDelta >= 24
-          || (profile.hash !== firstDeviceFrameProfile.hash && averageDelta >= 8)
-          || matchingDeviceFrameCount >= 6) {
-          awaitingDeviceFrame = false;
-        }
-      }
-      if (attached && currentStatus === "running" && !currentNavigationError && !awaitingDeviceFrame) {
+      if (attached && currentStatus === "running" && !currentBlockingMessage) {
         overlay.hidden = true;
+        displayedFrame = { frameId: message.frameId, pageId: message.pageId };
       }
+      acknowledgeFrame(message, { decodeMs, drawMs, displayed: displayedFrame?.frameId === message.frameId });
     }
   } catch (error) {
     setStatus(`浏览器画面解码失败: ${error}`, true);
@@ -1188,21 +1081,34 @@ async function attach() {
     setStatus("正在连接浏览器...");
     return;
   }
-  if (grantLoading) return;
-  grantLoading = true;
+  if (attachRequest) return;
+  const controller = new AbortController();
+  attachRequest = controller;
   let grant;
   try {
-    await loadSnapshot();
+    const resource = await ownerRequest("", undefined, controller.signal);
+    if (attachRequest !== controller) return;
+    acceptOwnerResource(resource);
+    if (resource.status !== "running" || resource.reconciliation_status !== "verified") {
+      setAttachButtonMode("detached");
+      return;
+    }
     grant = await ownerRequest("/transport-grant", {
-      expected_revision: ownerResource.owner_revision, thread: transportThread(),
-    });
+      expected_revision: resource.owner_revision, thread: transportThread(),
+    }, controller.signal);
+    if (attachRequest !== controller) return;
     browserService = grant.service;
     acceptOwnerResource(grant.resource);
   } catch (error) {
-    await refreshAfterFailure(error);
+    if (controller.signal.aborted) return;
+    setStatus(error instanceof Error ? error.message : String(error), true);
     setAttachButtonMode("detached");
+    overlay.hidden = false;
+    overlay.textContent = "无法连接浏览器；请从浏览器操作菜单重试";
     return;
-  } finally { grantLoading = false; }
+  } finally {
+    if (attachRequest === controller) attachRequest = null;
+  }
   if (manualDetach || !visible) return;
   const currentSocket = new WebSocket(backendWsUrl(grant.service));
   socket = currentSocket;
@@ -1242,7 +1148,6 @@ async function attach() {
     const message = JSON.parse(event.data);
     if (message.type === "attached") {
       attached = true;
-      if (!visible) send({ type: "frameSubscription", browserId, enabled: false });
       setAttachButtonMode("attached");
       applyState(message.state);
       if (pendingNavigationUrl) {
@@ -1289,16 +1194,19 @@ async function attach() {
       return;
     }
     if (message.type === "screenshotResult") {
-      downloadClientScreenshot(message.data, message.mimeType || "image/png");
-      setStatus("截图已下载");
+      capturePending = false;
+      savedCapture = message.capture;
+      savedCaptureButton.hidden = false;
+      savedCaptureButton.textContent = "下载已保存的截图";
+      setStatus("截图已保存到目标工作区");
       return;
     }
     if (message.type === "elementHovered") {
-      drawElementHighlight(message.element);
+      if (pickingElement) drawElementHighlight(message.element);
       return;
     }
     if (message.type === "elementSelected") {
-      announceSelectedElement(message.element, message.mode);
+      if (pendingElementSelection !== null && pendingElementSelection === message.clientOperationId) announceSelectedElement(message.element);
       return;
     }
     if (message.type === "operationAck") {
@@ -1318,6 +1226,8 @@ async function attach() {
       return;
     }
     if (message.type === "error") {
+      if (message.requestType === "captureScreenshot") capturePending = false;
+      if (message.requestType === "selectElement") pendingElementSelection = null;
       setStatus(message.message, true);
       void syncBrowserState().catch((error) => {
         setStatus(error instanceof Error ? error.message : String(error), true);
@@ -1331,6 +1241,10 @@ async function attach() {
     if (socket !== currentSocket) return;
     socket = null;
     attached = false;
+    frameDecodeSequence += 1;
+    pendingFrame = null;
+    clearCanvas();
+    waitingForFramePageId = currentActivePageId;
     setAttachButtonMode("detached");
     if (!deleted && currentStatus === "running") {
       overlay.hidden = false;
@@ -1396,17 +1310,79 @@ function requestDebugSnapshot() {
   setStatus("正在刷新 Elements、Console、Network…");
 }
 
-function downloadClientScreenshot(data, mimeType = "image/png") {
-  const binary = Uint8Array.from(atob(data), (character) => character.charCodeAt(0));
-  const url = URL.createObjectURL(new Blob([binary], { type: mimeType }));
+function captureScreenshot() {
+  if (capturePending) return;
+  if (!attached || !displayedFrame || !overlay.hidden) {
+    setStatus("没有可截图的当前画面", true);
+    return;
+  }
+  capturePending = true;
+  sendIfAttached({ type: "captureScreenshot", ...displayedFrame });
+}
+
+async function downloadSavedCapture(capture) {
+  const binding = new URL("/api/gateway/files/download-binding", window.location.origin);
+  binding.searchParams.set("path", `browser-capture:${capture.id}`);
+  const response = await fetch(binding, { headers: backendRequestHeaders });
+  const payload = await response.json();
+  if (!response.ok || typeof payload.data?.url !== "string") throw new Error("无法下载已保存的浏览器画面");
   const link = document.createElement("a");
-  link.href = url;
-  link.download = `browser-${browserId}-${Date.now()}.png`;
-  link.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+  link.href = payload.data.url;
+  link.download = "";
+  document.body.append(link);
+  try {
+    link.click();
+  } finally {
+    link.remove();
+  }
+}
+
+function renderRecording(snapshot) {
+  recording = snapshot;
+  const phase = snapshot?.phase;
+  const stateLabels = { starting: "正在启动录制", recording: "正在录制", paused: "录制已暂停", finishing: "正在保存录制" };
+  const activeLabel = stateLabels[phase];
+  recordingControl.hidden = !activeLabel;
+  recordingControl.dataset.phase = phase ?? "idle";
+  if (!activeLabel) recordingControl.open = false;
+  recordingControl.querySelector("summary").setAttribute("aria-label", activeLabel ?? "管理录制");
+  const icon = recordingControl.querySelector(".codicon");
+  icon.classList.toggle("codicon-record", phase !== "paused");
+  icon.classList.toggle("codicon-debug-pause", phase === "paused");
+  recordingStatus.textContent = activeLabel ?? "";
+  for (const button of recordingButtons) {
+    const action = button.dataset.recordingAction;
+    button.hidden = action === "start" ? Boolean(activeLabel)
+      : action === "stop" ? phase !== "paused" && phase !== "recording"
+      : action === "pause" ? phase !== "recording" : phase !== "paused";
+  }
+  savedRecordingButton.hidden = !snapshot?.capture;
+}
+
+async function requestRecording(button) {
+  if (!attached || !ownerResource || recordingRequestInFlight) return;
+  recordingRequestInFlight = true;
+  updateControls();
+  try {
+    const result = await ownerRequest("/browser-operation", {
+      expected_revision: ownerResource.owner_revision, thread: transportThread(),
+      action: "recording", payload: { command: button.dataset.recordingAction },
+    });
+    if (button.dataset.recordingAction === "start") browserTools.open = false;
+    if (result.recording?.phase === "saved") setStatus("录制已保存到目标工作区");
+  } catch (error) {
+    await refreshAfterFailure(error);
+  } finally {
+    recordingRequestInFlight = false;
+    updateControls();
+  }
 }
 
 function navigate(targetUrl) {
+  if (currentPreviewFile && targetUrl === currentPreviewFile) {
+    command("reload");
+    return;
+  }
   addressInput.value = targetUrl;
   if (attached) {
     command("goto", { url: targetUrl });
@@ -1453,6 +1429,7 @@ handleBrowserShortcut = createBrowserShortcuts({
   findPrevious,
   findClose,
   activePageId: () => currentActivePageId,
+  captureScreenshot,
   command,
 });
 
@@ -1554,9 +1531,8 @@ deviceSavePresetButton.addEventListener("click", () => {
 });
 
 deviceScreenshotButton.addEventListener("click", () => {
-  sendIfAttached({ type: "captureScreenshot" });
-  deviceSettingsMenu.open = false;
-  setStatus("正在生成截图…");
+  browserTools.open = false;
+  captureScreenshot();
 });
 
 deviceResetButton.addEventListener("click", () => {
@@ -1673,6 +1649,79 @@ document.querySelector("#debug-add-panel").addEventListener("click", () => {
   setStatus("更多开发者工具面板暂未启用");
 });
 
+const browserHostActions = {
+  return: document.querySelector("#return-to-resources"),
+  maximize: document.querySelector("#maximize-browser"),
+  openEditor: document.querySelector("#open-browser-editor"),
+  chooseHtml: document.querySelector("#choose-browser-html"),
+  browseCaptures: document.querySelector("#browse-browser-captures"),
+};
+for (const [action, button] of Object.entries(browserHostActions)) {
+  button.addEventListener("click", () => {
+    if (action === "chooseHtml") {
+      if (selectingHtml || !attached) return;
+      selectingHtml = true;
+    }
+    if (action !== "maximize") browserTools.open = false;
+    window.parent.postMessage({ type: "boxteam.browser.presentation.action", browserId, action }, window.location.origin);
+  });
+}
+window.addEventListener("message", (event) => {
+  if (window.parent === window || event.source !== window.parent || event.origin !== window.location.origin) return;
+  const presentation = event.data;
+  if (presentation?.browserId !== browserId) return;
+  if (presentation.type === "boxteam.browser.html.selection" && selectingHtml) {
+    selectingHtml = false;
+    if (presentation.error) setStatus(presentation.error, true);
+    else if (typeof presentation.uri === "string" && attached && ownerResource) {
+      void ownerRequest("/browser-operation", {
+        expected_revision: ownerResource.owner_revision,
+        thread: transportThread(), action: "open-html", payload: { uri: presentation.uri },
+      }).catch(refreshAfterFailure);
+    }
+    return;
+  }
+  if (presentation.type !== "boxteam.browser.presentation") return;
+  browserHostActions.return.hidden = presentation.session !== true;
+  browserHostActions.maximize.hidden = presentation.session !== true;
+  browserHostActions.maximize.setAttribute("aria-pressed", String(presentation.maximized));
+  const label = presentation.maximized ? "恢复浏览器大小" : "放大浏览器";
+  browserHostActions.maximize.setAttribute("aria-label", label);
+  browserHostActions.maximize.title = label;
+  browserHostActions.openEditor.hidden = presentation.canOpenEditor !== true;
+  browserHostActions.chooseHtml.hidden = presentation.canOpenHtml !== true;
+  browserHostActions.browseCaptures.hidden = presentation.canBrowseCaptures !== true;
+});
+
+const narrowToolbar = window.matchMedia("(max-width: 400px)");
+function arrangeNavigation() {
+  const navigation = [backButton, forwardButton, reloadButton];
+  if (narrowToolbar.matches) document.querySelector("#compact-browser-navigation").append(...navigation);
+  else document.querySelector("#browser-navigation-anchor").after(...navigation);
+}
+narrowToolbar.addEventListener("change", arrangeNavigation);
+arrangeNavigation();
+const toolbarPopovers = [browserPages, browserTools, elementSelection, recordingControl];
+document.addEventListener("pointerdown", (event) => {
+  for (const popover of toolbarPopovers) {
+    if (popover.open && !popover.contains(event.target)) popover.open = false;
+  }
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  const open = toolbarPopovers.find((popover) => popover.open && popover.contains(document.activeElement));
+  if (!open) return;
+  open.open = false;
+  open.querySelector("summary").focus();
+  event.preventDefault();
+});
+document.querySelector("#open-browser-find").addEventListener("click", () => {
+  browserTools.open = false;
+  findBar.hidden = false;
+  findInput.focus();
+  findInput.select();
+});
+
 window.BOXTEAM_BROWSER_CLIENT_READY = true;
 const earlyNavigationUrl = typeof window.BOXTEAM_BROWSER_EARLY_URL === "string"
   ? window.BOXTEAM_BROWSER_EARLY_URL.trim()
@@ -1686,7 +1735,7 @@ bindBrowserInputEvents({
   canvas,
   keyboardTarget,
   isAttached: () => attached,
-  isPicking: () => pickingMode !== null,
+  isPicking: () => pickingElement,
   onPickMove: (point) => {
     pendingInspectPoint = point;
     if (inspectTimer !== null) {
@@ -1700,13 +1749,12 @@ bindBrowserInputEvents({
       }
     }, 45);
   },
-  onPickSelect: (point) => sendIfAttached({
-    type: "selectElement",
-    mode: pickingMode,
-    ...point,
-  }),
+  onPickSelect: (point) => {
+    if (pendingElementSelection) return;
+    pendingElementSelection = sendIfAttached({ type: "selectElement", mode: "rich", ...point });
+  },
   onCancelPick: () => {
-    if (pickingMode !== null) {
+    if (pickingElement) {
       setPickingElement(false);
       addBrowserToolLog("info", "已退出元素选择");
     }
@@ -1717,21 +1765,24 @@ bindBrowserInputEvents({
   getRemoteViewport: () => remoteViewport,
 });
 
-function toggleElementPicker(mode) {
-  if (attached) {
-    if (pickingMode === mode) {
-      setPickingElement(false);
-      addBrowserToolLog("info", "已退出元素选择");
-    } else {
-      setPickingElement(true, mode);
-      addBrowserToolLog("info", mode === "rich" ? "开始选择元素并复制完整上下文" : "开始选择元素");
-    }
-    canvas.focus();
-  }
-}
-
-elementPickerToggle.addEventListener("click", () => toggleElementPicker("basic"));
-elementPickerAddToggle.addEventListener("click", () => toggleElementPicker("rich"));
+elementPickerToggle.addEventListener("click", () => {
+  if (!attached) return;
+  setPickingElement(!pickingElement);
+  keyboardTarget.focus({ preventScroll: true });
+});
+savedCaptureButton.addEventListener("click", () => {
+  void downloadSavedCapture(savedCapture).catch(error => setStatus(String(error), true));
+});
+savedRecordingButton.addEventListener("click", () => {
+  void downloadSavedCapture(recording.capture).catch(error => setStatus(String(error), true));
+});
+for (const button of recordingButtons) button.addEventListener("click", () => void requestRecording(button));
+document.querySelector("#copy-element-content").addEventListener("click", () => void copySelectedElement(false));
+document.querySelector("#copy-element-details").addEventListener("click", () => void copySelectedElement(true));
+document.querySelector("#clear-element-selection").addEventListener("click", () => {
+  clearSelectedElement();
+  keyboardTarget.focus({ preventScroll: true });
+});
 copyBrowserLogsButton.addEventListener("click", () => {
   void copyBrowserLogs().catch((error) => {
     const message = `复制失败：${error instanceof Error ? error.message : String(error)}`;
@@ -1740,7 +1791,7 @@ copyBrowserLogsButton.addEventListener("click", () => {
   });
 });
 
-async function requestAgentLock(locked, { silent = false } = {}) {
+async function requestAgentLock(locked) {
   if (!browserId || deleted || currentStatus !== "running") {
     return;
   }
@@ -1752,11 +1803,9 @@ async function requestAgentLock(locked, { silent = false } = {}) {
       action: "agent-lock", payload: { locked, owner_id: participantId },
     });
     acceptOwnerResource(result.browser);
-    if (!silent) {
-      setStatus(locked
-        ? "已锁定 AI 操作；用户仍可正常操作浏览器"
-        : "已允许 AI 操作；用户和 AI 均可操作浏览器");
-    }
+    setStatus(locked
+      ? "已锁定 AI 操作；用户仍可正常操作浏览器"
+      : "已允许 AI 操作；用户和 AI 均可操作浏览器");
   } catch (error) {
     await refreshAfterFailure(error);
   } finally {
@@ -1769,52 +1818,24 @@ agentLockToggle.addEventListener("click", async () => {
 });
 
 newTabButton.addEventListener("click", () => {
+  browserPages.open = false;
   command("newPage");
 });
 
-window.addEventListener("beforeunload", () => {
-  manualDetach = true;
-  cancelReconnect();
-  if (statusPollTimer !== null) {
-    window.clearTimeout(statusPollTimer);
-  }
-  if (agentLockHeartbeatTimer !== null) {
-    window.clearInterval(agentLockHeartbeatTimer);
-  }
-  if (attached && socket?.readyState === WebSocket.OPEN && browserId) {
-    socket.send(encodeBrowserClientMessage({ type: "detach", browserId }));
-  }
-});
-
-async function resumeVisibleBrowser() {
-  if (!gatewayToken || !visible || resumeLoading) return;
-  resumeLoading = true;
-  try {
-    await syncBrowserState();
-    if (visible && !manualDetach && !deleted && currentStatus === "running") await attach();
-  } catch (error) {
-    setStatus(error instanceof Error ? error.message : String(error), true);
-  } finally {
-    resumeLoading = false;
-    startStatusPolling();
-  }
+function resumeVisibleBrowser() {
+  if (gatewayToken && visible && !manualDetach && !deleted) void attach();
 }
 
 function updateVisibility(intersects) {
   const next = intersects && !document.hidden;
   if (visible === next) return;
   visible = next;
-  if (attached && socket?.readyState === WebSocket.OPEN) {
-    send({ type: "frameSubscription", browserId, enabled: visible });
-  }
   if (visible) {
-    void resumeVisibleBrowser();
+    resumeVisibleBrowser();
   } else {
-    cancelReconnect();
-    if (statusPollTimer !== null) window.clearTimeout(statusPollTimer);
-    statusPollTimer = null;
     pendingFrame = null;
     frameDecodeSequence += 1;
+    detach(false);
   }
 }
 
@@ -1825,6 +1846,8 @@ const visibilityObserver = new IntersectionObserver(([entry]) => {
 });
 visibilityObserver.observe(document.documentElement);
 document.addEventListener("visibilitychange", () => updateVisibility(intersects));
+window.addEventListener("pagehide", () => updateVisibility(false));
+window.addEventListener("pageshow", () => updateVisibility(intersects));
 
 setAttachButtonMode("attaching");
 setAgentAccessLocked(false);

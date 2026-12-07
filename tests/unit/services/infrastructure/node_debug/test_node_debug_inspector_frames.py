@@ -287,11 +287,7 @@ async def test_variable_failure_keeps_facts_and_next_pause_recovers(
             "/private/variables-log" in note for note in hydration_error.__notes__
         )
     else:
-        assert any(
-            record.exc_info and record.exc_info[1] is hydration_error
-            for record in caplog.records
-        )
-        assert str(hydration_error) in caplog.text
+        assert sum(str(hydration_error) in record.getMessage() for record in caplog.records) == 1
     await inspector._handle_event(runtime, "Debugger.paused", paused_event)
     task = runtime.inspector.variable_hydration_task
     assert task is not None
@@ -339,11 +335,7 @@ async def test_late_variable_failure_keeps_current_state_and_diagnostic(
         assert runtime.call_stack[0].call_frame_id == (
             "frame-1" if changed == "running" else "frame-2"
         )
-        assert any(
-            record.exc_info and record.exc_info[1] is original
-            for record in caplog.records
-        )
-        assert str(original) in caplog.text
+        assert sum(str(original) in record.getMessage() for record in caplog.records) == 1
         assert runtime.inspector.pending_commands == {}
     finally:
         hydration_socket.release.set()

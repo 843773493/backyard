@@ -1,4 +1,5 @@
 from collections.abc import Iterator
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from json import JSONDecodeError
 from os import utime
@@ -24,7 +25,7 @@ from app.gateway.diagnostics import (
     _scope_log_candidates,
     collect_gateway_diagnostics,
 )
-from app.gateway.registry import GatewayWorkspaceRegistry
+from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.schemas.gateway.diagnostics import GatewayDiagnosticLogSource
 
 
@@ -172,6 +173,36 @@ async def test_metadata_diagnostics_does_not_open_any_log_body(tmp_path: Path, m
     selected = next(log for log in result.logs if log.log_id == result.selected_log_id)
     assert selected.status == "available" and selected.size_bytes == log_path.stat().st_size
     assert selected.tail == "" and selected.line_count == 0
+
+
+async def test_workspace_diagnostics_probes_only_selected_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path))
+    gateway_id = "gateway_" + "1" * 32
+    workspace_id = "00000000-0000-4000-8000-000000000001"
+    requests: list[tuple[str, str | None]] = []
+    original_client = httpx.AsyncClient
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        owner = request.headers.get("X-BoxTeam-Workspace-Id")
+        requests.append((request.url.path, owner))
+        if request.url.path == "/api/v1/health":
+            return httpx.Response(200, json={"status": "ok", "workspace_id": owner})
+        return httpx.Response(200, json={"data": {"healthy": True}})
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **options: original_client(
+        **options, transport=httpx.MockTransport(respond),
+    ))
+    with closing(GatewayWorkspaceRegistry(storage_path=tmp_path / "registry.json", gateway_id=gateway_id)) as registry:
+        for index, owner in enumerate((workspace_id, "00000000-0000-4000-8000-000000000002")):
+            registry.upsert(WorkspaceTarget(
+                gateway_id=gateway_id, workspace_id=owner, name=owner,
+                root_path=str(tmp_path / owner), connection_kind="local",
+                backend_url=f"http://127.0.0.1:{41000 + index}",
+            ), activate=False)
+        result = await collect_gateway_diagnostics(registry, gateway_id=gateway_id, selected_workspace_id=workspace_id)
+
+    assert [(item.workspace_id, item.status) for item in result.workspaces] == [(workspace_id, "ready")]
+    assert requests == [("/api/v1/health", workspace_id), ("/api/v1/config/reload-status", workspace_id)]
 
 
 def test_explicit_instance_log_stays_readable_outside_recent_log_limit(

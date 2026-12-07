@@ -479,12 +479,13 @@ class WorkspaceLifespan:
             with _workspace_startup_stage(container, "runtime_source_dispatcher.start"):
                 await container.runtime_source_dispatcher.start()
             with _workspace_startup_stage(container, "persistent_task_runtime.start"):
-                await container.persistent_task_runtime.start()
+                await container.persistent_task_runtime.start(scheduling_open=lambda: container.job_service.accepting_jobs)
                 await container.session_context_fork_service.recover_fork_tasks()
+                container.runtime_service.on_admission_reopened = container.persistent_task_runtime.advancement_changed
             with _workspace_startup_stage(container, "terminal_completion_notification_service.start"):
                 await container.terminal_completion_notification_service.start()
             with _workspace_startup_stage(container, "job_service.start_restored_executions"):
-                resumed = await container.job_service.start_restored_executions()
+                resumed = await container.job_service.start_restored_executions() if container.job_service.accepting_jobs else 0
             if resumed:
                 logger.info("已从原 pending tools checkpoint 续接 %s 个 Job", resumed)
             with _workspace_startup_stage(container, "thread_archives.recover"):
@@ -514,6 +515,10 @@ class WorkspaceLifespan:
                     MaintenanceTask(
                         "workspace-draft-attachment-expire", interval_ms, False,
                         partial(_expire_draft_attachments, container),
+                    ),
+                    MaintenanceTask(
+                        "workspace-session-copy-expire", interval_ms, True,
+                        container.session_context_fork_service.workspace_copy.collect_abandoned,
                     ),
                     MaintenanceTask(
                         "workspace-context-plan-detail-prune", interval_ms, False,

@@ -23,6 +23,7 @@ import { DEFAULT_API_REQUEST_TIMEOUT_MS } from '../../../web/src/api/http.js';
 import type { PluginRuntimeStatusDTO } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
 import { pluginStateLabel } from '../extensions/packages/pluginScope.js';
 import { resourceActionCommand } from '../resources/runtimeActions.js';
+import { BROWSE_BROWSER_CAPTURES, CHOOSE_BROWSER_HTML, OPEN_BROWSER_EDITOR } from '../resources/browserEditor.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { managementGateway, managementWorkspace, onDidChangePanelManagementTarget } from '../workspace/managementTarget.js';
 import { selectPanelWorkspace } from './workspacePanelState.js';
@@ -134,7 +135,17 @@ function WorkspaceConnections({ workspace, input, active, kind, commands, notifi
   return <div ref={container} className="native-workspace-panel-product panel-feedback-host">
     {currentStatus?.error ? <div className="panel-feedback" role="alert">{failureSummary(currentStatus.error)}<button type="button" onClick={() => setRetry(value => value + 1)}>{t('workbench.panel.retryInitialize')}</button></div> : null}
     {kind === 'browser' ? <WarmConfirmProvider><BrowserContent controller={controller} workspaceId={gatewayWorkspaceKey(workspace)}
-      currentThread={currentThread} selectedId={selected} onSelect={setSelected} renderToolbar={toolbar} /></WarmConfirmProvider>
+      currentThread={currentThread} active={active} selectedId={selected} onSelect={setSelected} renderToolbar={toolbar}
+      onOpenEditor={(id, thread) => void commands.executeCommand(OPEN_BROWSER_EDITOR,
+        { gatewayId: workspace.gateway_id, workspaceId: workspace.workspace_id }, id, thread)
+        .then(opened => {
+          if (opened) setSelection(current => (reveal && current.reveal !== reveal ? reveal.resourceId : current.id) === id
+            ? { reveal, id: null } : current);
+        })
+        .catch((error: unknown) => notifications.error(String(error)))}
+      onChooseHtml={() => commands.executeCommand<string | undefined>(CHOOSE_BROWSER_HTML, { gatewayId: workspace.gateway_id, workspaceId: workspace.workspace_id })}
+      onBrowseCaptures={() => void commands.executeCommand(BROWSE_BROWSER_CAPTURES, { gatewayId: workspace.gateway_id, workspaceId: workspace.workspace_id })}
+    /></WarmConfirmProvider>
     : <section className="terminal-panel native-workspace-panel-product" data-testid="terminal-panel">
     <TerminalContent apiPort={0} controller={controller} currentThread={currentThread}
       threadTargetUnavailable={false} workspaceId={gatewayWorkspaceKey(workspace)} workspaceName={workspace.name}

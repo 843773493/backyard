@@ -431,18 +431,15 @@ async def collect_gateway_diagnostics(
     local_gateway_id = gateway_id or load_or_create_gateway_id(
         get_gateway_root() / "identity.json"
     )
-    workspace_dtos = [
-        workspace_dto
-        for workspace_dto in await registry.list_dtos()
-        if workspace_dto.connection_kind == "local"
-        and (
-            selected_workspace_id is None
-            or workspace_dto.workspace_id == selected_workspace_id
-        )
+    local_workspace_targets = [
+        target for target in registry.targets()
+        if target.connection_kind == "local"
+        and (selected_workspace_id is None or target.workspace_id == selected_workspace_id)
     ]
-    if selected_workspace_id is not None and not workspace_dtos:
+    if selected_workspace_id is not None and not local_workspace_targets:
         error = LookupError(f"Gateway 工作区不存在: {selected_workspace_id}")
         raise LookupError(failure_detail(error, stage="gateway-diagnostic-workspace", label="Gateway 工作区不存在")) from error
+    workspace_dtos = await registry.list_dtos(workspace_keys={target.key for target in local_workspace_targets})
 
     workspace_items = [
         GatewayDiagnosticWorkspaceDTO(
@@ -455,15 +452,6 @@ async def collect_gateway_diagnostics(
             connection_error=workspace_dto.connection_error,
         )
         for workspace_dto in workspace_dtos
-    ]
-    local_workspace_targets = [
-        target
-        for target in registry.targets()
-        if target.connection_kind == "local"
-        and (
-            selected_workspace_id is None
-            or target.workspace_id == selected_workspace_id
-        )
     ]
     workspace_candidates = [
         candidate

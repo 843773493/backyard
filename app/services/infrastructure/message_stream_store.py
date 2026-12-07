@@ -7,7 +7,7 @@ import logging
 import os
 import sys
 import zlib
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import (
     AsyncIterator,
     Awaitable,
@@ -49,6 +49,7 @@ from app.domain.message_stream.projection import (
 from app.schemas.internal_v2.message_stream import (
     TranscriptHistoryVersionDTO,
     TranscriptPositionDTO,
+    TranscriptSettledDTO,
 )
 
 logger = logging.getLogger(__name__)
@@ -76,6 +77,7 @@ MESSAGE_STREAM_INDEX_LOCK_SHARDS = 64
 # 消息事件日志逐事件持久化；状态快照只是恢复加速索引，不需要逐 token 写入。
 MESSAGE_STREAM_SNAPSHOT_INTERVAL_EVENTS = 32
 MESSAGE_STREAM_REPLAY_BATCH_EVENTS = 256
+TRANSCRIPT_SETTLED_CACHE_MAX_THREADS = 256
 RECOVERED_TOOL_RESULT_UNKNOWN = "工作区后端重启，工具执行结果未知；未确认执行完成，不会自动重放。"
 INTERRUPTING_ALLOWED_EVENT_TYPES = frozenset(
     {
@@ -287,6 +289,8 @@ class MessageStreamStore:
         self._subscriptions: dict[str, set[MessageStreamSubscription]] = {}
         self._active_thread_streams: dict[tuple[str, str], str] = {}
         self._thread_observers: dict[tuple[str, str], _ThreadObservation] = {}
+        # 只为短暂断线保留每个近期 Thread 的最后一次实时收敛，不是历史或未读存储。
+        self._settled_threads: OrderedDict[tuple[str, str], TranscriptSettledDTO] = OrderedDict()
         self._event_ids: dict[str, dict[str, dict[str, Any]]] = {}
         self._event_ids_loaded: set[str] = set()
         # 仅索引仍在保留窗口内的事件，正文与幂等缓存共享；归档幂等事实不能用于续播。
@@ -2035,21 +2039,33 @@ class MessageStreamStore:
             del self._active_thread_streams[key]
         else:
             self._active_thread_streams[key] = stream_id
+            self._settled_threads.pop(key, None)
         if observation := self._thread_observers.get(key):
             observation.generation += 1
+            for observer in observation.listeners:
+                observer.set()
+
+    def publish_thread_settled(self, session_id: str, thread_id: str, job_id: str) -> None:
+        key = (session_id, thread_id)
+        self._settled_threads[key] = TranscriptSettledDTO(job_id=job_id)
+        self._settled_threads.move_to_end(key)
+        if len(self._settled_threads) > TRANSCRIPT_SETTLED_CACHE_MAX_THREADS:
+            self._settled_threads.popitem(last=False)
+        if observation := self._thread_observers.get(key):
             for observer in observation.listeners:
                 observer.set()
 
     async def thread_records(
         self, *, session_id: str, thread_id: str, turn_stream_id: str | None, after_seq: int,
         read_history_version: Callable[[], Awaitable[TranscriptHistoryVersionDTO]],
-    ) -> AsyncIterator[dict[str, Any] | TranscriptPositionDTO]:
-        """切换流时交付 Thread 历史版本，再交付所选流的记录。"""
+    ) -> AsyncIterator[dict[str, Any] | TranscriptPositionDTO | TranscriptSettledDTO]:
+        """交付 Thread 历史位置、所选正文流和调度收敛。"""
         key = (session_id, thread_id)
         changed = asyncio.Event()
         observation = self._thread_observers.setdefault(key, _ThreadObservation())
         observation.listeners.add(changed)
         previous_position: TranscriptPositionDTO | None = None
+        previous_settled: TranscriptSettledDTO | None = None
         try:
             while True:
                 changed.clear()
@@ -2068,6 +2084,10 @@ class MessageStreamStore:
                 if changed.is_set():
                     continue
                 if current is None:
+                    settled = self._settled_threads.get(key)
+                    if settled is not None and settled != previous_settled:
+                        previous_settled = settled
+                        yield settled
                     await changed.wait()
                     continue
                 if current != turn_stream_id:

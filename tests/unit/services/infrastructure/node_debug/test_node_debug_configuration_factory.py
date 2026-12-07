@@ -67,7 +67,7 @@ def test_script_resolution_failure_keeps_native_location_in_diagnostics(
     assert "error=" + type(caught.value).__name__ in str(caught.value)
     assert caught.value.__cause__ is not None
     assert str(source) in str(caught.value.__cause__)
-    assert any(record.exc_info and record.exc_info[1] is caught.value.__cause__ for record in caplog.records)
+    assert sum(str(caught.value.__cause__) in record.getMessage() for record in caplog.records) == 1
     source.unlink()
     source.write_text("export {};\n", encoding="utf-8")
     assert factory.resolve_script_path(value) == (source, source.name)

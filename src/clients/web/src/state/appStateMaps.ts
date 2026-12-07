@@ -8,7 +8,6 @@ export function cloneMaps(state: AppState): AppState {
     pendingConversations: new Map(state.pendingConversations),
     pendingQueueVersions: new Map(state.pendingQueueVersions),
     activeJobIdsBySession: new Map(state.activeJobIdsBySession),
-    unreadSessionKeys: new Set(state.unreadSessionKeys),
     sessionViewStates: new Map(state.sessionViewStates),
     sessionAttachmentSummaries: new Map(state.sessionAttachmentSummaries),
     sessionsByWorkspace: new Map(state.sessionsByWorkspace),

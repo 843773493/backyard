@@ -54,6 +54,7 @@ function workspace(overrides: Partial<GatewayWorkspace>): GatewayWorkspace {
     workspace_id: "ws",
     name: "工作区",
     system_default: false,
+    connection_kind: "local",
     status: "ready",
     ...overrides,
   } as unknown as GatewayWorkspace;
@@ -151,12 +152,13 @@ function mountHook(options: MountOptions = {}) {
 }
 
 describe("会话目录编排链路", () => {
-  test("没有激活工作区时回退到系统默认 home", async () => {
+  test("没有激活工作区时使用本机默认，不使用远端投影的默认工作区", async () => {
     const mounted = mountHook({
       activeGatewayWorkspaceId: null as unknown as undefined,
       gatewayWorkspaces: [
         workspace({ workspace_id: "ws-other" }),
-        workspace({ workspace_id: "ws-home", system_default: true }),
+        workspace({ workspace_id: "ws-remote", system_default: true, connection_kind: "remote_gateway" }),
+        workspace({ workspace_id: "ws-selected", system_default: true }),
       ],
     });
     await mounted.mount();
@@ -165,12 +167,12 @@ describe("会话目录编排链路", () => {
       await mounted.hook().createSessionInCatalog();
     });
 
-    expect(mounted.created).toEqual([["新会话", workspaceKey("ws-home"), undefined]]);
+    expect(mounted.created).toEqual([["新会话", workspaceKey("ws-selected"), undefined]]);
     // 当前没有激活工作区，创建前必须先把它激活成当前工作区。
-    expect(mounted.activated).toEqual([workspaceKey("ws-home")]);
+    expect(mounted.activated).toEqual([workspaceKey("ws-selected")]);
   });
 
-  test("没有激活工作区也没有默认 home 时响亮失败，不静默建到别处", async () => {
+  test("没有激活或默认工作区时明确失败，不静默建到别处", async () => {
     const mounted = mountHook({
       activeGatewayWorkspaceId: null as unknown as undefined,
       gatewayWorkspaces: [workspace({ workspace_id: "ws-other" })],
@@ -178,11 +180,11 @@ describe("会话目录编排链路", () => {
     await mounted.mount();
 
     await expect(mounted.hook().createSessionInCatalog()).rejects.toThrow(
-      "未找到默认 home 工作区",
+      "未找到本机默认工作区",
     );
     expect(mounted.created).toEqual([]);
     expect(mounted.statuses).toEqual([
-      "创建会话失败: 未找到默认 home 工作区，无法创建会话",
+      "创建会话失败: 未找到本机默认工作区，无法创建会话",
     ]);
   });
 

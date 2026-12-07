@@ -90,6 +90,24 @@ describe("浏览器最新帧流控", () => {
     });
   });
 
+  test("连接按实际字节节流，连续帧只保留最新，最后一帧无后续重绘也会交付", () => {
+    const state = harness({ encodeFrame: ({ frameId }) => Buffer.alloc(8_000, frameId) });
+    const delivery = { intervalMs: 32, bytesPerSecond: 200_000 };
+    state.flow.offer({ frameId: 1, delivery });
+    state.flow.acknowledge(1, { displayed: true });
+    state.advance(32);
+    state.flow.offer({ frameId: 2, delivery });
+    state.flow.offer({ frameId: 3, delivery });
+    expect(state.sent.map(frame => frame[0])).toEqual([1]);
+    state.advance(8);
+    state.runTimer([...state.timers.keys()][0]);
+    expect(state.sent.map(frame => frame[0])).toEqual([1, 3]);
+    expect(state.flow.acknowledgedFrame(1)?.frameId).toBe(1);
+    state.flow.acknowledge(3, { displayed: true });
+    expect(state.flow.acknowledgedFrame(3)?.frameId).toBe(3);
+    expect(state.timers.size).toBe(0);
+  });
+
   test("确认超时后发送当时最新帧", () => {
     const state = harness();
     state.flow.offer({ frameId: 10 });

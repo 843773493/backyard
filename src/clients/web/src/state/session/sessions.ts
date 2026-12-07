@@ -55,7 +55,6 @@ export function applySessionListConvergence(
           pendingConversations: new Map(state.pendingConversations),
           pendingQueueVersions: new Map(state.pendingQueueVersions),
           activeJobIdsBySession: new Map(state.activeJobIdsBySession),
-          unreadSessionKeys: new Set(state.unreadSessionKeys),
           sessionGatewayWorkspaceById: new Map(state.sessionGatewayWorkspaceById),
           turnTimelinesBySession: new Map(state.turnTimelinesBySession ?? []),
           messageStreamsByTurnStream: new Map(state.messageStreamsByTurnStream ?? []),
@@ -73,7 +72,6 @@ export function applySessionListConvergence(
     next.pendingConversations.delete(cacheKey);
     next.pendingQueueVersions.delete(cacheKey);
     next.activeJobIdsBySession.delete(cacheKey);
-    next.unreadSessionKeys.delete(cacheKey);
     next.sessionGatewayWorkspaceById.delete(cacheKey);
     next.turnTimelinesBySession?.delete(cacheKey);
   }

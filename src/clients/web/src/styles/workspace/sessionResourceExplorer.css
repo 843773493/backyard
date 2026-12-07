@@ -200,6 +200,31 @@
   content: "";
 }
 
+.session-resource-row-action[data-unread="true"] {
+  position: relative;
+  opacity: 1;
+}
+
+.session-resource-unread-dot {
+  position: absolute;
+  inset-block-start: 3px;
+  inset-inline-end: 2px;
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: 50%;
+  background: var(--bt-link-foreground);
+  box-shadow: 0 0 0 1px var(--bt-sidebar-background);
+  pointer-events: none;
+}
+
+@media (forced-colors: active) {
+  .session-resource-unread-dot {
+    forced-color-adjust: none;
+    background: Highlight;
+    box-shadow: 0 0 0 1px Canvas;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .session-activity-indicator .codicon-modifier-spin {
     animation: none;

@@ -5,7 +5,6 @@ import logging
 import os
 from collections.abc import Callable
 from dataclasses import replace
-from pathlib import Path
 from typing import cast
 from uuid import uuid4
 
@@ -13,7 +12,11 @@ from app.core.backend_identity import validate_backend_id
 from app.core.env import get_project_root
 from app.core.failures import failure_detail
 from app.core.logging_layout import get_runtime_log_root
-from app.core.path_utils import get_gateway_root, get_user_workspace_root
+from app.core.path_utils import (
+    get_boxteam_home,
+    get_gateway_root,
+    resolve_default_workspace_root,
+)
 from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.config import (
     ConfiguredRemoteGateway,
@@ -78,16 +81,6 @@ def _external_default_backend_url() -> str | None:
     return normalized_url
 
 
-def _default_workspace_root() -> Path:
-    configured_root = os.environ.get("BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT")
-    root_path = (
-        Path(configured_root).expanduser().resolve()
-        if configured_root
-        else get_user_workspace_root()
-    )
-    return root_path
-
-
 def _configured_remote_connections_unchanged(
     registry: GatewayWorkspaceRegistry,
     configured: dict[str, ConfiguredRemoteGateway],
@@ -121,19 +114,29 @@ async def _restore_managed_local_runtimes(
     exclude_workspace_ids: set[str] | None = None, preserve_existing_managed_runtimes: bool = False,
 ) -> None:
     resolved = gateway_config or load_gateway_config()
-    await asyncio.to_thread(registry.validate_local_root_bindings, get_project_root())
-    default = registry.resolve(default_workspace_id)
-    if (not default.managed and (only_workspace_ids is None or default_workspace_id in only_workspace_ids)
-            and (exclude_workspace_ids is None or default_workspace_id not in exclude_workspace_ids)):
-        health = await wait_for_workspace_health(
-            f"{default.backend_url}/api/v1/health", default_workspace_id,
-            request_timeout_seconds=resolved.gateway_process_health_request_timeout_seconds,
-            poll_interval_seconds=resolved.gateway_process_health_poll_interval_seconds,
-        )
-        backend_id = validate_backend_id(health.get("backend_id"))
-        if default.backend_id is not None and default.backend_id != backend_id:
-            raise ValueError("外部默认 Backend 安装域与原登记不匹配，不能隐式改绑")
-        default.backend_id = backend_id
+    # Launcher 绑定属于首次登记的本机目标，不随业务默认角色变更。
+    registry.validate_backend_membership()
+    bootstrap_target = registry.bootstrap_workspace()
+    bootstrap_id = bootstrap_target.workspace_id if bootstrap_target is not None else None
+    if (bootstrap_target is not None and not bootstrap_target.managed and not bootstrap_target.connection_error
+            and (only_workspace_ids is None or bootstrap_id in only_workspace_ids)
+            and (exclude_workspace_ids is None or bootstrap_id not in exclude_workspace_ids)):
+        try:
+            health = await wait_for_workspace_health(
+                f"{bootstrap_target.backend_url}/api/v1/health", bootstrap_target.workspace_id,
+                request_timeout_seconds=resolved.gateway_process_health_request_timeout_seconds,
+                poll_interval_seconds=resolved.gateway_process_health_poll_interval_seconds,
+            )
+            backend_id = validate_backend_id(health.get("backend_id"))
+            if bootstrap_target.backend_id is not None and bootstrap_target.backend_id != backend_id:
+                raise ValueError("外部 Backend 安装域与原登记不匹配，不能隐式改绑")
+            bootstrap_target.backend_id = backend_id
+        except (OSError, RuntimeError, ValueError) as error:
+            registry.mark_connection_error(bootstrap_target.key, failure_detail(
+                error, stage="backend_restore", label="外部 Backend 启动恢复失败",
+            ))
+            if preserve_existing_managed_runtimes:
+                raise
     for owner in registry.backend_owners():
         ids = set(owner.contract.workspace_ids)
         if (only_workspace_ids is not None and not ids.intersection(only_workspace_ids)) or (
@@ -150,7 +153,7 @@ async def _restore_managed_local_runtimes(
                 contract, runtimes = await start_managed_backend_runtime(
                     owner=owner, registry=registry, project_root=get_project_root(), log_dir=get_runtime_log_root(),
                     reusable_runtimes=reusable,
-                    preferred_backend_port=_default_backend_port() if default_workspace_id in ids else None,
+                    preferred_backend_port=_default_backend_port() if bootstrap_id in ids else None,
                     adopt_existing_backend=preserve_existing_managed_runtimes,
                     health_request_timeout_seconds=resolved.gateway_process_health_request_timeout_seconds,
                     health_poll_interval_seconds=resolved.gateway_process_health_poll_interval_seconds,
@@ -166,14 +169,16 @@ async def _restore_managed_local_runtimes(
                     error, stage="backend_restore",
                     label=f"Gateway 启动恢复完整 Backend 失败: owner={owner.contract.owner_id}",
                 ))
-                if default_workspace_id in ids:
+                current_default = registry.local_default_workspace()
+                fallback_id = current_default.workspace_id if current_default else default_workspace_id
+                if fallback_id in ids:
                     if preserve_existing_managed_runtimes:
                         # 候选换代仍不得在默认 Backend 未就绪时接管原运行代。
                         raise
                     # 正常冷启动仍发布 Gateway 管理入口，其它独立 Backend 继续恢复。
                     continue
-                if registry.active_workspace in {(registry.gateway_id, member_id) for member_id in ids} and registry.has_target(default_workspace_id):
-                    registry.activate(default_workspace_id)
+                if registry.active_workspace in {(registry.gateway_id, member_id) for member_id in ids} and registry.has_target(fallback_id):
+                    registry.activate(fallback_id)
                     logger.warning("Gateway 完整组恢复失败，已回退到默认工作区: owner=%s", owner.contract.owner_id)
 
 
@@ -197,36 +202,41 @@ async def create_registry(
         state_store=state_store,
         runtime_logging_config=current_logging_config,
     )
-    persisted_targets = registry.targets()
-    persisted_targets_by_id = {
-        target.key: target for target in persisted_targets
-    }
-    persisted_active_workspace = registry.active_workspace
-    await asyncio.to_thread(registry.validate_local_root_bindings, get_project_root())
-    default_root_path = _default_workspace_root()
-    root_path = str(default_root_path)
-    default_workspace_id = await asyncio.to_thread(
-        registry.resolve_local_workspace_identity, get_project_root(), default_root_path, create_directory=True,
-    )
-    persisted_default = persisted_targets_by_id.get((registry.gateway_id, default_workspace_id))
-    if persisted_default is None:
-        persisted_default = next(
-            (
-                target
-                for target in persisted_targets
-                if target.system_default and target.root_path == root_path
-            ),
-            None,
-        )
     try:
+        persisted_default = registry.local_default_workspace()
+        persisted_active_workspace = registry.active_workspace
+        missing = await asyncio.to_thread(
+            registry.validate_local_root_bindings, get_project_root(), allow_missing=True,
+        )
+        marked_owners: set[str] = set()
+        for workspace_id, error in missing.items():
+            owner = registry.backend_owner(workspace_id)
+            if owner is not None:
+                if owner.contract.owner_id in marked_owners:
+                    continue
+                marked_owners.add(owner.contract.owner_id)
+            registry.mark_connection_error(workspace_id, error)
+
+        if persisted_default is None:
+            persisted_default = await _register_initial_workspace(registry, resolved_gateway_config)
+        elif (external_url := _external_default_backend_url()) is not None:
+            bootstrap_target = registry.bootstrap_workspace()
+            if bootstrap_target is not None and bootstrap_target.workspace_id not in missing:
+                owner = registry.backend_owner(bootstrap_target.key)
+                if owner is not None:
+                    if not bootstrap_target.system_default:
+                        raise ValueError("外部启动 Backend 不可替换已退任默认的本机工作区")
+                    if len(owner.contract.members) != 1:
+                        raise ValueError("外部启动 Backend 不能替换共享 managed Backend 组")
+                    registry.discard_stopped_backend_owner(owner)
+                if bootstrap_target.backend_url != external_url or bootstrap_target.managed:
+                    registry.upsert(replace(bootstrap_target, backend_url=external_url, managed=False,
+                                            desired_running=False, removable=False, plugin_creation=None), activate=False)
         return await _complete_registry_startup(
             resolved_gateway_config=resolved_gateway_config,
             registry=registry,
-            persisted_default=persisted_default,
             persisted_active_workspace=persisted_active_workspace,
-            default_root_path=default_root_path,
-            root_path=root_path,
-            default_workspace_id=default_workspace_id,
+            default_workspace_id=persisted_default.workspace_id,
             preserve_existing_managed_runtimes=preserve_existing_managed_runtimes,
         )
     except BaseException as startup_error:
@@ -242,57 +252,40 @@ async def create_registry(
         raise
 
 
+async def _register_initial_workspace(
+    registry: GatewayWorkspaceRegistry, gateway_config: GatewayConfig,
+) -> WorkspaceTarget:
+    root = resolve_default_workspace_root(get_boxteam_home())
+    workspace_id = await asyncio.to_thread(
+        registry.resolve_local_workspace_identity, get_project_root(), root, create_directory=True,
+    )
+    external_url = _external_default_backend_url()
+    defaults = workspace_default_bindings(gateway_config.payload)
+    plugin_creation = WorkspacePluginCreation(
+        intent_id=f"workspace-create-{uuid4().hex}", revision=gateway_config.revision, bindings=defaults,
+    ).model_dump(mode="json") if external_url is None and defaults else None
+    owner = ManagedBackendOwner(ManagedBackendContract(
+        gateway_id=registry.gateway_id, owner_id=f"backend_owner_{uuid4().hex}",
+        generation=f"backend_generation_{uuid4().hex}", members=(ManagedBackendMember(workspace_id=workspace_id),),
+        backend_url="", debug_port=_default_backend_debug_port(),
+    )) if external_url is None else None
+    return registry.upsert(WorkspaceTarget(
+        gateway_id=registry.gateway_id, workspace_id=workspace_id,
+        name=os.environ.get("BOXTEAM_DEFAULT_WORKSPACE_NAME") or "home",
+        root_path=str(root), backend_url=external_url or "", connection_kind="local",
+        owner="system", managed=external_url is None, removable=external_url is None,
+        system_default=True, desired_running=external_url is None, plugin_creation=plugin_creation,
+    ), activate=registry.active_workspace is None, initial_owner=owner)
+
+
 async def _complete_registry_startup(
     *,
     resolved_gateway_config: GatewayConfig,
     registry: GatewayWorkspaceRegistry,
-    persisted_default: WorkspaceTarget | None,
     persisted_active_workspace: WorkspaceKey | None,
-    default_root_path: Path,
-    root_path: str,
     default_workspace_id: str,
     preserve_existing_managed_runtimes: bool,
 ) -> GatewayWorkspaceRegistry:
-    external_backend_url = _external_default_backend_url()
-    owner = registry.backend_owner(default_workspace_id) if registry.has_target(default_workspace_id) else None
-    if external_backend_url is not None and owner is not None:
-        if len(owner.contract.members) != 1:
-            raise ValueError("外部默认后端不能替换共享 managed Backend 组")
-        registry.discard_stopped_backend_owner(owner)
-        owner = None
-    plugin_creation = persisted_default.plugin_creation if persisted_default is not None and external_backend_url is None else None
-    defaults = workspace_default_bindings(resolved_gateway_config.payload)
-    if persisted_default is None and external_backend_url is None and defaults:
-        plugin_creation = WorkspacePluginCreation(
-            intent_id=f"workspace-create-{uuid4().hex}",
-            revision=resolved_gateway_config.revision,
-            bindings=defaults,
-        ).model_dump(mode="json")
-    registry.upsert(
-        WorkspaceTarget(
-            gateway_id=registry.gateway_id,
-            workspace_id=default_workspace_id,
-            name=persisted_default.name if persisted_default is not None and persisted_default.name_customized else os.environ.get("BOXTEAM_DEFAULT_WORKSPACE_NAME") or "home",
-            name_customized=persisted_default.name_customized if persisted_default is not None else False,
-            root_path=root_path, backend_url=external_backend_url or (owner.contract.backend_url if owner is not None else ""),
-            connection_kind="local", owner="system",
-            managed=external_backend_url is None, removable=False, system_default=True,
-            desired_running=external_backend_url is None,
-            local_service_urls=persisted_default.local_service_urls if persisted_default is not None else {},
-            plugin_creation=plugin_creation,
-        ), activate=persisted_active_workspace is None,
-    )
-    if external_backend_url is None and owner is None:
-        owner = ManagedBackendOwner(ManagedBackendContract(
-            gateway_id=registry.gateway_id, owner_id=f"backend_owner_{uuid4().hex}", generation=f"backend_generation_{uuid4().hex}",
-            members=(ManagedBackendMember(workspace_id=default_workspace_id),),
-            backend_url=persisted_default.backend_url if persisted_default is not None else "",
-            debug_port=_default_backend_debug_port(),
-        ))
-        registry.register_backend_owner(owner)
-    registry.remove_system_default_aliases(
-        keep_workspace_id=default_workspace_id,
-    )
     configured_active_workspace: WorkspaceKey | None = None
     configured_connections = {
         (item.connection_id or build_remote_gateway_connection_id(
@@ -389,5 +382,4 @@ async def _complete_registry_startup(
             registry.activate(requested_active_workspace_id)
     elif default_workspace_id:
         registry.activate(default_workspace_id)
-    registry.ensure_default_workspace_first()
     return registry

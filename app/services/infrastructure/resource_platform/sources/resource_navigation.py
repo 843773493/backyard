@@ -364,6 +364,8 @@ class ResourceNavigation:
         if parsed.kind == "files" and self._file_paths is not None:
             node = node.model_copy(update={"canonical_uri": self._file_paths.canonical_uri(parsed, root)})
         if request.operation not in node.operations:
+            if request.operation == "read" and node.resource_shape == "directory":
+                raise ResourceUriResolveError("capability_denied", "目标是目录，不能按文件读取；请先列出目录，再选择具体文件。")
             raise ResourceUriResolveError("capability_denied", "资源不允许所请求的导航操作")
         if request.operation == "describe":
             if parsed.kind == "files" and node.resource_shape == "file":

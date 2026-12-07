@@ -86,6 +86,7 @@ class ForkSourceCaptureMixin:
         request: dict[str, object], fork_id: str | None = None,
         materialization_id: str | None = None,
         snapshot_id: str | None = None, source_external: bool = False, target_external: bool = False,
+        workspace_copy_creation_key: str | None = None,
     ) -> ForkSourceCaptureRecord:
         """capture 前一次性冻结 operation、snapshot locator 和物化 identity。"""
         validate_session_id(source_session_id)
@@ -109,7 +110,7 @@ class ForkSourceCaptureMixin:
             expected = (creation_key, source_session_id, source_thread_id,
                         target_session_id, target_thread_id, request_json, preimage_hash)
             if existing is not None:
-                if tuple(existing[key] for key in (
+                if existing["workspace_copy_creation_key"] != workspace_copy_creation_key or tuple(existing[key] for key in (
                     "creation_key", "source_session_id", "source_thread_id", "target_session_id",
                     "target_thread_id", "request_json", "preimage_hash",
                 )) != expected or (fork_id is not None and existing["fork_id"] != fork_id) or (
@@ -131,7 +132,14 @@ class ForkSourceCaptureMixin:
                     f"session_id={source_session_id}, state={source_node['state']}"
                 )
             if creation_key is not None and not target_external:
-                if request["creation_kind"] == "new_child_thread":
+                if workspace_copy_creation_key is not None:
+                    creation = fetch_session_creation_record_row(connection, workspace_copy_creation_key)
+                    if (not source_external or creation is None or (
+                        creation["session_id"], creation["state"], creation["purpose"], creation["preimage_hash"],
+                    ) != (target_session_id, "preparing", "workspace_copy", request["creation_preimage_hash"])
+                        or creation["main_thread_id"] != request["target_main_thread_id"]):
+                        raise RuntimeError("导入历史的目标不是本次未发布的会话")
+                elif request["creation_kind"] == "new_child_thread":
                     target = self._require_node(connection, target_session_id)
                     if target["kind"] != "session" or target["state"] != "active" or not request["creation_preimage_hash"]:
                         raise RuntimeError("fork capture 与 preparing child 的 owner Session 不一致")
@@ -143,11 +151,11 @@ class ForkSourceCaptureMixin:
                         raise RuntimeError("fork capture 与冻结 prepared creation 不一致")
             snapshot_id = snapshot_id or create_uuid_hex(namespace="fork/source_snapshot")
             connection.execute(
-                "INSERT INTO fork_source_captures (copy_operation_id, creation_key, source_session_id, "
+                "INSERT INTO fork_source_captures (copy_operation_id, workspace_copy_creation_key, creation_key, source_session_id, "
                 "source_thread_id, target_session_id, target_thread_id, snapshot_id, "
                 "snapshot_relative_locator, fork_id, materialization_id, request_json, preimage_hash, state, export_release_state) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'preparing', ?)",
-                (copy_operation_id, *expected[:5], snapshot_id,
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'preparing', ?)",
+                (copy_operation_id, workspace_copy_creation_key, *expected[:5], snapshot_id,
                  fork_source_capture_relative_locator(snapshot_id),
                  fork_id or create_uuid_hex(namespace="fork/identity"),
                  materialization_id or create_uuid_hex(namespace="fork/materialization"),
@@ -175,9 +183,38 @@ class ForkSourceCaptureMixin:
         with self.read_transaction() as connection:
             row = connection.execute(
                 "SELECT * FROM fork_source_captures WHERE target_session_id=? AND target_thread_id=? "
-                "AND state='materialized' AND creation_key IS NOT NULL", (session_id, thread_id),
+                "AND state='materialized' AND creation_key IS NOT NULL AND workspace_copy_creation_key IS NULL",
+                (session_id, thread_id),
             ).fetchone()
         return None if row is None else self._fork_capture_from_row(row)
+
+    def get_workspace_copy_capture_owner(self, copy_operation_id: str) -> str | None:
+        with self.read_transaction() as connection:
+            row = connection.execute(
+                "SELECT workspace_copy_creation_key FROM fork_source_captures WHERE copy_operation_id = ?",
+                (copy_operation_id,),
+            ).fetchone()
+        return None if row is None else row[0]
+
+    def list_workspace_copy_captures(self, creation_key: str) -> tuple[ForkSourceCaptureRecord, ...]:
+        with self.read_transaction() as connection:
+            rows = connection.execute(
+                "SELECT * FROM fork_source_captures WHERE workspace_copy_creation_key = ?",
+                (creation_key,),
+            ).fetchall()
+        return tuple(self._fork_capture_from_row(row) for row in rows)
+
+    def abort_workspace_copy_capture(self, copy_operation_id: str, *, creation_key: str) -> None:
+        with self.write_transaction() as connection:
+            result = connection.execute(
+                "UPDATE fork_source_captures SET state = 'aborted', abort_reason = 'workspace copy cancelled' "
+                "WHERE copy_operation_id = ? AND workspace_copy_creation_key = ? "
+                "AND EXISTS (SELECT 1 FROM session_creation_records "
+                "WHERE session_creation_idempotency_key = ? AND purpose = 'workspace_copy' AND state = 'preparing')",
+                (copy_operation_id, creation_key, creation_key),
+            )
+            if result.rowcount != 1:
+                raise RuntimeError("只有未发布的导入会话可中止该历史快照")
 
     def get_fork_export_release(self, copy_operation_id: str) -> tuple[str | None, str | None]:
         """读取目标清理 owner 的本地 delivery 事实，不读取来源。"""

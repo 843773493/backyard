@@ -338,6 +338,38 @@ async def activate_workspace(
     )
 
 
+@router.put(
+    "/api/gateway/workspaces/{workspace_id}/default",
+    response_model=APIResponse[GatewayWorkspaceListDTO],
+)
+async def set_default_workspace(
+    workspace_id: str,
+    request: Request,
+    expected_default_workspace_id: Annotated[str, Body(embed=True)],
+    _: Annotated[str, Depends(verify_gateway_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    registry: Annotated[GatewayWorkspaceRegistry, Depends(get_registry)],
+) -> APIResponse[GatewayWorkspaceListDTO]:
+    gateway_id, workspace_id = resolve_workspace_key(request, workspace_id, registry)
+    if gateway_id != registry.gateway_id:
+        raise HTTPException(status_code=403, detail="只可设置当前原生 Gateway 的默认工作区")
+    try:
+        await registry.set_default_workspace(workspace_id, expected_default_workspace_id)
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except PermissionError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    return APIResponse(
+        data=GatewayWorkspaceListDTO(
+            items=await registry.list_dtos(check_health=False),
+            active_workspace=registry.active_workspace_dto,
+        ),
+        request_id=request_id,
+    )
+
+
 @router.post(
     "/api/gateway/workspaces/{workspace_id}/reconnect",
     response_model=APIResponse[GatewayWorkspaceListDTO],

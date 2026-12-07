@@ -28,6 +28,8 @@ import { createEditorOpenError, IEditorOpenContext, IEditorPaneSelection, IEdito
 import { Emitter } from '../../upstream/src/vs/base/common/event.js';
 import { equals } from '../../upstream/src/vs/base/common/objects.js';
 import { ThreadInput, UnavailableThreadInput } from './threadInput.js';
+import { threadAttention } from './threadAttention.js';
+import { addDisposableListener } from '../../upstream/src/vs/base/browser/dom.js';
 import { ChatSurface } from './chatView.js';
 import { showFileOpenMenu } from '../resources/fileOpenMenu.js';
 import './thread.css';
@@ -121,6 +123,12 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
   protected override createEditor(parent: HTMLElement): void {
     this.root = document.createElement('section'); this.root.className = 'boxteam-thread';
     parent.append(this.root);
+    const acknowledge = (event: Event) => {
+      if (event.isTrusted && this.current) threadAttention.acknowledge(this.current.resource.toString());
+    };
+    this._register(addDisposableListener(this.root, 'pointerdown', acknowledge, true));
+    this._register(addDisposableListener(this.root, 'keydown', acknowledge, true));
+    this._register(addDisposableListener(this.root, 'wheel', acknowledge, { capture: true, passive: true }));
   }
   override async setInput(input: EditorInput, options: ThreadEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {
     this.conversation?.dispose(); this.conversation = undefined; this.current = undefined;

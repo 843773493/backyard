@@ -15,7 +15,8 @@ export async function previewComposerFrame({ page, artifacts, sessionId, modelUr
     const composer = thread.locator('.new-chat-input-area');
     await expect(composer.locator('.composer-ornament')).toHaveCSS('pointer-events', 'none');
     await expect(composer.locator('.composer-ornament')).toBeVisible();
-    assert.equal(await composer.locator('.composer-ornament-corner').count(), 4);
+    await expect(composer.locator('.composer-ornament-corner.left')).toBeVisible();
+    await expect(composer.locator('.composer-ornament-corner.right')).toBeVisible();
     assert.equal(await composer.locator('.composer-ornament-edging').count(), 2);
     for (const role of ['center', 'cap', 'body', 'corner', 'edging']) {
       assert((await composer.evaluate((node, role) => getComputedStyle(node).getPropertyValue('--boxteam-theme-composer-ornament-' + role), role))
@@ -30,7 +31,9 @@ export async function previewComposerFrame({ page, artifacts, sessionId, modelUr
       return { composer: node.getBoundingClientRect().toJSON(), frame: frame.getBoundingClientRect().toJSON(),
         input: node.querySelector('[data-testid="composer-input"]').getBoundingClientRect().toJSON(),
         leavesWidth: parseFloat(leaves.width), leavesHeight: parseFloat(leaves.height), leavesCenter: parseFloat(leaves.left),
-        band: frame.querySelector('.composer-ornament-band').getBoundingClientRect().toJSON(),
+        band: frame.querySelector('.composer-ornament-band.top').getBoundingClientRect().toJSON(),
+        bottomBands: [...frame.querySelectorAll('.composer-ornament-band:is(.bottom-left, .bottom-right)')]
+          .map(band => band.getBoundingClientRect().toJSON()),
         topEdging: frame.querySelector('.composer-ornament-edging.top').getBoundingClientRect().toJSON(),
         cap: frame.querySelector('.composer-ornament-cap').getBoundingClientRect().toJSON(),
         repeat: getComputedStyle(frame.querySelector('.composer-ornament-body')).backgroundRepeat,
@@ -41,6 +44,10 @@ export async function previewComposerFrame({ page, artifacts, sessionId, modelUr
     assert(geometry.input.top >= Math.max(geometry.band.bottom, geometry.topEdging.bottom), '输入文字必须避开顶部藤蔓与细藤边');
     assert(geometry.input.top - geometry.topEdging.bottom <= 16, '细藤边与输入行之间应保持紧凑');
     assert(Math.abs(geometry.band.width / geometry.frame.width - .8) < .001);
+    assert.equal(geometry.bottomBands.length, 2);
+    for (const band of geometry.bottomBands) {
+      assert(Math.abs(band.width / geometry.frame.width - .2) < .001, '两侧横藤各占 Composer 装饰宽度的 20%');
+    }
     assert(Math.abs(geometry.cap.width / geometry.cap.height - 180 / 81) < .01);
     // 布局尺寸按 1/64 CSS 像素取整；直接核对高度误差，避免窄图放大比例误差。
     assert(Math.abs(geometry.band.height - geometry.band.width * 81 / 1228) < 1 / 32);

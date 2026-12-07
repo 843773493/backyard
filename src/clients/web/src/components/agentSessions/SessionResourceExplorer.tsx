@@ -503,6 +503,7 @@ export default function SessionResourceExplorer({
     const isSelected = sessionCacheKey !== null && sessionCacheKey === selectedSessionKey;
     const opening = sessionCacheKey !== null
       && sessionCacheKey === openingSession?.sessionKey;
+    const unread = sessionCacheKey !== null && unreadSessionKeys.has(sessionCacheKey);
     const openNode = () => {
       if (!node.session_id || !sessionCacheKey) {
         throw new Error(t('navigation.catalog.sessionIdMissing', node.node_id));
@@ -636,7 +637,7 @@ export default function SessionResourceExplorer({
             {!isFolder && sessionCacheKey && !opening ? (
               <SessionActivityIndicator
                 running={activeJobIdsBySession.has(sessionCacheKey)}
-                unread={unreadSessionKeys.has(sessionCacheKey)}
+                unread={false}
               />
             ) : null}
           </button>
@@ -648,7 +649,9 @@ export default function SessionResourceExplorer({
               className="session-resource-row-action row-end-action"
               data-session-id={node.session_id ?? undefined}
               aria-label={t('navigation.sessions.view', node.name)}
-              title={t('navigation.sessions.view', node.name)}
+              aria-description={unread ? t('thread.attention.newReply') : undefined}
+              data-bt-tooltip-text={unread ? `${t('navigation.sessions.view', node.name)} · ${t('thread.attention.newReply')}` : t('navigation.sessions.view', node.name)}
+              data-unread={unread || undefined}
               aria-busy={opening || undefined}
               onClick={openNode}
               onDoubleClick={node.session_id && onPinSession
@@ -661,6 +664,7 @@ export default function SessionResourceExplorer({
                   aria-label={t('navigation.sessions.opening')}
                 />
               ) : <span className="codicon codicon-eye" aria-hidden="true" />}
+              {unread && <span className="session-resource-unread-dot" aria-hidden="true" />}
             </button>
           ) : null}
         </div>

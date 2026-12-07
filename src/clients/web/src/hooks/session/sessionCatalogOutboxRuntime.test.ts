@@ -1061,7 +1061,7 @@ describe("navigation 对账中的已打开会话 owner", () => {
     const key = sessionScopeKey(GATEWAY_WORKSPACE_ID, owner.session_id);
     const mirror = createAppStateMirror({
       ...createSessionHookState({
-        workspaceId: GATEWAY_WORKSPACE_ID, currentSession: owner, sessions: [owner, survivor], unreadSessionKeys: new Set([key]),
+        workspaceId: GATEWAY_WORKSPACE_ID, currentSession: owner, sessions: [owner, survivor],
       }),
       apiPort: API_PORT,
     });
@@ -1129,7 +1129,6 @@ describe("navigation 对账中的已打开会话 owner", () => {
       expect(mirror.current().currentSessionWorkspaceId).toBeNull();
       expect(mirror.current().sessions).toEqual([survivor]);
       expect(mirror.current().sessionsByWorkspace.get(GATEWAY_WORKSPACE_ID)).toEqual([survivor]);
-      expect(mirror.current().unreadSessionKeys.has(key)).toBe(false);
       expect(listCalls).toBe(0);
     } finally { runtime.dispose(); }
   });

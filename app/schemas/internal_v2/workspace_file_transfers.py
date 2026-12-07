@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.core.resource_uri import parse_resource_uri
+from app.domain.file_transfer import upload_chunk_size
 from app.schemas.canonical_params import (
     CanonicalGatewayId,
     CanonicalSessionId,
@@ -15,7 +16,6 @@ from app.schemas.internal_v2.session_navigation.operations import validate_opera
 from app.schemas.internal_v2.workspace_file_operations import (
     WorkspaceFileMutationIntentDTO,
 )
-from app.services.infrastructure.file_transfers.up2k import upload_chunk_size
 
 COPY_PARTY_URL_HEADER = "x-boxteam-internal-upload-url"
 COPY_PARTY_PASSWORD_HEADER = "x-boxteam-internal-upload-password"

@@ -16,9 +16,9 @@ from app.core.path_utils import (
     get_user_gateway_schema_path,
     get_user_workspace_config_path,
     get_user_workspace_local_config_path,
-    get_user_workspace_root,
     get_user_workspace_schema_path,
     initialize_directories,
+    resolve_default_workspace_root,
     resolve_native_file_path,
     safe_join,
     validate_workspace_path,
@@ -234,7 +234,9 @@ class TestPathUtils:
     ):
         """测试用户级持久工作区根目录命名"""
         monkeypatch.delenv("BOXTEAM_HOME")
-        root = get_user_workspace_root()
+        monkeypatch.delenv("BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT", raising=False)
+        monkeypatch.delenv("BOXTEAM_USER_WORKSPACE_ROOT", raising=False)
+        root = resolve_default_workspace_root(get_boxteam_home())
         assert root.name == "boxteam_workspace"
         assert root.parent == Path.home().resolve() / ".boxteams"
 
@@ -263,4 +265,3 @@ class TestPathUtils:
             boxteam_home / "config/workspace_schema.jsonc"
         )
         assert get_gateway_root() == boxteam_home.resolve() / "state" / "gateway"
-        assert get_user_workspace_root() == boxteam_home.resolve() / "boxteam_workspace"

@@ -10,10 +10,8 @@ from pathlib import Path
 
 from app.core.atomic_fs import fsync_directory, native_io_path
 from app.core.file_permissions import restrict_private_path_access
-from app.services.infrastructure.file_transfers.up2k import (
-    UPLOAD_LONG_REQUEST_SECONDS,
-    UploadPart,
-)
+from app.domain.file_transfer import UPLOAD_LONG_REQUEST_SECONDS
+from app.services.infrastructure.file_transfers.up2k import UploadPart
 
 UPLOAD_LIFETIME_SECONDS = 12 * 3600
 

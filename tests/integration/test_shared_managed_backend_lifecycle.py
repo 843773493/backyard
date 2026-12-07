@@ -11,6 +11,7 @@ import sqlite3
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from uuid import uuid4
 
 import commentjson
 import httpx
@@ -94,32 +95,42 @@ class SharedBackendCase:
         return artifact["request"]
 
     async def complete_turn(self, workspace_id: str, session_id: str, message: str, answer: str) -> str:
-        headers = {"X-BoxTeam-Workspace-Id": workspace_id}
         call = await self.plan(workspace_id, session_id, answer)
-        accepted = await self.data("POST", f"/api/v1/sessions/{session_id}/messages", headers=headers, json={
-            "message": {"content": message}, "run": {"mode": "single_agent", "agent_id": "default"},
-        })
-        async with asyncio.timeout(60):
-            while True:
-                job = await self.data("GET", f"/api/v1/jobs/{accepted['job_id']}", headers=headers)
-                if job["status"] in {"completed", "failed", "interrupted", "cancelled"}:
-                    assert job["status"] == "completed", job
-                    assert job["session_id"] == session_id
-                    break
-                await asyncio.sleep(0.1)
+        job_id = await self.submit_turn(workspace_id, session_id, message)
+        await self.wait_for_completed_turn(workspace_id, session_id, job_id)
         wire = self.request(call)
         messages = wire["messages"]
         assert isinstance(messages, list)
         assert any(item["role"] == "user" and item["content"] == message for item in messages)
         return call
 
-    async def restart_gateway(self) -> None:
+    async def submit_turn(self, workspace_id: str, session_id: str, message: str) -> str:
+        headers = {"X-BoxTeam-Workspace-Id": workspace_id}
+        accepted = await self.data("POST", f"/api/v1/sessions/{session_id}/messages", headers=headers, json={
+            "operation_id": f"op_{uuid4().hex}",
+            "message": {"content": message}, "run": {"mode": "single_agent", "agent_id": "default"},
+        })
+        return accepted["job_id"]
+
+    async def wait_for_completed_turn(self, workspace_id: str, session_id: str, job_id: str) -> None:
+        headers = {"X-BoxTeam-Workspace-Id": workspace_id}
+        async with asyncio.timeout(60):
+            while True:
+                job = await self.data("GET", f"/api/v1/jobs/{job_id}", headers=headers)
+                if job["status"] in {"completed", "failed", "interrupted", "cancelled"}:
+                    assert job["status"] == "completed", job
+                    assert job["session_id"] == session_id
+                    return
+                await asyncio.sleep(0.1)
+
+    async def restart_gateway(self, *, bootstrap_workspace: bool = True, force: bool = False) -> None:
         previous = self.gateway
-        await asyncio.to_thread(close_gateway_process, previous)
+        await asyncio.to_thread(close_gateway_process, previous, force=force)
         self.gateway = await asyncio.to_thread(
             start_gateway_process, workspace_root=self.roots[0], default_backend_url=None, port=previous.port,
             boxteam_home=self.boxteam_home, artifacts_dir=self.context.artifacts_dir / "gateway-restarted",
             asgi_app="tests.support.e2e_control.gateway_app:app",
+            bootstrap_workspace=bootstrap_workspace,
             extra_env={**self.replay.environment, "LITELLM_LOCAL_MODEL_COST_MAP": "true"},
         )
         assert self.gateway.process.pid != previous.process.pid
@@ -129,7 +140,7 @@ class SharedBackendCase:
 async def shared_backend_case(request: pytest.FixtureRequest) -> AsyncIterator[SharedBackendCase]:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     ports = integration_ports_for_file(Path(request.node.path))
-    roots = (context.workspace_root / "primary", context.workspace_root / "secondary")
+    roots = (context.workspace_root / getattr(request, "param", "primary"), context.workspace_root / "secondary")
     for root in roots:
         prepare_default_test_workspace(
             workspace_root=root, template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
@@ -733,16 +744,14 @@ async def test_real_delete_last_member_blocks_job_then_force_commits_durable_int
     call = await case.plan(identity, session["session_id"], "退出探针完成")
     case.replay.control.arm(call, "model.response_ready")
     try:
-        accepted = await case.data("POST", f"/api/v1/sessions/{session['session_id']}/messages", headers=headers, json={
-            "message": {"content": "保持运行直到受控退出"}, "run": {"mode": "single_agent", "agent_id": "default"},
-        })
+        job_id = await case.submit_turn(identity, session["session_id"], "保持运行直到受控退出")
         await asyncio.to_thread(case.replay.control.acknowledged, call, "model.response_ready", 20)
         assert any(message["role"] == "user" and message["content"] == "保持运行直到受控退出" for message in case.request(call)["messages"])
         blocked = await case.client.request("DELETE", f"/api/gateway/workspaces/{identity}", json=request)
         assert blocked.status_code == 409, blocked.text
         detail = blocked.json()["detail"]
         assert detail["status"] == "blocked" and detail["backend_generation"] == secondary["backend_generation"]
-        assert any(item["workspace_id"] == identity and item["kind"] == "job" and item["resource_id"] == accepted["job_id"] for item in detail["blockers"])
+        assert any(item["workspace_id"] == identity and item["kind"] == "job" and item["resource_id"] == job_id for item in detail["blockers"])
         after = await case.data("GET", "/api/gateway/workspaces")
         preserved = next(item for item in after["items"] if item["workspace_id"] == identity)
         assert preserved["status"] == "ready"
@@ -760,7 +769,7 @@ async def test_real_delete_last_member_blocks_job_then_force_commits_durable_int
         assert len(_managed_owner_snapshot(case)[0]["members"]) == 1
         interrupted = [
             event for event in TraceEventStore(case.roots[1] / ".boxteam/sessions").read_events(session["session_id"])
-            if event.job_id == accepted["job_id"] and event.type == "session_interrupted"
+            if event.job_id == job_id and event.type == "session_interrupted"
         ]
         assert len(interrupted) == 1 and interrupted[0].payload.session_id == session["session_id"]
         async with asyncio.timeout(10):

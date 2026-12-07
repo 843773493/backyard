@@ -21,6 +21,9 @@ export interface WorkspaceContextMenu {
   name: string;
   removable: boolean;
   canManageBackend: boolean;
+  isDefault?: boolean;
+  canSetDefault?: boolean;
+  canMigrate?: boolean;
   status: "ready" | "offline";
   x: number;
   y: number;
@@ -61,6 +64,8 @@ interface AgentSessionsContextMenusProps {
   onOpenWorkspaceDetails: (workspaceId: string) => Promise<void>;
   onCopyWorkspaceInformation: (workspaceId: string) => Promise<void>;
   onRemoveWorkspace: (workspaceId: string, name: string) => void;
+  onSetDefaultWorkspace?: (workspaceId: string) => Promise<void>;
+  onMigrateWorkspace?: (workspaceId: string) => void;
   onManageBackend: (workspaceId: string) => Promise<void>;
   onStatusChange: (message: string) => void;
   onError: (message: string) => void;
@@ -86,6 +91,8 @@ export default function AgentSessionsContextMenus({
   onOpenWorkspaceDetails,
   onCopyWorkspaceInformation,
   onRemoveWorkspace,
+  onSetDefaultWorkspace,
+  onMigrateWorkspace,
   onManageBackend,
   onStatusChange,
   onError,
@@ -336,6 +343,29 @@ export default function AgentSessionsContextMenus({
             <span className="codicon codicon-archive agent-sessions-menu-item-icon" aria-hidden="true" />
             <span className="agent-sessions-menu-item-label">{t('thread.archive.sessions')}</span>
           </button> : null}
+          {workspaceMenu.isDefault ? (
+            <div className="agent-sessions-menu-disabled-note">{t('navigation.workspace.defaultCurrent')}</div>
+          ) : workspaceMenu.canSetDefault && onSetDefaultWorkspace ? (
+            <button type="button" role="menuitem" onClick={() => {
+              const { workspaceId } = workspaceMenu;
+              onCloseWorkspaceMenu();
+              void onSetDefaultWorkspace(workspaceId).catch((error: unknown) => {
+                if (!isErrorReported(error)) onError(errorMessage(error));
+              });
+            }}>
+              <span className="codicon codicon-home agent-sessions-menu-item-icon" aria-hidden="true" />
+              <span className="agent-sessions-menu-item-label">{t('navigation.workspace.setDefault')}</span>
+            </button>
+          ) : null}
+          {workspaceMenu.canMigrate && onMigrateWorkspace ? (
+            <button type="button" role="menuitem" onClick={() => {
+              onCloseWorkspaceMenu();
+              onMigrateWorkspace(workspaceMenu.workspaceId);
+            }}>
+              <span className="codicon codicon-folder-opened agent-sessions-menu-item-icon" aria-hidden="true" />
+              <span className="agent-sessions-menu-item-label">{t('navigation.migration.menu')}</span>
+            </button>
+          ) : null}
           {workspaceMenu.canManageBackend ? (
             <button type="button" role="menuitem" onClick={() => {
               const { workspaceId } = workspaceMenu;
@@ -411,7 +441,7 @@ export default function AgentSessionsContextMenus({
             </button>
           ) : (
             <div className="agent-sessions-menu-disabled-note">
-              {t('navigation.workspace.defaultCannotDelete')}
+              {t(workspaceMenu.isDefault ? 'navigation.workspace.defaultCannotDelete' : 'navigation.workspace.cannotRemove')}
             </div>
           )}
         </div>

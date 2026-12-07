@@ -11,6 +11,7 @@ from app.core.session_catalog_resolver import (
     SessionCatalogPathResolver,
     SessionCatalogSessionProjection,
 )
+from app.core.session_catalog_store import SessionCatalogNode
 from app.core.shielded_cleanup import run_sync_shielded
 from app.schemas.internal_v2.session_navigation import (
     SessionCatalogBreadcrumbDTO,
@@ -19,6 +20,10 @@ from app.schemas.internal_v2.session_navigation import (
     SessionCatalogPageDTO,
     SessionCatalogSearchResultsDTO,
     SessionCatalogVersionDTO,
+)
+from app.schemas.internal_v2.session_navigation.copy_scope import (
+    SessionCopyNode,
+    SessionCopyScope,
 )
 from app.services.business.session_navigation.catalog_query import (
     CATALOG_PROJECTION_REVISION,
@@ -33,6 +38,10 @@ from app.services.mapping.session_catalog_search import (
     CatalogSearchTerms,
     catalog_search_terms,
 )
+
+
+class SessionCopyScopeChangedError(ValueError):
+    """复制确认期间目录发生改变，必须重新取得范围。"""
 
 
 @dataclass(frozen=True)
@@ -180,6 +189,42 @@ class SessionCatalogReadService:
                 items=[self._to_catalog_node(node, scope.node_ids_with_children)
                        for node in self._path_resolver.project_catalog_range(scope)
                        if node.node_id in scope.visible_node_ids],
+            )
+        return await run_sync_shielded(read)
+
+    async def freeze_copy_scope(self, *, expected_catalog_revision: int | None = None) -> SessionCopyScope:
+        """冻结可复制目录，不走刻意隐藏归档项的活动目录投影。"""
+        def read() -> SessionCopyScope:
+            revision, nodes = self._path_resolver.catalog_store.read_nodes_snapshot()
+            if expected_catalog_revision is not None and expected_catalog_revision != revision:
+                raise SessionCopyScopeChangedError("来源会话目录已改变，请重新预览数据复制范围")
+            children: dict[str | None, list[SessionCatalogNode]] = {}
+            for node in nodes:
+                if node.workspace_id != self.workspace_id:
+                    raise RuntimeError("会话目录包含不属于本工作区的节点")
+                children.setdefault(node.parent_node_id, []).append(node)
+            ordered: list[SessionCopyNode] = []
+            unavailable: list[str] = []
+            visited = 0
+            frontier = [(node, True) for node in reversed(children.get(None, []))]
+            while frontier:
+                node, parent_available = frontier.pop()
+                visited += 1
+                available = parent_available and node.state == "active"
+                if available:
+                    ordered.append(SessionCopyNode(
+                        node_id=node.node_id, kind=node.kind, parent_node_id=node.parent_node_id,
+                        name=node.display_name, revision=node.revision,
+                        main_thread_id=node.main_thread_id, archived_at=node.archived_at,
+                    ))
+                elif node.kind == "session":
+                    unavailable.append(node.node_id)
+                frontier.extend((child, available) for child in reversed(children.get(node.node_id, [])))
+            if visited != len(nodes):
+                raise RuntimeError("来源会话目录包含未连接到根的节点，不能冻结复制范围")
+            return SessionCopyScope(
+                workspace_id=self.workspace_id, catalog_revision=revision,
+                nodes=tuple(ordered), unavailable_session_ids=tuple(unavailable),
             )
         return await run_sync_shielded(read)
 

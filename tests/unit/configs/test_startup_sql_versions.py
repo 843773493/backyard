@@ -127,20 +127,28 @@ def test_unknown_or_incomplete_sql_ledger_preserves_source(
     assert not list(case.path.parent.glob("*.bak"))
 
 
-def test_sql_preview_reads_registered_local_roots(legacy_gateway: LegacyGateway, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_install_preview_uses_registered_root_not_bootstrap_path(
+    legacy_gateway: LegacyGateway, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
     case = legacy_gateway
     commit_workspace_identity_migration(gateway_root=case.root, project_root=Path.cwd())
     with GatewayStateStore(path=case.database) as gateway:
         registry = gateway.load_workspace_registry()
         assert registry is not None
         workspace = Path(next(target["root_path"] for target in registry["targets"] if target["connection_kind"] == "local"))
+    # 普通安装预检只认已提交的绑定；历史路径提示不能改绑或补建目录。
+    previous_path = workspace.with_name(workspace.name + "-old")
+    monkeypatch.setenv("BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT", str(previous_path))
     path = workspace / ".boxteam/state/workspace.sqlite"
     current = len(_WORKSPACE_MIGRATIONS) - 1
     with SQLiteStateDatabase(path=path, schema_version=current, migrations=_WORKSPACE_MIGRATIONS[:current]):
         pass
+    registry_bytes = case.database.read_bytes()
     monkeypatch.setattr("sys.argv", ["boxteam", "initialize", "--preview", "--project-root", str(Path.cwd())])
     main()
     assert json.loads(capsys.readouterr().out)["upgrades"] == {"sqlite": {
         "state": "migration_required",
         "databases": [{"path": str(path), "current_schema_version": current, "target_schema_version": len(_WORKSPACE_MIGRATIONS)}],
     }}
+    assert case.database.read_bytes() == registry_bytes
+    assert not previous_path.exists()

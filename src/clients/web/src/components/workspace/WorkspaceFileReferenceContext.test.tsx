@@ -43,9 +43,11 @@ function installWindow(): void {
  */
 function installBackend(
   content: (url: URL) => Response,
-): { contentPaths: string[]; listingPaths: string[] } {
+): { contentPaths: string[]; listingPaths: string[]; metadataPaths: string[]; referencePaths: string[] } {
   const contentPaths: string[] = [];
   const listingPaths: string[] = [];
+  const metadataPaths: string[] = [];
+  const referencePaths: string[] = [];
   globalThis.fetch = Object.assign(
     async (...args: Parameters<typeof fetch>) => {
       const [input, init] = args;
@@ -92,19 +94,30 @@ function installBackend(
         contentPaths.push(url.searchParams.get("path") ?? "");
         return content(url);
       }
+      if (url.pathname === "/api/v1/workspace/files/raw" && init?.method === "HEAD") {
+        const path = url.searchParams.get("path") ?? "";
+        metadataPaths.push(path);
+        return new Response(null, path === "broken.ts" ? { status: 404 } : { headers: { "Content-Type": "text/plain" } });
+      }
+      if (url.pathname === "/api/v1/workspace/files/references") {
+        const { paths } = JSON.parse(String(init?.body));
+        referencePaths.push(...paths);
+        return Response.json({ code: 0, message: "ok", request_id: "req_references", data: { uris: paths } });
+      }
       throw new Error(`Unexpected request: ${url.pathname}`);
     },
     { preconnect: originalFetch.preconnect },
   );
-  return { contentPaths, listingPaths };
+  return { contentPaths, listingPaths, metadataPaths, referencePaths };
 }
 
 interface Harness {
   renderer: ReactTestRenderer;
   resolve: (target: string) => Promise<WorkspaceFileReferenceResolution>;
+  copyReferenceUri: (target: string) => Promise<void>;
 }
 
-async function renderProvider(): Promise<Harness> {
+async function renderProvider(onCopyUri: (uri: string) => Promise<void> = async () => {}): Promise<Harness> {
   const holder: {
     context: ReturnType<typeof useWorkspaceFileReferenceContext>;
   } = { context: null };
@@ -119,6 +132,7 @@ async function renderProvider(): Promise<Harness> {
         apiPort={port}
         workspaceId={WORKSPACE_KEY}
         onOpen={() => {}}
+        onCopyUri={onCopyUri}
       >
         <Capture />
       </WorkspaceFileReferenceProvider>,
@@ -126,7 +140,7 @@ async function renderProvider(): Promise<Harness> {
   });
   const context = holder.context;
   if (!context) throw new Error("Provider 未暴露文件引用上下文");
-  return { renderer, resolve: context.resolve };
+  return { renderer, resolve: context.resolve, copyReferenceUri: context.copyReferenceUri };
 }
 
 describe("工作区文件引用 404 判定", () => {
@@ -214,6 +228,21 @@ describe("文件引用固定目标与 URI 回执", () => {
     expect(observed.listingPaths).toEqual([""]);
     renderer.unmount();
   });
+
+  test("复制相对简写与打开指向同一唯一文件，不读取正文", async () => {
+    installWindow();
+    const observed = installBackend(() => { throw new Error("复制不应读取正文"); });
+    const copied: string[] = [];
+    const { renderer, copyReferenceUri } = await renderProvider(async uri => { copied.push(uri); });
+    await copyReferenceUri("broken.ts:4:2");
+    const uri = `${workspaceRoot}/broken.ts`;
+    expect(observed.metadataPaths).toEqual(["broken.ts", uri]);
+    expect(observed.listingPaths).toEqual([""]);
+    expect(observed.referencePaths).toEqual([uri]);
+    expect(observed.contentPaths).toEqual([]);
+    expect(copied).toEqual([uri]);
+    renderer.unmount();
+  });
 });
 
 
@@ -234,7 +263,7 @@ test("真实 Markdown 管线保留原生路径的空格、中文和字面百分�
     `${workspaceRoot}/引用%20%252F.ts`];
   let renderer!: ReactTestRenderer;
   await act(async () => {
-    renderer = create(<WorkspaceFileReferenceProvider apiPort={port} workspaceId={WORKSPACE_KEY} onOpen={() => {}}>
+    renderer = create(<WorkspaceFileReferenceProvider apiPort={port} workspaceId={WORKSPACE_KEY} onOpen={() => {}} onCopyUri={async () => {}}>
       <MarkdownContent value={targets.map((target, index) => `[目标${index}](<${target}#L2>)`).join("\n\n")
         + "\n\n[普通链接](running) [外部链接](https://example.com/file.ts)"} />
     </WorkspaceFileReferenceProvider>);

@@ -17,7 +17,6 @@ import type {
 } from "../../types/backend";
 import type { AppState } from "../../types/frontend";
 import type { SetAppState } from "../contentViewLoaderTypes";
-import { isSessionActivelyViewed } from "../../state/session/viewedSession";
 import { TERMINAL_JOB_STATUSES } from "./sessionEventStreamPolicy";
 
 const terminalRefreshesByInstance = new WeakMap<SetAppState, Map<string, Promise<void>>>();
@@ -211,17 +210,6 @@ async function refreshTerminalSessionInternal(
       sessionCacheKey,
       latestNext.pendingQueueVersions,
     );
-    // 保留已完成的 live 回合，直到下一次 bootstrap 以 canonical Turn 替换它。
-    if (
-      !pendingSnapshot.active_job_id
-      && (pendingSnapshot.requests?.length ?? 0) === 0
-    ) {
-      if (isSessionActivelyViewed(latest, sessionCacheKey)) {
-        latestNext.unreadSessionKeys.delete(sessionCacheKey);
-      } else {
-        latestNext.unreadSessionKeys.add(sessionCacheKey);
-      }
-    }
     if (latest.currentSession?.session_id !== sessionId) {
       return latestNext;
     }

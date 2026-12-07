@@ -1,5 +1,38 @@
 .boxteam-thread{display:flex;flex-direction:column;box-sizing:border-box;color:var(--bt-text-body);background:var(--bt-page-background);overflow:hidden}
 
+.monaco-workbench .monaco-icon-label.boxteam-thread-unread {
+	position: relative;
+}
+
+.monaco-workbench .monaco-icon-label.boxteam-thread-unread::after {
+	position: absolute;
+	inset-block-start: 2px;
+	inset-inline-end: 1px;
+	display: block;
+	width: 6px;
+	height: 6px;
+	margin: 0;
+	padding: 0;
+	border-radius: 50%;
+	background: var(--vscode-textLink-foreground);
+	opacity: 1;
+	pointer-events: none;
+	content: "";
+}
+
+.monaco-workbench.file-icons-enabled :is(.tab-label, .single-tab).predefined-file-icon.boxteam-thread-unread::after {
+	inset-block-start: calc(50% - 8px);
+	inset-inline-start: 10px;
+	inset-inline-end: auto;
+}
+
+@media (forced-colors: active) {
+	.monaco-workbench .monaco-icon-label.boxteam-thread-unread::after {
+		forced-color-adjust: none;
+		background: Highlight;
+	}
+}
+
 /* Composer 的菜单不为没有绑定的快捷键留空列，保留勾选与子菜单箭头的空间。 */
 .boxteam-chat-item-menu-compact {
 	--boxteam-menu-leading-width: 22px;

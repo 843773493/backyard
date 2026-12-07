@@ -8,7 +8,7 @@
 1. 单 workspace 按 ``queue_seq`` FIFO 执行；前置失败的后继已由队列层直接终结
    为 ``dependency_failed``，不会乱序或重复应用。
 2. 普通 operation 在 workspace catalog **单一 SQLite 写事务**内重新校验目标
-   node revision / 父节点 active / 无环 / 同名兄弟，提交 node 变更、terminal
+   node revision / 父节点 active / 无环 / 同级文件夹重名，提交 node 变更、terminal
    record 与导航事件 outbox 为同一事务；拒绝路径只提交 terminal reason 与事件，
    node 变更随事务整体回滚。
 3. 递归删除复用 ``SessionSubtreeDeleteService``（其 mark 事务即导航逻辑

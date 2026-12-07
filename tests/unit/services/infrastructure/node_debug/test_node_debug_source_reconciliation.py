@@ -336,8 +336,7 @@ async def test_breakpoint_invalidation_failure_degrades_without_blocking(
     if sink_fails:
         assert any("breakpoint-log-secret" in note for note in original.__notes__)
     else:
-        assert str(original) in caplog.text
-        assert any(record.exc_info and record.exc_info[1] is original for record in caplog.records)
+        assert sum(str(original) in record.getMessage() for record in caplog.records) == 1
     # 失效清理失败不能阻断后续流程：断点对账动作与持久化都照常进行。
     assert "breakpoint_reconciled" in appender.actions()
     assert (

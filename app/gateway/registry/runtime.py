@@ -22,13 +22,22 @@ from app.gateway.runtime.workspace_process import (
     resolve_backend_workspace_ids,
 )
 
-from .core import WorkspaceIdentityConflictError, WorkspaceSelector
+from .core import WorkspaceIdentityConflictError, WorkspaceSelector, WorkspaceTarget
 
 if TYPE_CHECKING:
     from . import GatewayWorkspaceRegistry
 
 
 class RegistryRuntimeMixin:
+    def local_default_workspace(self) -> WorkspaceTarget | None:
+        defaults = [
+            target for target in self.targets()
+            if target.system_default and target.connection_kind == "local" and target.gateway_id == self.gateway_id
+        ]
+        if len(defaults) > 1:
+            raise RuntimeError("Gateway 登记包含多个本机默认工作区")
+        return defaults[0] if defaults else None
+
     def backend_owner(self, workspace_id: WorkspaceSelector) -> ManagedBackendOwner | None:
         target = self.resolve(workspace_id)
         if target.gateway_id != self.gateway_id:
@@ -88,41 +97,51 @@ class RegistryRuntimeMixin:
             raise RuntimeError("Backend 完整成员的 root binding 重复")
         return tuple(mounts)
 
-    def validate_local_root_bindings(self, project_root: Path) -> None:
-        """冷启动在任何写入/进程前只读核验全部本地 binding，包括停机成员。"""
-        registry = cast("GatewayWorkspaceRegistry", self)
-        managed_ids = {target.workspace_id for target in registry.targets() if target.connection_kind == "local" and target.managed}
+    def bootstrap_workspace(self) -> WorkspaceTarget | None:
+        return next((
+            target for target in self.targets()
+            if target.connection_kind == "local" and target.owner == "system"
+        ), None)
+
+    def validate_backend_membership(self) -> None:
+        managed_ids = {target.workspace_id for target in self.targets() if target.connection_kind == "local" and target.managed}
         member_ids = {member_id for owner in self.backend_owners() for member_id in owner.contract.workspace_ids}
         if member_ids != managed_ids:
             raise RuntimeError(f"Backend 完整成员集合与 registry 不匹配: missing={sorted(managed_ids-member_ids)}, extra={sorted(member_ids-managed_ids)}")
         for owner in self.backend_owners():
             self.resolve_backend_mounts(owner.contract)
-        local_root_bindings: list[tuple[str, str, Path]] = []
-        for target in registry.targets():
+
+    def validate_local_root_bindings(
+        self, project_root: Path, *, allow_missing: bool = False,
+    ) -> dict[str, str]:
+        """冷启动在任何写入/进程前只读核验全部本地 binding，包括停机成员。"""
+        self.validate_backend_membership()
+        local_root_bindings: list[tuple[str, Path]] = []
+        missing: dict[str, str] = {}
+        for target in self.targets():
             if target.connection_kind != "local":
                 continue
-            if target.workspace_id is None:
-                raise RuntimeError(f"本地 root binding 缺少 Backend UUID: {target.workspace_id}")
             root = self.local_workspace_root(target.workspace_id)
-            local_root_bindings.append(
-                (target.workspace_id, target.workspace_id, root)
-            )
+            if allow_missing:
+                try:
+                    root.stat()
+                except FileNotFoundError as error:
+                    missing[target.workspace_id] = failure_detail(
+                        error, stage="backend_restore", label=f"工作区根目录不存在: {root}",
+                    )
+                    continue
+            local_root_bindings.append((target.workspace_id, root))
 
         actual_ids = resolve_backend_workspace_ids(
-            project_root,
-            tuple(root for _, _, root in local_root_bindings),
-            initialize=False,
+            project_root, tuple(root for _, root in local_root_bindings), initialize=False,
         )
-        for (workspace_id, expected_id, _), actual_id in zip(
-            local_root_bindings,
-            actual_ids,
-            strict=True,
-        ):
-            if actual_id != expected_id:
+        for (workspace_id, _), actual_id in zip(local_root_bindings, actual_ids, strict=True):
+            if actual_id != workspace_id:
                 raise RuntimeError(
                     "Gateway registry 工作区 backend UUID 与本地身份文件不一致: "
-                    f"workspace_id={workspace_id}, expected={expected_id}, actual={actual_id}"
+                    f"expected={workspace_id}, actual={actual_id}"
                 )
+        return missing
 
     def register_backend_owner(self, owner: ManagedBackendOwner) -> None:
         """在启动任何进程前登记显式完整合同，失败句柄仍有唯一回收入口。"""
@@ -293,7 +312,10 @@ class RegistryRuntimeMixin:
         for workspace_id in owner.contract.workspace_ids:
             target = self.resolve(workspace_id)
             if target.system_default or not target.removable:
-                raise PermissionError(f"默认工作区不能关闭: {target.name}")
+                raise PermissionError(
+                    f"请先将其他工作区设为默认: {target.name}"
+                    if target.system_default else f"此工作区不可关闭: {target.name}"
+                )
             self._assert_route_references_drained(workspace_id)
         await run_sync_shielded(owner.close)
         errors: list[Exception] = []

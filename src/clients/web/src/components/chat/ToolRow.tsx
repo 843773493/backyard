@@ -95,18 +95,20 @@ function ToolRow({
     || Object.keys(item.rawStart).length > 0
     || Object.keys(item.rawEnd).length > 0,
   );
-  const canLoadDetails = Boolean(item.toolCallId && onLoadDetails);
+  // 实时结果已有可展示正文，只有历史摘要才需要按来源补读。
+  const hasSummary = exactSource ? exactSource.projection === "summary"
+    : item.responseSources?.some(part => part.projection === "summary");
+  const canLoadDetails = Boolean(item.toolCallId && onLoadDetails && hasSummary);
   const hasDetails = hasMaterializedDetails || canLoadDetails;
   const { previewText, detailsContent, download } = deriveToolRowDisplay(item, open);
   const downloadLabel = download ? t("chat.file.download", download.name) : "";
   React.useEffect(() => {
-    if (!open || loading || error || !item.toolCallId || !onLoadDetails || locatedItemId
-      || (exactSource ? exactSource.projection !== "summary" : item.detailsLoaded)) return;
+    if (!open || loading || error || !canLoadDetails || !onLoadDetails || locatedItemId) return;
     setLoading(true);
     const report = watchDetailFailure?.((exactSource ? [exactSource] : item.responseSources ?? []).map(part => responseNode(part)));
     void onLoadDetails(exactSource?.source.item_id).catch(cause => { setError(errorMessage(cause)); report?.(cause); })
       .finally(() => setLoading(false));
-  }, [open, exactSource, locatedItemId, item.detailsLoaded, item.toolCallId, onLoadDetails, error]);
+  }, [open, exactSource, locatedItemId, canLoadDetails, onLoadDetails, error]);
   const handleClick = () => { if (open && containsTarget) close(); setError(null); setOpen(!open); };
 
   const inputSource = item.responseSources?.find(part => part.kind === "tool_call");
@@ -122,11 +124,9 @@ function ToolRow({
           disabled={!hasDetails}
           onClick={() => void handleClick()}
         >
-          <span className={`codicon ${loading ? "codicon-loading codicon-modifier-spin" : status.icon}`} aria-hidden="true" />
+          <span className={`codicon ${status.icon}`} aria-hidden="true" />
           <span className="chat-tool-label">{status.label}</span>
-          {loading || !download || !fileReferences ? <span className="chat-tool-preview">
-            {loading ? t("chat.tool.loading") : previewText}
-          </span> : null}
+          {!download || !fileReferences ? <span className="chat-tool-preview">{previewText}</span> : null}
           {hasDetails ? (
             <span
               className={`codicon ${open ? "codicon-chevron-down" : "codicon-chevron-right"}`}
@@ -154,6 +154,7 @@ function ToolRow({
       {downloadError ? <div className="chat-inline-error failure-summary" role="alert">{failureSummary(downloadError)}</div> : null}
       {open ? (
         <div className="chat-tool-details">
+          {loading ? <span role="status">{t("chat.tool.loading")}</span> : null}
           {locatedItemId ? <MessageSearchLocation itemId={locatedItemId} /> : null}
           {error ? (
             <div className="chat-inline-error failure-summary" role="alert">{failureSummary(error)}</div>

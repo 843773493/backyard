@@ -33,8 +33,11 @@ export async function startWorkbench(): Promise<void> {
   const container = document.getElementById('workbench');
   if (!container) throw new Error('缺少 Workbench 容器');
   create(container, {
-    // 避开底部 Composer，防止错误通知在消失前阻挡输入和发送。
-    configurationDefaults: { 'workbench.notifications.position': 'top-right' },
+    configurationDefaults: {
+      'window.menuBarVisibility': 'visible',
+      // 避开底部 Composer，防止错误通知在消失前阻挡输入和发送。
+      'workbench.notifications.position': 'top-right',
+    },
     // TODO：辅助侧边栏的 Agent 内容待后续设计；会话资源只放入对应 Thread 编辑器。
     workspaceProvider: {
       workspace, trusted: folder || workspaceFile ? undefined : true,

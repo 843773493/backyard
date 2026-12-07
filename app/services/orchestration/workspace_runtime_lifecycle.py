@@ -58,6 +58,14 @@ class WorkspaceRuntimeLifecycleService:
         self._lifecycle_state: RuntimeLifecycleState = "ready"
         self._start_time: float | None = None
         self._startup_reconciliation_errors: list[dict[str, str]] = []
+        self._start_execution_on_resume = False
+        self.on_admission_reopened: Callable[[], None] | None = None
+
+    def hold_startup_execution(self) -> None:
+        """允许挂载及读取验证，但保留启动恢复和原持久队列的调度门。"""
+        self._job_service.close_admission()
+        self._lifecycle_state = "draining"
+        self._start_execution_on_resume = True
 
     @property
     def startup_reconciliation_errors(self) -> list[dict[str, str]]:
@@ -95,7 +103,12 @@ class WorkspaceRuntimeLifecycleService:
                 f"只有 draining 状态可以取消排空，当前状态: {self._lifecycle_state}"
             )
         self._job_service.open_admission()
+        if self._start_execution_on_resume:
+            await self._job_service.start_restored_executions()
+            self._start_execution_on_resume = False
         self._lifecycle_state = "ready"
+        if self.on_admission_reopened is not None:
+            self.on_admission_reopened()
         return await self._drain_result()
 
     async def force_interrupt(self) -> RuntimeDrainResultDTO:

@@ -43,6 +43,10 @@ from app.core.session_catalog_store.validators import (
     validate_operation_idempotency_key,
     validate_session_storage_identity,
 )
+from app.core.session_catalog_store.workspace_copy import (
+    read_copy_entry,
+    require_copy_publication,
+)
 
 
 class CreationJournalMixin:
@@ -103,7 +107,7 @@ class CreationJournalMixin:
         self._validate_common_fields(workspace_id, display_name)
         if title_source not in ("default", "user", "auto"):
             raise ValueError(f"title_source 非法: {title_source!r}")
-        if purpose not in ("normal", "context_fork"):
+        if purpose not in ("normal", "context_fork", "workspace_copy"):
             raise ValueError(f"session creation purpose 非法: {purpose!r}")
         if fork_delivery_request_id is not None:
             if not isinstance(fork_delivery_request_id, str):
@@ -128,6 +132,7 @@ class CreationJournalMixin:
         )
         if canonical_metadata != session_metadata_json:
             raise ValueError("session_metadata_json 必须使用 canonical JSON")
+        request_intent = None
         if request_intent_json is not None:
             request_intent = json.loads(request_intent_json)
             if not isinstance(request_intent, dict):
@@ -241,7 +246,16 @@ class CreationJournalMixin:
                 return session_creation_record_from_row(existing)
             # 插入路径：事务内先验证后写入。
             self._require_mutable_parent(connection, parent_node_id, workspace_id)
-            self._require_unarchived_ancestors(connection, parent_node_id)
+            copy_entry = None
+            if purpose == "workspace_copy":
+                copy_entry = read_copy_entry(connection, idempotency_key)
+                if (copy_entry.target_main_thread_id is None or copy_entry.catalog_revision is not None
+                        or copy_entry.target_parent_id != parent_node_id or copy_entry.display_name != display_name
+                        or session_id is not None):
+                    raise RuntimeError(f"会话创建与导入映射不一致: {idempotency_key}")
+                require_copy_publication(connection, copy_entry, workspace_id=workspace_id)
+            else:
+                self._require_unarchived_ancestors(connection, parent_node_id)
             parent_revision: int | None = None
             if parent_node_id is not None:
                 parent_row = self._fetch_node(connection, parent_node_id)
@@ -249,7 +263,11 @@ class CreationJournalMixin:
                     # 防御性兜底：_require_mutable_parent 刚验证过存在。
                     raise KeyError(f"会话目录节点不存在: {parent_node_id}")
                 parent_revision = int(parent_row["revision"])
-            if session_id is None:
+            if copy_entry is not None:
+                allocated_session_id = copy_entry.target_node_id
+                allocated_main_thread_id = copy_entry.target_main_thread_id
+                allocated_created_at = uuid7_datetime_from_hex(allocated_session_id[4:])
+            elif session_id is None:
                 allocated_session_id = create_prefixed_id("ses")
                 allocated_main_thread_id = create_prefixed_id("thr")
                 allocated_created_at = uuid7_datetime_from_hex(
@@ -272,20 +290,32 @@ class CreationJournalMixin:
             self._require_unique_session_fields(
                 connection, workspace_id, locator, allocated_main_thread_id
             )
+            model_cache_affinity_id = allocated_session_id
+            capture_decision = request_intent.get("capture_decision") if request_intent else None
+            if (
+                purpose == "context_fork"
+                and isinstance(capture_decision, dict)
+                and capture_decision.get("capture_owner") == "local"
+            ):
+                # 同工作区 Fork 继承来源已冻结的路由 ID；跨域导入不沿用。
+                model_cache_affinity_id = self._read_model_cache_affinity_id(
+                    connection, request_intent["source_session_id"], workspace_id=workspace_id,
+                )
             record_created_at = datetime.now(UTC).isoformat()
             connection.execute(
                 "INSERT INTO session_creation_records ("
-                "session_creation_idempotency_key, session_id, main_thread_id, "
+                "session_creation_idempotency_key, session_id, model_cache_affinity_id, main_thread_id, "
                 "workspace_id, parent_node_id, display_name, title_source, purpose, "
                 "graph_id, graph_revision, graph_schema_hash, capability_profile_hash, "
                 "session_metadata_json, request_intent_json, created_at, storage_relative_locator, "
                 "preimage_hash, parent_revision, state, abort_reason, "
                 "record_created_at, record_updated_at, fork_delivery_request_id) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'preparing', "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'preparing', "
                 "NULL, ?, ?, ?)",
                 (
                     idempotency_key,
                     allocated_session_id,
+                    model_cache_affinity_id,
                     allocated_main_thread_id,
                     workspace_id,
                     parent_node_id,
@@ -335,25 +365,22 @@ class CreationJournalMixin:
                 raise KeyError(f"Session 缺少已发布创建意图: {session_id}")
             return session_creation_record_from_row(row)
 
-    def model_cache_lineage_root(self, session_id: str, *, workspace_id: str) -> str:
-        """沿本地已发布的 Fork 意图复用缓存路由，不依赖导航父链或来源目录。"""
+    def get_model_cache_affinity_id(self, session_id: str, *, workspace_id: str) -> str:
+        """读取当前会话创建时冻结的缓存路由 ID，不回查来源。"""
         with self.read_transaction() as connection:
-            row = connection.execute(
-                "WITH RECURSIVE lineage(session_id,source_id,workspace_id) AS ("
-                "SELECT session_id,CASE WHEN json_extract(request_intent_json,'$.capture_decision.capture_owner')='local' "
-                "THEN json_extract(request_intent_json,'$.source_session_id') END,workspace_id "
-                "FROM session_creation_records WHERE session_id=? AND workspace_id=? AND state='published' "
-                "UNION SELECT record.session_id,CASE "
-                "WHEN json_extract(record.request_intent_json,'$.capture_decision.capture_owner')='local' "
-                "THEN json_extract(record.request_intent_json,'$.source_session_id') END,record.workspace_id "
-                "FROM lineage JOIN session_creation_records record ON record.session_id=lineage.source_id "
-                "WHERE record.workspace_id=lineage.workspace_id AND record.state='published') "
-                "SELECT session_id FROM lineage node "
-                "WHERE NOT EXISTS (SELECT 1 FROM lineage parent WHERE parent.session_id=node.source_id)",
-                (session_id, workspace_id),
-            ).fetchone()
+            return self._read_model_cache_affinity_id(connection, session_id, workspace_id=workspace_id)
+
+    @staticmethod
+    def _read_model_cache_affinity_id(
+        connection: sqlite3.Connection, session_id: str, *, workspace_id: str,
+    ) -> str:
+        row = connection.execute(
+            "SELECT model_cache_affinity_id FROM session_creation_records "
+            "WHERE session_id=? AND workspace_id=? AND state='published'",
+            (session_id, workspace_id),
+        ).fetchone()
         if row is None:
-            raise ValueError(f"Session 缺少可解析的已发布模型缓存谱系: {session_id}")
+            raise ValueError(f"Session 缺少已发布的模型缓存路由 ID: {session_id}")
         return row[0]
 
     def list_preparing_creation_records(
@@ -364,7 +391,7 @@ class CreationJournalMixin:
     ) -> list[SessionCreationRecord]:
         """按冻结 workspace 与 purpose 列出未发布创建记录，供启动恢复使用。"""
         self._validate_common_fields(workspace_id, "session")
-        if purpose not in ("normal", "context_fork"):
+        if purpose not in ("normal", "context_fork", "workspace_copy"):
             raise ValueError(f"session creation purpose 非法: {purpose!r}")
         with self.read_transaction() as connection:
             rows = connection.execute(
@@ -404,7 +431,7 @@ class CreationJournalMixin:
         整个事务：node 不发布、record 保持 preparing。
         """
         validate_operation_idempotency_key(idempotency_key)
-        if expected_purpose not in ("normal", "context_fork"):
+        if expected_purpose not in ("normal", "context_fork", "workspace_copy"):
             raise ValueError(
                 f"session creation purpose 非法: {expected_purpose!r}"
             )
@@ -463,7 +490,7 @@ class CreationJournalMixin:
             validate_session_storage_identity(session_id, created_at, locator)
             self._validate_locator_budget(locator)
             # 父节点 CAS：仍存在、active、revision 未漂移。
-            if parent_node_id is not None:
+            if parent_node_id is not None and expected_purpose != "workspace_copy":
                 parent = self._fetch_node(connection, parent_node_id)
                 if parent is None:
                     raise RuntimeError(
@@ -504,6 +531,7 @@ class CreationJournalMixin:
                     if origin is not None else None
                 ),
                 connection=connection,
+                workspace_copy=expected_purpose == "workspace_copy",
             )
             connection.execute(
                 "UPDATE session_creation_records "

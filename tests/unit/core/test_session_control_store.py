@@ -81,7 +81,7 @@ def test_initialize_creates_tables_and_sets_user_version(tmp_path: Path) -> None
     created = SessionControlStore(target)
     try:
         version = int(created.connection.execute("PRAGMA user_version").fetchone()[0])
-        assert version == SessionControlStore.SCHEMA_VERSION == 26
+        assert version == SessionControlStore.SCHEMA_VERSION == 27
         tables = {
             str(row[0])
             for row in created.connection.execute(
@@ -3776,8 +3776,8 @@ def test_thread_catalog_primary_key_frozen_for_uuidv7(
                 "AND tbl_name = 'thread_catalog' AND name NOT LIKE 'sqlite_%'"
             )
         }
-        # 主键自带唯一索引；无额外索引。
-        assert index_names == set()
+        # 主键仍只有 thread_id；另有一个供归档子 Thread 分页使用的索引。
+        assert index_names == {"idx_thread_catalog_archived"}
     finally:
         store.close()
 

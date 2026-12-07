@@ -197,7 +197,10 @@ for (const releaseFailure of [false, true]) {
     const pageError = new Error("原创建页面因context关闭而失败");
     const releaseError = new Error("原context关闭回执失败");
     let acquisitions = 0, releases = 0;
-    const context = { newPage: async () => { pageEntered.resolve(); return await pageResult.promise; } };
+    const context = {
+      route: async () => undefined,
+      newPage: async () => { pageEntered.resolve(); return await pageResult.promise; },
+    };
     const manager = createBrowserManagerWithStateWriter(null, { runtimePool: {
       acquireContext: async () => { acquisitions += 1; return { browser: {}, context, chromiumInstanceGeneration: 1 }; },
       releaseContext: async (actual) => {

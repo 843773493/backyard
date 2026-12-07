@@ -23,6 +23,7 @@ export function initializeUserConfiguration({
     ...environment,
     BOXTEAM_HOME: boxteamHome,
     BOXTEAM_NODE_BIN: resolveNodeExecutable(runtime),
+    BOXTEAM_RUNTIME_MANIFEST: runtime.manifestPath,
     ...(runtime.distribution !== "source-development" ? { PYTHONDONTWRITEBYTECODE: "1" } : {}),
     // stdout JSON 与下方解码共用UTF-8，不依赖目标终端的默认代码页。
     PYTHONIOENCODING: "utf-8",

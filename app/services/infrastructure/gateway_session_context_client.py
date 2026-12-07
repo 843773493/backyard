@@ -312,7 +312,10 @@ class GatewaySessionContextClient:
                 cursor_error.add_note(message)
                 raise cursor_error
             if response.status_code in MODEL_RECOVERABLE_HTTP_STATUSES:
-                raise WorkspaceSessionContextAccessError(message)
+                raise WorkspaceSessionContextAccessError(
+                    message, owner_rejected=identity_valid and isinstance(federation, dict)
+                    and federation.get("code") == FEDERATION_TARGET_OWNER_REJECTED,
+                )
             raise RuntimeError(message)
 
     @staticmethod

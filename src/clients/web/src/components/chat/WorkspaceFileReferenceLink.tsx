@@ -18,6 +18,10 @@ export function workspaceReferenceActions(context: NonNullable<ReturnType<typeof
     run: () => context.openInFiles?.(target, exact),
   });
   actions.push({
+    id: "copyResourceUri", label: t("workbench.resource.copyUri"), tooltip: target,
+    run: () => context.copyReferenceUri(target, exact),
+  });
+  actions.push({
     id: "downloadFile", label: t("fileTree.menu.download"), tooltip: t("chat.file.download", target),
     run: () => context.downloadReference(target),
   });

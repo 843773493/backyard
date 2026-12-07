@@ -30,6 +30,7 @@ const key = owner => JSON.stringify([owner.gatewayId, owner.workspaceId]);
 const threadUri = owner => `boxteam-thread://${owner.gatewayId}/${owner.workspaceId}/${owner.sessionId}/${owner.threadId}`;
 const thread = owner => page.locator(`section.boxteam-thread[data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`);
 const editor = () => page.locator('.editor-instance .monaco-editor').filter({ visible: true }).last();
+const pathLabels = () => page.locator('.monaco-breadcrumbs:visible .monaco-breadcrumb-item .label-name');
 
 async function switchTo(owner) {
   const row = page.getByTestId(`workspace-node-${key(owner)}`);
@@ -79,6 +80,7 @@ try {
   expect(targets).toHaveLength(2);
   expect(targets[0].workspace_id).toBe(targets[1].workspace_id);
   expect(targets[0].gateway_id).not.toBe(targets[1].gateway_id);
+  expect(targets[0].name).toBe(targets[1].name);
   const owners = [];
   for (const [index, target] of targets.entries()) {
     const headers = { 'X-BoxTeam-Workspace-Id': target.workspace_id, 'X-BoxTeam-Target-Gateway-Id': target.gateway_id };
@@ -89,7 +91,7 @@ try {
       body: JSON.stringify({ title: `身份恢复 ${index === 0 ? 'A' : 'B'}`, agent_id: 'default' }) })).data;
     const main = (await api(`/api/v1/sessions/${session.session_id}/main-thread`, { headers })).data;
     const owner = { gatewayId: target.gateway_id, workspaceId: target.workspace_id, rootUri: roots.data.workspace_uri,
-      sessionId: session.session_id, threadId: main.thread_id, label: index === 0 ? 'A' : 'B' };
+      sessionId: session.session_id, threadId: main.thread_id, label: index === 0 ? 'A' : 'B', rootLabel: target.name };
     owner.fileUri = await page.evaluate(owner => globalThis.workbench.URI.from({ scheme: 'boxteam-file', authority: owner.gatewayId,
       path: `/${owner.workspaceId}/${encodeURIComponent(owner.rootUri)}/identity-owner.txt` }).toString(), owner);
     owners.push(owner);
@@ -100,6 +102,7 @@ try {
     await switchTo(owner);
     await open(owner.fileUri);
     await expect(editor().locator('.view-lines')).toContainText(`identityowner ${owner.label} 正文`);
+    await expect(pathLabels()).toHaveText([owner.rootLabel, 'identity-owner.txt']);
     await searchOwner(owner);
     await open(threadUri(owner));
     await thread(owner).getByTestId('composer-input').fill(`仅 ${owner.label} 草稿`);
@@ -122,6 +125,19 @@ try {
     await expect(thread(owner).getByTestId('composer-input')).toHaveValue(`仅 ${owner.label} 草稿`);
     await open(owner.fileUri);
     await expect(editor().locator('.view-lines')).toContainText(`identityowner ${owner.label} 正文`);
+    await expect(pathLabels()).toHaveText([owner.rootLabel, 'identity-owner.txt']);
+    if (owner === owners[1]) {
+      const viewport = page.viewportSize();
+      await page.setViewportSize({ width: 640, height: 720 });
+      const root = page.locator('.monaco-breadcrumbs:visible .boxteam-workspace-root .monaco-icon-label-container');
+      await expect.poll(() => root.evaluate(element => element.scrollWidth > element.clientWidth)).toBe(true);
+      await expect(pathLabels().last()).toBeInViewport({ ratio: 1 });
+      await page.setViewportSize(viewport);
+    }
+    await pathLabels().first().click();
+    const picker = page.locator('.monaco-breadcrumbs-picker:visible .picker-item');
+    await expect(picker.getByText(`only-owner-${owner.label}.txt`, { exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
     await searchOwner(owner);
     result.restored.push(owner.gatewayId);
   }

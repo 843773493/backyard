@@ -6,7 +6,6 @@ import { sessionScopeKey } from "../../../state/session/sessionScope";
 import type { SessionLifecycleContext } from "./sessionLifecycleContext";
 import {
   applySessionSelectionTransition,
-  clearUnreadSessionKey,
   currentSessionMatchesOwner,
 } from "./sessionLifecycleTransitions";
 
@@ -28,7 +27,7 @@ export function useSessionSelectionActions(context: SessionLifecycleContext) {
         const cacheKey = sessionScopeKey(workspaceId, sessionId);
         if (prev.currentSession?.session_id === sessionId
           && (prev.currentSessionWorkspaceId ?? workspaceId) === workspaceId) {
-          return clearUnreadSessionKey(prev, cacheKey);
+          return prev;
         }
         const selected =
           prev.sessions.find((session) => session.session_id === sessionId);
@@ -88,7 +87,7 @@ export function useSessionSelectionActions(context: SessionLifecycleContext) {
         if (prev.currentSession?.session_id === sessionId
           && (prev.currentSessionWorkspaceId ?? prev.activeGatewayWorkspaceId) === workspaceId
           && prev.activeGatewayWorkspaceId === workspaceId) {
-          return clearUnreadSessionKey(prev, sessionScopeKey(workspaceId, sessionId));
+          return prev;
         }
         const workspaceSessions = prev.sessionsByWorkspace.get(workspaceId) ?? [];
         const selected = sessionOverride ?? workspaceSessions.find(

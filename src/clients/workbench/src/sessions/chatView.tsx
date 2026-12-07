@@ -48,6 +48,7 @@ import viewStyle from './chatView.css?text';
 import { WorkspaceFileReferenceProvider } from '../../../web/src/components/workspace/WorkspaceFileReferenceContext.js';
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
 import { workspaceFileUri } from '../workspace/workspaceFiles.js';
+import { COPY_RESOURCE_URI } from '../resources/resourceActions.js';
 import { useWorkspacePreviewTabs } from '../../../web/src/hooks/workspace/useWorkspacePreviewTabs.js';
 import { resizeThreadResources } from '../../../web/src/layout/workbenchLayout.js';
 import { installPointerDrag } from '../../../web/src/utils/pointerDrag.js';
@@ -105,6 +106,15 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, o
   };
   const [teamFilter, setTeamFilter] = useState('all');
   const [resourceRatio, setResourceRatio] = useState(input.resourceRatio);
+  const [browserRatio, setBrowserRatio] = useState(0.73);
+  const [browserView, setBrowserView] = useState<'closed' | 'shown' | 'maximized'>('closed');
+  const showingBrowser = input.resourcesVisible && browserView !== 'closed';
+  const maximizingBrowser = showingBrowser && browserView === 'maximized';
+  const splitRatio = showingBrowser ? browserRatio : resourceRatio;
+  const updateSplitRatio = (next: number) => {
+    if (showingBrowser) setBrowserRatio(next);
+    else { input.resourceRatio = next; setResourceRatio(next); }
+  };
   const stopResize = useRef<(() => void) | null>(null);
   useEffect(() => () => stopResize.current?.(), []);
   const onSessionCreated = useCallback(async (session: Session, workspaceKey: string | null) => {
@@ -230,6 +240,10 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, o
         selection: reference.selection ? { startLineNumber: reference.selection.startLine, startColumn: reference.selection.startColumn ?? 1,
           endLineNumber: reference.selection.endLine, endColumn: 1 } : undefined,
       } });
+    }} onCopyUri={async path => {
+      const root = resourceFileRootUri(path);
+      if (!root) throw new Error(t('thread.host.referenceRootMissing'));
+      await commands.executeCommand(COPY_RESOURCE_URI, workspaceFileUri(owner, path, root));
     }} onOpenInFiles={(file, reference) => {
       input.selectedAttachment = undefined;
       input.resourcesVisible = true; input.resourceTab = 'files';
@@ -237,7 +251,7 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, o
       onUpdate();
     }}>
     <div className="native-thread-content">{toolbar(sessionArchived || childArchived)}
-    <div className={`native-thread-layout${input.resourcesVisible ? ' has-resources' : ''}`}><div className="native-thread-conversation" style={{ flexGrow: input.resourcesVisible ? 1 - resourceRatio : 1 }}>
+    <div className={`native-thread-layout${input.resourcesVisible ? ' has-resources' : ''}${maximizingBrowser ? ' browser-maximized' : ''}`}><div className="native-thread-conversation" style={{ flexGrow: input.resourcesVisible ? 1 - splitRatio : 1 }}>
       {contentView === 'agent' || contentView === 'requests' ? <div className="native-inspection-scope" role="note">
         {t(contentView === 'agent' ? 'thread.host.mainContextScope' : 'thread.host.requestScope', state.currentSession?.title ?? owner.title)}
       </div> : null}
@@ -310,9 +324,9 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, o
           threadOwner: { port: 0, workspaceKey: owner.workspaceKey, sessionId: owner.sessionId, threadId: owner.threadId },
           active, queueActions: { onClear: actions.clearPendingRequests,
             onRemove: actions.removePendingRequest, onChangePolicy: actions.updatePendingRequestPolicy, onReorder: actions.reorderPendingRequests } }} />
-    </div>{input.resourcesVisible ? <button type="button" className="layout-sash" aria-label={t('thread.host.resizeResources')}
-      role="separator" aria-orientation="vertical" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(resourceRatio * 100)}
-      title={t('thread.host.resizeResourcesHint')} onDoubleClick={() => { input.resourceRatio = 0.42; setResourceRatio(0.42); }}
+    </div>{input.resourcesVisible && !maximizingBrowser ? <button type="button" className="layout-sash" aria-label={t('thread.host.resizeResources')}
+      role="separator" aria-orientation="vertical" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(splitRatio * 100)}
+      title={t('thread.host.resizeResourcesHint')} onDoubleClick={() => updateSplitRatio(showingBrowser ? 0.73 : 0.42)}
       onKeyDown={event => {
         if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key) || event.ctrlKey || event.altKey || event.metaKey) return;
         event.preventDefault(); event.stopPropagation();
@@ -321,20 +335,23 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, o
         const rightWidth = layout.querySelector<HTMLElement>('.native-thread-resources')!.getBoundingClientRect().width;
         const deltaX = event.key === 'Home' ? -leftWidth : event.key === 'End' ? rightWidth : event.key === 'ArrowLeft' ? -20 : 20;
         const ratio = resizeThreadResources({ leftWidth, rightWidth, deltaX });
-        input.resourceRatio = ratio; setResourceRatio(ratio);
+        updateSplitRatio(ratio);
       }}
+      onLostPointerCapture={() => stopResize.current?.()}
       onPointerDown={event => {
         event.preventDefault(); stopResize.current?.();
+        // 拖动越过远端 iframe 时仍由外层分隔线接收事件。
+        event.currentTarget.setPointerCapture(event.pointerId);
         const layout = event.currentTarget.parentElement!;
         const leftWidth = layout.querySelector<HTMLElement>('.native-thread-conversation')!.getBoundingClientRect().width;
         const rightWidth = layout.querySelector<HTMLElement>('.native-thread-resources')!.getBoundingClientRect().width;
         const startX = event.clientX;
         stopResize.current = installPointerDrag('is-layout-resizing', move => {
           const ratio = resizeThreadResources({ leftWidth, rightWidth, deltaX: move.clientX - startX });
-          input.resourceRatio = ratio; setResourceRatio(ratio);
-        }, () => { stopResize.current = null; });
+          updateSplitRatio(ratio);
+        }, () => { stopResize.current = null; }, event.currentTarget.ownerDocument);
       }} /> : null}
-      <ResourceView input={input} runtime={runtime} editors={editors} groupId={groupId} commands={commands} active={active} attachment={input.selectedAttachment ?? null} filePreview={filePreview} ratio={resourceRatio} onUpdate={onUpdate} onFileOpenMenu={onFileOpenMenu} onError={onError}
+      <ResourceView input={input} runtime={runtime} editors={editors} groupId={groupId} commands={commands} active={active} attachment={input.selectedAttachment ?? null} filePreview={filePreview} ratio={splitRatio} onBrowserViewChange={setBrowserView} onUpdate={onUpdate} onFileOpenMenu={onFileOpenMenu} onError={onError}
         childrenSnapshot={children} archiveScope={archiveScope} onToggleArchiveScope={() => setArchiveScope(value => !value)}
         teamFilter={teamFilter} onTeamFilterChange={setTeamFilter}
         reportRequest={reportRequest} taskIntent={taskIntent} onForkThread={(threadId, point) => fork({ ...point, threadId })} /></div></div>

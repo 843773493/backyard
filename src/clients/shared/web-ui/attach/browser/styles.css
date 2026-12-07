@@ -37,96 +37,10 @@ input {
   padding: 10px;
 }
 
-.browser-toolbar,
 .url-toolbar {
   display: flex;
   align-items: center;
   gap: 8px;
-}
-
-.browser-toolbar {
-  justify-content: space-between;
-  min-width: 0;
-}
-
-.browser-title {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  min-width: 0;
-  flex: 1 1 auto;
-  overflow: hidden;
-}
-
-.browser-title strong {
-  flex: 0 0 auto;
-}
-
-.browser-title span {
-  display: block;
-  min-width: 0;
-  color: var(--bt-text-muted);
-  font-size: 13px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.browser-title .status-line {
-  flex: 0 1 360px;
-  max-width: min(42vw, 360px);
-  min-height: 24px;
-  padding: 3px 9px;
-  border: 1px solid var(--bt-widget-border);
-  border-radius: 999px;
-  background: var(--bt-reading-background);
-  color: var(--bt-text-muted);
-  font-size: 12px;
-  line-height: 16px;
-}
-
-.browser-title .status-line.error {
-  border-color: var(--bt-status-danger);
-  color: var(--bt-status-danger);
-}
-
-.browser-actions {
-  display: flex;
-  flex: 0 0 auto;
-  gap: 6px;
-  min-width: 0;
-  overflow-x: auto;
-}
-
-.attach-state-badge {
-  flex: 0 0 auto;
-  border: 1px solid var(--bt-widget-border);
-  border-radius: 999px;
-  color: var(--bt-text-muted);
-  background: var(--bt-input-background);
-  padding: 2px 8px;
-  font-size: 12px;
-  line-height: 18px;
-}
-
-.attach-state-badge.attached {
-  border-color: var(--bt-status-success);
-  color: var(--bt-status-success);
-  background: rgba(22, 101, 52, 0.22);
-}
-
-.attach-state-badge.deleted,
-.attach-state-badge.failed {
-  border-color: var(--bt-status-danger);
-  color: var(--bt-status-danger);
-  background: rgba(127, 29, 29, 0.22);
-}
-
-.attach-state-badge.closed,
-.attach-state-badge.lost {
-  border-color: var(--bt-status-warning);
-  color: var(--bt-status-warning);
-  background: rgba(113, 63, 18, 0.22);
 }
 
 button {
@@ -238,46 +152,11 @@ input:disabled {
   white-space: nowrap;
 }
 
-.device-summary {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--bt-text-muted);
-  font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 input:focus,
 button:focus-visible,
 .screen-canvas:focus-visible {
-  border-color: #60a5fa;
-  box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.22);
-}
-
-.status-line {
-  min-height: 28px;
-  min-width: 0;
-  max-width: 100%;
-  border: 1px solid var(--bt-widget-border);
-  border-radius: 8px;
-  background: var(--bt-reading-background);
-  color: var(--bt-text-muted);
-  padding: 6px 10px;
-  font-size: 13px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.browser-tabs {
-  display: flex;
-  align-items: stretch;
-  min-width: 0;
-  height: 34px;
-  border: 1px solid var(--bt-widget-border);
-  border-radius: 8px;
-  overflow: hidden;
-  background: var(--bt-input-background);
+  outline: 1px solid var(--bt-focus-border);
+  outline-offset: 1px;
 }
 
 .browser-tab-list {
@@ -398,11 +277,6 @@ button:focus-visible,
   width: 28px;
   height: 28px;
   padding: 0;
-}
-
-.status-line.error {
-  border-color: var(--bt-status-danger);
-  color: var(--bt-status-danger);
 }
 
 .screen-stage {
@@ -677,26 +551,9 @@ button:focus-visible,
   gap: 7px;
 }
 
-.embedded-browser .browser-title strong {
-  display: none;
-}
-
 @media (max-width: 640px) {
   .browser-shell {
     padding: 8px;
-  }
-
-  .browser-toolbar {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .browser-actions {
-    justify-content: flex-end;
-  }
-
-  .browser-title {
-    flex-wrap: wrap;
   }
 }
 
@@ -709,13 +566,6 @@ button:focus-visible,
   height: 100vh;
   max-width: none;
   padding: 0;
-}
-
-.browser-toolbar {
-  min-height: 44px;
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--bt-widget-border);
-  background: var(--bt-reading-background);
 }
 
 .browser-layout {
@@ -738,13 +588,8 @@ button:focus-visible,
   background: var(--bt-reading-background);
 }
 
-.browser-main-column .url-toolbar,
-.browser-main-column .browser-tabs {
+.browser-main-column .url-toolbar {
   background: var(--bt-reading-background);
-}
-
-.browser-main-column .browser-tabs {
-  grid-row: 1;
 }
 
 .browser-main-column .url-toolbar {
@@ -1304,9 +1149,6 @@ button:focus-visible,
     grid-template-columns: minmax(420px, 1fr) minmax(320px, 40vw);
   }
 
-  .device-summary {
-    display: none;
-  }
 }
 
 @media (max-width: 760px) {
@@ -1319,10 +1161,9 @@ button:focus-visible,
   }
 }
 
-/* 紧凑浏览器布局：标签页和地址/控制行是浏览器区域唯一的两行顶部工具栏。 */
+/* 浏览器只留一行操作，页面、菜单、查找和选择详情不参与画面分配。 */
 .browser-shell {
   grid-template-rows: minmax(0, 1fr);
-  gap: 0;
   padding: 0;
 }
 
@@ -1331,192 +1172,230 @@ button:focus-visible,
 }
 
 .browser-shell.debug-open .browser-layout {
-  grid-template-columns: minmax(520px, 1fr) minmax(360px, 42vw);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 42%);
 }
 
 .browser-main-column {
   position: relative;
-  grid-template-rows: auto auto minmax(0, 1fr);
+  grid-template-rows: 34px minmax(0, 1fr);
   gap: 0;
   padding: 0;
-}
-
-.browser-main-column > .browser-tabs,
-.browser-main-column > .url-toolbar,
-.browser-main-column > .screen-stage {
-  grid-column: 1;
-}
-
-.browser-main-column > .browser-tabs {
-  grid-row: 1;
-  border-width: 0 0 1px;
-  border-radius: 0;
+  border: 0;
 }
 
 .browser-main-column > .url-toolbar {
-  grid-row: 2;
+  grid-row: 1;
   display: flex;
   flex-wrap: nowrap;
   min-width: 0;
-  min-height: 42px;
-  max-width: none;
-  padding: 4px 6px;
-  gap: 5px;
-  overflow-x: auto;
-  overflow-y: hidden;
+  min-height: 0;
+  padding: 2px 4px;
+  gap: 3px;
   border-bottom: 1px solid var(--bt-widget-border);
-  background: var(--bt-reading-background);
-  scrollbar-width: thin;
 }
 
-.url-toolbar input {
-  flex: 1 1 240px;
-  min-width: 120px;
+.url-toolbar > #address-input {
+  flex: 1 1 0;
+  width: 0;
+  min-width: 0;
+  min-height: 0;
+  height: 26px;
+  padding: 2px 6px;
+  text-overflow: ellipsis;
 }
 
-.url-toolbar-actions {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 5px;
-}
-
-.url-toolbar-actions .icon-button,
-.url-toolbar-actions .status-button,
-.url-toolbar-actions .attach-state-badge {
-  width: 30px;
-  height: 30px;
-}
-
-.status-button,
-.attach-state-badge {
-  display: inline-flex;
-  flex: 0 0 30px;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border: 1px solid var(--bt-widget-border);
-  border-radius: 6px;
-  background: var(--bt-reading-background);
-  color: var(--bt-text-muted);
-  cursor: help;
-}
-
-.status-button:hover,
-.attach-state-badge:hover {
-  border-color: var(--bt-focus-border);
-  color: var(--bt-link-foreground);
-}
-
-.status-button.error {
-  border-color: var(--bt-status-danger);
-  color: var(--bt-status-danger);
-}
-
-.attach-state-badge.attached {
-  border-color: var(--bt-status-success);
-  background: color-mix(in srgb, var(--bt-status-success) 15%, var(--bt-reading-background));
-  color: var(--bt-status-success);
-}
-
-.attach-state-badge.attaching {
-  color: var(--bt-status-warning);
-}
-
-.attach-state-badge.deleted,
-.attach-state-badge.failed,
-.attach-state-badge.closed,
-.attach-state-badge.lost {
-  color: var(--bt-status-danger);
-}
-
-.browser-main-column > .url-toolbar > .device-toolbar {
-  display: contents;
-}
-
-.device-profile-field,
-.device-size-field,
-.device-compact-field,
-.device-network-field,
-.device-menu,
-.device-summary,
-.device-rotate-button {
-  flex: 0 0 auto;
-}
-
-.device-profile-field > span:not(.sr-only),
-.device-rotate-button > span:last-child,
-.device-summary {
+.url-toolbar > #go-button {
   display: none;
 }
 
-.device-profile-field select,
-.device-compact-field select,
-.device-network-field select,
-.device-size-field input,
-.device-menu summary,
-.device-rotate-button {
-  height: 30px;
-}
-
-.device-profile-field select {
-  min-width: 92px;
-}
-
-.device-network-field select {
-  min-width: 76px;
-}
-
-.device-rotate-button {
-  width: 30px;
-  padding: 0;
+.url-toolbar > .icon-button,
+.browser-control > .icon-button {
+  display: inline-flex;
+  align-items: center;
   justify-content: center;
+  flex: 0 0 25px;
+  width: 25px;
+  height: 25px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--bt-reading-foreground);
+  cursor: pointer;
 }
 
-.device-menu summary {
-  width: 30px;
-  padding: 3px 7px;
-  overflow: hidden;
-  font-size: 0;
+.browser-control {
+  flex: none;
 }
 
-.device-menu summary::before {
-  content: "⋮";
-  font-size: 18px;
-  line-height: 20px;
+.browser-control > summary {
+  list-style: none;
+}
+
+.browser-control > summary::-webkit-details-marker {
+  display: none;
+}
+
+.browser-control[open] > summary,
+.browser-control > summary:hover,
+.url-toolbar > .icon-button:hover,
+.url-toolbar > .icon-button.is-active {
+  background: var(--bt-hover-background);
+}
+
+.browser-control > summary.has-error,
+#status-line.error {
+  color: var(--bt-status-danger);
+}
+
+#browser-recording[data-phase="recording"] > summary {
+  color: var(--bt-status-danger);
+}
+
+#browser-recording-status {
+  font-size: 12px;
+  padding: 4px 6px;
+  margin: 0;
+}
+
+.browser-popover {
+  position: absolute;
+  z-index: 15;
+  inset-block-start: 34px;
+  inset-inline-end: 4px;
+  display: grid;
+  gap: 2px;
+  width: min(280px, calc(100% - 8px));
+  max-height: calc(100dvh - 42px);
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--bt-widget-border);
+  border-radius: 5px;
+  background: var(--bt-menu-background, var(--bt-reading-background));
+  color: var(--bt-menu-foreground, var(--bt-reading-foreground));
+  box-shadow: 0 4px 16px var(--bt-shadow);
+}
+
+.browser-control:not([open]) .browser-popover,
+.element-selection:not([open]) .browser-popover {
+  display: none;
+}
+
+.browser-popover > button,
+#compact-browser-navigation > button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 24px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+}
+
+.browser-popover button > .sr-only {
+  position: static;
+  width: auto;
+  height: auto;
+  margin: 0;
+  padding: 0;
+  clip: auto;
+  clip-path: none;
+}
+
+.browser-popover .browser-tab-list {
+  display: grid;
+  overflow: visible;
+}
+
+.browser-popover .browser-tab {
+  min-width: 0;
+  max-width: none;
+  border: 0;
+}
+
+.browser-tool-section > summary,
+.browser-popover .download-shelf > summary {
+  padding: 5px;
+  cursor: pointer;
+}
+
+.browser-popover .device-toolbar {
+  display: block;
+  min-height: 0;
+  border: 0;
+}
+
+.browser-popover .device-toolbar > :not(summary) {
+  margin: 3px;
+}
+
+.browser-popover #status-line {
+  margin: 0;
+  padding: 4px 6px;
+  overflow-wrap: anywhere;
+  font-size: 12px;
 }
 
 .browser-main-column > .screen-stage {
-  grid-row: 3;
+  grid-row: 2;
   min-height: 0;
-  border-width: 0;
+  border: 0;
   border-radius: 0;
+  box-shadow: none;
 }
 
 .screen-scroll {
   overflow: auto;
-  scrollbar-color: #64748b transparent;
+  background: var(--bt-reading-background);
+}
+
+.screen-scroll.fit-screen {
+  overflow: hidden;
 }
 
 .screen-content {
   max-width: none;
   max-height: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--bt-reading-background);
 }
 
-.browser-main-column > .download-shelf,
 .browser-main-column > .find-bar {
   position: absolute;
   z-index: 12;
-  top: 84px;
+  inset-block-start: 36px;
+  inset-inline-end: 4px;
+  max-width: calc(100% - 8px);
 }
 
-.browser-main-column > .download-shelf {
-  left: 6px;
-  right: 6px;
+.element-selection {
+  position: absolute;
+  z-index: 12;
+  inset-inline-end: 4px;
+  inset-block-start: 4px;
+  max-width: calc(100% - 8px);
+  border: 1px solid var(--bt-widget-border);
+  border-radius: 4px;
+  background: var(--bt-reading-background);
+  color: var(--bt-reading-foreground);
 }
 
-.browser-main-column > .find-bar {
-  right: 10px;
+.element-selection > summary {
+  overflow: hidden;
+  padding: 3px 6px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.element-selection > .browser-popover {
+  inset-block-start: 100%;
+  width: min(240px, 85vw);
 }
 
 .browser-shell:not(.debug-open) .debug-panel {

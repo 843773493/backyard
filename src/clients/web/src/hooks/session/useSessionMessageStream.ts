@@ -7,6 +7,7 @@ import {
 import {
   applyMessageStreamEvent,
   createMessageStreamState,
+  hasNewMessageStreamOutput,
   writeMessageStreamCache,
   type MessageStreamState,
 } from "../../state/messageStream/index";
@@ -22,9 +23,11 @@ import {
 import { errorMessage } from "../../utils/errorMessage";
 
 type TranscriptListener = {
-  update: (state: MessageStreamState, jobId: string | undefined) => void;
-  position: (position: TranscriptHistoryVersion) => void;
-  failure: (message: string) => void;
+  update?: (state: MessageStreamState, jobId: string | undefined) => void;
+  position?: (position: TranscriptHistoryVersion) => void;
+  failure?: (message: string) => void;
+  newOutput?: () => void;
+  settled?: () => void;
 };
 
 type TranscriptOwner = {
@@ -37,40 +40,55 @@ type TranscriptOwner = {
 // 一个页面对同一目标 Thread 只保留一份实时投影和续点；阅读状态仍属于各个视图。
 const observations = new Map<string, {
   add: (listener: TranscriptListener) => () => void;
+  restart: () => void;
 }>();
 
-function observeTranscript(port: number, owner: TranscriptOwner, listener: TranscriptListener): () => void {
+export function observeTranscript(
+  port: number, owner: TranscriptOwner, listener: TranscriptListener, reload = false,
+): () => void {
   const key = JSON.stringify([port, owner.workspaceId, owner.sessionId, owner.threadId]);
   const existing = observations.get(key);
-  if (existing) return existing.add(listener);
+  if (existing) {
+    if (reload) existing.restart();
+    return existing.add(listener);
+  }
 
-  const controller = new AbortController();
+  let connection: AbortController | undefined;
   const listeners = new Set<TranscriptListener>();
   let current: MessageStreamState | null = null;
   let jobId: string | undefined;
   let position: TranscriptHistoryVersion | null = null;
   let failure: string | null = null;
+  let settledJobId: string | undefined;
 
   const publish = (state: MessageStreamState) => {
     current = state;
-    for (const subscriber of listeners) subscriber.update(state, jobId);
+    for (const subscriber of listeners) subscriber.update?.(state, jobId);
   };
   const add = (subscriber: TranscriptListener) => {
     listeners.add(subscriber);
-    if (current) subscriber.update(current, jobId);
-    if (position) subscriber.position(position);
-    if (failure) subscriber.failure(failure);
+    if (current) subscriber.update?.(current, jobId);
+    if (position) subscriber.position?.(position);
+    if (failure) subscriber.failure?.(failure);
     return () => {
       listeners.delete(subscriber);
       if (listeners.size === 0) {
-        controller.abort();
+        connection?.abort();
         observations.delete(key);
       }
     };
   };
 
-  observations.set(key, { add });
-  queueMicrotask(() => {
+  const restart = () => {
+    connection?.abort();
+    const controller = connection = new AbortController();
+    current = null;
+    jobId = undefined;
+    position = failure = null;
+    queueMicrotask(() => start(controller));
+  };
+
+  function start(controller: AbortController) {
     if (controller.signal.aborted) return;
     void streamThreadTranscript(port, owner, {
       signal: controller.signal,
@@ -89,7 +107,12 @@ function observeTranscript(port: number, owner: TranscriptOwner, listener: Trans
             publish({ ...current, connectionStatus: "disconnected", protocolError: "原消息流未继续交付，正在核对已提交历史" });
           }
         }
-        for (const subscriber of listeners) subscriber.position(next);
+        for (const subscriber of listeners) subscriber.position?.(next);
+      },
+      onSettled: nextJobId => {
+        if (settledJobId === nextJobId) return;
+        settledJobId = nextJobId;
+        for (const subscriber of listeners) subscriber.settled?.();
       },
       onEvent: event => {
         let source = current;
@@ -106,6 +129,12 @@ function observeTranscript(port: number, owner: TranscriptOwner, listener: Trans
           throw new RealtimeDisconnectedError(next.protocolError ?? "Thread 正文存在增量缺口");
         }
         if (next === source) return;
+        // 新订阅第一次收到的快照只是基线；恢复原订阅时则同已有投影比较。
+        if (source.blocks !== next.blocks && (event.type !== "stream.snapshot" || current)
+          && Array.from(listeners).some(subscriber => subscriber.newOutput)
+          && hasNewMessageStreamOutput(current, next)) {
+          for (const subscriber of listeners) subscriber.newOutput?.();
+        }
         jobId = event.job_id ?? jobId;
         publish({
           ...next,
@@ -119,9 +148,11 @@ function observeTranscript(port: number, owner: TranscriptOwner, listener: Trans
       if (current && !isTerminalStatus(current.streamStatus)) {
         publish({ ...current, connectionStatus: "retry_exhausted", protocolError: failure });
       }
-      for (const subscriber of listeners) subscriber.failure(failure);
+      for (const subscriber of listeners) subscriber.failure?.(failure);
     });
-  });
+  }
+  observations.set(key, { add, restart });
+  restart();
   return add(listener);
 }
 
@@ -139,12 +170,15 @@ export function useSessionMessageStream({
 }) {
   const observationState = useWorkspaceObservationState(workspaceId);
   const reconcileHistoryRef = useRef(reconcileHistory);
+  const lastReload = useRef(reloadNonce);
   reconcileHistoryRef.current = reconcileHistory;
   useEffect(() => {
     if (apiPort === null || !sessionId || !threadId || !sessionCacheKey || observationState.paused) return;
     const controller = new AbortController();
     const unregister = registerWorkspaceObservation(workspaceId, controller);
     const owner = { sessionId, threadId, workspaceId, sessionCacheKey };
+    const reload = lastReload.current !== reloadNonce;
+    lastReload.current = reloadNonce;
     let pendingPosition: TranscriptHistoryVersion | null = null;
     let reconciling = false;
 
@@ -207,7 +241,7 @@ export function useSessionMessageStream({
           return next;
         });
       },
-    });
+    }, reload);
     controller.signal.addEventListener("abort", release, { once: true });
     return () => {
       unregister();

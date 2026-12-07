@@ -215,7 +215,7 @@ export async function restartDevelopmentRuntime(
 
 export async function listGatewayWorkspaces(
   port: number,
-  options: { checkHealth?: boolean } = {},
+  options: { checkHealth?: boolean; signal?: AbortSignal } = {},
 ): Promise<GatewayWorkspaceList> {
   const query = `?check_health=${String(options.checkHealth ?? false)}`;
   return unwrapApiData(
@@ -223,7 +223,7 @@ export async function listGatewayWorkspaces(
       port,
       `/api/gateway/workspaces${query}`,
       // Gateway 在返回目录前会等托管工作区恢复，即使本次不发起健康探测。
-      { timeoutMs: LIFECYCLE_REQUEST_TIMEOUT_MS },
+      { timeoutMs: LIFECYCLE_REQUEST_TIMEOUT_MS, signal: options.signal },
     ),
   );
 }
@@ -469,6 +469,18 @@ export async function addRemoteGatewayConnection(
       },
     ),
   );
+}
+
+export async function setDefaultGatewayWorkspace(
+  port: number, workspaceId: string, expectedDefaultWorkspaceId: string,
+): Promise<GatewayWorkspaceList> {
+  return unwrapApiData(await requestJson<APIResponse<GatewayWorkspaceList>>(
+    port, `${gatewayWorkspacePath(workspaceId)}/default`, {
+      headers: workspaceHeader(workspaceId),
+      method: "PUT",
+      body: JSON.stringify({ expected_default_workspace_id: expectedDefaultWorkspaceId }),
+    },
+  ));
 }
 
 export async function removeGatewayWorkspace(

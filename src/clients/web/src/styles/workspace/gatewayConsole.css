@@ -1118,3 +1118,49 @@
     justify-self: flex-start;
   }
 }
+
+.gateway-runtime-summary {
+  min-width: 0;
+}
+
+.gateway-runtime-summary > header {
+  display: flex;
+  align-items: center;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+}
+
+.gateway-settings-content .gateway-runtime-summary > header > h2 {
+  margin: 0;
+}
+
+.gateway-runtime-summary > header > .workspace-add-icon-button {
+  margin-inline-start: auto;
+}
+
+.gateway-runtime-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--bt-text-muted);
+}
+
+.gateway-runtime-state .codicon-pass {
+  color: var(--bt-status-success);
+}
+
+.gateway-runtime-members {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 6px 0;
+  padding: 0;
+  list-style: none;
+  color: var(--bt-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.gateway-runtime-summary .gateway-control-actions {
+  justify-content: flex-start;
+  margin-block-start: 6px;
+}

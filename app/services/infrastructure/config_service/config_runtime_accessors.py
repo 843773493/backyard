@@ -72,6 +72,12 @@ class ConfigRuntimeAccessorsMixin:
         """读取当前冻结快照的策略；在途摘要不重新读取磁盘。"""
         return CompactionPolicy.from_override(self.get_compaction_apply_override())
 
+    def get_browser_recording_max_bytes(self) -> int:
+        value = self._read_runtime_value(("browser", "recording_max_bytes"))
+        if type(value) is not int:
+            raise ValueError("runtime.browser.recording_max_bytes 必须是整数")
+        return value
+
     def get_compaction_apply_override(self) -> float | None:
         return self._get_effective_config()["context"].get("compaction", {}).get("apply_fraction")
 

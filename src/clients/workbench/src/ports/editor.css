@@ -1,0 +1,54 @@
+.port-editor[open] {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 24px);
+  overflow: hidden;
+}
+.port-editor form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.port-editor-scroll { min-height: 0; overflow-y: auto; }
+.port-editor-endpoint {
+  margin: 14px 16px 0;
+  padding: 0;
+  border: 1px solid var(--bt-panel-border);
+  border-radius: var(--bt-radius-small);
+  min-width: 0;
+}
+.port-editor-endpoint legend {
+  margin-inline-start: 10px;
+  padding-inline: 5px;
+  font-weight: 600;
+}
+.port-editor .port-editor-fields {
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(80px, .55fr);
+  padding: 6px 14px 12px;
+}
+.port-editor .workspace-dialog-grid { gap: 8px 12px; }
+.port-editor .workspace-dialog-grid p {
+  margin: 0;
+  color: var(--bt-text-muted);
+  font-size: var(--bt-font-size-small);
+  line-height: 1.5;
+}
+.port-editor .workspace-dialog-grid :is(input, select) { box-sizing: border-box; }
+.port-editor .port-editor-options { grid-template-columns: minmax(0, 1fr) minmax(95px, .45fr); }
+.port-editor .workspace-dialog-error {
+  flex: none;
+  max-height: min(6em, 22dvh);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.port-editor .workspace-dialog-header,
+.port-editor .workspace-dialog-actions { flex: none; }
+.port-editor .workspace-dialog-actions {
+  flex-wrap: wrap;
+  border-top: 1px solid var(--bt-panel-border);
+}
+@media (max-width: 540px) {
+  .port-editor .port-editor-fields { grid-template-columns: minmax(0, 1fr) minmax(75px, .6fr); }
+  .port-editor-host { grid-column: 1 / -1; }
+}

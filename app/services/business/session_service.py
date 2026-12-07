@@ -12,6 +12,7 @@ from contextlib import (
     closing,
 )
 from datetime import datetime
+from pathlib import Path
 from typing import ClassVar
 
 from boxteam_plugin_sdk.lifecycle import LifetimeScope
@@ -38,6 +39,7 @@ from app.core.session_catalog_store.contracts import (
     SessionGenerationOriginDTO,
     SessionKind,
 )
+from app.core.session_catalog_store.workspace_copy import CopyCatalogEntry
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import (
     SessionControlStore,
@@ -989,10 +991,10 @@ class SessionService:
     ) -> SessionCreationRecord:
         return await self._creation_service.abort_prepared(record, reason)
 
-    async def resume_prepared_context_fork(self, record: SessionCreationRecord) -> SessionCreationRecord:
+    async def resume_prepared_context_creation(self, record: SessionCreationRecord) -> SessionCreationRecord:
         """用原 journal envelope 重入唯一 creation owner，不重新选择模型或读取当前配置。"""
-        if record.purpose != "context_fork" or record.request_intent_json is None:
-            raise ValueError("context fork 恢复缺少原 creation intent")
+        if record.purpose not in {"context_fork", "workspace_copy"} or record.request_intent_json is None:
+            raise ValueError("上下文创建恢复缺少原 creation intent")
         return await self._creation_service.prepare(
             idempotency_key=record.session_creation_idempotency_key,
             title=record.display_name, title_source=record.title_source,
@@ -1001,6 +1003,21 @@ class SessionService:
             request_intent=json.loads(record.request_intent_json),
             fork_delivery_request_id=record.fork_delivery_request_id,
         )
+
+    async def prepare_workspace_copy_session(
+        self, entry: CopyCatalogEntry, *, request_intent: dict[str, object],
+    ) -> SessionCreationRecord:
+        return await self._prepare_creation(
+            idempotency_key=entry.target_node_id, title=entry.display_name, title_source="user", agent_id=None,
+            parent_node_id=entry.target_parent_id, purpose="workspace_copy", request_intent=request_intent,
+        )
+
+    async def publish_workspace_copy_session(
+        self, record: SessionCreationRecord, *, verify: Callable[[Path], None],
+        on_published: Callable[[SessionCreationRecord], Awaitable[None]],
+    ) -> None:
+        result = await self._creation_service.publish_prepared(record, verify_workspace_copy=verify, on_published=on_published)
+        self._notify_changed("create", result.session_id)
 
     def list_preparing_creation_records(
         self,
@@ -1119,8 +1136,8 @@ class SessionService:
         )
 
         resolved_parent_node_id = parent_node_id
-        navigation_parent_session_id = self._path_resolver.nearest_session_ancestor(
-            parent_node_id
+        navigation_parent_session_id = (
+            None if purpose == "workspace_copy" else self._path_resolver.nearest_session_ancestor(parent_node_id)
         )
         if parent_session_id is not None:
             if parent_node_id is None:

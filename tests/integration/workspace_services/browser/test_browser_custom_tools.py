@@ -15,6 +15,7 @@ import httpx
 import pytest
 import websockets
 from fastapi import Depends, FastAPI, HTTPException
+from langchain_core.tools import ToolException
 
 from app.abstractions.browser_resources import BrowserRequestError
 from app.agents.custom_tools import CustomToolFactoryContext
@@ -762,9 +763,11 @@ async def test_browser_custom_tools_are_invokable_and_exposed_as_resource(
     )
     assert reloaded["browser_id"] == page_id
     stale_started_at = time.monotonic()
-    with pytest.raises(RuntimeError) as stale_error:
+    with pytest.raises(ToolException) as stale_error:
         await click_element.ainvoke({"pageId": page_id, "ref": stale_apply_ref})
     assert time.monotonic() - stale_started_at < 1
+    assert isinstance(stale_error.value.__cause__, BrowserRequestError)
+    assert stale_error.value.__cause__.code == "browser_stale_element_ref"
     assert "请重新调用 readPage" in str(stale_error.value)
 
     gateway_path = browser_plugin_gateway.http_service_url().split("?", 1)[0]

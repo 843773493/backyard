@@ -477,7 +477,7 @@ class SessionCatalogPathResolver:
                 "prepared Session 解析要求 state=preparing: "
                 f"session_id={record.session_id}, state={record.state}"
             )
-        if record.purpose not in ("normal", "context_fork"):
+        if record.purpose not in ("normal", "context_fork", "workspace_copy"):
             raise RuntimeError(
                 "prepared record purpose 非法（fail closed）: "
                 f"purpose={record.purpose!r}"
@@ -507,15 +507,16 @@ class SessionCatalogPathResolver:
         record: SessionCreationRecord,
         thread_id: str,
     ) -> Path:
-        """prepared target 只含 main thread，拒绝解析任何尚未发布的 child。"""
+        """导入可按私有控制库已发布的 child locator 解析；不开放公共读入口。"""
         path = self.resolve_prepared_session_node(record)
         validate_thread_id(thread_id)
-        if thread_id != record.main_thread_id:
-            raise KeyError(
-                "prepared Session 尚无目标 child thread: "
-                f"session_id={record.session_id}, thread_id={thread_id!r}"
-            )
-        thread_path = path / "threads" / record.main_thread_id
+        if thread_id == record.main_thread_id:
+            thread_path = path / "threads" / thread_id
+        elif record.purpose == "workspace_copy":
+            with closing(SessionControlStore(path / CONTROL_DATABASE_NAME, read_only=True)) as control:
+                thread_path = path / control.get_published_child_thread_locator(thread_id)
+        else:
+            raise KeyError(f"prepared Session 尚无目标 child thread: {record.session_id}, {thread_id}")
         if (path / "threads").is_symlink() or thread_path.is_symlink() or not thread_path.is_dir():
             raise RuntimeError(
                 "prepared main thread 物理目录缺失或不是普通目录: "

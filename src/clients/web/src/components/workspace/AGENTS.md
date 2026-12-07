@@ -21,7 +21,8 @@ gateway/                                    原生设置内的连接、设备、
 portLiteral.ts                              共用端口字面量校验；端口网格归 workbench/src/ports/
 persistentTasks/                            会话与工作区共用的持久任务管理、表单及运行记录
 WorkspaceAddDialog.tsx                      添加对话框轻量入口与延迟加载
-└── workspaceAddDialog/                     设备选项模型与目录选择交互
+└── workspaceAddDialog/                     设备选项与添加流程
+GatewayDirectoryPicker.tsx                 添加工作区的 Gateway 主机目录浏览
 WorkspaceRenameDialog                       工作区重命名对话框
 ```
 

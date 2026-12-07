@@ -7,6 +7,7 @@ from app.gateway.control.navigation import WorkspaceNavigationStore
 from app.gateway.registry import WorkspaceTarget
 from app.schemas.gateway_control import (
     WorkspaceFolderCreateRequest,
+    WorkspaceNavigationNodeUpdateRequest,
     WorkspaceNavigationPlacementRequest,
 )
 
@@ -139,3 +140,27 @@ def test_place_rejects_target_from_another_parent(tmp_path: Path) -> None:
             ),
             targets,
         )
+
+
+def test_only_sibling_folders_compete_for_a_name(tmp_path: Path) -> None:
+    store = WorkspaceNavigationStore(storage_path=tmp_path / "workspace-tree.json")
+    targets = tuple(_target(workspace_id) for workspace_id in WORKSPACES[:2])
+    for target in targets:
+        target.name = "项目"
+    initial = store.create_folder(WorkspaceFolderCreateRequest(name="项目"), targets)
+    assert {node.workspace.workspace_id for node in initial.nodes if node.workspace and node.name == "项目"} == set(WORKSPACES[:2])
+    root = next(node for node in initial.nodes if node.kind == "workspace_folder")
+    nested = store.create_folder(WorkspaceFolderCreateRequest(name="项目", parent_node_id=root.node_id), targets)
+    child = next(node for node in nested.nodes if node.parent_node_id == root.node_id)
+    before = store.create_folder(WorkspaceFolderCreateRequest(name="另一个"), targets)
+    other = next(node for node in before.nodes if node.name == "另一个")
+
+    with pytest.raises(ValueError, match="同名工作区文件夹"):
+        store.create_folder(WorkspaceFolderCreateRequest(name="项目"), targets)
+    with pytest.raises(ValueError, match="同名工作区文件夹"):
+        store.update_node(other.node_id, WorkspaceNavigationNodeUpdateRequest(name="项目"), targets)
+    with pytest.raises(ValueError, match="同名工作区文件夹"):
+        store.update_node(child.node_id, WorkspaceNavigationNodeUpdateRequest(parent_node_id=None), targets)
+    with pytest.raises(ValueError, match="同名工作区文件夹"):
+        store.place(WorkspaceNavigationPlacementRequest(node_id=child.node_id, mode="last"), targets)
+    assert store.list_tree(targets) == before

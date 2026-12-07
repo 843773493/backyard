@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import aclosing
+from pathlib import Path
 from typing import Annotated
 
 from boxteam_plugin_sdk.http import get_request_id
@@ -74,6 +75,10 @@ from app.services.business.session_navigation.operations_service import (
 from app.services.infrastructure.workspace_file_watch_service import (
     WorkspaceFileChangeBatch,
     WorkspaceFileWatchService,
+)
+from app.services.infrastructure.workspace_files.browser_captures import (
+    list_browser_captures,
+    resolve_browser_capture,
 )
 from app.services.infrastructure.workspace_files.events import (
     file_events,
@@ -416,6 +421,13 @@ async def download_workspace_file_entry(
     workspace_service: WorkspaceService = Depends(get_workspace_service),
 ):
     try:
+        if path.startswith("browser-capture:"):
+            if scope != "workspace":
+                raise ForbiddenError("浏览器产物只属于其目标工作区")
+            capture = await asyncio.to_thread(
+                resolve_browser_capture, Path(workspace_service.root_path), path.removeprefix("browser-capture:"),
+            )
+            return Response(status_code=204) if check_only else WorkspaceFileResponse(capture, disposition="attachment")
         if check_only:
             await asyncio.to_thread(workspace_service.check_file_download, path=path, scope=scope)
             return Response(status_code=204)
@@ -429,6 +441,38 @@ async def download_workspace_file_entry(
     except (IsADirectoryError, ValueError) as error:
         raise HTTPException(status_code=400, detail=file_access_error_detail(error)) from error
     return WorkspaceFileResponse(download, disposition="attachment")
+
+
+@router.get("/files/browser-captures", response_model=APIResponse[list[str]])
+async def get_browser_captures(
+    _: Annotated[str, Depends(verify_local_token)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    before: str | None = None, limit: Annotated[int, Query(ge=1, le=100)] = 50,
+) -> APIResponse[list[str]]:
+    try:
+        items = await asyncio.to_thread(list_browser_captures, Path(workspace_service.root_path), before, limit)
+    except ForbiddenError as error:
+        raise forbidden_http_error(error) from error
+    except ValueError as error:
+        raise HTTPException(400, detail=str(error)) from error
+    return APIResponse(data=items, request_id=request_id)
+
+
+@router.delete("/files/browser-captures/{capture_id}", status_code=204)
+async def delete_browser_capture(
+    capture_id: str,
+    _: Annotated[str, Depends(verify_local_token)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+) -> Response:
+    try:
+        download = await asyncio.to_thread(resolve_browser_capture, Path(workspace_service.root_path), capture_id)
+        await asyncio.to_thread(download.path.unlink)
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=404, detail="已发布的浏览器产物不存在") from error
+    except ForbiddenError as error:
+        raise forbidden_http_error(error) from error
+    return Response(status_code=204)
 
 
 @router.put(

@@ -96,6 +96,7 @@ from app.core.phase_observer import observe_phase
 from app.core.session_catalog_store import (
     SessionCatalogNode,
     SessionCatalogStore,
+    SessionCreationRecord,
     validate_path_budget,
 )
 from app.core.session_control_primitives import (
@@ -667,6 +668,7 @@ class ThreadCreationService:
         compute_capability_profile_hash: Callable[..., str],
         gate: NavigationTopologyGate | None = None,
         session_gate: SessionLifecycleGate | None = None,
+        prepared_owner: tuple[SessionCreationRecord, Path] | None = None,
     ) -> None:
         if not isinstance(store, SessionCatalogStore):
             raise TypeError(f"store 必须是 SessionCatalogStore: {store!r}")
@@ -688,6 +690,7 @@ class ThreadCreationService:
             )
         self._store = store
         self._control_store = control_store
+        self._prepared_owner = prepared_owner
         self._sessions_root = sessions_root.expanduser().resolve()
         # service 与 catalog store 必须指向同一物理根（owner session 目录
         # 定位与 catalog locator 一致的前提），不一致 fail fast。
@@ -752,12 +755,17 @@ class ThreadCreationService:
         时其 UUIDv7 时间戳作为固定 ID 的创建时刻。``delegation_id`` 提供即
         为 delegated child（纳入 preimage 与部分唯一约束）。
         """
-        if purpose not in {"task", "fork"}:
+        if purpose not in {"task", "fork", "workspace_copy"}:
             raise ValueError(f"thread creation purpose 非法: {purpose}")
+        if (purpose == "workspace_copy") != (self._prepared_owner is not None):
+            raise ValueError("导入 Thread 必须属于同一次未发布的会话")
         if purpose == "fork" and (request_intent is None or initial_state != "idle"
                                   or delegation_id is not None or collaboration_member is not None):
             raise ValueError("fork child 必须冻结请求、先完成物化、保持 idle 且没有 delegation/member")
-        if request_intent is not None:
+        if purpose == "workspace_copy":
+            if any(value is not None for value in (fork_delivery_request_id, before_publish, before_abort, on_published)):
+                raise ValueError("导入 Thread 的历史随私有父会话发布，不调用单 Thread Fork")
+        elif request_intent is not None:
             if before_publish is None or before_abort is None:
                 raise ValueError("继承上下文的 child 必须提供物化与清理回调")
             if purpose == "task" and (initial_state != "running" or delegation_id is None):
@@ -795,17 +803,24 @@ class ThreadCreationService:
             # 同一次worker完成准入核对和record/manifest冻结；取消先等原调用结算。
             # TODO(5.4)：业务回调的同步I/O与完整shutdown硬期限仍须沿原owner继续收口。
             def admit() -> tuple[Path, ThreadCreationRecord]:
-                node = self._store.get_node(session_id)
-                self._validate_owner_node(node)
-                session_dir = self._session_dir_for(node)
+                private = self._require_prepared_owner(session_id)
+                node = None
+                if private is None:
+                    node = self._store.get_node(session_id)
+                    self._validate_owner_node(node)
+                    session_dir, main_thread_id = self._session_dir_for(node), node.main_thread_id
+                else:
+                    owner, session_dir = private
+                    main_thread_id = owner.main_thread_id
                 self._validate_control_store_binding(session_dir)
                 self._control_store.verify_matches_catalog_main_thread(
-                    str(node.main_thread_id)
+                    str(main_thread_id)
                 )
                 reference = session_metadata["task_reference"]
                 parent_thread_id = reference.get("parent_thread_id") if delegation_id is not None and isinstance(reference, dict) else None
                 try:
-                    self._assert_archive_open(node, parent_thread_id)
+                    if node is not None:
+                        self._assert_archive_open(node, parent_thread_id)
                 except SessionArchiveConflictError as error:
                     try:
                         original = self._control_store.get_thread_creation_record(idempotency_key)
@@ -888,7 +903,8 @@ class ThreadCreationService:
             final_exists = await run_sync_shielded(
                 _thread_path_exists, final_dir, session_id, record.child_thread_id, "locate",
             )
-            if record.request_intent_json is not None and record.state == "preparing":
+            has_fork = record.request_intent_json is not None and record.purpose != "workspace_copy"
+            if has_fork and record.state == "preparing":
                 capture = await run_sync_shielded(self._store.get_fork_source_capture, creation_key=idempotency_key)
                 if capture is not None:
                     request = json.loads(capture.request_json)
@@ -926,7 +942,7 @@ class ThreadCreationService:
                 )
             if final_exists:
                 # rename 后、publish 前崩溃的恢复窗口：目标内容一致才继续。
-                if record.request_intent_json is not None and record.state == "preparing":
+                if has_fork and record.state == "preparing":
                     if before_publish is None:
                         raise RuntimeError("fork child 缺少物化 owner")
                     record = await self._materialize_prepared_fork(
@@ -969,7 +985,7 @@ class ThreadCreationService:
                 session_dir,
                 inventory, record, session_id,
             )
-            if record.request_intent_json is not None:
+            if has_fork:
                 if before_publish is None:
                     raise RuntimeError("fork child 缺少物化 owner")
                 record = await self._materialize_prepared_fork(
@@ -1160,6 +1176,16 @@ class ThreadCreationService:
     def _session_dir_for(self, node: SessionCatalogNode) -> Path:
         locator = str(node.storage_relative_locator)
         return self._sessions_root / locator[len("sessions/") :]
+
+    def _require_prepared_owner(self, session_id: str) -> tuple[SessionCreationRecord, Path] | None:
+        if self._prepared_owner is None:
+            return None
+        record, directory = self._prepared_owner
+        if (record.session_id != session_id or record.workspace_id != self._workspace_id
+                or record.purpose != "workspace_copy" or record.state != "preparing"
+                or self._store.get_creation_record(record.session_creation_idempotency_key) != record):
+            raise RuntimeError(f"导入 Thread 的私有父会话已变化: {session_id}")
+        return record, directory
 
     def _validate_control_store_binding(self, session_dir: Path) -> None:
         """control store 必须绑定 owner session 目录（误绑 fail fast）。"""
@@ -1387,6 +1413,8 @@ class ThreadCreationService:
         published: ThreadCreationRecord | None = None
         publish_error: RuntimeError | None = None
         def publish() -> ThreadCreationRecord:
+            if self._require_prepared_owner(session_id) is not None:
+                return self._control_store.publish_thread_creation_record(idempotency_key, session_id=session_id)
             # fresh 复验：workspace catalog owner 节点必须仍 active
             # （与步骤 1 同一投影口径；不重基、不降级）。catalog
             # deleting → 统一 session_deletion_pending 合同（2.3-D）。
@@ -1517,7 +1545,7 @@ class ThreadCreationService:
         内容 fail closed（不吸收、不误删），record 保持 preparing。
         """
         materialized_rollout = False
-        if record.request_intent_json is not None:
+        if record.request_intent_json is not None and record.purpose != "workspace_copy":
             if before_abort is None:
                 raise RuntimeError("fork child 清理缺少资源 owner 回调")
             materialized_rollout = await before_abort(record)

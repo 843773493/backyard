@@ -55,15 +55,15 @@ class WorkspaceNavigationStore:
                 raise ValueError("工作区文件夹只能挂在另一个工作区文件夹下")
         siblings = [node for node in nodes if node.parent_node_id == payload.parent_node_id]
         position = payload.position if payload.position is not None else len(siblings)
-        nodes.append(
-            WorkspaceNavigationNodeDTO(
-                node_id=create_prefixed_id("gwn"),
-                kind="workspace_folder",
-                name=payload.name,
-                parent_node_id=payload.parent_node_id,
-                position=position,
-            )
+        folder = WorkspaceNavigationNodeDTO(
+            node_id=create_prefixed_id("gwn"),
+            kind="workspace_folder",
+            name=payload.name,
+            parent_node_id=payload.parent_node_id,
+            position=position,
         )
+        self._require_folder_name_available(nodes, folder)
+        nodes.append(folder)
         return self._persist(nodes, targets)
 
     def update_node(
@@ -74,6 +74,7 @@ class WorkspaceNavigationStore:
     ) -> WorkspaceNavigationTreeDTO:
         nodes = self.list_tree(targets).nodes
         node = self._require_node(nodes, node_id)
+        previous_location = (node.parent_node_id, node.name)
         values = payload.model_dump(exclude_unset=True)
         if "parent_node_id" in values:
             parent_id = values["parent_node_id"]
@@ -87,7 +88,11 @@ class WorkspaceNavigationStore:
         if "name" in values:
             if node.kind == "workspace_ref":
                 raise ValueError("工作区引用名称由 Gateway 工作区注册表管理")
-            node.name = values["name"]
+            if payload.name is None:
+                raise ValueError("工作区文件夹名称不能为空")
+            node.name = payload.name
+        if node.kind == "workspace_folder" and (node.parent_node_id, node.name) != previous_location:
+            self._require_folder_name_available(nodes, node)
         if "position" in values:
             node.position = values["position"]
         return self._persist(nodes, targets)
@@ -126,6 +131,8 @@ class WorkspaceNavigationStore:
 
         node.parent_node_id = payload.parent_node_id
         self.validate_nodes(nodes, {target.key for target in targets})
+        if node.kind == "workspace_folder" and node.parent_node_id != previous_parent_node_id:
+            self._require_folder_name_available(nodes, node)
 
         siblings = self._siblings_in_position_order(
             nodes,
@@ -402,6 +409,20 @@ class WorkspaceNavigationStore:
                     break
                 ancestor_id = ancestor.parent_node_id
             validated_acyclic_node_ids.update(current_chain_node_ids)
+
+    @staticmethod
+    def _require_folder_name_available(
+        nodes: list[WorkspaceNavigationNodeDTO], folder: WorkspaceNavigationNodeDTO,
+    ) -> None:
+        # 仅校验写入目标，让既有同名文件夹仍可读取、改名或移走。
+        if any(
+            node.kind == "workspace_folder"
+            and node.node_id != folder.node_id
+            and node.parent_node_id == folder.parent_node_id
+            and node.name == folder.name
+            for node in nodes
+        ):
+            raise ValueError(f"同一目录下已有同名工作区文件夹: {folder.name}")
 
     @staticmethod
     def _ordered(

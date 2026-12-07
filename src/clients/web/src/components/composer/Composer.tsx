@@ -35,11 +35,6 @@ import SessionNameDialog from "../overlays/SessionNameDialog";
 import { TooltipText } from "../overlays/TooltipButton";
 import { useWarmConfirm } from "../shell/WarmConfirmProvider";
 import {
-  formatBrowserElementSelections,
-  parseBrowserElementSelectionBundle,
-  type BrowserElementSelection,
-} from "../../utils/selection/browserElementSelection";
-import {
   GOAL_STATUS_LABELS,
   goalCanResume,
   goalEditStatus,
@@ -83,9 +78,6 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
     refreshTurnHistory,
   } =
     useComposerState();
-  const [selectedBrowserElements, setSelectedBrowserElements] = useState<
-    BrowserElementSelection[]
-  >([]);
   const [attachmentError, setAttachmentError] = useState("");
   const [sendFailure, setSendFailure] = useState<{ scope: string | null; notice: ThreadSystemNotice }>();
   const sendFailureSequence = useRef(0);
@@ -162,8 +154,7 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
   useEffect(() => { if (attachmentError) reportDiagnostic(attachmentError); }, [reportDiagnostic, attachmentError]);
 
   const hasContent = input.trim().length > 0
-    || attachments.length > 0
-    || selectedBrowserElements.length > 0;
+    || attachments.length > 0;
   const queueEditUnavailable = queuedEditScope !== null
     ? t("chat.pending.editInProgress")
     : !draftController || !attachmentsReady || !skillsReady
@@ -195,7 +186,6 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
       return;
     }
     previousSessionIdRef.current = currentSessionCacheKey;
-    setSelectedBrowserElements([]);
     setAttachmentError("");
     setComposerNotice("");
     setSendFailure(undefined);
@@ -206,47 +196,6 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
     setRenameDialogError(null);
     setRenameDialogSubmitting(false);
   }, [currentSessionCacheKey]);
-
-  useEffect(() => {
-    const acceptBrowserElementSelection = (value: unknown) => {
-      const selectionBundle = parseBrowserElementSelectionBundle(value);
-      if (!selectionBundle || selectionBundle.workspaceId !== currentWorkspaceId) {
-        return;
-      }
-      setSelectedBrowserElements((currentSelections) => {
-        const retainedSelections = currentSelections.filter(
-          (selection) => selection.browserId !== selectionBundle.browserId,
-        );
-        const latestSelectionByRef = new Map<string, BrowserElementSelection>();
-        // 解析器已将相同 browserId 绑定到 bundle 内全部元素，因此按 ref 合并即可。
-        for (const selection of selectionBundle.elements) {
-          // 删除再写入可保留重复 ref 的最后一个载荷及其最后出现顺序。
-          latestSelectionByRef.delete(selection.ref);
-          latestSelectionByRef.set(selection.ref, selection);
-        }
-        return [...retainedSelections, ...latestSelectionByRef.values()];
-      });
-      const lastSelection = selectionBundle.elements[selectionBundle.elements.length - 1];
-      setComposerNotice(
-        selectionBundle.mode === "rich"
-          ? t("composer.richElementSelected", lastSelection.tag)
-          : t("composer.elementSelected", lastSelection.tag),
-      );
-      textareaRef.current?.focus();
-    };
-    const handleBrowserElementSelected = (event: MessageEvent<unknown>) => {
-      if (event.origin === window.location.origin) {
-        acceptBrowserElementSelection(event.data);
-      }
-    };
-    const channel = new BroadcastChannel("boxteam-browser-elements");
-    channel.addEventListener("message", (event) => acceptBrowserElementSelection(event.data));
-    window.addEventListener("message", handleBrowserElementSelected);
-    return () => {
-      window.removeEventListener("message", handleBrowserElementSelected);
-      channel.close();
-    };
-  }, [currentWorkspaceId]);
 
   const renameCurrentSession = (inlineTitle: string) => {
     const session = state.currentSession;
@@ -539,13 +488,11 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
       return;
     }
 
-    const typedContent = input.trim();
-    if (!typedContent && attachments.length === 0 && selectedBrowserElements.length === 0) {
+    const content = input.trim();
+    if (!content && attachments.length === 0) {
       return;
     }
 
-    const elementContext = formatBrowserElementSelections(selectedBrowserElements);
-    const content = [typedContent, elementContext].filter(Boolean).join("\n\n");
     // 同步重入守卫：同一 payload 的提交尚在进行时，重复触发直接返回，不重复
     // 清空/发送/反馈。仅按 payload 身份去重，排队下一条不同内容不受影响。
     const inFlight = inFlightSubmissionRef.current;
@@ -568,12 +515,10 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
     };
     inFlightSubmissionRef.current = submission;
     const sentAttachments = attachments;
-    const sentBrowserElementSelections = selectedBrowserElements;
     setInput("");
     references.reset();
     setAttachments([]);
     if (skills.length) setSkills([]);
-    setSelectedBrowserElements([]);
     setAttachmentError("");
     setComposerNotice("");
     setSendFailure(undefined);
@@ -599,12 +544,9 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
       if (currentScopeKeyRef.current === submission.scopeKey) {
         // 只填空输入：发送在途期间用户可能已经写下下一条内容，失败回填绝不能
         // 覆盖它。空输入时才把未发出的内容恢复回来，避免用户的草稿凭空消失。
-        setInput((current) => (current ? current : typedContent));
+        setInput((current) => (current ? current : content));
         setAttachments((current) => (current.length > 0 ? current : sentAttachments));
         if (skills.length && !textareaRef.current?.value) setSkills(current => current.length ? current : skills);
-        setSelectedBrowserElements((currentSelections) => (
-          currentSelections.length > 0 ? currentSelections : sentBrowserElementSelections
-        ));
         if (latestSubmission) setSendFailure({ scope: submission.scopeKey,
           notice: { id: `send-failure-${++sendFailureSequence.current}`, kind: "submission", message: errorMessage(error) } });
         return;
@@ -612,9 +554,9 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
       // 用户已切走会话：把未发出的输入写回发起会话自己的持久草稿，避免把它
       // 污染成当前会话的输入，同时用户切回该会话时内容仍在。失败原因已由
       // AppProvider 写入 AppState.status，不会静默消失。
-      if (!composerDraftExceedsLimit(typedContent)) {
+      if (!composerDraftExceedsLimit(content)) {
         void Promise.all([
-          writeComposerDraft(submission.draftScopeKey, typedContent),
+          writeComposerDraft(submission.draftScopeKey, content),
           writeComposerAttachments(submission.draftScopeKey, sentAttachments),
           ...(skills.length ? [writeComposerSkills(submission.draftScopeKey, skills)] : []),
         ]).catch(cause => setStatus(t("composer.draftRestoreFailed", errorMessage(cause))));
@@ -752,25 +694,6 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
           /> : references.menu}
           afterInput={<>
             <ComposerSkillChips skills={skills} onRemove={id => setSkills(current => current.filter(skill => skill.id !== id))} />
-            {selectedBrowserElements.length > 0 && (
-            <div className="composer-browser-elements" aria-label={t("composer.selectedElements")}>
-              {selectedBrowserElements.map(element => (
-                <div className="composer-browser-element" key={`${element.browserId}:${element.ref}`}>
-                  <span className="codicon codicon-symbol-interface" aria-hidden="true" />
-                  <span className="composer-browser-element-name" title={`${element.selector}\n${element.url}`}>
-                    {`<${element.tag}> ${element.text || element.ref}`}
-                  </span>
-                  <button type="button" className="composer-browser-element-remove"
-                    aria-label={t("composer.removeElement", element.text || element.ref)}
-                    onClick={() => setSelectedBrowserElements(currentSelections =>
-                      currentSelections.filter(selection => selection.browserId !== element.browserId || selection.ref !== element.ref)
-                    )}>
-                    ×
-                  </button>
-                </div>
-              ))}
-            </div>
-            )}
           </>}
           toolbarLeft={<>
             <ComposerViewControl

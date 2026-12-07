@@ -9,7 +9,6 @@ import type { SessionActivity } from "../../types/backend";
 import { useWorkspaceSessionActivity } from "./useWorkspaceSessionActivity";
 import { gatewayWorkspaceKey, requireGatewayWorkspaceRequestTarget } from "../../api/workspaceIdentity";
 import { restoreGlobalDescriptor } from "../../tests/testGlobals";
-import { sessionScopeKey } from "../../state/session/sessionScope";
 
 const API_PORT = 49_712;
 const WORKSPACE_TARGET = { gateway_id: "gateway-test", workspace_id: "00000000-0000-0000-0000-000000000001" };
@@ -68,7 +67,6 @@ function appState(
     apiPort: API_PORT,
     activeGatewayWorkspaceId: WORKSPACE_ID,
     gatewayWorkspaces,
-    unreadSessionKeys: new Set<string>(),
     status: "准备就绪",
   } as unknown as AppState;
 }
@@ -89,7 +87,6 @@ async function mountActivity(
     useWorkspaceSessionActivity({
       apiPort,
       workspaceTarget: WORKSPACE_TARGET,
-      currentSessionCacheKey: null,
       setState: (update) => {
         const next = typeof update === "function"
           ? (update as (previous: AppState) => AppState)(state)
@@ -146,59 +143,6 @@ describe("useWorkspaceSessionActivity 重连与卸载", () => {
     expect(listSpy.mock.calls[0]?.[0]).toBe(0);
     expect(streamSpy.mock.calls[0]?.[0]).toBe(0);
   });
-  test("同一会话重复活动不产生即时提交，已读事件重放不恢复未读", async () => {
-    installControlledWindow();
-    const listSpy = spyOn(sessionActivityApi, "listSessionActivity")
-      .mockResolvedValue({ items: [], next_cursor: 0 } as never);
-    let emitActivity!: (event: SessionActivity, nextCursor: number) => void;
-    const streamSpy = spyOn(sessionActivityApi, "streamSessionActivity")
-      .mockImplementation(async (_apiPort, _target, options) => {
-        emitActivity = (event, nextCursor) => options?.onEvent?.(event, nextCursor);
-        await new Promise<void>((resolve) => {
-          options?.signal?.addEventListener("abort", () => resolve(), { once: true });
-        });
-      });
-    restoreSpies.push(() => listSpy.mockRestore(), () => streamSpy.mockRestore());
-
-    let commitCount = 0;
-    let latestState!: AppState;
-    let clearUnread!: () => void;
-    function Probe(): React.ReactNode {
-      const [state, setState] = React.useState<AppState>(appState());
-      latestState = state;
-      clearUnread = () => {
-        setState((previous) => ({ ...previous, unreadSessionKeys: new Set<string>() }));
-      };
-      React.useEffect(() => { commitCount += 1; });
-      useWorkspaceSessionActivity({
-        apiPort: API_PORT,
-        workspaceTarget: WORKSPACE_TARGET,
-        currentSessionCacheKey: null,
-        setState,
-      });
-      return null;
-    }
-
-    await act(async () => { renderer = create(<Probe />); });
-    await drainMicrotasks();
-    const beforeActivity = commitCount;
-    await act(async () => { emitActivity(activity("evt-1"), 1); });
-    expect(commitCount).toBe(beforeActivity + 1);
-    const afterFirstActivity = commitCount;
-
-    await act(async () => { emitActivity(activity("evt-2"), 2); });
-
-    expect(latestState.unreadSessionKeys.has(sessionScopeKey(WORKSPACE_ID, "session-1"))).toBe(true);
-    expect(commitCount).toBe(afterFirstActivity);
-
-    await act(async () => { clearUnread(); });
-    const afterRead = commitCount;
-    await act(async () => { emitActivity(activity("evt-2"), 2); });
-
-    expect(latestState.unreadSessionKeys.has(sessionScopeKey(WORKSPACE_ID, "session-1"))).toBe(false);
-    expect(commitCount).toBe(afterRead);
-  });
-
   test("AppState 切换工作区 owner 后只重建一次订阅，并使用新 UUID", async () => {
     installWindow();
     const listedBackendWorkspaceIds: Array<string | null | undefined> = [];
@@ -238,7 +182,6 @@ describe("useWorkspaceSessionActivity 重连与卸载", () => {
       useWorkspaceSessionActivity({
         apiPort: state.apiPort,
         workspaceTarget,
-        currentSessionCacheKey: null,
         setState,
       });
       return null;

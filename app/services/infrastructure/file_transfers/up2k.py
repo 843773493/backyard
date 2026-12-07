@@ -14,6 +14,7 @@ import httpx
 
 from app.core.atomic_fs import native_io_path
 from app.core.shielded_cleanup import run_sync_shielded
+from app.domain.file_transfer import upload_chunk_size
 from app.services.infrastructure.file_transfers.content import (
     UploadIntegrityError,
     VerifiedFile,
@@ -21,24 +22,10 @@ from app.services.infrastructure.file_transfers.content import (
 
 PRIVATE_WIRE_NAME = "payload"
 PRIVATE_PART_NAME = f".{PRIVATE_WIRE_NAME}.PARTIAL"
-# 有界分片接收和全量核实可以使用较长的等待期限。
-UPLOAD_LONG_REQUEST_SECONDS = 300.0
 
 
 class UploadUpstreamError(RuntimeError):
     pass
-
-
-def upload_chunk_size(size: int) -> int:
-    # Copyparty 1.20.28 up2k_chunksize，传输入口与浏览器使用同一个上限。
-    chunk, step = 1024 * 1024, 512 * 1024
-    while True:
-        for multiplier in (1, 2):
-            count = (size + chunk - 1) // chunk
-            if count <= 256 or (chunk >= 32 * 1024 * 1024 and count <= 4096):
-                return chunk
-            chunk += step
-            step *= multiplier
 
 
 def _wire_digest(value: bytes) -> str:

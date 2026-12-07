@@ -9,10 +9,17 @@ export type WorkspaceRuntimePreviewTab = Extract<
   { previewType: "terminal" | "browser" }
 >;
 
+export type BrowserViewAction = "return" | "maximize";
+
 interface WorkspaceRuntimePreviewAreaProps {
   tab: WorkspaceRuntimePreviewTab | null;
   onClose: () => Promise<void>;
   extensionWindow?: boolean;
+  browserChrome?: "editor";
+  browserView?: { maximized: boolean; onAction: (action: BrowserViewAction) => void };
+  onOpenBrowserEditor?: () => void;
+  onBrowseBrowserCaptures?: () => void;
+  onChooseBrowserHtml?: () => Promise<string | undefined>;
   onExitExtensionWindow?: () => void;
 }
 
@@ -20,12 +27,62 @@ export default function WorkspaceRuntimePreviewArea({
   tab,
   onClose,
   extensionWindow = false,
+  browserView,
+  browserChrome,
+  onOpenBrowserEditor,
+  onBrowseBrowserCaptures,
+  onChooseBrowserHtml,
   onExitExtensionWindow,
 }: WorkspaceRuntimePreviewAreaProps) {
   const [expanded, setExpanded] = useState(true);
   const frame = useRef<HTMLIFrameElement>(null);
   useTerminalFrameObservation(frame, expanded && tab?.previewType === "terminal" ? tab.attachUrl : null);
-  useResourceAppearance(frame, expanded ? tab?.attachUrl ?? null : null, tab?.previewType ?? "terminal");
+  const browserViewRef = useRef(browserView);
+  browserViewRef.current = browserView;
+  const hostActions = useRef({ onChooseBrowserHtml, onOpenBrowserEditor, onBrowseBrowserCaptures });
+  hostActions.current = { onChooseBrowserHtml, onOpenBrowserEditor, onBrowseBrowserCaptures };
+  const browserId = tab?.previewType === "browser" ? tab.browserId : undefined;
+  const sendPresentation = () => {
+    const view = browserViewRef.current;
+    if (!browserId || !tab || !frame.current) return;
+    const target = new URL(tab.attachUrl, frame.current.ownerDocument.baseURI);
+    frame.current.contentWindow?.postMessage({
+      type: "boxteam.browser.presentation",
+      browserId,
+      session: Boolean(view),
+      maximized: view?.maximized,
+      canOpenEditor: Boolean(hostActions.current.onOpenBrowserEditor),
+      canOpenHtml: Boolean(hostActions.current.onChooseBrowserHtml),
+      canBrowseCaptures: Boolean(hostActions.current.onBrowseBrowserCaptures),
+    }, target.origin);
+  };
+  useResourceAppearance(frame, expanded ? tab?.attachUrl ?? null : null, tab?.previewType ?? "terminal", sendPresentation);
+  useEffect(sendPresentation, [expanded, browserView?.maximized, browserId, tab?.attachUrl, Boolean(onOpenBrowserEditor), Boolean(onChooseBrowserHtml), Boolean(onBrowseBrowserCaptures)]);
+  useEffect(() => {
+    const node = frame.current;
+    const host = node?.ownerDocument.defaultView;
+    if (!expanded || !node || !host || !browserId || !tab) return;
+    const origin = new URL(tab.attachUrl, node.ownerDocument.baseURI).origin;
+    const receive = (event: MessageEvent) => {
+      if (event.source !== node.contentWindow || event.origin !== origin || frame.current !== node) return;
+      const { type, browserId: targetId, action } = event.data ?? {};
+      if (type !== "boxteam.browser.presentation.action" || targetId !== browserId) return;
+      if (action === "chooseHtml" && hostActions.current.onChooseBrowserHtml) {
+        const reply = (data: { uri?: string; error?: string }) => {
+          if (frame.current === node && node.isConnected) node.contentWindow?.postMessage({
+            type: "boxteam.browser.html.selection", browserId, ...data,
+          }, origin);
+        };
+        void hostActions.current.onChooseBrowserHtml().then(uri => reply({ uri }), (error: unknown) => reply({ error: String(error) }));
+        return;
+      }
+      if (action === "return" || action === "maximize") browserViewRef.current?.onAction(action);
+      else if (action === "openEditor") hostActions.current.onOpenBrowserEditor?.();
+      else if (action === "browseCaptures") hostActions.current.onBrowseBrowserCaptures?.();
+    };
+    host.addEventListener("message", receive);
+    return () => host.removeEventListener("message", receive);
+  }, [expanded, browserId, tab?.attachUrl]);
 
   useEffect(() => {
     setExpanded(true);
@@ -39,10 +96,11 @@ export default function WorkspaceRuntimePreviewArea({
   return (
     <section
       className={`workspace-runtime-preview${expanded ? " expanded" : " collapsed"}`}
+      style={browserChrome ? { flex: "1 1 0", border: 0 } : undefined}
       aria-label={extensionWindow ? t("workspace.runtime.extensionWindow") : t("workspace.runtime.preview")}
       data-extension-region={extensionWindow ? "primary" : undefined}
     >
-      {!extensionWindow ? <header className="workspace-runtime-preview-header">
+      {!extensionWindow && !browserView && !browserChrome ? <header className="workspace-runtime-preview-header">
         {onExitExtensionWindow ? (
           <button
             type="button"

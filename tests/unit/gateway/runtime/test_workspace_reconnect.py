@@ -669,7 +669,7 @@ async def test_runtime_controller_starts_and_stops_optional_workspace(workspace_
     assert len(process_boundary.starts) == 1
     assert all(registry.has_runtime(member_id) for member_id in graph.owner.contract.workspace_ids)
     registry.resolve("00000000-0000-4000-8000-000000000001").system_default = True
-    with pytest.raises(PermissionError, match="默认工作区不能关闭"):
+    with pytest.raises(PermissionError, match="请先将其他工作区设为默认"):
         await controller.stop_managed_backend("00000000-0000-4000-8000-000000000002", request_id="default", group_request=graph.group_request)
 
 
@@ -1297,7 +1297,7 @@ async def test_default_exit_and_duplicate_mount_identity_reject_before_drain(wor
     controller = workspace_runtime_controller_case.controller
     runtime_actions = workspace_runtime_controller_case.runtime_actions
     registry.resolve("00000000-0000-4000-8000-000000000002").system_default = True
-    with pytest.raises(PermissionError, match="默认工作区"):
+    with pytest.raises(PermissionError, match="请先将其他工作区设为默认"):
         await controller.safe_restart_managed_backend(
             "00000000-0000-4000-8000-000000000001", request_id="default-exit", group_request=graph.group_request.model_copy(update={"desired_workspace_ids": []}),
         )
@@ -1686,7 +1686,7 @@ async def test_stopped_delete_preflight_keeps_complete_old_contract(
         message = "其余完整成员"
     elif invalid == "default":
         monkeypatch.setattr(target, "system_default", True)
-        exception, message = PermissionError, "默认工作区"
+        exception, message = PermissionError, "请先将其他工作区设为默认"
     elif invalid == "attached":
         monkeypatch.setattr(target, "owner", "attached")
         exception, message = PermissionError, "不能越过 target owner"

@@ -13,6 +13,13 @@ import { Disposable } from '../../upstream/src/vs/base/common/lifecycle.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../upstream/src/vs/workbench/common/contributions.js';
 import { IEditorResolverService, RegisteredEditorPriority } from '../../upstream/src/vs/workbench/services/editor/common/editorResolverService.js';
 import { ThreadOutlineCreator } from '../search/threadOutline.js';
+import { addDisposableListener, getActiveDocument, getWindows, onDidRegisterWindow, type IRegisteredCodeWindow } from '../../upstream/src/vs/base/browser/dom.js';
+import { toDisposable } from '../../upstream/src/vs/base/common/lifecycle.js';
+import { EditorsOrder, GroupModelChangeKind } from '../../upstream/src/vs/workbench/common/editor.js';
+import { ILogService } from '../../upstream/src/vs/platform/log/common/log.js';
+import { gatewayWorkspaceKey } from '../../../web/src/api/workspaceIdentity.js';
+import { workspaceContext } from '../workspace/workspaceContext.js';
+import { threadAttention } from './threadAttention.js';
 import './threadCacheActions.js';
 
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(
@@ -38,6 +45,47 @@ class ThreadEditorContribution extends Disposable {
 }
 registerWorkbenchContribution2('boxteam.threadEditor', ThreadEditorContribution, WorkbenchPhase.BlockRestore);
 registerWorkbenchContribution2('boxteam.threadOutline', ThreadOutlineCreator, WorkbenchPhase.BlockRestore);
+
+/** 编辑器切走时 Pane 会卸载，打开的 Tab 继续复用原正文观察；分屏不增加观察。 */
+class ThreadAttentionContribution extends Disposable {
+  constructor(@IEditorService editors: IEditorService, @ILogService log: ILogService) {
+    super();
+    const observations = new Map<string, () => void>();
+    const sync = () => {
+      const ready = new Set(workspaceContext.getSnapshot().workspaces
+        .filter(workspace => workspace.status === 'ready').map(gatewayWorkspaceKey));
+      const open = new Map<string, ThreadInput>();
+      for (const { editor } of editors.getEditors(EditorsOrder.SEQUENTIAL)) {
+        if (editor instanceof ThreadInput) open.set(editor.resource.toString(), editor);
+      }
+      for (const [key, stop] of observations) {
+        if (!open.has(key)) { stop(); observations.delete(key); }
+      }
+      for (const [key, editor] of open) {
+        if (observations.has(key) || !ready.has(gatewayWorkspaceKey(editor.owner))) continue;
+        observations.set(key, threadAttention.observe(key, editor.owner, () => {
+          const active = editors.activeEditor;
+          const document = getActiveDocument();
+          return document.visibilityState === 'visible' && document.hasFocus()
+            && active instanceof ThreadInput && active.resource.toString() === key;
+        }, message => log.warn('[Thread 正文提醒]', key, message)));
+      }
+    };
+    this._register(toDisposable(workspaceContext.subscribe(sync)));
+    this._register(editors.onDidEditorsChange(({ event }) => {
+      if (event.kind === GroupModelChangeKind.EDITOR_OPEN || event.kind === GroupModelChangeKind.EDITOR_CLOSE) sync();
+    }));
+    this._register(toDisposable(() => { for (const stop of observations.values()) stop(); }));
+    const listen = ({ window, disposables }: IRegisteredCodeWindow) => {
+      disposables.add(this._register(addDisposableListener(window.document, 'click', event => threadAttention.acknowledgeTab(event), true)));
+      disposables.add(this._register(addDisposableListener(window.document, 'keydown', event => threadAttention.acknowledgeTab(event), true)));
+    };
+    for (const window of getWindows()) listen(window);
+    this._register(onDidRegisterWindow(listen));
+    sync();
+  }
+}
+registerWorkbenchContribution2('boxteam.threadAttention', ThreadAttentionContribution, WorkbenchPhase.BlockRestore);
 
 registerAction2(class extends Action2 {
   constructor() {

@@ -39,6 +39,7 @@ from app.core.resource_uri import (
     thread_resource_uri,
 )
 from app.core.session_catalog_store import SessionCreationRecord
+from app.core.session_catalog_store.contracts import ForkSourceCaptureRecord
 from app.core.session_catalog_store.contracts import SessionGenerationOriginDTO
 from app.core.session_catalog_store.creation_envelope import (
     validate_session_creation_envelope,
@@ -85,6 +86,10 @@ from app.schemas.internal_v2.workspace_resource import (
     WorkspaceResourceDTO,
 )
 from app.services.business.persistent_tasks.goal import normalize_objective
+from app.services.business.session_navigation.copy_target import (
+    WorkspaceSessionCopyOwner,
+    workspace_copy_transfer_request,
+)
 from app.services.business.session_context_query.resources import (
     parse_session_context_ref,
     session_resource_identity,
@@ -157,6 +162,9 @@ class SessionContextForkService:
         self._terminal_owner = terminal_resource_owner
         self._browser_owner = browser_resource_owner
         self._key_locks = KeyLockPool()
+        self.workspace_copy = WorkspaceSessionCopyOwner(
+            session_service, thread_creation_factory, checkpointer.forks, transport, self._settle_workspace_copy_export,
+        )
 
     def _live_owner(self, reference: SessionForkOwnerReference) -> WorkspaceResourceOwner:
         owner = self._terminal_owner if reference.kind == "terminal" else self._browser_owner
@@ -865,10 +873,33 @@ class SessionContextForkService:
             "anchor_item_id": frozen["anchor_item_id"],
             "resources": [SessionForkResourceChoice.model_validate(choice) for choice in frozen["resources"]],
         })
+        await self._release_export(capture, frozen_request=request, committed=committed)
+
+    async def _settle_workspace_copy_export(
+        self, creation: SessionCreationRecord, capture: ForkSourceCaptureRecord,
+    ) -> None:
+        catalog = self._session_service.path_resolver.catalog_store
+        capture = catalog.get_fork_source_capture(copy_operation_id=capture.copy_operation_id)
+        state, _ = catalog.get_fork_export_release(capture.copy_operation_id)
+        if state == "confirmed":
+            return
+        committed = creation.state == "published"
+        if creation.state not in {"published", "aborted"} or capture.state != ("materialized" if committed else "aborted"):
+            raise RuntimeError("会话导入来源释放与目标终态不一致")
+        intent = json.loads(creation.request_intent_json)
+        request = workspace_copy_transfer_request(creation, capture)
+        with self._delivery_context({**intent, "source_remote": True}, intent["delivery_request_id"]):
+            await self._release_export(capture, frozen_request=request, committed=committed)
+
+    async def _release_export(
+        self, capture: ForkSourceCaptureRecord, *, frozen_request: SessionForkRequest, committed: bool,
+    ) -> None:
+        catalog = self._session_service.path_resolver.catalog_store
+        key = capture.copy_operation_id
         if self._transport is None:
             raise RuntimeError("fork_transport_unavailable: 无法释放冻结远端 export")
         payload = source_transfer_request(
-            request, capture, action="release", release_state="committed" if committed else "aborted",
+            frozen_request, capture, action="release", release_state="committed" if committed else "aborted",
         )
 
         def record_pending(error: BaseException) -> None:
@@ -919,6 +950,14 @@ class SessionContextForkService:
         """独立清理 owner 重试 delivery；已发布目标启动不等待来源。"""
         catalog = self._session_service.path_resolver.catalog_store
         for capture in catalog.list_pending_fork_export_captures():
+            copy_owner = catalog.get_workspace_copy_capture_owner(capture.copy_operation_id)
+            if copy_owner is not None:
+                creation = catalog.get_creation_record(copy_owner)
+                if creation.state == "published":
+                    await self.workspace_copy.settle_published(creation, capture)
+                elif creation.state == "aborted":
+                    await self._settle_workspace_copy_export(creation, capture)
+                continue
             frozen = json.loads(capture.request_json)
             if frozen["creation_kind"] == "new_session_main":
                 record = catalog.get_creation_record(capture.creation_key)
@@ -966,7 +1005,7 @@ class SessionContextForkService:
             try:
                 # capture 接管物理树后，其 rollout 发布目录由原物化 owner 恢复。
                 if catalog.get_fork_source_capture(copy_operation_id=key) is None:
-                    record = await self._session_service.resume_prepared_context_fork(record)
+                    record = await self._session_service.resume_prepared_context_creation(record)
                 result = await self._materialize(request, intent, record.session_id, creation=record)
                 proof = self._checkpointer.forks.recovery.read_committed_fork_completion_proof(
                     record=record, source_session_id=intent["source_session_id"],

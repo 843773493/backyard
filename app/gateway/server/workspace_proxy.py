@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import secrets
 import time
@@ -37,6 +38,7 @@ from app.core.history_loading import HistoryLoadingConfig
 from app.core.path_utils import get_gateway_root
 from app.core.resource_uri import ResourceUriGrammarError
 from app.core.trace_middleware import NAVIGATION_ACTOR_HEADER
+from app.domain.file_transfer import UPLOAD_LONG_REQUEST_SECONDS
 from app.gateway.auth import (
     LOCAL_TOKEN,
     GatewayAuthContext,
@@ -111,7 +113,6 @@ from app.services.business.session_context_query.resources import (
     parse_session_context_ref,
 )
 from app.services.business.session_navigation.catalog_query import CatalogCursorError
-from app.services.infrastructure.file_transfers.up2k import UPLOAD_LONG_REQUEST_SECONDS
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
     ResourceUriResolveError,
 )
@@ -451,9 +452,22 @@ async def _proxy_workspace_request(
         len(segments) == 4 and segments[0] == "sessions" and segments[2:] == ["attachments", "download"]
     )
     file_transfer = segments[:3] == ["workspace", "files", "transfers"]
-    file_observation = segments == ["workspace", "files", "events"]
+    if (auth is not None and auth.kind == "federation" and request.method == "POST"
+            and len(segments) == 3 and segments[0] == "resources" and segments[2] == "browser-operation"):
+        # 普通 Browser 操作不扩大为文件读取；HTML 预览还需目标工作区原文件读授权。
+        try:
+            operation = await request.json()
+        except (json.JSONDecodeError, UnicodeDecodeError) as error:
+            raise HTTPException(400, "Browser 操作请求不是有效 JSON") from error
+        if isinstance(operation, dict) and operation.get("action") == "open-html":
+            require_federation_capability(request, auth, "read")
+    capture_route = segments[:3] == ["workspace", "files", "browser-captures"]
+    file_observation = segments == ["workspace", "files", "events"] or (capture_route and request.method == "GET")
     file_receipt = segments == ["workspace", "files", "operations"]
-    file_mutation = segments[:2] == ["workspace", "files"] and segments[2:] in (["entries"], ["copy"], ["paste"])
+    file_mutation = (
+        segments[:2] == ["workspace", "files"] and segments[2:] in (["entries"], ["copy"], ["paste"])
+        or capture_route and request.method == "DELETE"
+    )
     if auth is not None and (file_observation or file_receipt or file_mutation):
         require_federation_capability(request, auth, "file_write" if file_mutation else "read")
     if file_download and auth is not None:

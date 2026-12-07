@@ -112,11 +112,14 @@ async function ownedResourceReply(reply) {
   return body.data;
 }
 async function selectSession(sessionId) {
+  // 等原生初始编辑器恢复。欢迎标签迟到打开会取消更早发出的目录选择。
+  await page.locator(".tabs-container .tab.active").first().waitFor({ state: "visible" });
   const main = await api(`/api/v1/sessions/${sessionId}/main-thread`);
   activeOwner = { session_id: sessionId, thread_id: main.thread_id };
-  await page.getByTestId("workspace-navigation-root-drop-target").waitFor({ state: "visible" });
-  await page.evaluate(uri => globalThis.workbench.commands.executeCommand("_workbench.open", uri),
-    `boxteam://${gatewayId}/workspace/${workspaceId}/resources/session/${sessionId}/threads/${main.thread_id}`);
+  const workspace = page.getByTestId(`workspace-node-${JSON.stringify([gatewayId, workspaceId])}`);
+  const toggle = workspace.locator("button.session-resource-expand-toggle");
+  if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
+  await page.locator(`button[data-session-id="${sessionId}"]`).click();
   activeThread = page.locator(`section.boxteam-thread[data-workspace-id="${workspaceId}"][data-session-id="${sessionId}"][data-thread-id="${main.thread_id}"]`);
   await activeThread.locator("#input").waitFor({ state: "visible" });
 }
@@ -235,16 +238,19 @@ async function terminalInput(marker) {
 }
 async function attachedBrowser(popup) {
   const frame = popup.frameLocator("iframe.workspace-runtime-preview-frame.browser");
-  await frame.locator("#attach-toggle.is-attached, #attach-state-badge.failed").waitFor({ state: "attached" });
-  if (await frame.locator("#attach-state-badge.failed").count()) {
+  const overlay = frame.locator("#screen-overlay");
+  const initializationFailed = overlay.filter({ hasText: "初始化失败" });
+  await frame.locator("#attach-toggle[data-mode=attached]").or(initializationFailed).first().waitFor({ state: "attached" });
+  if (await initializationFailed.isVisible()) {
     const failures = result.failed_requests.filter((request) => request.path.startsWith("/api/gateway/attach/")
       && request.error === "net::ERR_NETWORK_CHANGED");
     assert.ok(failures.length > 0, "Browser 初始化失败，未发现模块请求的网络变更证据");
     // 只执行一次产品已有的用户重新加载，保留首次失败和恢复操作证据。
     result.browser_initialization_recovery = { action: "user_reload", failed_requests: failures };
-    await frame.locator("#screen-overlay").click();
+    await initializationFailed.click();
   }
-  await frame.locator("#attach-toggle.is-attached").waitFor({ state: "visible" });
+  await expect(frame.locator("#attach-toggle")).toHaveAttribute("data-mode", "attached");
+  await expect(overlay).toBeHidden();
   return frame;
 }
 
@@ -256,7 +262,7 @@ async function chooseColorTheme(name) {
   await selection;
 }
 
-async function checkAttachAppearance(frame, attachUrl, control) {
+async function checkAttachAppearance(frame, attachUrl, control, assertStandaloneReady) {
   const root = frame.locator("html");
   const appearance = () => root.evaluate(node => ({
     scheme: node.style.colorScheme,
@@ -305,7 +311,9 @@ async function checkAttachAppearance(frame, attachUrl, control) {
   try {
     await standalone.emulateMedia({ colorScheme: "light" });
     await standalone.goto(standaloneUrl.href);
-    await expect(standalone.locator(control)).toBeVisible();
+    await expect(standalone.locator(control)).toBeAttached();
+    if (assertStandaloneReady) await assertStandaloneReady(standalone);
+    else await expect(standalone.locator(control)).toBeVisible();
     assert.equal(await standalone.locator("html").evaluate(node => node.style.getPropertyValue("--bt-reading-background")), "");
     const colors = async scheme => {
       await standalone.emulateMedia({ colorScheme: scheme });
@@ -440,6 +448,7 @@ try {
       return revision !== null && revision !== browserOperationRevision;
     });
     await waitUntil("真实 Browser 导航", async () => (await api(`/api/v1/resources/${resource.resource_id}`)).metadata.url === targetUrl);
+    await frame.getByRole("button", { name: "返回运行与连接" }).click();
     const promoted = await command(await browserRow(activeThread, resource.resource_id), "保留到工作区", "promote", resource.resource_id);
     assert.equal(promoted.resource_id, resource.resource_id);
     assert.equal(promoted.retention_scope, "workspace");
@@ -513,8 +522,52 @@ try {
       assert.equal((await api(`/api/v1/resources/${resourceId}`)).status, "running");
     }
     result.session_deleted_resources_accessible = true;
+    step = "open-retained-browser-editor";
+    await frame.getByLabel("浏览器操作", { exact: true }).click();
+    await frame.getByRole("button", { name: "在编辑器中打开" }).click();
+    const browserIframe = page.locator(`iframe.workspace-runtime-preview-frame.browser[src*="browserId=${result.browser_id}"]:visible`);
+    await expect(retained.locator("iframe.workspace-runtime-preview-frame.browser")).toHaveCount(0);
+    await expect(browserIframe).toHaveCount(1);
+    await expect(browserIframe.contentFrame().locator("#attach-toggle")).toHaveAttribute("data-mode", "attached");
+    assert.deepEqual((await api(`/api/v1/resources/${result.browser_id}`)).thread_associations, []);
+    result.retained_browser_editor = true;
+    step = "move-and-restore-browser-editor";
+    const groups = page.locator(".editor-group-container");
+    const browserTab = page.locator(`.tabs-container .tab[data-resource-name="${result.browser_id}"]`);
+    await expect(browserTab).toHaveCount(1);
+    const originalBrowserUrl = await browserIframe.getAttribute("src");
+    await page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.newGroupRight"));
+    await expect(groups).toHaveCount(2);
+    const destination = groups.nth(1);
+    const bounds = await destination.boundingBox();
+    assert.ok(bounds, "目标编辑器组必须可见");
+    const drop = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+    await browserTab.hover();
+    await page.mouse.down();
+    try {
+      // 首次进入编辑器组只创建原生拖放层；移动到已显示的拖放层后再放下。
+      await page.mouse.move(drop.x, drop.y, { steps: 12 });
+      await expect(destination.locator("#monaco-workbench-editor-drop-overlay")).toBeAttached();
+      await page.mouse.move(drop.x + 1, drop.y + 1);
+    } finally {
+      await page.mouse.up();
+    }
+    await expect(destination.locator(browserTab)).toHaveCount(1);
+    await expect(browserTab).toHaveCount(1);
+    await expect(browserIframe.contentFrame().locator("#screen-overlay")).toBeHidden();
+    await page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await expect(groups).toHaveCount(2);
+    await expect(groups.nth(1).locator(browserTab)).toHaveCount(1);
+    await expect(browserIframe).toHaveAttribute("src", originalBrowserUrl);
+    await expect(browserIframe.contentFrame().locator("#attach-toggle")).toHaveAttribute("data-mode", "attached");
+    await expect(browserIframe.contentFrame().locator("#screen-overlay")).toBeHidden();
+    assert.deepEqual((await api(`/api/v1/resources/${result.browser_id}`)).thread_associations, []);
+    result.restored_browser_editor = { movedToGroup: 2, resource_id: result.browser_id };
     step = "stop-retained-resources";
-    await frame.locator("#close-browser").click();
+    const editorFrame = browserIframe.contentFrame();
+    await editorFrame.getByLabel("浏览器操作", { exact: true }).click();
+    await editorFrame.locator("#close-browser").click();
     await waitUntil("真实 Browser 停止", async () => (await api(`/api/v1/resources/${result.browser_id}`)).status === "closed");
     await terminalPanel();
     await command(panelToolbar, "停止", "stop", result.terminal_id);
@@ -523,7 +576,20 @@ try {
       const resource = await api(`/api/v1/resources/${resourceId}`);
       await api(`/api/v1/resources/${resourceId}/delete`, "POST", { expected_revision: resource.owner_revision });
     }
+    step = "restore-deleted-browser-without-replacement";
+    await page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await browserTab.click();
+    await expect(groups.nth(1).getByRole("alert")).toContainText("来源浏览器已删除或不再可用");
+    await expect(browserIframe).toHaveCount(0);
+    assert.deepEqual((await api("/api/v1/resources?kind=browser")).items, []);
+    result.no_browser_replacement = true;
     step = "delete-other-session";
+    // 这是装具清理，不测试删除仍在观察团队状态的 Thread；先关闭其原生编辑器。
+    const otherTab = page.locator(`.tabs-container .tab[data-resource-name="${other.thread_id}"]`);
+    await otherTab.click();
+    await page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.closeActiveEditor"));
+    await expect(otherTab).toHaveCount(0);
     await deleteSession(other.session_id);
   } else {
     const other = await createSession("工作区浏览器创建和删除");
@@ -604,7 +670,8 @@ try {
       step = "browser-appearance-in-attach";
       const browserFrame = workspaceBrowsers.frameLocator("iframe.workspace-runtime-preview-frame.browser");
       const address = await browserFrame.locator("#address-input").inputValue();
-      result.browserAppearance = await checkAttachAppearance(browserFrame, browserUrl, "#attach-toggle.is-attached");
+      result.browserAppearance = await checkAttachAppearance(browserFrame, browserUrl, "#attach-toggle.is-attached",
+        async standalone => expect(standalone.locator("#screen-overlay")).toBeHidden());
       assert.equal(await browserFrame.locator("#address-input").inputValue(), address);
       result.browser_management = { resource_id: createdBrowser.resource_id, source_thread: other,
         list_ids: browserList.items.map(item => item.resource_id), attached: true, attach_url: browserUrl.href };

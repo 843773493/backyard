@@ -316,6 +316,7 @@ class NodeDebugInspector:
                     f"读取局部变量失败: session_id={runtime.session_id}, "
                     f"thread_id={runtime.thread_id}"
                 ),
+                include_reason=False,
             )
             async with runtime.state_lock:
                 if (

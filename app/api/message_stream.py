@@ -37,6 +37,7 @@ from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.message_stream import (
     MessageStreamSnapshotDTO,
     TranscriptPositionDTO,
+    TranscriptSettledDTO,
 )
 from app.schemas.internal_v2.sse import event_responses
 from app.services.business.session_service import SessionService
@@ -163,7 +164,7 @@ def _public_snapshot(
 
 
 async def _stream_message_events(
-    records: AsyncIterator[MessageStreamEventRecord | TranscriptPositionDTO],
+    records: AsyncIterator[MessageStreamEventRecord | TranscriptPositionDTO | TranscriptSettledDTO],
     *,
     request: Request,
     heartbeat_interval_seconds: float = EVENT_HEARTBEAT_INTERVAL_SECONDS,
@@ -184,6 +185,9 @@ async def _stream_message_events(
             if isinstance(item, TranscriptPositionDTO):
                 yield encode_event("transcript.history_version", item)
                 continue
+            if isinstance(item, TranscriptSettledDTO):
+                yield encode_event("transcript.settled", item)
+                continue
             # 恢复快照包含整轮正文，严格协议投影不能占住事件循环。
             if item.get("type") == "stream.snapshot":
                 yield await asyncio.to_thread(_event_frame, item)
@@ -193,7 +197,9 @@ async def _stream_message_events(
 @router.get(
     "/{session_id}/threads/{thread_id}/transcript/events",
     response_class=StreamingResponse,
-    responses=event_responses("Thread 正文和索引版本", {"transcript.history_version": TranscriptPositionDTO}),
+    responses=event_responses("Thread 正文、索引版本与调度收敛", {
+        "transcript.history_version": TranscriptPositionDTO, "transcript.settled": TranscriptSettledDTO,
+    }),
 )
 async def thread_transcript_events(
     session_id: CanonicalSessionId,

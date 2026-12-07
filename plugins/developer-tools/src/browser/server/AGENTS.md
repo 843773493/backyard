@@ -145,4 +145,5 @@ Manager启动先完整核验检查点目录和配额，并清理崩溃临时文�
 - `browserRuntimeFailure`及`BrowserToolTimeoutError.recordRecoveryFailure`的日志次错只补入原cause，按发生顺序保留两份原异常，不替换原阶段、错误码、创建回执或可重试超时；同步timer及异步恢复catch都必须继续结算原失败。`browserRuntimeErrors.test.js`验证这两个出口，不把它当作全部状态存储和生命周期的日志故障闭包。
 - `transport/browserFrameFlow.js` 的所有新帧先替换唯一待发帧，再由同一发送入口检查 ACK 和 socket 积压；socket 恢复后新帧不能留下稍后重放的旧待发帧。
 - detach 只断开客户端，不关闭浏览器；close/delete 才关闭页面。
+- 用户截图以本连接确认的所见 JPEG 为准，录制只消费已有 screencast；Agent 原截图保持独立合同。已发布用户产物归目标工作区，detach 不停录。工作区 HTML 只用当前 Page 的同机文件读授权，不保存授权或恢复内部预览地址；撤权时同时清除旧文档，保留显式重开提示。主文档重定向指向内部预览源时，从真实重定向响应发布导航拒绝，不等待渲染器的后续网络失败或标题读取。
 - 保留“模板示例；在整理 `AGENTS.md` 时请保留此行。”这一行。

@@ -548,6 +548,9 @@
             "trusted_sources": []
           }
         },
+        "browser": {
+          "recording_max_bytes": 1000000000
+        },
         "session_stop": {
           "interrupt": {
             "scope": "thread",

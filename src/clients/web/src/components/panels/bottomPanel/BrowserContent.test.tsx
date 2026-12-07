@@ -46,7 +46,8 @@ function mount(item: WorkspaceResourceDTO, thread: ResourceThreadRef | null = cu
   let renderer!: ReactTestRenderer;
   act(() => {
     renderer = create(<WarmConfirmProvider><BrowserContent controller={controller} workspaceId="gateway-workspace"
-      currentThread={thread} selectedId={selectedId} onSelect={() => {}} renderToolbar={controls => <PanelToolbar controls={controls} />} /></WarmConfirmProvider>);
+      currentThread={thread} active selectedId={selectedId} onSelect={() => {}} renderToolbar={controls => <PanelToolbar controls={controls} />}
+      onOpenEditor={() => {}} onBrowseCaptures={() => {}} onChooseHtml={async () => undefined} /></WarmConfirmProvider>);
   });
   renderers.push(renderer);
   act(() => renderer.root.findByProps({ className: "resource-tree-chevron" }).props.onClick());

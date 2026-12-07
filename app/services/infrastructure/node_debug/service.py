@@ -67,6 +67,10 @@ from app.services.infrastructure.node_debug.runtime_state import NodeDebugRuntim
 from app.services.infrastructure.node_debug.session.action_dispatch import (
     NodeDebugActionDispatchMixin,
 )
+from app.services.infrastructure.node_debug.session.dap_protocol import (
+    NodeDebugDAPSession,
+    NodeDebugDAPUnavailable,
+)
 from app.services.infrastructure.node_debug.session.launch_entry import (
     NodeDebugLaunchEntryMixin,
 )
@@ -353,6 +357,18 @@ class NodeDebugService(
         if result.gateway_id != gateway_id or result.workspace_id != workspace_id:
             raise ValueError("Gateway Debug 声明响应目标身份与请求不匹配")
         return result
+
+    def open_dap(self, *, gateway_id: str, workspace_id: str, session_id: str,
+                 thread_id: str, run_id: str) -> NodeDebugDAPSession:
+        """绑定已启动的原运行，不创建调试会话或猜测目标。"""
+        if self._workspace_id != workspace_id:
+            raise NodeDebugDAPUnavailable("debug workspace owner unavailable")
+        runtime = self._runtimes.get((session_id, thread_id))
+        if (runtime is None or runtime.run_id != run_id or runtime.debugger_binding is None
+                or runtime.debugger_binding.gateway_id != gateway_id
+                or runtime.debugger_binding.workspace_id != workspace_id):
+            raise NodeDebugDAPUnavailable("debug run owner mismatch")
+        return NodeDebugDAPSession(self, runtime)
 
     async def resolve_node_debugger_binding(
         self, *, gateway_id: str, request_id: str, registration_id: str | None = None,

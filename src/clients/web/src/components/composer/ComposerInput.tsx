@@ -41,9 +41,14 @@ export default function ComposerInput({
   return <div className="composer-surface new-chat-input-container" style={hidden ? { display: "none" } : undefined}>
     <div className="new-chat-input-area">
       <span className="composer-ornament" aria-hidden="true">
-        <span className="composer-ornament-band"><span className="composer-ornament-cap" /><span className="composer-ornament-body" /><span className="composer-ornament-cap right" /></span>
-        <span className="composer-ornament-corner top-left" /><span className="composer-ornament-corner top-right" />
-        <span className="composer-ornament-corner bottom-left" /><span className="composer-ornament-corner bottom-right" />
+        {["top", "bottom-left", "bottom-right"].map(position => (
+          <span key={position} className={`composer-ornament-band ${position}`}>
+            {position !== "bottom-left" && <span className="composer-ornament-cap" />}
+            <span className="composer-ornament-body" />
+            {position !== "bottom-right" && <span className="composer-ornament-cap right" />}
+          </span>
+        ))}
+        <span className="composer-ornament-corner left" /><span className="composer-ornament-corner right" />
         <span className="composer-ornament-edging top" /><span className="composer-ornament-edging bottom" />
       </span>
       <div className="composer-copy sessions-chat-editor">

@@ -199,6 +199,7 @@ async def test_rename_updates_catalog_name_and_strips_manifest(
 ) -> None:
     service, workspace = catalog_service
     session = await service.create(SessionCreateRequest(title="原名"))
+    sibling = await service.create(SessionCreateRequest(title="新名"))
 
     catalog = SessionCatalogService(session_service=service)
     await _submit_catalog_intent(
@@ -211,6 +212,7 @@ async def test_rename_updates_catalog_name_and_strips_manifest(
 
     assert updated.title == "新名"
     assert updated.title_source == "user"
+    assert (await service.get(sibling.session_id)).title == updated.title
     # 权威显示名已进 catalog。
     assert workspace.node(session.session_id).name == "新名"
     # manifest 保持剥离形态（不再回写 title）。
@@ -223,6 +225,8 @@ async def test_auto_title_command_updates_sqlite_title_source(
 ) -> None:
     service, workspace = catalog_service
     session = await service.create(SessionCreateRequest())
+    sibling = await service.create(SessionCreateRequest(title="由首条消息生成"))
+    workspace.create_folder("由首条消息生成")
     catalog = SessionCatalogService(session_service=service)
 
     await catalog.operations.start()
@@ -238,6 +242,7 @@ async def test_auto_title_command_updates_sqlite_title_source(
     assert result.outcome == "applied"
     assert result.session.title == "由首条消息生成"
     assert result.session.title_source == "auto"
+    assert (await service.get(sibling.session_id)).title_source == "user"
     assert workspace.node(session.session_id).title_source == "auto"
     manifest = workspace.manifest(session.session_id)
     assert "title_source" not in manifest
@@ -249,6 +254,7 @@ async def test_move_session_uses_logical_relocation(catalog_service) -> None:
     service, workspace = catalog_service
     parent = await service.create(SessionCreateRequest(title="父会话"))
     session = await service.create(SessionCreateRequest(title="待移动"))
+    await service.create(SessionCreateRequest(title=session.title, folder_id=parent.session_id))
     manifest_before = workspace.manifest(session.session_id)
     session_dir = workspace.session_dir(session.session_id)
     catalog = SessionCatalogService(session_service=service)

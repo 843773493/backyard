@@ -7,12 +7,17 @@ from pathlib import Path
 
 from app.core.session_catalog_store._schema import (
     _CATALOG_METADATA_TABLE_DDL,
+    _CREATION_RECORDS_TABLE_DDL,
+    _FORK_SOURCE_CAPTURES_TABLE_DDL,
     _NAVIGATION_QUEUE_DDLS,
     _NAVIGATION_QUEUE_SCHEMA_OBJECTS,
     _NAVIGATION_REVISION_TRIGGER_DDLS,
     _NODES_TABLE_DDL,
     _REQUIRED_NAVIGATION_REVISION_TRIGGERS,
     _REQUIRED_TABLES,
+    _WORKSPACE_COPY_DDLS,
+    _WORKSPACE_COPY_OBJECTS,
+    _WORKSPACE_COPY_TABLES,
 )
 from app.core.session_catalog_store.contracts import CatalogMaintenanceRequiredError
 from app.core.session_catalog_store.diagnostics import catalog_failure
@@ -39,6 +44,8 @@ def require_catalog_schema(
         for table in _REQUIRED_TABLES
         if table not in present
     ]
+    if current >= 17:
+        missing.extend(table for table in _WORKSPACE_COPY_TABLES if table not in present)
     if missing:
         error = RuntimeError(
             f"{database_label} 缺表，拒绝以空表重建（库被外部改写）: "
@@ -67,6 +74,7 @@ def require_catalog_schema(
     if (
         node_columns & old_selection_columns != old_selection
         or (current >= 15 and "archived_at" not in node_columns)
+        or (current >= 16 and "model_cache_affinity_id" not in creation_columns)
         or not {"title_source", "session_kind",
              "context_source_session_id", "generation_origin_json", "updated_at"}
         <= node_columns
@@ -141,10 +149,17 @@ def require_catalog_schema(
             canonical.execute(trigger_ddl)
         for queue_ddl in _NAVIGATION_QUEUE_DDLS:
             canonical.execute(queue_ddl)
+        journal_objects = _NAVIGATION_QUEUE_SCHEMA_OBJECTS
+        if current >= 17:
+            canonical.execute(_CREATION_RECORDS_TABLE_DDL)
+            canonical.execute(_FORK_SOURCE_CAPTURES_TABLE_DDL)
+            for copy_ddl in _WORKSPACE_COPY_DDLS:
+                canonical.execute(copy_ddl)
+            journal_objects += ("session_creation_records", "fork_source_captures", *_WORKSPACE_COPY_OBJECTS)
         canonical_queue_sql = {
             str(row[0]): str(row[1]) for row in canonical.execute(
                 "SELECT name, sql FROM sqlite_master WHERE type IN ('table', 'index')"
-            ) if row[0] in _NAVIGATION_QUEUE_SCHEMA_OBJECTS
+            ) if row[0] in journal_objects
         }
         canonical_trigger_sql = {
             str(row[0]): str(row[1])
@@ -158,10 +173,10 @@ def require_catalog_schema(
     present_queue_sql = {
         str(row[0]): str(row[1]) for row in connection.execute(
             "SELECT name, sql FROM sqlite_master WHERE type IN ('table', 'index')"
-        ) if row[0] in _NAVIGATION_QUEUE_SCHEMA_OBJECTS
+        ) if row[0] in journal_objects
     }
     mismatched_queue_schema = [
-        name for name in _NAVIGATION_QUEUE_SCHEMA_OBJECTS
+        name for name in journal_objects
         if present_queue_sql.get(name) != canonical_queue_sql[name]
     ]
     if mismatched_queue_schema:

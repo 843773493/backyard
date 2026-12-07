@@ -21,6 +21,8 @@ from tests.support.communication.probe import WORKSPACE_ID
 
 REQUEST_ID = "communication-startup-ready"
 GATEWAY_ID = "gateway_11111111111111111111111111111111"
+GATEWAY_HEALTH = "/api/gateway/health"
+WORKSPACE_HEALTH = f"/api/v1/workspaces/{WORKSPACE_ID}/health"
 
 
 @dataclass
@@ -42,31 +44,33 @@ class StartupClock:
 class ReadyResponses:
     gateway_id: str = GATEWAY_ID
     workspace_id: str = WORKSPACE_ID
-    workspace_gateway_id: str = GATEWAY_ID
-    response_request_id: str = REQUEST_ID
-    statuses: list[str] = field(default_factory=lambda: ["offline", "ready"])
+    gateway_request_id: str = REQUEST_ID
+    workspace_request_id: str = REQUEST_ID
+    workspace_status: str = "ok"
+    workspace_http_statuses: list[int] = field(default_factory=lambda: [502, 503, 200])
     service_error: str = "backend 尚未监听"
     requests: list[httpx.Request] = field(default_factory=list)
     responses: list[httpx.Response] = field(default_factory=list)
     clock: StartupClock = field(default_factory=StartupClock)
 
-    async def respond(self, client: httpx.AsyncClient, method: str, path: str, **_kwargs: object) -> httpx.Response:
-        request = httpx.Request(method, client.base_url.join(path), headers=client.headers)
+    async def respond(self, client: httpx.AsyncClient, method: str, path: str, **kwargs: object) -> httpx.Response:
+        request = client.build_request(method, path, headers=kwargs.get("headers"))
         self.requests.append(request)
         assert request.headers["X-Local-Token"] == "communication-ready-token"
         assert request.headers["X-Request-ID"] == REQUEST_ID
-        if request.url.path == "/api/gateway/health":
-            data = {"gateway_id": self.gateway_id}
+        if request.url.path == GATEWAY_HEALTH:
+            status = 200
+            request_id = self.gateway_request_id
+            data = {"data": {"gateway_id": self.gateway_id}, "request_id": request_id}
         else:
-            assert request.url.path == "/api/gateway/workspaces"
-            assert request.url.params["check_health"] == "true"
-            status = self.statuses.pop(0) if len(self.statuses) > 1 else self.statuses[0]
-            data = {"items": [{
-                "connection_kind": "local", "workspace_id": self.workspace_id,
-                "gateway_id": self.workspace_gateway_id,
-                "status": status, "services": {"workspace_api": {"status": status, "error": self.service_error}},
-            }]}
-        response = httpx.Response(200, request=request, json={"data": data, "request_id": self.response_request_id}, headers={"X-Request-ID": self.response_request_id})
+            assert request.url.path == WORKSPACE_HEALTH and not request.url.params
+            assert request.headers["X-BoxTeam-Target-Gateway-Id"] == GATEWAY_ID
+            status = self.workspace_http_statuses.pop(0) if len(self.workspace_http_statuses) > 1 else self.workspace_http_statuses[0]
+            request_id = self.workspace_request_id
+            data = {"workspace_id": self.workspace_id, "status": self.workspace_status} if status == 200 else {
+                "detail": self.service_error, "request_id": request_id,
+            }
+        response = httpx.Response(status, request=request, json=data, headers={"X-Request-ID": request_id})
         self.responses.append(response)
         return response
 
@@ -93,21 +97,22 @@ async def test_ready_gateway_does_not_skip_unreachable_source_backend(ready_resp
     client = GatewayCommunicationClient(gateway_url="http://gateway-ready.test", timeout_seconds=1)
     await client.wait_ready(gateway_id=GATEWAY_ID, workspace_id=WORKSPACE_ID)
     assert [request.url.path for request in ready_responses.requests] == [
-        "/api/gateway/health", "/api/gateway/workspaces", "/api/gateway/workspaces",
+        GATEWAY_HEALTH, WORKSPACE_HEALTH, WORKSPACE_HEALTH, WORKSPACE_HEALTH,
     ]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("drift", ["gateway", "workspace", "workspace_owner", "request_id"])
+@pytest.mark.parametrize("drift", ["gateway", "workspace", "workspace_request_id", "gateway_request_id"])
 async def test_startup_ready_rejects_identity_drift(ready_responses: ReadyResponses, drift: str) -> None:
     if drift == "gateway":
         ready_responses.gateway_id = "gateway_" + "2" * 32
     elif drift == "workspace":
         ready_responses.workspace_id = "00000000-0000-4000-8000-000000000002"
-    elif drift == "workspace_owner":
-        ready_responses.workspace_gateway_id = "gateway_" + "2" * 32
+    elif drift == "workspace_request_id":
+        ready_responses.workspace_http_statuses = [200]
+        ready_responses.workspace_request_id = "other-request"
     else:
-        ready_responses.response_request_id = "other-request"
+        ready_responses.gateway_request_id = "other-request"
     client = GatewayCommunicationClient(gateway_url="http://gateway-ready.test", timeout_seconds=1)
     with pytest.raises(RuntimeError, match="身份|request_id"):
         await client.wait_ready(gateway_id=GATEWAY_ID, workspace_id=WORKSPACE_ID)
@@ -117,10 +122,11 @@ async def test_startup_ready_rejects_identity_drift(ready_responses: ReadyRespon
 async def test_unreachable_source_backend_fails_with_bounded_diagnostic(
     ready_responses: ReadyResponses, caplog: pytest.LogCaptureFixture,
 ) -> None:
-    ready_responses.statuses = ["offline"]
+    ready_responses.workspace_http_statuses = [503]
     client = GatewayCommunicationClient(gateway_url="http://gateway-ready.test", timeout_seconds=0.1)
-    with pytest.raises(RuntimeError, match="workspace_id=.*stage=backend_readiness, status=offline"):
+    with pytest.raises(RuntimeError, match="workspace_id=.*stage=backend_readiness, status=503") as caught:
         await client.wait_ready(gateway_id=GATEWAY_ID, workspace_id=WORKSPACE_ID)
+    assert isinstance(caught.value.__cause__, httpx.HTTPStatusError)
     assert any(ready_responses.responses[-1].text in record.getMessage() for record in caplog.records)
 
 
@@ -129,7 +135,7 @@ def native_diagnostic(request: pytest.FixtureRequest) -> str:
     return request.param
 
 
-@pytest.mark.parametrize("endpoint", ["/api/gateway/health", "/api/gateway/workspaces"])
+@pytest.mark.parametrize("endpoint", [GATEWAY_HEALTH, WORKSPACE_HEALTH])
 @pytest.mark.parametrize("failure_type", [httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout])
 @pytest.mark.parametrize("with_request", [True, False])
 async def test_startup_transport_error_keeps_classification_and_original_diagnostic(
@@ -172,31 +178,33 @@ async def test_startup_transport_error_keeps_classification_and_original_diagnos
                 _ = caught.value.request
 
 
-@pytest.mark.parametrize("status_kind", ["offline", "invalid"])
+@pytest.mark.parametrize("status_kind", ["unreachable", "invalid"])
 async def test_startup_backend_diagnostic_is_logged_without_changing_readiness(
     ready_responses: ReadyResponses, caplog: pytest.LogCaptureFixture,
     native_diagnostic: str, status_kind: str,
 ) -> None:
-    ready_responses.statuses = ["offline" if status_kind == "offline" else native_diagnostic]
-    ready_responses.service_error = native_diagnostic
+    ready_responses.workspace_http_statuses = [502] if status_kind == "unreachable" else [200]
+    ready_responses.workspace_status = ready_responses.service_error = native_diagnostic
     client = GatewayCommunicationClient(gateway_url="http://gateway-ready.test", timeout_seconds=1)
     with pytest.raises(RuntimeError) as caught:
         await client.wait_ready(gateway_id=GATEWAY_ID, workspace_id=WORKSPACE_ID)
     public = str(caught.value)
     assert native_diagnostic not in public and "private" not in public
-    assert f"request_id={REQUEST_ID}" in public and caught.value.__cause__ is None
+    assert f"request_id={REQUEST_ID}" in public
     assert any(ready_responses.responses[-1].text in record.getMessage() for record in caplog.records)
-    if status_kind == "offline":
-        assert "恢复等待超时" in public and "stage=backend_readiness, status=offline" in public
+    if status_kind == "unreachable":
+        assert "恢复等待超时" in public and "stage=backend_readiness, status=502" in public
+        assert isinstance(caught.value.__cause__, httpx.HTTPStatusError)
     else:
+        assert caught.value.__cause__ is None
         assert "stage=backend_status_validation, status_type=str" in public
         assert len(ready_responses.responses) == 2
 
 
-@pytest.mark.parametrize("endpoint", ["/api/gateway/health", "/api/gateway/workspaces"])
+@pytest.mark.parametrize(("endpoint", "status"), [(GATEWAY_HEALTH, 503), (WORKSPACE_HEALTH, 403), (WORKSPACE_HEALTH, 503)])
 async def test_startup_http_failure_preserves_response_and_does_not_retry(
     ready_responses: ReadyResponses, monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture, native_diagnostic: str, endpoint: str,
+    caplog: pytest.LogCaptureFixture, native_diagnostic: str, endpoint: str, status: int,
 ) -> None:
     failed_responses: list[httpx.Response] = []
 
@@ -204,7 +212,8 @@ async def test_startup_http_failure_preserves_response_and_does_not_retry(
         if client.base_url.join(path).path != endpoint:
             return await ready_responses.respond(client, method, path, **kwargs)
         request = httpx.Request(method, client.base_url.join(path), headers=client.headers)
-        response = httpx.Response(503, request=request, text=native_diagnostic)
+        # 无可信 request_id 的 503 不当作原 Workspace 的临时就绪结果。
+        response = httpx.Response(status, request=request, text=native_diagnostic)
         failed_responses.append(response)
         return response
 
@@ -219,12 +228,12 @@ async def test_startup_http_failure_preserves_response_and_does_not_retry(
     assert isinstance(original, httpx.HTTPStatusError) and original.response is caught.value.response
     public = str(caught.value)
     assert native_diagnostic not in public and "private" not in public
-    assert f"path={endpoint}" in public and "stage=http_response, status=503" in public
+    assert f"path={endpoint}" in public and f"stage=http_response, status={status}" in public
     assert any(record.exc_info and record.exc_info[1] is original for record in caplog.records)
     assert any(native_diagnostic in record.getMessage() for record in caplog.records)
 
 
-@pytest.mark.parametrize("endpoint", ["/api/gateway/health", "/api/gateway/workspaces"])
+@pytest.mark.parametrize("endpoint", [GATEWAY_HEALTH, WORKSPACE_HEALTH])
 async def test_startup_transient_connection_failure_retries_original_target(
     ready_responses: ReadyResponses, monkeypatch: pytest.MonkeyPatch, endpoint: str,
 ) -> None:
@@ -232,7 +241,7 @@ async def test_startup_transient_connection_failure_retries_original_target(
 
     async def transient(client, method, path, **kwargs):
         if client.base_url.join(path).path == endpoint and not original_requests:
-            request = httpx.Request(method, client.base_url.join(path), headers=client.headers)
+            request = client.build_request(method, path, headers=kwargs.get("headers"))
             original_requests.append(request)
             raise httpx.ConnectError("临时连接失败", request=request)
         return await ready_responses.respond(client, method, path, **kwargs)
@@ -242,17 +251,17 @@ async def test_startup_transient_connection_failure_retries_original_target(
     await client.wait_ready(gateway_id=GATEWAY_ID, workspace_id=WORKSPACE_ID)
     retried = next(request for request in ready_responses.requests if request.url.path == endpoint)
     assert original_requests[0].url == retried.url and original_requests[0].headers == retried.headers
-    assert ready_responses.responses[-1].json()["data"]["items"][0]["status"] == "ready"
+    assert ready_responses.responses[-1].json()["status"] == "ok"
 
 
 async def test_startup_gateway_and_backend_share_one_deadline(
     ready_responses: ReadyResponses, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     budgets: list[float] = []
-    ready_responses.statuses = ["offline"]
+    ready_responses.workspace_http_statuses = [503]
 
     async def consume_gateway_budget(client, method, path, **kwargs):
-        if client.base_url.join(path).path == "/api/gateway/health":
+        if client.base_url.join(path).path == GATEWAY_HEALTH:
             ready_responses.clock.now += 0.75
         else:
             budgets.append(kwargs["timeout"])
@@ -260,6 +269,6 @@ async def test_startup_gateway_and_backend_share_one_deadline(
 
     monkeypatch.setattr(httpx.AsyncClient, "request", consume_gateway_budget)
     client = GatewayCommunicationClient(gateway_url="http://gateway-ready.test", timeout_seconds=1)
-    with pytest.raises(RuntimeError, match="stage=backend_readiness, status=offline"):
+    with pytest.raises(RuntimeError, match="stage=backend_readiness, status=503"):
         await client.wait_ready(gateway_id=GATEWAY_ID, workspace_id=WORKSPACE_ID)
     assert ready_responses.clock.now == 1 and budgets == pytest.approx([0.25, 0.15, 0.05])

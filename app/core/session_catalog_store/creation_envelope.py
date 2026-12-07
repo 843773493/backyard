@@ -53,7 +53,7 @@ def validate_creation_purpose_metadata(
     """校验创建 purpose 与 session kind/source 的唯一对应合同。"""
     kind = session_metadata["kind"]
     context_source_session_id = session_metadata["context_source_session_id"]
-    if purpose == "normal":
+    if purpose in ("normal", "workspace_copy"):
         valid = kind == "normal" and context_source_session_id is None
     elif purpose == "context_fork":
         valid = (

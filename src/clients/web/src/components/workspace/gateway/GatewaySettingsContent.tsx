@@ -64,8 +64,10 @@ export default function GatewaySettingsContent(props: GatewaySettingsContentProp
           onAddRemoteGatewayConnection={props.onAddRemoteGatewayConnection} onRefresh={props.onRefresh} onRemoteGatewayReconnected={props.onRemoteGatewayReconnected}
           onOpenConfiguration={props.onOpenConfiguration} onOpenLogs={props.onOpenLogs} />
       </> : props.page === 'credentials' ? <Devices apiPort={0} revision={props.revision} />
-        : props.page === 'runtime' ? <Runtime workspaces={props.workspaces} workspaceKey={runtimeWorkspaceId ? gatewayWorkspaceKey({ gatewayId: props.target.gateway_id, workspaceId: runtimeWorkspaceId }) : undefined} onStart={props.onStart} onStop={props.onStop}
-          onSafeRestart={props.onSafeRestart} onForceRestart={props.onForceRestart} />
+        : props.page === 'runtime' ? <>
+          <Runtime workspaces={props.workspaces} workspaceKey={runtimeWorkspaceId ? gatewayWorkspaceKey({ gatewayId: props.target.gateway_id, workspaceId: runtimeWorkspaceId }) : undefined} onStart={props.onStart} onStop={props.onStop}
+            onSafeRestart={props.onSafeRestart} onForceRestart={props.onForceRestart} />
+        </>
         : props.page === 'channels' ? <Channels key={JSON.stringify([props.target.gateway_id, props.target.gateway_connection_id])}
           target={{ gateway_id: props.target.gateway_id, gateway_connection_id: props.target.gateway_connection_id }} revision={props.revision}
           workspaces={props.workspaces} onShowActions={props.onShowConnectionActions} onOpenThread={props.onOpenChannelThread} />

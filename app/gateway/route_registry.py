@@ -22,6 +22,7 @@ from app.gateway.routes import (
     secrets,
     skill_sources,
     ui_assets,
+    workspace_migration,
     workspaces,
     workspaces_lifecycle,
     workspaces_managed,
@@ -38,6 +39,8 @@ from app.gateway.server.service_plugins import router as service_plugins_router
 from app.gateway.server.text_mutation import router as text_mutation_router
 from app.gateway.server.workspace_proxy import (
     native_download_bindings,
+)
+from app.gateway.server.workspace_proxy import (
     router as workspace_proxy_router,
 )
 
@@ -45,6 +48,7 @@ from app.gateway.server.workspace_proxy import (
 ROUTE_MODULES = (
     health_config,
     workspaces,
+    workspace_migration,
     federation,
     workspaces_managed,
     ui_assets,

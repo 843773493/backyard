@@ -1,8 +1,18 @@
 import { browserRuntimeFailure } from "../browserRuntime.js";
+import { PREVIEW_ORIGINS } from "./browserHtmlPreview.js";
 
 const CHECKPOINT_VERSION = 1;
 
 async function capturePageState(session, entry) {
+  const preview = entry.htmlPreview?.entry || entry.reopenHtml;
+  const currentUrl = entry.page.url();
+  if (preview || PREVIEW_ORIGINS.test(currentUrl)) {
+    return {
+      page_id: entry.pageId, title: preview || "", url: "about:blank", requested_url: "about:blank",
+      ...(preview && { reopen_html: preview }), created_at: entry.createdAt, scroll_x: 0, scroll_y: 0,
+      controls: [], session_storage: null,
+    };
+  }
   try {
     const pageState = await entry.page.evaluate(() => {
       // 本次同步采集内按父节点索引一次兄弟顺序；后一次采集必须重新读取DOM。
@@ -64,12 +74,15 @@ async function capturePageState(session, entry) {
         session_storage: sessionStorageState,
       };
     });
+    const url = entry.page.url();
+    const requestedUrl = entry.requestedUrl || url;
+    const internalPreview = PREVIEW_ORIGINS.test(url) || PREVIEW_ORIGINS.test(requestedUrl);
     return {
       page_id: entry.pageId,
       title: await entry.page.title(),
-      url: entry.page.url(),
-      requested_url: entry.requestedUrl || entry.page.url(),
-      navigation_error: entry.navigationError || null,
+      url: PREVIEW_ORIGINS.test(url) ? "about:blank" : url,
+      requested_url: internalPreview ? null : requestedUrl,
+      navigation_error: internalPreview ? null : entry.navigationError || null,
       created_at: entry.createdAt,
       ...pageState,
     };
@@ -80,11 +93,10 @@ async function capturePageState(session, entry) {
 
 export function checkpointRestoreUrl(pageState) {
   const actualUrl = pageState?.url;
-  if ((actualUrl === "chrome-error://chromewebdata/" || pageState?.navigation_error)
-    && pageState?.requested_url) {
-    return pageState.requested_url;
-  }
-  return actualUrl || pageState?.requested_url || "about:blank";
+  const requestedUrl = pageState?.requested_url;
+  const usableRequest = requestedUrl && !PREVIEW_ORIGINS.test(requestedUrl) ? requestedUrl : null;
+  if (actualUrl === "chrome-error://chromewebdata/" || PREVIEW_ORIGINS.test(actualUrl)) return usableRequest || "about:blank";
+  return (pageState?.navigation_error && usableRequest) || actualUrl || usableRequest || "about:blank";
 }
 
 /**
@@ -103,6 +115,8 @@ export async function captureBrowserCheckpoint(session) {
   let storageState;
   try {
     storageState = await session.context.storageState({ indexedDB: true });
+    storageState.origins = storageState.origins.filter(value => !PREVIEW_ORIGINS.test(`${value.origin}/`));
+    storageState.cookies = storageState.cookies.filter(value => !value.domain.endsWith(".boxteam-preview.invalid"));
   } catch (cause) {
     throw browserRuntimeFailure({ browserId: session.id, stage: "capture_context", cause });
   }
@@ -193,6 +207,7 @@ export async function restoreBrowserCheckpoint(session, checkpoint) {
           activate: false,
         });
         entry.createdAt = pageState.created_at;
+        entry.reopenHtml = pageState.reopen_html || null;
         entry.requestedUrl = pageState.requested_url;
         stage = "restore_navigation";
         await page.goto(restoreUrl, { waitUntil: "domcontentloaded" });

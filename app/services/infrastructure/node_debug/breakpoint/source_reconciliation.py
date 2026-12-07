@@ -159,6 +159,7 @@ class NodeDebugSourceReconciliation:
                                     f"清理失效 Inspector 断点失败: session_id={session_id}, "
                                     f"thread_id={thread_id}, breakpoint_id={breakpoint_id}"
                                 ),
+                                include_reason=False,
                             ),
                             actor="system",
                             result="error",

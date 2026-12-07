@@ -27,11 +27,13 @@ export class BrowserFrameFlow {
     this.now = now;
     this.schedule = schedule;
     this.cancel = cancel;
-    this.awaitingFrameId = null;
-    this.awaitingFrameSentAtClockMs = null;
+    this.awaitingFrame = null;
+    this.displayedFrame = null;
     this.pendingFrame = null;
     this.ackTimer = null;
     this.bufferRetryTimer = null;
+    this.lastSentBytes = 0;
+    this.lastSentAt = -Infinity;
     this.closed = false;
     this.framesSent = 0;
     this.framesSuperseded = 0;
@@ -56,17 +58,14 @@ export class BrowserFrameFlow {
   }
 
   acknowledge(frameId, metrics = {}) {
-    if (this.closed || frameId !== this.awaitingFrameId) {
+    if (this.closed || !this.awaitingFrame || frameId !== this.awaitingFrame.frameId) {
       return false;
     }
     this.clearAckTimer();
-    const frameSentAtClockMs = this.awaitingFrameSentAtClockMs;
-    this.awaitingFrameId = null;
-    this.awaitingFrameSentAtClockMs = null;
-    if (frameSentAtClockMs !== null) {
-      this.lastAckRttMs = Math.max(0, this.now() - frameSentAtClockMs);
-      this.maxAckRttMs = Math.max(this.maxAckRttMs, this.lastAckRttMs);
-    }
+    if (metrics.displayed === true) this.displayedFrame = this.awaitingFrame;
+    this.awaitingFrame = null;
+    this.lastAckRttMs = Math.max(0, this.now() - this.lastSentAt);
+    this.maxAckRttMs = Math.max(this.maxAckRttMs, this.lastAckRttMs);
     this.lastClientDecodeMs = finiteNonNegative(metrics.decodeMs);
     this.lastClientDrawMs = finiteNonNegative(metrics.drawMs);
     this.flushLatest();
@@ -80,7 +79,7 @@ export class BrowserFrameFlow {
    */
   snapshot() {
     return {
-      awaiting_frame_id: this.awaitingFrameId,
+      awaiting_frame_id: this.awaitingFrame?.frameId ?? null,
       has_pending_frame: this.pendingFrame !== null,
       frames_sent: this.framesSent,
       frames_superseded: this.framesSuperseded,
@@ -92,10 +91,16 @@ export class BrowserFrameFlow {
     };
   }
 
+  acknowledgedFrame(frameId) {
+    return this.displayedFrame?.frameId === frameId ? this.displayedFrame : null;
+  }
+
   discardPending() {
+    this.awaitingFrame = null;
+    this.displayedFrame = null;
     this.pendingFrame = null;
-    this.awaitingFrameId = null;
-    this.awaitingFrameSentAtClockMs = null;
+    this.lastSentBytes = 0;
+    this.lastSentAt = -Infinity;
     this.clearAckTimer();
     if (this.bufferRetryTimer !== null) {
       this.cancel(this.bufferRetryTimer);
@@ -122,32 +127,38 @@ export class BrowserFrameFlow {
   transmit(frame) {
     const encoded = this.encodeFrame(frame);
     this.socket.send(encoded, { binary: true });
+    this.lastSentBytes = encoded.byteLength;
+    this.lastSentAt = this.now();
     this.framesSent += 1;
-    this.awaitingFrameId = frame.frameId;
-    this.awaitingFrameSentAtClockMs = this.now();
+    this.awaitingFrame = frame;
     this.ackTimer = this.schedule(() => {
       this.ackTimer = null;
-      if (this.awaitingFrameId === null || this.closed) {
+      if (!this.awaitingFrame || this.closed) {
         return;
       }
       this.ackTimeouts += 1;
-      this.awaitingFrameId = null;
-      this.awaitingFrameSentAtClockMs = null;
+      this.awaitingFrame = null;
       this.flushLatest();
     }, this.ackTimeoutMs);
     this.ackTimer?.unref?.();
   }
 
   flushLatest() {
-    if (this.closed || this.awaitingFrameId !== null || this.pendingFrame === null) {
+    if (this.closed || this.awaitingFrame || this.pendingFrame === null) {
       return;
     }
     if (!this.isOpen()) {
       this.pendingFrame = null;
       return;
     }
-    if (this.socket.bufferedAmount > this.maxBufferedBytes) {
-      this.scheduleBufferRetry();
+    const delivery = this.pendingFrame.delivery;
+    // CDP 保留唯一重绘；在现有待发槽中合并高频帧，并保证最后一帧仍会发出。
+    const paceRemaining = delivery ? this.lastSentAt + Math.max(
+      delivery.intervalMs, this.lastSentBytes * 1000 / delivery.bytesPerSecond,
+    ) - this.now() : 0;
+    const retryDelay = Math.max(paceRemaining, this.socket.bufferedAmount > this.maxBufferedBytes ? this.bufferRetryMs : 0);
+    if (retryDelay > 0) {
+      this.scheduleBufferRetry(Math.ceil(retryDelay));
       return;
     }
     const frame = this.pendingFrame;
@@ -155,14 +166,14 @@ export class BrowserFrameFlow {
     this.transmit(frame);
   }
 
-  scheduleBufferRetry() {
+  scheduleBufferRetry(delay) {
     if (this.bufferRetryTimer !== null || this.closed) {
       return;
     }
     this.bufferRetryTimer = this.schedule(() => {
       this.bufferRetryTimer = null;
       this.flushLatest();
-    }, this.bufferRetryMs);
+    }, delay);
     this.bufferRetryTimer?.unref?.();
   }
 

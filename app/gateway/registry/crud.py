@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 from uuid import uuid4
 
 from app.core.failures import failure_detail
 from app.core.workspace_identity import validate_workspace_id
+from app.gateway.runtime.managed_backend import ManagedBackendOwner
 from app.gateway.runtime.workspace import WorkspaceRuntime
 
 from .core import (
@@ -37,6 +39,7 @@ class RegistryCrudMixin:
         runtime: WorkspaceRuntime | None = None,
         activate: bool = True,
         mutation_owner: str | None = None,
+        initial_owner: ManagedBackendOwner | None = None,
     ) -> WorkspaceTarget:
         if mutation_owner is not None and mutation_owner not in {
             "config",
@@ -49,6 +52,15 @@ class RegistryCrudMixin:
         }:
             raise ValueError(f"Gateway registry mutation owner 非法: {mutation_owner}")
         existing = self._targets.get(target.key)
+        if initial_owner is not None and (
+            existing is not None or runtime is not None or not target.managed
+            or target.connection_kind != "local" or target.gateway_id != self.gateway_id
+            or initial_owner.contract.gateway_id != self.gateway_id
+            or initial_owner.contract.workspace_ids != (target.workspace_id,)
+            or initial_owner.contract.backend_url != target.backend_url
+            or initial_owner.contract.owner_id in self._backend_owners
+        ):
+            raise ValueError("新工作区的初始 Backend owner 必须属于同一未登记本机目标")
         backend_owner = self.backend_owner(target.key) if existing is not None else None
         if existing is not None and backend_owner is not None:
             if backend_owner.lock.locked() or self.backend_topology_lock.locked():
@@ -117,6 +129,8 @@ class RegistryCrudMixin:
             self.invalidate_route(target.key)
         if activate or self._active_workspace is None:
             self._active_workspace = target.key
+        if initial_owner is not None:
+            self._backend_owners[initial_owner.contract.owner_id] = initial_owner
         self._save(owner=mutation_owner or target.owner)
         return target
 
@@ -166,11 +180,16 @@ class RegistryCrudMixin:
         if target is None:
             error = KeyError(f"未知 Gateway 工作区: {workspace_id}")
             raise KeyError(failure_detail(error, stage="gateway-workspace-remove", label="未知 Gateway 工作区")) from error
-        if not target.removable or target.system_default:
-            raise PermissionError(f"默认工作区不能删除: {target.name}")
+        if target.system_default:
+            raise PermissionError(f"请先将其他工作区设为默认: {target.name}")
+        if not target.removable:
+            raise PermissionError(f"此工作区不可移除: {target.name}")
         mutation_owner = owner or target.owner
         scope_owner = self._owner_scope(mutation_owner)
-        if scope_owner is not None and scope_owner != target.owner:
+        if scope_owner is not None and scope_owner != target.owner and not (
+            mutation_owner == "manual_crud" and target.owner == "system"
+            and target.connection_kind == "local" and target.managed
+        ):
             raise PermissionError(
                 "Gateway registry 删除不能越过 target owner: "
                 f"workspace_id={workspace_id}, current={target.owner}, "
@@ -204,60 +223,38 @@ class RegistryCrudMixin:
         if self._active_workspace == workspace_id:
             self._active_workspace = self._default_workspace_key()
         self._save(
-            owner=mutation_owner,
+            owner="registry" if mutation_owner == "manual_crud" and target.owner == "system" else mutation_owner,
             remote_gateway_connection_ids=target.remote_gateway_connection_ids
             if scope_owner == "remote_projection"
             else (),
         )
 
-    def remove_system_default_aliases(self, *, keep_workspace_id: WorkspaceSelector) -> None:
-        keep_workspace_id = self.workspace_key(keep_workspace_id)
-        for workspace_id, target in self._targets.items():
-            if (
-                workspace_id != keep_workspace_id
-                and target.system_default
-                and target.connection_kind == "local"
-            ):
-                self._assert_route_references_drained(workspace_id)
-        changed = False
-        for workspace_id, target in list(self._targets.items()):
-            if workspace_id == keep_workspace_id or not target.system_default:
-                continue
-            backend_owner = self.backend_owner(workspace_id)
-            if backend_owner is not None:
-                self.discard_stopped_backend_owner(backend_owner)
-            runtime = self._runtimes.get(workspace_id[1]) if target.connection_kind == "local" else None
-            if runtime is not None:
-                runtime.close()
-                self._runtimes.pop(workspace_id[1])
-            self.invalidate_route(workspace_id)
-            del self._targets[workspace_id]
-            self._route_signatures.pop(workspace_id, None)
-            changed = True
-        if self._active_workspace not in self._targets:
-            self._active_workspace = keep_workspace_id
-            changed = True
-        if changed:
-            self._save(owner="system")
+    async def set_default_workspace(self, workspace_id: str, expected_workspace_id: str) -> None:
+        """只提交默认角色，不替换路由、运行 owner 或当前激活选择。"""
+        async with self.backend_topology_lock:
+            current = self.local_default_workspace()
+            if current is None or current.workspace_id != expected_workspace_id:
+                raise ValueError("默认工作区已变化，请刷新后重新确认")
+            target = self.resolve((self.gateway_id, workspace_id))
+            if target is current:
+                return
+            if target.connection_kind != "local" or not target.managed:
+                raise PermissionError("仅当前 Gateway 的本机托管工作区可设为默认")
+            owner = self.backend_owner(target.key)
+            if (owner is None or owner.process is None or not owner.process.is_alive()
+                    or not target.desired_running or target.connection_error or not self.has_runtime(target.key)):
+                raise ValueError("工作区未就绪，不能设为默认")
+            removable = current.removable or (current.owner == "system" and current.managed)
+            staged = {**self._targets, current.key: replace(current, system_default=False, removable=removable),
+                      target.key: replace(target, system_default=True)}
 
-    def ensure_default_workspace_first(self) -> None:
-        if self._order_customized:
-            return
-        default_workspace_id = self._default_workspace_key()
-        if default_workspace_id is None:
-            return
-        first_workspace_id = next(iter(self._targets), None)
-        if first_workspace_id == default_workspace_id:
-            return
-        self._targets = {
-            default_workspace_id: self._targets[default_workspace_id],
-            **{
-                workspace_id: target
-                for workspace_id, target in self._targets.items()
-                if workspace_id != default_workspace_id
-            },
-        }
-        self._save(owner="system")
+            def publish() -> None:
+                # 代理仍可能持有原对象并结算引用计数。
+                current.system_default = False
+                current.removable = removable
+                target.system_default = True
+
+            self._save(targets=staged, publish=publish)
 
     def reorder(self, workspace_ids: list[WorkspaceKey]) -> None:
         workspace_ids = [self.workspace_key(value) for value in workspace_ids]
@@ -313,11 +310,9 @@ class RegistryCrudMixin:
         if target is None:
             error = KeyError(f"未知 Gateway 工作区: {workspace_id}")
             raise KeyError(failure_detail(error, stage="gateway-workspace-update", label="未知 Gateway 工作区")) from error
-        if target.owner not in {"manual", "system"} or (
-            target.owner == "system" and not target.system_default
-        ):
+        if target.owner not in {"manual", "system"}:
             raise PermissionError(
-                "Gateway manual CRUD 只能修改 manual target 或 system default target: "
+                "Gateway manual CRUD 只能修改 manual target 或本机初始登记: "
                 f"workspace_id={workspace_id}, owner={target.owner}"
             )
 
@@ -381,10 +376,8 @@ class RegistryCrudMixin:
         }.get(owner)
 
     def _default_workspace_key(self) -> WorkspaceKey | None:
-        for target in self._targets.values():
-            if target.system_default:
-                return target.key
-        return next(iter(self._targets), None)
+        default = self.local_default_workspace()
+        return default.key if default is not None else next(iter(self._targets), None)
 
     def _validate_parent_graph(self) -> None:
         for workspace_id in self._targets:

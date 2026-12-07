@@ -1,13 +1,31 @@
 import { describe, expect, test } from "bun:test";
 
 import { createMessageStreamState } from "./state";
-import { messageStreamToResponseItems } from "./responseProjection";
+import { hasNewMessageStreamOutput, messageStreamToResponseItems } from "./responseProjection";
 import { applyMessageStreamEvent } from "./eventReducer";
 import { applySnapshotState } from "./snapshotHydration";
 import { responseItemsToTimelineItems } from "../timeline/responseItems";
 import type { MessageStreamDataEvent } from "./types";
 
 describe("消息流响应投影排序", () => {
+  test("只有新出现的模型正文计入提醒，思考和同一块添字不计入", () => {
+    const owner = { session_id: "ses_1", thread_id: "thr_1", turn_id: "turn_1", turn_stream_id: "strm_1" };
+    const start = createMessageStreamState(owner.session_id, owner.turn_id, owner.turn_stream_id, "workspace::ses_1", owner.thread_id);
+    const append = (state: typeof start, block_id: string, carrier_type: string, text: string) => applyMessageStreamEvent(state, {
+      ...owner, event_id: String(state.lastEventSeq + 1), event_seq: state.lastEventSeq + 1,
+      type: "block.delta", payload: { block_id, carrier_type, text, operation: "append" },
+    });
+    const thought = append(start, "think", "reasoning", "先想一想");
+    const blank = append(thought, "body", "text", "\n");
+    const reply = append(blank, "body", "text", "开始回答");
+    const continued = append(reply, "body", "text", "，仍是原来这一条");
+    expect(hasNewMessageStreamOutput(start, thought)).toBe(false);
+    expect(hasNewMessageStreamOutput(thought, blank)).toBe(false);
+    expect(hasNewMessageStreamOutput(blank, reply)).toBe(true);
+    expect(hasNewMessageStreamOutput(reply, continued)).toBe(false);
+    expect(hasNewMessageStreamOutput(continued, append(continued, "next", "text", "另一条回复"))).toBe(true);
+  });
+
   test("媒体增量和快照保留原块，块完成不会冒充最终回答", () => {
     const identity = { session_id: "ses_1", thread_id: "thr_1", turn_id: "turn_1", turn_stream_id: "strm_1" };
     const image = { type: "image_url", image_url: { url: "https://example.test/image.png" } };

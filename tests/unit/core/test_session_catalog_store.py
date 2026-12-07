@@ -389,7 +389,7 @@ def test_store_initializes_wal_and_pragmas(store: SessionCatalogStore) -> None:
     )
     assert int(store.connection.execute("PRAGMA foreign_keys").fetchone()[0]) == 1
     assert int(store.connection.execute("PRAGMA busy_timeout").fetchone()[0]) == 5000
-    assert int(store.connection.execute("PRAGMA user_version").fetchone()[0]) == 15
+    assert int(store.connection.execute("PRAGMA user_version").fetchone()[0]) == 17
 
 
 def test_store_does_not_create_sessions_root(
@@ -426,7 +426,7 @@ def test_store_reopens_existing_database(
     second = SessionCatalogStore(database_path, sessions_root)
     try:
         assert second.get_node(folder_id).display_name == "持久文件夹"
-        assert int(second.connection.execute("PRAGMA user_version").fetchone()[0]) == 15
+        assert int(second.connection.execute("PRAGMA user_version").fetchone()[0]) == 17
     finally:
         second.close()
 
@@ -1066,8 +1066,8 @@ def test_fence_rejects_invalid_initial_state() -> None:
 def test_list_children_pagination(store: SessionCatalogStore) -> None:
     parent = store.create_folder(make_session_id(), WORKSPACE_ID, None, "分页父")
     child_ids = sorted(make_session_id() for _ in range(5))
-    for child_id in child_ids:
-        store.create_folder(child_id, WORKSPACE_ID, parent.node_id, "子节点")
+    for index, child_id in enumerate(child_ids):
+        store.create_folder(child_id, WORKSPACE_ID, parent.node_id, f"子节点 {index}")
 
     page1, cursor1, has_more1 = store.list_children(parent.node_id, limit=2)
     assert [node.node_id for node in page1] == child_ids[:2]
@@ -1094,8 +1094,8 @@ def test_list_children_cursor_stable_across_pages(
 ) -> None:
     parent = store.create_folder(make_session_id(), WORKSPACE_ID, None, "分页父")
     child_ids = sorted(make_session_id() for _ in range(7))
-    for child_id in child_ids:
-        store.create_folder(child_id, WORKSPACE_ID, parent.node_id, "子节点")
+    for index, child_id in enumerate(child_ids):
+        store.create_folder(child_id, WORKSPACE_ID, parent.node_id, f"子节点 {index}")
 
     collected: list[str] = []
     cursor: str | None = None
@@ -1114,9 +1114,9 @@ def test_list_children_exact_page_has_more_false(
     store: SessionCatalogStore,
 ) -> None:
     parent = store.create_folder(make_session_id(), WORKSPACE_ID, None, "分页父")
-    for _ in range(3):
+    for index in range(3):
         store.create_folder(
-            make_session_id(), WORKSPACE_ID, parent.node_id, "子节点"
+            make_session_id(), WORKSPACE_ID, parent.node_id, f"子节点 {index}"
         )
     items, cursor, has_more = store.list_children(parent.node_id, limit=3)
     assert len(items) == 3
@@ -1219,7 +1219,7 @@ def test_list_pending_subtree_delete_records_filters_terminal_states(
 ) -> None:
     """列出恢复入口只返回未终结（preparing/deleting/draining）的 record。"""
     first = build_delete_tree(store)
-    second = build_delete_tree(store)
+    second = build_delete_tree(store, root_name="另一删除根")
     create_subtree_record(store, key="del-preparing", root_node_id=first["root"])
     create_subtree_record(store, key="del-draining", root_node_id=second["root"])
     store.mark_subtree_deleting("del-preparing")
@@ -1473,6 +1473,7 @@ def create_record(
     store: SessionCatalogStore,
     *,
     key: str = "key-1",
+    workspace_id: str = WORKSPACE_ID,
     parent_node_id: str | None = None,
     display_name: str = "记录会话",
     created_at: datetime | None = None,
@@ -1485,7 +1486,7 @@ def create_record(
     moment = created_at or datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
     return store.create_or_get_creation_record(
         idempotency_key=key,
-        workspace_id=WORKSPACE_ID,
+        workspace_id=workspace_id,
         parent_node_id=parent_node_id,
         display_name=display_name,
         purpose=purpose,
@@ -1672,23 +1673,24 @@ def test_creation_record_session_id_unique_rejected_by_constraint(
     store: SessionCatalogStore,
 ) -> None:
     record = create_record(store, key="key-1")
-    with pytest.raises(sqlite3.IntegrityError):
+    with pytest.raises(sqlite3.IntegrityError, match=r"session_creation_records\.session_id"):
         store.connection.execute(
             "INSERT INTO session_creation_records ("
-            "session_creation_idempotency_key, session_id, main_thread_id, "
+            "session_creation_idempotency_key, session_id, model_cache_affinity_id, main_thread_id, "
             "workspace_id, parent_node_id, display_name, title_source, purpose, "
             "graph_id, graph_revision, graph_schema_hash, capability_profile_hash, "
             "session_metadata_json, created_at, "
             "storage_relative_locator, preimage_hash, parent_revision, "
             "state, abort_reason, record_created_at, record_updated_at) "
-            "VALUES ('key-2', ?, 'thr_" + "0" * 32 + "', ?, NULL, 'x', "
+            "VALUES ('key-2', ?, ?, 'thr_" + "0" * 32 + "', ?, NULL, 'x', "
             "'user', 'normal', ?, ?, ?, ?, '{}', ?, ?, 'p', NULL, 'preparing', NULL, ?, ?)",
             (
+                record.session_id,
                 record.session_id,
                 WORKSPACE_ID,
                 *TEST_THREAD_GRAPH_BINDING.as_tuple(),
                 record.created_at,
-                record.storage_relative_locator,
+                f"sessions/2026/06/01/{make_session_id()}",
                 record.record_created_at,
                 record.record_created_at,
             ),
@@ -1700,18 +1702,19 @@ def test_creation_record_locator_unique_rejected_by_constraint(
 ) -> None:
     record = create_record(store, key="key-1")
     other_session_id = make_session_id()
-    with pytest.raises(sqlite3.IntegrityError):
+    with pytest.raises(sqlite3.IntegrityError, match=r"session_creation_records\.storage_relative_locator"):
         store.connection.execute(
             "INSERT INTO session_creation_records ("
-            "session_creation_idempotency_key, session_id, main_thread_id, "
+            "session_creation_idempotency_key, session_id, model_cache_affinity_id, main_thread_id, "
             "workspace_id, parent_node_id, display_name, title_source, purpose, "
             "graph_id, graph_revision, graph_schema_hash, capability_profile_hash, "
             "session_metadata_json, created_at, "
             "storage_relative_locator, preimage_hash, parent_revision, "
             "state, abort_reason, record_created_at, record_updated_at) "
-            "VALUES ('key-2', ?, ?, ?, NULL, 'x', 'user', 'normal', ?, ?, ?, ?, '{}', ?, ?, "
+            "VALUES ('key-2', ?, ?, ?, ?, NULL, 'x', 'user', 'normal', ?, ?, ?, ?, '{}', ?, ?, "
             "'p', NULL, 'preparing', NULL, ?, ?)",
             (
+                other_session_id,
                 other_session_id,
                 record.main_thread_id,
                 WORKSPACE_ID,
@@ -1727,18 +1730,19 @@ def test_creation_record_locator_unique_rejected_by_constraint(
 def test_creation_record_state_check_rejected_by_constraint(
     store: SessionCatalogStore,
 ) -> None:
-    with pytest.raises(sqlite3.IntegrityError):
+    with pytest.raises(sqlite3.IntegrityError, match="state IN"):
         store.connection.execute(
             "INSERT INTO session_creation_records ("
-            "session_creation_idempotency_key, session_id, main_thread_id, "
+            "session_creation_idempotency_key, session_id, model_cache_affinity_id, main_thread_id, "
             "workspace_id, parent_node_id, display_name, title_source, purpose, "
             "graph_id, graph_revision, graph_schema_hash, capability_profile_hash, "
             "session_metadata_json, created_at, "
             "storage_relative_locator, preimage_hash, parent_revision, "
             "state, abort_reason, record_created_at, record_updated_at) "
-            "VALUES ('key-x', ?, ?, ?, NULL, 'x', 'user', 'normal', ?, ?, ?, ?, '{}', ?, ?, 'p', NULL, "
+            "VALUES ('key-x', ?, ?, ?, ?, NULL, 'x', 'user', 'normal', ?, ?, ?, ?, '{}', ?, ?, 'p', NULL, "
             "'paused', NULL, ?, ?)",
             (
+                make_session_id(),
                 make_session_id(),
                 make_thread_id(),
                 WORKSPACE_ID,
@@ -1778,20 +1782,20 @@ def test_publish_creation_record_publishes_node_and_record(
     assert published.abort_reason is None
 
 
-def test_model_cache_lineage_uses_local_fork_intent_after_source_deletion(store: SessionCatalogStore) -> None:
+def test_model_cache_affinity_is_frozen_through_forks_and_source_deletion(store: SessionCatalogStore) -> None:
     origin = create_record(store, key="origin")
     store.publish_creation_record("origin", expected_purpose="normal")
 
-    def fork(key: str, source: str, capture_owner: str) -> str:
+    def fork(key: str, source: str, capture_owner: str, *, workspace_id: str = WORKSPACE_ID) -> str:
         metadata = json.loads(origin.session_metadata_json)
         metadata.update(kind="context_fork", context_source_session_id=source)
         intent = {"source_session_id": source, "capture_decision": {"capture_owner": capture_owner}}
         record = create_record(
-            store, key=key, purpose="context_fork", display_name=key,
+            store, key=key, workspace_id=workspace_id, purpose="context_fork", display_name=key,
             session_metadata_json=serialize_session_creation_metadata(metadata),
             request_intent_json=json.dumps(intent, sort_keys=True, separators=(",", ":")),
             preimage_hash=compute_session_creation_preimage_hash(
-                workspace_id=WORKSPACE_ID, parent_node_id=None, title=key, purpose="context_fork",
+                workspace_id=workspace_id, parent_node_id=None, title=key, purpose="context_fork",
                 graph_binding=TEST_THREAD_GRAPH_BINDING, session_metadata=metadata, request_intent=intent,
             ),
         )
@@ -1800,14 +1804,20 @@ def test_model_cache_lineage_uses_local_fork_intent_after_source_deletion(store:
 
     child = fork("child", origin.session_id, "local")
     nested = fork("nested", child, "local")
-    imported = fork("imported", nested, "source_export")
-    assert store.model_cache_lineage_root(imported, workspace_id=WORKSPACE_ID) == imported
+    imported = fork("imported", nested, "source_export", workspace_id=OTHER_WORKSPACE_ID)
+    imported_child = fork("imported-child", imported, "local", workspace_id=OTHER_WORKSPACE_ID)
+    assert store.get_model_cache_affinity_id(origin.session_id, workspace_id=WORKSPACE_ID) == origin.session_id
+    assert store.get_model_cache_affinity_id(imported_child, workspace_id=OTHER_WORKSPACE_ID) == imported
+    with pytest.raises(ValueError, match="缺少已发布的模型缓存路由 ID"):
+        store.get_model_cache_affinity_id(imported, workspace_id=WORKSPACE_ID)
 
     create_subtree_record(store, root_node_id=origin.session_id)
     store.mark_subtree_deleting("del-key-1")
     store.record_drain_progress("del-key-1", origin.session_id)
     store.finish_subtree_delete("del-key-1")
-    assert store.model_cache_lineage_root(nested, workspace_id=WORKSPACE_ID) == origin.session_id
+    descendant = fork("after-delete", nested, "local")
+    assert store.get_model_cache_affinity_id(nested, workspace_id=WORKSPACE_ID) == origin.session_id
+    assert store.get_model_cache_affinity_id(descendant, workspace_id=WORKSPACE_ID) == origin.session_id
 
 
 def test_publish_creation_record_parent_revision_drift_rejected(
@@ -2222,7 +2232,7 @@ def test_store_rejects_same_name_no_op_navigation_revision_trigger_on_reopen(
 # ----------------------------------------------------------------------
 
 
-def build_delete_tree(store: SessionCatalogStore) -> dict[str, str]:
+def build_delete_tree(store: SessionCatalogStore, *, root_name: str = "删除根") -> dict[str, str]:
     """测试辅助：嵌套删除树（全部 active）并返回 id→kind 映射。
 
     root(folder)
@@ -2233,7 +2243,7 @@ def build_delete_tree(store: SessionCatalogStore) -> dict[str, str]:
     """
     ids: dict[str, str] = {}
     ids["root"] = store.create_folder(
-        make_session_id(), WORKSPACE_ID, None, "删除根"
+        make_session_id(), WORKSPACE_ID, None, root_name
     ).node_id
     ids["s1"] = create_session(
         store, parent_node_id=ids["root"], display_name="会话1"
@@ -3457,18 +3467,28 @@ def test_apply_navigation_mutation_move_and_sentinel(
     assert moved.revision == 2
 
 
-def test_apply_navigation_mutation_rejects_duplicate_sibling_name(
+def test_folder_names_are_unique_only_at_destination_parent(
     store: SessionCatalogStore,
 ) -> None:
     parent = store.create_folder(make_session_id(), WORKSPACE_ID, None, "父")
     store.create_folder(make_session_id(), WORKSPACE_ID, parent.node_id, "同名")
-    other = store.create_folder(
-        make_session_id(), WORKSPACE_ID, parent.node_id, "另一个"
-    )
-    with pytest.raises(RuntimeError, match="同名兄弟冲突"):
+    with pytest.raises(RuntimeError, match="同名会话文件夹"):
+        store.create_folder(make_session_id(), WORKSPACE_ID, parent.node_id, "同名")
+
+    other = store.create_folder(make_session_id(), WORKSPACE_ID, parent.node_id, "另一个")
+    with pytest.raises(RuntimeError, match="同名会话文件夹"):
         store.apply_navigation_mutation(
             other.node_id, expected_revision=1, new_display_name="同名"
         )
+    root_folder = store.create_folder(make_session_id(), WORKSPACE_ID, None, "同名")
+    with pytest.raises(RuntimeError, match="同名会话文件夹"):
+        store.apply_navigation_mutation(
+            root_folder.node_id, expected_revision=1, new_parent_node_id=parent.node_id
+        )
+    moved = store.apply_navigation_mutation(
+        root_folder.node_id, expected_revision=1, new_parent_node_id=parent.node_id, new_display_name="可用名称"
+    )
+    assert (moved.parent_node_id, moved.display_name) == (parent.node_id, "可用名称")
 
 
 def test_apply_navigation_mutation_cycle_rejected(
@@ -3950,3 +3970,116 @@ async def test_catalog_changes_subscribe_before_first_snapshot_and_coalesce(stor
         assert store.current_generation() == 3
     finally:
         await changes.aclose()
+
+
+@pytest.mark.asyncio
+async def test_workspace_copy_publishes_archived_branch_with_original_receipts(
+    store: SessionCatalogStore, sessions_root: Path,
+) -> None:
+    from app.core.session_catalog_store.workspace_copy import CopyDirectoryNode
+    from app.core.session_creation import SessionCreationService
+
+    owner = SessionCreationService(store=store, sessions_root=sessions_root, workspace_id=WORKSPACE_ID)
+    source_parent, source_folder, source_child = [make_session_id() for _ in range(3)]
+    existing = store.create_folder(make_session_id(), WORKSPACE_ID, None, "导入")
+    options = dict(
+        operation_id="catalog-copy", workspace_id=WORKSPACE_ID,
+        source_workspace_id=OTHER_WORKSPACE_ID, source_catalog_revision=12, source_scope_json="frozen",
+        folder_name="导入", nodes=[
+            CopyDirectoryNode(source_parent, None, "同名会话", 1, make_thread_id(), JUNE_1),
+            CopyDirectoryNode(source_folder, source_parent, "子目录", 1, None, None),
+            CopyDirectoryNode(source_child, source_folder, "下一层", 1, make_thread_id(), JUNE_1),
+        ],
+    )
+    root = store.begin_workspace_copy(**options)
+    assert root.catalog_revision is None
+    root = store.publish_workspace_copy_folder(root.target_node_id, workspace_id=WORKSPACE_ID)
+    assert store.get_node(existing.node_id).display_name == "导入"
+    assert store.get_node(root.target_node_id).display_name == "导入 (2)"
+    assert store.workspace_copy_progress("catalog-copy", workspace_id=WORKSPACE_ID, after_revision=None) == (
+        root.catalog_revision, 0, 2, False,
+    )
+    assert store.begin_workspace_copy(**options) == root
+    with pytest.raises(RuntimeError, match="不能修改来源"):
+        store.begin_workspace_copy(**{**options, "source_scope_json": "different"})
+
+    async def prepare(source_id):
+        entry = store.workspace_copy_entry("catalog-copy", source_id)
+        return await owner.prepare(
+            idempotency_key=entry.target_node_id, title=entry.display_name,
+            parent_node_id=entry.target_parent_id, purpose="workspace_copy", graph_binding=TEST_THREAD_GRAPH_BINDING,
+            session_metadata={
+                "kind": "normal", "delegation": None, "generation_origin": None,
+                "current_agent_id": "default", "current_model_plan_id": "default",
+                "context_source_session_id": None,
+            },
+        )
+
+    parent = await prepare(source_parent)
+    with pytest.raises(KeyError):
+        store.get_node(parent.session_id)
+    with pytest.raises(ValueError, match="验证本次已完成"):
+        await owner.publish_prepared(parent)
+    await owner.publish_prepared(parent, verify_workspace_copy=lambda _: None)
+    receipt = store.workspace_copy_entry("catalog-copy", source_parent)
+    assert receipt.catalog_revision == store.current_navigation_revision()
+    assert store.workspace_copy_progress(
+        "catalog-copy", workspace_id=WORKSPACE_ID, after_revision=root.catalog_revision,
+    ) == (receipt.catalog_revision, 1, None, False)
+    assert store.get_node(parent.session_id).archived_at == JUNE_1.isoformat()
+    assert store.get_model_cache_affinity_id(parent.session_id, workspace_id=WORKSPACE_ID) == parent.session_id
+    folder = store.workspace_copy_entry("catalog-copy", source_folder)
+    store.publish_workspace_copy_folder(folder.target_node_id, workspace_id=WORKSPACE_ID)
+    with pytest.raises(RuntimeError, match="先恢复归档"):
+        create_session(store, parent_node_id=folder.target_node_id)
+    child = await prepare(source_child)
+    await owner.publish_prepared(child, verify_workspace_copy=lambda _: None)
+    assert store.get_node(child.session_id).archived_at == JUNE_1.isoformat()
+    assert store.get_node(child.session_id).parent_node_id == folder.target_node_id
+    first = store.workspace_copy_entry("catalog-copy", source_child)
+    store.set_node_state(child.session_id, "deleting")
+    assert store.workspace_copy_entry("catalog-copy", source_child) == first
+    assert store.get_node(child.session_id).state == "deleting"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("conflict", ["cancel", "moved_ancestor"])
+async def test_workspace_copy_checks_cancel_and_entire_ancestor_chain_at_commit(
+    store: SessionCatalogStore, sessions_root: Path, conflict: str,
+) -> None:
+    from app.core.session_catalog_store.workspace_copy import CopyDirectoryNode
+    from app.core.session_creation import SessionCreationService
+
+    owner = SessionCreationService(store=store, sessions_root=sessions_root, workspace_id=WORKSPACE_ID)
+    source_folder, source_session = make_session_id(), make_session_id()
+    root = store.begin_workspace_copy(
+        operation_id="copy-conflict", workspace_id=WORKSPACE_ID, source_workspace_id=OTHER_WORKSPACE_ID,
+        source_catalog_revision=1, source_scope_json="frozen", folder_name="导入",
+        nodes=[CopyDirectoryNode(source_folder, None, "文件夹", 1, None, None),
+               CopyDirectoryNode(source_session, source_folder, "会话", 1, make_thread_id(), None)],
+    )
+    store.publish_workspace_copy_folder(root.target_node_id, workspace_id=WORKSPACE_ID)
+    folder = store.workspace_copy_entry("copy-conflict", source_folder)
+    store.publish_workspace_copy_folder(folder.target_node_id, workspace_id=WORKSPACE_ID)
+    target = store.workspace_copy_entry("copy-conflict", source_session)
+    prepared = await owner.prepare(
+        idempotency_key=target.target_node_id, title=target.display_name,
+        parent_node_id=target.target_parent_id, purpose="workspace_copy", graph_binding=TEST_THREAD_GRAPH_BINDING,
+        session_metadata={
+            "kind": "normal", "delegation": None, "generation_origin": None,
+            "current_agent_id": "default", "current_model_plan_id": "default", "context_source_session_id": None,
+        },
+    )
+    if conflict == "cancel":
+        store.cancel_workspace_copy("copy-conflict", workspace_id=WORKSPACE_ID)
+        assert store.workspace_copies_to_abort(workspace_id=WORKSPACE_ID, before="") == [
+            ("copy-conflict", source_session, "会话导入已取消"),
+        ]
+    else:
+        other = store.create_folder(make_session_id(), WORKSPACE_ID, None, "其它位置")
+        store.move_node(root.target_node_id, other.node_id)
+    with pytest.raises(RuntimeError, match="目标父级|导入已取消"):
+        await owner.publish_prepared(prepared, verify_workspace_copy=lambda _: None)
+    with pytest.raises(KeyError):
+        store.get_node(prepared.session_id)
+    assert store.workspace_copy_entry("copy-conflict", source_session).catalog_revision is None

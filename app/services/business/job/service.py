@@ -238,6 +238,7 @@ class JobService:
         self._input_owner = input_owner
         self._dispatch_guard = dispatch_guard
         self._model_retry_delay = model_retry_delay
+        self._observe_handoff: Callable[[str, str, str | None], None] | None = None
         self._queue_retry_handles: dict[tuple[str, str], asyncio.TimerHandle] = {}
         self._pending_requests = JobPendingRequestService(
             pending_queue=self._pending_queue,
@@ -1367,7 +1368,15 @@ class JobService:
         await run_cleanup_shielded(converge)
         return persisted
 
+    def bind_thread_handoff_observer(self, observe: Callable[[str, str, str | None], None]) -> None:
+        self._observe_handoff = observe
+
+    def thread_has_execution_slot(self, session_id: str, thread_id: str) -> bool:
+        return (session_id, thread_id) in self._thread_current_job
+
     def _start_job_task(self, job: JobState) -> None:
+        if self._observe_handoff is not None:
+            self._observe_handoff(job.session_id, job.thread_id, None)
         loop = asyncio.get_running_loop()
 
         def _task_done_callback(task):
@@ -1492,11 +1501,14 @@ class JobService:
             self._control_service.notify_changed(finished_job.session_id, finished_job.thread_id)
         if finished_job.queue_record is None:
             raise RuntimeError("执行终态派发缺少原队列身份")
-        await self._dispatch_next_queued_execution(
+        started = await self._dispatch_next_queued_execution(
             finished_job.session_id,
             thread_id=finished_job.thread_id,
             completed_execution_id=finished_job.queue_record.cursor.admission.execution_id,
         )
+        if (not started and self._observe_handoff is not None
+                and not self.thread_has_execution_slot(finished_job.session_id, finished_job.thread_id)):
+            self._observe_handoff(finished_job.session_id, finished_job.thread_id, finished_job.job_id)
 
     async def _finalize_failed_job(self, job: JobState, error: Exception, failure_message: str) -> None:
         code = getattr(error, "code", None)

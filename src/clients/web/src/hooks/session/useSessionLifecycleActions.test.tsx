@@ -62,25 +62,10 @@ function state(value: Session) {
     currentSession: value,
     sessions: [value],
     sessionGatewayWorkspaceById: new Map([[CACHE_KEY, WORKSPACE_ID]]),
-    unreadSessionKeys: new Set([CACHE_KEY]),
   });
 }
 
-describe("会话已读状态", () => {
-  test("用户打开会话时清除未读蓝标", () => {
-    const currentSession = session();
-    const mounted = mountSessionLifecycleActions({
-      apiPort: 8014,
-      currentSession,
-      workspaceId: WORKSPACE_ID,
-      state: state(currentSession),
-    });
-
-    mounted.actions.selectSession(SESSION_ID);
-
-    expect(mounted.state().unreadSessionKeys.has(CACHE_KEY)).toBe(false);
-  });
-
+describe("会话选择", () => {
   test("重复打开当前会话不会重启历史加载", () => {
     const currentSession = session();
     let abortCount = 0;
@@ -98,7 +83,6 @@ describe("会话已读状态", () => {
 
     expect(abortCount).toBe(0);
     expect(mounted.state().sessionHistoryReloadNonce).toBe(0);
-    expect(mounted.state().unreadSessionKeys.has(CACHE_KEY)).toBe(false);
   });
 
   test("可以用目录节点返回的会话摘要立即打开尚未加载到列表的会话", () => {
@@ -657,14 +641,12 @@ describe("会话生命周期写动作的竞态与失败补偿", () => {
     const initial = raceState(sesA, [sesA, sesB]);
     const deletedKey = sessionScopeKey(RACE_WORKSPACE, sesA.session_id);
     initial.eventQueuesBySession.set(deletedKey, []);
-    initial.unreadSessionKeys = new Set([deletedKey]);
     const { state: readState, actions } = mountLifecycle(sesA, initial);
     await actions.deleteSession(sesA.session_id);
 
     // 抢占分支在删除请求发出前就切走了当前会话，它同样必须清空被删会话的缓存。
     expect(readState().currentSession?.session_id).toBe("ses_b");
     expect(readState().eventQueuesBySession.has(deletedKey)).toBe(false);
-    expect(readState().unreadSessionKeys.has(deletedKey)).toBe(false);
   });
 
   test("W7 选择不存在的会话时显式失败且不产生切换副作用", () => {

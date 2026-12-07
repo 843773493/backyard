@@ -39,6 +39,10 @@ class SessionForkTransportProtocol(Protocol):
 class WorkspaceSessionContextAccessError(RuntimeError):
     """模型可通过修正目标标识或提醒用户来处理的跨工作区访问错误。"""
 
+    def __init__(self, message: str, *, owner_rejected: bool = False) -> None:
+        super().__init__(message)
+        self.owner_rejected = owner_rejected
+
 
 class ForkTargetAgentUnavailableError(ClientStateConflictError):
     """目标 owner 在写入创建意图前拒绝了 Agent 选择。"""

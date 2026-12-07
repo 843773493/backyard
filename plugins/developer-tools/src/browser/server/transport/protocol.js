@@ -301,7 +301,14 @@ export function parseClientMessage(raw) {
     && !["elements", "console", "network", "all"].includes(message.panel)) {
     rejectUnknownValue("未知 debugSnapshot.panel", message.panel);
   }
+  if (message.type === "captureScreenshot") {
+    assertPositiveInteger(message.frameId, "frameId");
+    if (typeof message.pageId !== "string" || !message.pageId) throw new Error("截图缺少可见页面");
+  }
   if (message.type === "frameAck") {
+    if (message.displayed !== undefined && typeof message.displayed !== "boolean") {
+      throw new Error("frameAck.displayed 必须是 boolean");
+    }
     assertPositiveInteger(message.frameId, "frameId");
     assertOptionalNonNegativeNumber(message.decodeMs, "decodeMs");
     assertOptionalNonNegativeNumber(message.drawMs, "drawMs");
@@ -354,6 +361,7 @@ export function encodeBinaryFrame(frame) {
     frameId: frame.frameId,
     browserId: frame.browserId,
     pageId: frame.pageId,
+    documentRevision: frame.documentRevision,
     width: frame.width,
     height: frame.height,
     pixelWidth: frame.pixelWidth || frame.width,

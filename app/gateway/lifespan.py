@@ -561,10 +561,8 @@ async def _lifespan_owned(
             registry=registry,
             http_client=app.state.http_client,
         )
-        default_workspace_id = next(
-            (target.workspace_id for target in registry.targets() if target.system_default),
-            "",
-        )
+        default_target = registry.local_default_workspace()
+        default_workspace_id = default_target.workspace_id if default_target is not None else ""
         active_workspace_id = registry.active_workspace
         active_workspace_target = (
             registry.resolve(active_workspace_id)

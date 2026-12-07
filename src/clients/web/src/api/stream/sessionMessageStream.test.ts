@@ -13,7 +13,7 @@ function subscribe(port: number, sessionId: string, threadId: string,
   subscriptions.push(controller);
   return streamThreadTranscript(port, { sessionId, threadId, workspaceId: null }, {
     signal: controller.signal, cursor: () => null, onHistoryVersion: () => {}, onEvent: () => {},
-    onDisconnected: () => {}, ...options,
+    onDisconnected: () => {}, onSettled: () => {}, ...options,
   });
 }
 

@@ -54,7 +54,12 @@ class SearchToolsInput(BaseModel):
 
 SEARCH_TOOLS_TOOL = StructuredTool(
     name=TOOL_DISCOVERY_NAME, args_schema=SearchToolsInput,
-    description="按任务 query 搜索扩展工具，或用 tool_ids 读取完整定义。二者互斥。结果包含完整参数契约、策略、版本和实际调用入口；needs_read 须先用普通文件工具读取 read_path 的完整定义。只发现，不执行。续页须保持原查询和响应限制。",
+    description=(
+        "当前请求直接提供的工具按其参数定义调用，无需搜索。"
+        "本工具仅用于发现未直接提供的扩展工具：按任务 query 搜索，或用 tool_ids 读取完整定义，二者互斥。"
+        "结果包含完整参数契约、策略、版本和实际调用入口；needs_read 须先用普通文件工具读取 read_path 的完整定义。"
+        "只发现，不执行。续页须保持原查询和响应限制。"
+    ),
     handle_tool_error=True,
 )
 

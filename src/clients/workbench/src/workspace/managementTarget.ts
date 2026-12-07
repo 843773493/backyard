@@ -87,6 +87,9 @@ export function managementWorkspace(scope: ManagementScope, target: Pick<Managem
   if (workspaceId !== undefined) {
     workspaceSelections.set(key, workspaceId);
     if (scope === 'panel') panelManagementChanged.fire();
+  } else if (scope === 'panel' && id === undefined) {
+    // 默认只用于首次选择，登记默认角色变化不重定向正在使用的面板。
+    workspaceSelections.set(key, selected.workspace_id);
   }
   return selected;
 }

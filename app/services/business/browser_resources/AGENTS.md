@@ -7,6 +7,7 @@ Browser 领域 owner，负责创建及真实工具调用；共用工作区资源
 ```text
 browser_resources/
 ├── owner.py       Browser 领域状态与生命周期，委托共享资源 owner 处理通用保留和释放
+├── html_preview.py 同机 HTML 文件能力，限目标工作区、资源版本和同一目录树
 └── operations.py  单次受信 Browser 调用，持有 operation lease 并核实外部回执
 ```
 
@@ -23,6 +24,8 @@ Browser owner、operation 与对应行为验证。
 # 规范
 
 来源 Thread 不可变，所有操作经唯一 lease 账本；外部结果未知须持久暴露，禁止盲目重放。
+
+HTML 预览沿 Browser 操作准入后由原工作区文件 owner 校验文件，能力只交同机 Browser 插件；回读只核对已发布 owner 版本，不重入持有中的导航操作锁。
 
 HTTP／Session恢复动作的冷恢复、Thread准入、资源锁、校验及原管理lease获取共用入口一次30秒准入预算，成功后退出预算；原holder、锁及lease覆盖实际动作和收尾。`run`的显式`timeoutMs`及传输期限保持，不能把长动作误截为准入超时。
 

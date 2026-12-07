@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import aclosing
 from copy import deepcopy
 
 import pytest
 
 from app.core.job_event_bus import EventType
+from app.schemas.internal_v2.message_stream import TranscriptSettledDTO
 from tests.integration.backend.sessions.test_persistent_task_notifications import _input
 from tests.integration.backend.sessions.test_persistent_tasks import (
     ROOT,
@@ -118,6 +120,33 @@ async def test_cancelled_execution_publishes_its_original_terminal_outcome(sourc
         after_commit_id=run["trigger_payload"]["commit_id"]).records == ()
     assert run["delivery"]["state"] == "saved" and run["error"] is None
     assert case.call_count(source_id, source_thread) == case.call_count(target_id, target_thread) == 0
+
+
+@pytest.mark.asyncio
+async def test_thread_settles_while_a_check_only_run_is_still_waiting(source_case: RuntimeSourceCase) -> None:
+    case = source_case
+    session_id, thread_id, uri = await _target(case)
+    task = await _create(case, _configuration(uri, "context_and_run"))
+    barrier = "thread-settles-before-dry-run"
+    case.control.arm_match(barrier, "task.check.started_before_launch", {"task_id": task["task_id"]})
+    run = await _check(case, task, check_only=True)
+    try:
+        await asyncio.to_thread(case.control.acknowledged_match, barrier)
+        await case.plan(session_id, [{"content": "不需要自动化接力的回复。"}])
+        sent = await _send(case, session_id, "请回答一次。")
+        await _job(case, sent["job_id"])
+        store = case.container.message_stream_store
+        history = case.container.session_turn_history_service
+        async with asyncio.timeout(5), aclosing(store.thread_records(
+            session_id=session_id, thread_id=thread_id, turn_stream_id=None, after_seq=0,
+            read_history_version=lambda: history.transcript_version(session_id, thread_id),
+        )) as records:
+            settled = await anext(record async for record in records if isinstance(record, TranscriptSettledDTO))
+            assert settled.job_id == sent["job_id"]
+    finally:
+        _release_match(case, barrier)
+    checked = await _run(case, task, run, "checked")
+    assert checked["delivery"] is None
 
 
 @pytest.mark.asyncio

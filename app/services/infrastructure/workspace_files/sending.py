@@ -21,6 +21,7 @@ from app.core.atomic_fs import native_io_path
 from app.core.exceptions import ForbiddenError
 from app.core.resource_uri import file_uri_child, parse_resource_uri
 from app.core.shielded_cleanup import run_sync_shielded
+from app.domain.file_transfer import UPLOAD_LONG_REQUEST_SECONDS, upload_chunk_size
 from app.schemas.internal_v2.workspace_file_operations import (
     WorkspaceFileOperationReceiptDTO,
 )
@@ -28,10 +29,6 @@ from app.schemas.internal_v2.workspace_file_transfers import (
     WorkspaceServerTransferStart,
     WorkspaceUploadFile,
     server_file_source,
-)
-from app.services.infrastructure.file_transfers.up2k import (
-    UPLOAD_LONG_REQUEST_SECONDS,
-    upload_chunk_size,
 )
 from app.services.infrastructure.workspace_files.store import (
     WorkspaceFileOperationConflictError,

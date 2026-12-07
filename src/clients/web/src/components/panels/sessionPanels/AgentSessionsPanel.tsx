@@ -98,6 +98,8 @@ interface AgentSessionsPanelProps {
   onOpenWorkspaceLogs: (workspace: GatewayWorkspace, connectionId?: string) => Promise<void>;
   onReconnectWorkspace: (workspaceId: string) => Promise<void>;
   onManageBackend: (workspaceId: string) => Promise<void>;
+  onSetDefaultWorkspace?: (workspaceId: string) => Promise<void>;
+  onMigrateWorkspace?: (workspaceId: string) => void;
   onRenameWorkspace: (workspaceId: string, name: string) => Promise<string>;
   onCopySessionInformation: (
     workspaceId: string,
@@ -169,6 +171,8 @@ export default function AgentSessionsPanel({
   onOpenWorkspaceLogs,
   onReconnectWorkspace,
   onManageBackend,
+  onSetDefaultWorkspace,
+  onMigrateWorkspace,
   onRenameWorkspace,
   onCopySessionInformation,
   onCopyWorkspaceInformation,
@@ -319,7 +323,10 @@ export default function AgentSessionsPanel({
     setWorkspaceContextMenu({
       workspaceId: gatewayWorkspaceKey(workspace),
       name: workspace.name,
-      removable: workspace.removable,
+      removable: workspace.removable && !workspace.system_default,
+      isDefault: workspace.connection_kind === "local" && workspace.system_default,
+      canSetDefault: workspace.connection_kind === "local" && workspace.managed && workspace.status === "ready",
+      canMigrate: workspace.connection_kind === "local" && workspace.managed,
       canManageBackend: workspace.managed && workspace.runtime_action !== "reconnect_remote_gateway",
       status: workspace.status,
       x,
@@ -530,6 +537,8 @@ export default function AgentSessionsPanel({
           onCopyWorkspaceInformation={onCopyWorkspaceInformation}
           onOpenWorkspaceDetails={onOpenWorkspaceDetails}
           onRemoveWorkspace={onRemoveWorkspace}
+          onSetDefaultWorkspace={onSetDefaultWorkspace}
+          onMigrateWorkspace={onMigrateWorkspace}
           onManageBackend={onManageBackend}
           onStatusChange={onStatusChange}
           onError={onError}

@@ -248,6 +248,19 @@ async def test_formatted_read_result_has_total_byte_and_time_budget(read_case, m
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("synchronous", [False, True])
+async def test_read_directory_guides_to_file_without_changing_error_code(read_case, synchronous):
+    workspace, owner, tools = read_case
+    (workspace / "examples").mkdir()
+    for path in (".", owner.input_uri("examples")):
+        result = await _read(tools, path, synchronous)
+        assert result.status == "error"
+        detail = json.loads(result.content)
+        assert detail["owner"] == "resource_uri_resolver" and detail["code"] == "capability_denied"
+        assert "目标是目录" in detail["message"] and "选择具体文件" in detail["message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("synchronous", [False, True])
 async def test_read_private_and_escaping_symlink_targets_are_rejected(read_case, tmp_path, synchronous):
     workspace, owner, tools = read_case
     private = workspace / ".boxteam/private.txt"

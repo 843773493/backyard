@@ -71,7 +71,6 @@ export const transformedSourcePaths = [...new Set([
   'src/vs/workbench/services/host/browser/browserHostService.ts',
   'src/vs/workbench/services/lifecycle/browser/lifecycleService.ts',
   'src/vs/platform/product/common/product.ts',
-  'src/vs/workbench/browser/parts/dialogs/dialog.ts',
   'src/vs/workbench/contrib/webview/common/webview.ts',
   'src/vs/workbench/api/common/extHostWebview.ts',
   'src/vs/workbench/contrib/webview/browser/resourceLoading.ts',
@@ -202,12 +201,6 @@ if (notification.severity === Severity.Error && (typeof notification.message ===
         "message: resource.scheme === 'boxteam-config-source' && fileOperationError.cause instanceof Error ? fileOperationError.cause : message,\n\t\t\tactions\n\t\t});\n\t\tEvent.once(handle.onDidClose)");
     }
     contents = transformOutput(root, path, contents, replaceOnce);
-    if (path === join(upstream, 'src/vs/workbench/browser/parts/dialogs/dialog.ts')) {
-      // 只将本产品身份交给原 About；内置扩展宿主仍使用固定上游的 API 版本。
-      const entry = 'export function createBrowserAboutDialogDetails(productService: IProductService): { title: string; details: string; detailsToCopy: string } {';
-      contents = replaceOnce(contents, entry,
-        `declare const __BOXTEAM_PRODUCT__: Pick<IProductService, 'nameLong' | 'version' | 'commit' | 'date'>;\n${entry}\nproductService = { ...productService, ...__BOXTEAM_PRODUCT__ };`);
-    }
     contents = transformExtensionBrowser(root, path, contents, replaceOnce);
     contents = transformExtensionManagement(root, path, contents, replaceOnce);
     contents = transformExtensionDocuments(root, path, contents, replaceOnce);

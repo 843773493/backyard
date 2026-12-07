@@ -1,4 +1,5 @@
-import { writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { readFile, writeFile } from "node:fs/promises";
 import process from "node:process";
 import { chromium } from "playwright";
 import { expect } from "playwright/test";
@@ -15,7 +16,7 @@ function assertCondition(condition, message) {
   if (!condition) throw new Error(message);
 }
 
-const baseUrl = requiredEnvironment("BOXTEAM_E2E_BASE_URL");
+let baseUrl = requiredEnvironment("BOXTEAM_E2E_BASE_URL");
 const fixture = JSON.parse(requiredEnvironment("BOXTEAM_E2E_FIXTURE"));
 const resultPath = requiredEnvironment("BOXTEAM_E2E_RESULT_PATH");
 const screenshotPath = requiredEnvironment("BOXTEAM_E2E_SCREENSHOT_PATH");
@@ -28,6 +29,21 @@ let executionError;
 const consoleErrors = [];
 const pageErrors = [];
 const requestFailures = [];
+const traffic = [];
+const recordingStates = [];
+const screenshotMessages = [];
+const wheelMessages = [];
+let ownerView;
+let trafficPhase = "initialization";
+function observeBusinessRequests(client, name) {
+  client.on("request", request => {
+    const path = new URL(request.url()).pathname;
+    if (!/^\/api\/(?:gateway|v1)\//.test(path)
+      || /^\/api\/gateway\/attach\//.test(path) || (/\.[a-z]+$/i.test(path) && request.resourceType() !== "fetch")) return;
+    const sample = { phase: trafficPhase, client: name, method: request.method(), path, time: Date.now() };
+    traffic.push(sample);
+  });
+}
 let delayedInitialSnapshot = false;
 let delayedClientModule = false;
 let delayedClientStylesheet = false;
@@ -58,11 +74,42 @@ async function fetchThroughRoute(route) {
 }
 
 try {
-  const browser = await chromium.launch({ executablePath, headless: true });
-  runContext.addCleanup("手动连接 Chromium", () => browser.close());
-  context = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
-  runContext.addCleanup("手动连接 context", () => context.close());
-  page = await context.newPage();
+  let browser, native;
+  if (fixture.native) {
+    const { launchElectron } = await import("../electron/launch.mjs");
+    result.boundary = "打包 Electron 与真实 Gateway／Workspace Browser";
+    native = await launchElectron({ run: runContext, result, usePage: value => { page = value; } });
+    baseUrl = native.baseUrl;
+    context = page.context();
+    await page.setViewportSize({ width: 1600, height: 1000 });
+  } else {
+    browser = await chromium.launch({ executablePath, headless: true });
+    runContext.addCleanup("手动连接 Chromium", () => browser.close());
+    context = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
+    runContext.addCleanup("手动连接 context", () => context.close());
+    page = await context.newPage();
+  }
+  observeBusinessRequests(context, "A");
+  page.on("websocket", socket => {
+    if (!new URL(socket.url()).pathname.endsWith("/services/socket/browser")) return;
+    socket.on("framesent", ({ payload }) => {
+      if (typeof payload !== "string") return;
+      const message = JSON.parse(payload);
+      if (message.type === "pointer" && message.action === "wheel") wheelMessages.push(message);
+      if (message.type === "captureScreenshot" || message.code === "F8" || message.key === "F8") screenshotMessages.push(message.type);
+    });
+    socket.on("framereceived", ({ payload }) => {
+      if (typeof payload !== "string") return;
+      const { state } = JSON.parse(payload);
+      if (state?.runtime_generation && state.page_id) ownerView = {
+        clients: state.client_count, generation: state.runtime_generation, page: state.page_id,
+      };
+      const rec = state?.recording;
+      if (!rec) return;
+      const previous = recordingStates.at(-1);
+      if (previous?.phase !== rec.phase || previous?.capture?.id !== rec.capture?.id) recordingStates.push(rec);
+    });
+  });
   // 控制台错误、页面异常与失败请求留档，失败时随结果输出，便于定位 attach 链路问题。
   context.on("console", (message) => {
     if (message.type() === "error") {
@@ -121,6 +168,11 @@ try {
   const target = new URL("/", baseUrl);
   await page.goto(target.href, { waitUntil: "domcontentloaded", timeout: 30_000 });
   await expect(page.locator("#workbench .monaco-workbench")).toBeVisible({ timeout: 30_000 });
+  if (fixture.sshTarget) {
+    const row = page.getByTestId(`workspace-node-${JSON.stringify([fixture.gatewayId, fixture.workspaceId])}`);
+    const toggleWorkspace = row.locator("button.session-resource-expand-toggle");
+    if (await toggleWorkspace.getAttribute("aria-expanded") !== "true") await toggleWorkspace.click();
+  }
   await page.locator(`button[data-session-id="${fixture.sessionId}"]`).dblclick();
   const thread = page.locator(`section.boxteam-thread[data-workspace-id="${fixture.workspaceId}"][data-session-id="${fixture.sessionId}"][data-thread-id="${fixture.threadId}"]`);
   await expect(thread).toBeVisible();
@@ -135,6 +187,7 @@ try {
     { timeout: 40_000 },
   );
   page.on("popup", () => { result.popup_count += 1; });
+  const initialAttachStart = performance.now();
   await page.getByRole("menuitem", { name: /新建浏览器/ }).click();
   const createResponse = await createResponsePromise;
   assertCondition(createResponse.ok(), `新建浏览器请求失败: ${createResponse.status()}`);
@@ -170,20 +223,39 @@ try {
   );
 
   const attachedPage = preview.frameLocator(iframeSelector);
-  const badge = attachedPage.locator("#attach-state-badge");
+  const attachControl = attachedPage.locator("#attach-toggle");
   const statusLine = attachedPage.locator("#status-line");
   const overlay = attachedPage.locator("#screen-overlay");
   const address = attachedPage.getByRole("textbox", { name: "浏览器地址" });
-  const targetUrl = "data:text/html;charset=utf-8,%3Ctitle%3EManual%20Ready%3C%2Ftitle%3E%3Ch1%3EBOXTEAM_MANUAL_BROWSER_READY%3C%2Fh1%3E";
-  await badge.waitFor({ state: "visible", timeout: 15_000 });
+  const targetUrl = "data:text/html;charset=utf-8," + encodeURIComponent(`
+    <title>Manual Ready</title>
+    <style>
+      body{margin:0;background:#eff5f3;color:#183e34;font:18px system-ui}
+      header{background:#174e43;color:white;padding:22px 44px;font-weight:650}
+      article{max-width:740px;margin:60px auto;padding:0 28px}
+      h1{font-size:42px;margin:6px 0 16px} p{line-height:1.6}
+      label{display:block;margin:30px 0 6px;font-weight:600}
+      input,button{font:inherit;padding:12px 16px;border-radius:8px;border:1px solid #8aa194}
+      button{background:#174e43;color:white;margin-left:6px}
+      .hint{visibility:hidden;background:#e9c55d;padding:10px;margin-top:16px}
+      button:hover + .hint,button:focus + .hint{visibility:visible}
+      body:has(button:hover)::after{content:"";position:fixed;inset:10px auto auto 10px;width:30px;height:30px;background:#f0c000}
+      footer{margin-top:64px;padding-top:18px;border-top:1px solid #adc5bb}
+    </style>
+    <header>浏览器工作台 · 验收页面</header>
+    <article>
+      <small>WORKSPACE BROWSER</small><h1>远端网页可直接操作</h1>
+      <p>这是由目标工作区 Browser 实际渲染的网页。下面的输入框与按钮用于验证会话内输入和悬停反馈。</p>
+      <label for="sample">输入验证</label>
+      <input id="sample" placeholder="在远端页面键入内容" oninput="document.querySelector('header').style.background=this.value==='Workbench'?'#1440b0':''"><button>悬停查看</button><div class="hint">这是鼠标悬停后才出现的内容。</div>
+      <footer>画面与输入经当前会话的 Gateway 连接传输。</footer>
+    </article>
+  `);
   await address.fill(targetUrl);
   await address.press("Enter");
   result.transition = {
-    // badge 与 status-line 的状态文本自 a1e7bfc 起只写入 aria-label，textContent 仅剩图标。
-    badge: (await badge.getAttribute("aria-label"))?.trim() || "",
-    status: (await statusLine.getAttribute("aria-label"))?.trim() || "",
+    status: (await statusLine.textContent())?.trim() || "",
     overlay: (await overlay.textContent())?.trim() || "",
-    parentNotice: (await thread.locator(".resource-notice").textContent())?.trim() || "",
     queuedAddress: await address.inputValue(),
     documentUrl: await attachedPage.locator("body").evaluate(() => window.location.href),
   };
@@ -199,20 +271,15 @@ try {
   assertCondition(delayedClientStylesheet, "初始化阶段没有阻塞真实样式加载");
   releaseClientStylesheet();
 
-  await badge.waitFor({ state: "visible", timeout: 15_000 });
-  await expect(badge).toHaveAttribute("aria-label", /已连接/, { timeout: 20_000 });
+  await expect(attachControl).toHaveAttribute("data-mode", "attached", { timeout: 20_000 });
 
   const focusedElement = await attachedPage.locator("body").evaluate(
     () => document.activeElement?.id || "",
   );
   assertCondition(focusedElement === "address-input", `空白浏览器连接后焦点不在地址栏: ${focusedElement}`);
-  await attachedPage.getByRole("button", { name: "Manual Ready", exact: true }).waitFor({
-    state: "visible",
-    timeout: 20_000,
-  });
+  await expect(attachedPage.locator("#browser-tab-list .browser-tab.is-active .browser-tab-label")).toHaveText("Manual Ready", { timeout: 20_000 });
   result.final = {
-    badge: (await badge.getAttribute("aria-label"))?.trim() || "",
-    parentNotice: (await thread.locator(".resource-notice").textContent())?.trim() || "",
+    attached: (await attachControl.getAttribute("data-mode")) === "attached",
     focusedElement,
     submittedDuringInitialization: true,
     firstNavigationTitle: "Manual Ready",
@@ -221,30 +288,344 @@ try {
     delayedClientStylesheet,
     clientModuleCacheControl,
   };
-  assertCondition(result.final.badge.includes("已连接"), `首次导航后连接状态异常: ${result.final.badge}`);
-  assertCondition(
-    result.final.parentNotice === "浏览器创建成功，已在当前会话标签内打开",
-    `浏览器可用后父页面提示异常: ${result.final.parentNotice}`,
-  );
+  await expect(overlay).toBeHidden({ timeout: 20_000 });
+  const picture = attachedPage.locator("#screen-canvas");
+  await expect.poll(() => picture.evaluate(element => {
+    const [red, green, blue] = element.getContext("2d").getImageData(20, 20, 1, 1).data;
+    return red < 55 && green > 55 && green < 100 && blue < 85;
+  })).toBe(true);
+  result.initialAttachMs = performance.now() - initialAttachStart;
+  trafficPhase = "active";
+  await expect(attachedPage.getByRole("button", { name: "返回运行与连接" })).toBeVisible();
+  const stage = await attachedPage.locator("#screen-stage").boundingBox();
+  const frame = await iframe.boundingBox();
+  const region = await thread.locator(".native-thread-browser").boundingBox();
+  await expect.poll(() => attachedPage.locator("#screen-canvas").evaluate(element => [element.width, element.height]),
+    { timeout: 20_000 }).toEqual([1120, 900]);
+  const canvasBox = await attachedPage.locator("#screen-canvas").boundingBox();
+  const visibleHeight = (box) => Math.max(0, Math.min(box.y + box.height, region.y + region.height) - Math.max(box.y, region.y));
+  result.layout = { browserHeight: region.height, viewportHeight: visibleHeight(stage), canvasHeight: visibleHeight(canvasBox) };
+  assertCondition(result.layout.viewportHeight / region.height >= 0.8 && result.layout.canvasHeight / region.height >= 0.8,
+    `默认布局画面不足 80%: ${JSON.stringify(result.layout)}；iframe=${JSON.stringify(frame)}`);
+  assertCondition(await thread.locator(".resource-panel").count() === 0, "资源列表仍与浏览器并排");
+  const composer = thread.getByTestId("composer-input");
+  await composer.focus();
+  await page.keyboard.press("F8");
+  await expect(composer).toBeFocused();
+  assertCondition(!screenshotMessages.length, "Composer 中的 F8 泄露到了浏览器");
+  await attachedPage.locator("#screen-canvas").click({ position: { x: Math.round(canvasBox.width * 0.30), y: Math.round(canvasBox.height * 0.358) } });
+  const inputProxy = attachedPage.locator("#browser-input-proxy");
+  await expect(inputProxy).toBeFocused();
+  await page.keyboard.type("Workbench");
+  await expect.poll(() => attachedPage.locator("#screen-canvas").evaluate(element => {
+    const [red, green, blue] = element.getContext("2d").getImageData(20, 20, 1, 1).data;
+    return blue > 140 && blue > red * 2 && blue > green * 2;
+  }), { timeout: 20_000 }).toBe(true);
+  result.initialInteractiveMs = performance.now() - initialAttachStart;
+  result.layout.viewportRatio = result.layout.viewportHeight / result.layout.browserHeight;
+  result.layout.canvasRatio = result.layout.canvasHeight / result.layout.browserHeight;
+  await picture.hover({ position: { x: Math.round(canvasBox.width * 0.455), y: Math.round(canvasBox.height * 0.411) } });
+  await expect.poll(() => picture.evaluate(element => {
+    const [red, green, blue] = element.getContext("2d").getImageData(20, 20, 1, 1).data;
+    return red > 190 && green > 130 && blue < 100;
+  }), { timeout: 15_000 }).toBe(true);
+  await page.screenshot({ path: join(dirname(screenshotPath), "browser-in-session.png") });
+  await page.keyboard.down("F8");
+  await page.keyboard.down("F8");
+  await page.keyboard.up("F8");
+  await attachedPage.getByLabel("浏览器操作", { exact: true }).click();
+  await expect(attachedPage.locator("#saved-browser-capture")).toBeVisible();
+  assertCondition(JSON.stringify(screenshotMessages) === '["captureScreenshot"]', `截图按键产生了额外的远端消息: ${screenshotMessages}`);
+  result.screenshotShortcutMessages = screenshotMessages;
+  if (fixture.native) {
+    await native.leave();
+    result.nativeCaptureSaved = true;
+  } else {
+  const captureDownload = page.waitForEvent("download");
+  await attachedPage.locator("#saved-browser-capture").click();
+  const downloadedCapture = await captureDownload;
+  const downloadedCapturePath = join(dirname(screenshotPath), "browser-hover-capture.jpg");
+  await downloadedCapture.saveAs(downloadedCapturePath);
+  const capture = await readFile(downloadedCapturePath);
+  result.capture = await picture.evaluate(async (_element, jpeg) => {
+    const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(jpeg), char => char.charCodeAt(0))], { type: "image/jpeg" }));
+    const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d");
+    ctx.drawImage(bitmap, 0, 0);
+    const [red, green, blue] = ctx.getImageData(20, 20, 1, 1).data;
+    bitmap.close();
+    return { hoverPreserved: red > 190 && green > 130 && blue < 100, bytes: atob(jpeg).length };
+  }, capture.toString("base64"));
+  result.capture.id = downloadedCapture.suggestedFilename();
+  assertCondition(result.capture.hoverPreserved, "保存的远端画面丢失悬停状态");
+  const toolbar = attachedPage.locator(".url-toolbar");
+  const toolbarHeight = (await toolbar.boundingBox()).height;
+  const recordingStarted = performance.now();
+  await attachedPage.locator('[data-recording-action="start"]').click();
+  const recorder = attachedPage.locator("#browser-recording");
+  await expect(recorder).toHaveAttribute("data-phase", "recording", { timeout: 20_000 });
+  assertCondition((await toolbar.boundingBox()).height === toolbarHeight, "录制状态增加了常驻控制行");
+  await recorder.locator("summary").click();
+  await recorder.getByRole("button", { name: "暂停录制" }).click();
+  await expect(recorder).toHaveAttribute("data-phase", "paused");
+  const pausedAt = performance.now();
+  // 用真实暂停区间区分媒体时间轴与墙上时间，不以状态标签作为唯一证据。
+  await new Promise(resolve => setTimeout(resolve, 2_000));
+  await recorder.getByRole("button", { name: "继续录制" }).click();
+  await expect(recorder).toHaveAttribute("data-phase", "recording");
+  const pausedMs = performance.now() - pausedAt;
+  await recorder.getByRole("button", { name: "停止并保存" }).click();
+  await expect(recorder).toHaveAttribute("data-phase", "saved");
+  const recordingElapsedMs = performance.now() - recordingStarted;
+  await attachedPage.getByLabel("浏览器操作", { exact: true }).click();
+  const videoPath = join(dirname(screenshotPath), "browser-recording.webm");
+  const saveRecording = async path => {
+    const save = attachedPage.locator("#saved-browser-recording");
+    await expect(save).toBeVisible({ timeout: 5000 });
+    const [download] = await Promise.all([page.waitForEvent("download"), save.click()]);
+    await download.saveAs(path);
+    return readFile(path);
+  };
+  const decodeWebm = async bytes => page.evaluate(async encoded => {
+    const blob = new Blob([Uint8Array.from(atob(encoded), char => char.charCodeAt(0))], { type: "video/webm" });
+    const video = document.createElement("video");
+    const url = URL.createObjectURL(blob);
+    try {
+      const decoded = new Promise((resolve, reject) => {
+        video.onloadeddata = resolve;
+        video.onerror = () => reject(new Error(video.error?.message || "WebM 解码失败"));
+      });
+      video.src = url;
+      await decoded;
+      return { bytes: blob.size, duration: video.duration, width: video.videoWidth, height: video.videoHeight };
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }, bytes.toString("base64"));
+  result.recording = await decodeWebm(await saveRecording(videoPath));
+  assertCondition(result.recording.duration > 0 && result.recording.width === 1120 && result.recording.height === 900
+    && result.recording.bytes <= 1_000_000_000, `录制尺寸或时长错误: ${JSON.stringify(result.recording)}`);
+  Object.assign(result.recording, { elapsedMs: recordingElapsedMs, pausedMs });
+  assertCondition(pausedMs >= 2_000 && result.recording.duration * 1000 < pausedMs
+    && recordingElapsedMs - result.recording.duration * 1000 >= pausedMs - 500,
+  `暂停时间进入了 WebM：${JSON.stringify(result.recording)}`);
+  const activate = id => page.locator(`button[data-session-id="${id}"]`).dblclick();
+  const conversationTab = threadId => page.locator(`.tabs-container .tab[data-resource-name="${threadId}"]`);
+  const otherComposer = fixture.otherThread && page.locator(
+    `section.boxteam-thread[data-thread-id="${fixture.otherThread.threadId}"]`).getByTestId("composer-input");
+  const ensureAttached = async () => {
+    if (!await iframe.isVisible()) {
+      await thread.getByRole("tab", { name: "运行与连接", exact: true }).click();
+      await thread.locator('[data-resource-kind="browser"] .resource-tree-main').click();
+    }
+    await expect(attachedPage.locator("#attach-toggle")).toHaveAttribute("data-mode", "attached");
+  };
+  if (otherComposer) {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: target.origin });
+    await activate(fixture.otherThread.sessionId);
+    await otherComposer.fill("第二个 Thread 的草稿");
+    await conversationTab(fixture.threadId).click();
+    await composer.fill("来源 Thread 的草稿");
+    await ensureAttached();
+    await expect(overlay).toBeHidden();
+    await page.evaluate(() => navigator.clipboard.writeText("原剪贴板"));
+  }
+  const previewFile = fixture.sshTarget ? "browser-ssh-preview-fixture.html" : "browser-preview-fixture.html";
+  const openHtml = async () => {
+    if (await attachedPage.locator("#browser-tools").getAttribute("open") === null) {
+      await attachedPage.getByLabel("浏览器操作", { exact: true }).click();
+    }
+    await attachedPage.getByRole("button", { name: "打开 HTML 文件…" }).click();
+    const htmlPicker = page.locator(".quick-input-widget input[type=text]");
+    await expect(htmlPicker).toBeVisible();
+    await htmlPicker.fill(previewFile);
+    await expect(page.locator(".quick-input-widget .quick-input-list").getByText(previewFile, { exact: true })).toBeVisible({ timeout: 15_000 });
+    await htmlPicker.press("Enter");
+    await expect(attachedPage.locator("#browser-tab-list .browser-tab.is-active .browser-tab-label")).toHaveText("HTML scoped resources", { timeout: 20_000 });
+    await expect(address).toHaveValue(previewFile);
+  };
+  const expectHtmlFrame = () => expect.poll(() => picture.evaluate(element => {
+    const [red, green, blue] = element.getContext("2d").getImageData(40, 100, 1, 1).data;
+    return red > 150 && green < 70 && blue < 70;
+  }), { timeout: 15_000 }).toBe(true);
+  const htmlStart = performance.now();
+  await openHtml();
+  await expectHtmlFrame();
+  const htmlFrameMs = performance.now() - htmlStart;
+  await attachedPage.getByRole("button", { name: "选择页面元素" }).click();
+  await picture.click({ position: { x: 60, y: 30 } });
+  await expect(attachedPage.locator("#element-selection-label")).toContainText("Pending");
+  const interactiveHtmlMs = performance.now() - htmlStart;
+  if (otherComposer) {
+    await expect(inputProxy).toBeFocused();
+    await expect(composer).toHaveValue("来源 Thread 的草稿");
+    assertCondition(await page.evaluate(() => navigator.clipboard.readText()) === "原剪贴板", "拾取不应写剪贴板");
+    await attachedPage.locator("#element-selection-label").click();
+    await attachedPage.getByRole("button", { name: "复制元素内容" }).click();
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    assertCondition(copied === '<h1 id="ready">Pending</h1>', `显式复制不是所选元素：${copied}`);
+    const otherTab = conversationTab(fixture.otherThread.threadId);
+    await otherTab.click();
+    await expect(otherTab).toHaveClass(/\bactive\b/);
+    await expect(otherComposer).toHaveValue("第二个 Thread 的草稿");
+    await otherComposer.click();
+    await expect(otherComposer).toBeFocused();
+    assertCondition(await page.evaluate(() => navigator.clipboard.readText()) === copied, "切换 Thread 后剪贴板发生了变化");
+    await otherComposer.evaluate(node => {
+      window.browserClipboardProof = [];
+      node.setSelectionRange(node.value.length, node.value.length);
+      node.addEventListener("keydown", event => {
+        if (event.key.toLowerCase() === "v") queueMicrotask(() => window.browserClipboardProof.push({
+          event: "keydown", blocked: event.defaultPrevented, focused: node.getRootNode().activeElement === node,
+        }));
+      });
+      node.addEventListener("paste", event => queueMicrotask(() => window.browserClipboardProof.push({
+        event: "paste", blocked: event.defaultPrevented, trusted: event.isTrusted,
+      })), { once: true });
+    });
+    await page.keyboard.press("ControlOrMeta+v");
+    await expect.poll(async () => {
+      result.clipboardProof = await page.evaluate(() => window.browserClipboardProof);
+      return result.clipboardProof.find(event => event.event === "paste");
+    }).toMatchObject({ trusted: true, blocked: false });
+    await expect(otherComposer).toHaveValue(`第二个 Thread 的草稿${copied}`);
+    await conversationTab(fixture.threadId).click();
+    await expect(composer).toHaveValue("来源 Thread 的草稿");
+    await ensureAttached();
+    await expect(overlay).toBeHidden();
+    result.elementIsolation = { distinctThreads: true, focusStayedInBrowser: true, explicitClipboardPaste: true };
+  }
+  const wheelCount = wheelMessages.length;
+  await picture.hover({ position: { x: 140, y: 250 } });
+  assertCondition(await picture.evaluate(element => element.matches(":hover")), "滚轮测试目标未落在远端画布上");
+  await page.mouse.wheel(0, 450);
+  await expect.poll(() => wheelMessages.at(wheelCount)?.deltaY).toBe(450);
+  await expect.poll(() => picture.evaluate(element => {
+    const [red, green, blue] = element.getContext("2d").getImageData(40, 100, 1, 1).data;
+    return green > 100 && red < 60 && blue < 70;
+  })).toBe(true);
+  result.html = { file: await address.inputValue(), scopedCssAndScript: true, elementSelected: true,
+    scrolled: true, frameMs: htmlFrameMs, openMs: interactiveHtmlMs };
+  await attachedPage.locator("#reload-button").click();
+  await expect(attachedPage.locator("#browser-tab-list .browser-tab.is-active .browser-tab-label")).toHaveText("HTML scoped resources");
   assertCondition(delayedInitialSnapshot, "测试未命中浏览器初始化快照请求，过渡态断言无效");
   assertCondition(delayedClientModule, "测试未延迟浏览器客户端模块，早期提交断言无效");
   assertCondition(clientModuleCacheControl === "no-store", `浏览器客户端缓存策略异常: ${clientModuleCacheControl}`);
 
+  if (fixture.sshTarget) {
+    // 同一真实 Workbench／Gateway / SSH 链路；动画内容促使合法的小上限自动结片。
+    const animation = "data:text/html;charset=utf-8," + encodeURIComponent(`
+      <title>Browser recording limit</title><canvas width="720" height="480"></canvas>
+      <p style="font:24px sans-serif">Target workspace recording</p>
+      <script>
+        const context = document.querySelector('canvas').getContext('2d');
+        setInterval(() => {
+          for (let n=0;n<2500;n++) {
+            context.fillStyle='hsl('+Math.floor(Math.random()*360)+' 70% 50%)';
+            context.fillRect(Math.random()*720,Math.random()*480,25,25);
+          }
+        },70);
+      </script>`);
+    await address.fill(animation);
+    await address.press("Enter");
+    await expect(attachedPage.locator("#browser-tab-list .browser-tab.is-active .browser-tab-label")).toHaveText("Browser recording limit");
+    await attachedPage.getByLabel("浏览器操作", { exact: true }).click();
+    await attachedPage.locator('[data-recording-action="start"]').click();
+    await expect(attachedPage.locator("#browser-tools")).not.toHaveAttribute("open", "");
+    await expect(recorder).toHaveAttribute("data-phase", "saved", { timeout: 35_000 });
+    await attachedPage.getByLabel("浏览器操作", { exact: true }).click();
+    const limitedPath = join(dirname(screenshotPath), "browser-recording-limit.webm");
+    result.limitedRecording = await decodeWebm(await saveRecording(limitedPath));
+    result.limitedRecordingBytes = result.limitedRecording.bytes;
+    assertCondition(result.limitedRecording.duration > 0 && result.limitedRecording.width === 1120, "上限自动结片的 WebM 未能解码");
+    await expect.poll(() => recordingStates.at(-1)?.capture?.reason).toBe("limit");
+    assertCondition(result.limitedRecordingBytes > 0 && result.limitedRecordingBytes <= fixture.recordingLimit, "录制没有在目标字节上限内发布");
+
+    await openHtml();
+    const resourceEndpoint = new URL(`/api/v1/resources/${browserId}`, target);
+    const ownerHeaders = {
+      "x-boxteam-workspace-id": fixture.workspaceId,
+      "x-boxteam-target-gateway-id": fixture.gatewayId,
+      ...(creationHeaders["x-local-token"] && { "x-local-token": creationHeaders["x-local-token"] }),
+    };
+    await attachedPage.getByLabel("浏览器操作", { exact: true }).click();
+    await attachedPage.locator('[data-recording-action="start"]').click();
+    await expect(recorder).toHaveAttribute("data-phase", "recording");
+    const current = await context.request.get(resourceEndpoint.href, { headers: ownerHeaders, failOnStatusCode: true });
+    const revision = (await current.json()).data.owner_revision;
+    await context.request.post(`${resourceEndpoint.href}/promote`, {
+      headers: ownerHeaders, data: { expected_revision: revision }, failOnStatusCode: true,
+    });
+    await expect(address).toHaveAttribute("placeholder", "请重新打开工作区 HTML 文件", { timeout: 20_000 });
+    await expect(address).toHaveValue("");
+    await expect(overlay).toBeVisible();
+    await expect(overlay).toContainText("请重新打开 HTML");
+    await expect.poll(() => picture.evaluate(element => {
+      const [red, green, blue] = element.getContext("2d").getImageData(40, 100, 1, 1).data;
+      return red > 150 && green < 70 && blue < 70;
+    })).toBe(false);
+    result.html.ownerRevisionRevoked = true;
+    await expect.poll(() => recordingStates.at(-1)?.capture?.reason).toBe("authorization_changed");
+    result.revokedRecording = recordingStates.at(-1).capture;
+
+    await openHtml();
+    await attachedPage.getByRole("button", { name: "返回运行与连接" }).click();
+    await expect(iframe).toHaveCount(0);
+    const currentBrowser = async () => (await (await context.request.get(resourceEndpoint.href,
+      { headers: ownerHeaders, failOnStatusCode: true })).json()).data;
+    await expect.poll(async () => (await currentBrowser()).metadata.resource_state).toBe("background");
+    const moveBrowserOwner = async action => {
+      const browser = await currentBrowser();
+      const operation = await context.request.post(`${resourceEndpoint.href}/browser-operation`, {
+        headers: ownerHeaders, data: { action, expected_revision: browser.owner_revision }, failOnStatusCode: true,
+      });
+      return (await operation.json()).data.browser.metadata.resource_state;
+    };
+    assertCondition(await moveBrowserOwner("freeze") === "frozen", "HTML 预览没有进入冻结态");
+    assertCondition(await moveBrowserOwner("discard") === "discarded", "HTML 预览没有完成冷回收");
+    const coldStarted = performance.now();
+    await ensureAttached();
+    await expect(overlay).toContainText("请重新打开 HTML");
+    const wakeMs = performance.now() - coldStarted;
+    await openHtml();
+    await expectHtmlFrame();
+    const reopenedFrameMs = performance.now() - coldStarted;
+    await attachedPage.getByRole("button", { name: "选择页面元素" }).click();
+    await picture.click({ position: { x: 60, y: 30 } });
+    await expect(attachedPage.locator("#element-selection-label")).toContainText("Pending");
+    result.html.cold = { wakeMs, reopenedFrameMs, reopenedAndInteractiveMs: performance.now() - coldStarted };
+    const previewBounds = await picture.boundingBox();
+    await picture.click({ position: { x: Math.round(previewBounds.width * 48 / 1120),
+      y: Math.round(previewBounds.height * 160 / 900) } });
+    await expect(overlay).toContainText("ERR_");
+    await expect(attachedPage.locator("#browser-tab-list .browser-tab.is-active .browser-tab-label"))
+      .not.toHaveText("未明确打开的预览文件");
+    result.html.otherDocumentNavigationDenied = true;
+    await openHtml();
+    await picture.click({ position: { x: Math.round(previewBounds.width * 48 / 1120),
+      y: Math.round(previewBounds.height * 220 / 900) } });
+    await expect(overlay).toBeVisible();
+    await expect(overlay).toContainText("工作区 HTML 不允许通过重定向打开");
+    await expect(attachedPage.locator("#browser-tab-list .browser-tab.is-active .browser-tab-label"))
+      .not.toHaveText("未明确打开的预览文件");
+    result.html.redirectDenied = true;
+    await openHtml();
+  } else {
   const canvas = attachedPage.locator("#screen-canvas");
-  const firstTabUrl = "data:text/html;charset=utf-8,%3Ctitle%3ETAB_ONE_GREEN%3C%2Ftitle%3E%3Cstyle%3Ehtml%2Cbody%7Bmargin%3A0%3Bwidth%3A100%25%3Bheight%3A100%25%3Bbackground%3Argb(0%2C200%2C0)%7D%3C%2Fstyle%3E";
+  const tabUrl = (title, background) => "data:text/html;charset=utf-8," + encodeURIComponent(
+    `<title>${title}</title><style>html,body{margin:0;width:100%;height:100%;background:${background}}</style>
+    <body onclick="document.querySelector('i').style.background='#fa0'"><i aria-label="输入探针" style="position:absolute;left:64px;top:64px;width:48px;height:48px"></i>`);
+  const firstTabUrl = tabUrl("TAB_ONE_GREEN", "rgb(0,200,0)");
   await address.fill(firstTabUrl);
   await address.press("Enter");
-  await attachedPage.getByRole("button", { name: "TAB_ONE_GREEN", exact: true }).waitFor({
-    state: "visible",
-    timeout: 20_000,
-  });
+  await expect(attachedPage.locator("#browser-tab-list .browser-tab.is-active .browser-tab-label")).toHaveText("TAB_ONE_GREEN", { timeout: 20_000 });
   await expect.poll(() => canvas.evaluate(element => {
     const pixel = element.getContext("2d").getImageData(20, 20, 1, 1).data;
     return pixel[1] > 150 && pixel[0] < 80;
   }), { timeout: 20_000 }).toBe(true);
 
+  await attachedPage.locator("#browser-pages > summary").click();
   await attachedPage.locator("#new-tab-button").click();
-  await attachedPage.locator(".browser-tab").nth(1).waitFor({ state: "visible", timeout: 10_000 });
+  await expect(attachedPage.locator(".browser-tab")).toHaveCount(2);
   await expect.poll(() => canvas.evaluate(element => {
     const pixel = element.getContext("2d").getImageData(20, 20, 1, 1).data;
     return !(pixel[1] > 150 && pixel[0] < 80);
@@ -258,10 +639,10 @@ try {
   await address.fill(failedUrl);
   await address.press("Enter");
   await expect.poll(async () => {
-    const status = await statusLine.getAttribute("aria-label");
+    const status = await statusLine.textContent();
     return status.includes("ERR_") && status.includes("127.0.0.1:1");
   }, { timeout: 20_000 }).toBe(true);
-  const navigationFailedStatus = (await statusLine.getAttribute("aria-label"))?.trim() || "";
+  const navigationFailedStatus = (await statusLine.textContent())?.trim() || "";
   const navigationFailedOverlay = (await overlay.textContent())?.trim() || "";
   assertCondition(await address.inputValue() === failedUrl, "导航失败后地址栏没有保留用户请求 URL");
   assertCondition(navigationFailedOverlay.includes("ERR_"), `画面没有展示导航失败原因: ${navigationFailedOverlay}`);
@@ -269,13 +650,10 @@ try {
   assertCondition(!navigationFailedStatus.includes("\u001b"), `导航失败状态包含 ANSI 控制码: ${navigationFailedStatus}`);
   assertCondition(!navigationFailedOverlay.includes("\u001b"), `导航失败画面包含 ANSI 控制码: ${navigationFailedOverlay}`);
 
-  const recoveredUrl = "data:text/html;charset=utf-8,%3Ctitle%3ERECOVERED_BLUE%3C%2Ftitle%3E%3Cstyle%3Ehtml%2Cbody%7Bmargin%3A0%3Bwidth%3A100%25%3Bheight%3A100%25%3Bbackground%3Argb(0%2C80%2C220)%7D%3C%2Fstyle%3E";
+  const recoveredUrl = tabUrl("RECOVERED_BLUE", "rgb(0,80,220)");
   await address.fill(recoveredUrl);
   await address.press("Enter");
-  await attachedPage.getByRole("button", { name: "RECOVERED_BLUE", exact: true }).waitFor({
-    state: "visible",
-    timeout: 20_000,
-  });
+  await expect(attachedPage.locator("#browser-tab-list .browser-tab.is-active .browser-tab-label")).toHaveText("RECOVERED_BLUE", { timeout: 20_000 });
   await expect.poll(() => canvas.evaluate(element => {
     const pixel = element.getContext("2d").getImageData(20, 20, 1, 1).data;
     return pixel[2] > 150 && pixel[0] < 80;
@@ -285,12 +663,233 @@ try {
     failedStatus: navigationFailedStatus,
     failedOverlay: navigationFailedOverlay,
     recoveredTitle: "RECOVERED_BLUE",
-    recoveredStatus: (await statusLine.getAttribute("aria-label"))?.trim() || "",
+    recoveredStatus: (await statusLine.textContent())?.trim() || "",
   };
   assertCondition(
     !result.tab_and_navigation_failure.recoveredStatus.includes("ERR_"),
     `恢复成功后仍残留导航错误: ${result.tab_and_navigation_failure.recoveredStatus}`,
   );
+
+  const scheme = () => attachedPage.locator("html").evaluate(node => node.style.colorScheme);
+  // 原生标签来回切换会重新挂载 iframe；等到真实宿主色系送达，不以浏览器的默认配色作为通过。
+  await expect.poll(async () => {
+    const host = await iframe.evaluate(node => getComputedStyle(node).colorScheme);
+    const child = await scheme();
+    result.themeBridge = { host, child };
+    return child === host ? child : "";
+  }).toMatch(/^(light|dark)$/);
+  const initialScheme = result.themeBridge.child;
+  const toggleTheme = () => page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.toggleLightDarkThemes"));
+  await toggleTheme();
+  await expect.poll(scheme).toBe(initialScheme === "light" ? "dark" : "light");
+  await expect(attachedPage.getByRole("button", { name: "选择页面元素" })).toBeVisible();
+  await toggleTheme();
+  await expect.poll(scheme).toBe(initialScheme);
+  const sash = thread.getByRole("separator").filter({ visible: true });
+  const divider = await sash.boundingBox();
+  const firstWidth = (await toolbar.boundingBox()).width;
+  await page.mouse.move(divider.x + divider.width / 2, divider.y + divider.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(divider.x - 460, divider.y + divider.height / 2, { steps: 12 });
+  await page.mouse.up();
+  const wider = await toolbar.boundingBox();
+  assertCondition(wider.width > firstWidth, "向聊天侧拖动没有扩大浏览器");
+  await attachedPage.getByRole("button", { name: "放大浏览器" }).click();
+  await expect(attachedPage.getByRole("button", { name: "恢复浏览器大小" })).toBeVisible();
+  await attachedPage.getByRole("button", { name: "恢复浏览器大小" }).click();
+  await expect.poll(async () => (await toolbar.boundingBox()).width).toBe(wider.width);
+  const widerSash = await sash.boundingBox();
+  await page.mouse.move(widerSash.x + widerSash.width / 2, widerSash.y + widerSash.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(widerSash.x + 720, widerSash.y + widerSash.height / 2, { steps: 12 });
+  await page.mouse.up();
+  await page.setViewportSize({ width: 1200, height: 590 });
+  await expect(attachedPage.locator("#back-button")).toBeHidden();
+  await expect(address).toBeVisible();
+  await attachedPage.getByLabel("浏览器操作", { exact: true }).click();
+  await expect(attachedPage.locator("#back-button")).toBeVisible();
+  const narrow = await toolbar.boundingBox();
+  assertCondition(narrow.height === toolbarHeight, "窄组或低高度时浏览器工具栏变成多行");
+  result.layout.narrow = { toolbarWidth: narrow.width, height: narrow.height, windowHeight: 590, recordingToolbarHeight: toolbarHeight };
+  result.layout.themes = ["light", "dark"];
+  await attachedPage.getByLabel("浏览器操作", { exact: true }).click();
+  await page.setViewportSize({ width: 760, height: 590 });
+  await expect(thread.locator(".native-thread-conversation")).toBeHidden();
+  await expect(sash).toBeHidden();
+  await expect(attachedPage.getByRole("button", { name: "返回运行与连接" })).toBeVisible();
+  await attachedPage.getByRole("button", { name: "选择页面元素" }).click();
+  const singlePicture = await canvas.boundingBox();
+  await canvas.click({ position: { x: Math.round(singlePicture.width * 86 / 1120),
+    y: Math.round(singlePicture.height * 86 / 900) } });
+  await expect(attachedPage.locator("#element-selection-label")).toContainText("输入探针");
+  result.layout.singleRegion = { toolbar: (await toolbar.boundingBox()).width, windowWidth: 760 };
+  await attachedPage.getByRole("button", { name: "返回运行与连接" }).click();
+  await expect(iframe).toHaveCount(0);
+  await expect(thread.locator('[data-resource-kind="browser"] .resource-tree-main')).toBeVisible();
+  await page.setViewportSize({ width: 1600, height: 1000 });
+  await ensureAttached();
+  await expect(attachedPage.locator("#browser-tab-list .browser-tab.is-active .browser-tab-label")).toHaveText("RECOVERED_BLUE");
+  await expect.poll(() => canvas.evaluate(node => [node.width, node.height])).toEqual([1120, 900]);
+  await sash.dblclick();
+  await expect.poll(() => ownerView?.clients).toBe(1);
+  const originalOwnerView = ownerView;
+  const idleWindow = async phase => {
+    trafficPhase = phase;
+    const startedAt = Date.now();
+    await expect.poll(() => Date.now() - startedAt, { timeout: 70_000, intervals: [60_000] })
+      .toBeGreaterThanOrEqual(60_000);
+    const requests = traffic.filter(sample => sample.phase === phase);
+    assertCondition(!requests.length, `空闲期产生了业务 HTTP：${JSON.stringify(requests)}`);
+    return { startedAt, durationMs: Date.now() - startedAt, requests };
+  };
+  await attachedPage.getByLabel("浏览器操作", { exact: true }).click();
+  const agentLock = attachedPage.locator("#agent-lock-toggle");
+  await agentLock.click();
+  await expect(agentLock).toHaveAttribute("aria-pressed", "true");
+  await attachedPage.getByLabel("浏览器操作", { exact: true }).click();
+  result.singleIdle = await idleWindow("single-idle");
+
+  const second = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
+  runContext.addCleanup("第二独立 Workbench context", () => second.close());
+  observeBusinessRequests(second, "B");
+  await second.addInitScript(() => {
+    const NativeSocket = window.WebSocket;
+    window.WebSocket = class extends NativeSocket {
+      constructor(...args) {
+        super(...args);
+        if (new URL(this.url).pathname.endsWith("/services/socket/browser")) window.browserUnderTestSocket = this;
+      }
+    };
+  });
+  const other = await second.newPage();
+  trafficPhase = "second-initialization";
+  await other.goto(target.href, { waitUntil: "domcontentloaded" });
+  await other.locator(`button[data-session-id="${fixture.sessionId}"]`).dblclick();
+  const secondary = other.locator(`section.boxteam-thread[data-thread-id="${fixture.threadId}"]`);
+  await expect(secondary).toBeVisible();
+  const secondaryToggle = secondary.getByRole("button", { name: "切换会话资源", exact: true });
+  if (await secondaryToggle.getAttribute("aria-expanded") !== "true") await secondaryToggle.click();
+  await secondary.getByRole("tab", { name: "运行与连接", exact: true }).click();
+  const warmStarted = performance.now();
+  await secondary.locator('[data-resource-kind="browser"] .resource-tree-main').click();
+  const secondView = secondary.frameLocator(iframeSelector);
+  const secondPicture = secondView.locator("#screen-canvas");
+  const pixel = (x, y) => secondPicture.evaluate((element, [x, y]) =>
+    [...element.getContext("2d").getImageData(x, y, 1, 1).data], [x, y]);
+  const assertRemoteInput = async () => {
+    await secondPicture.click({ position: { x: 40, y: 40 } });
+    await expect.poll(async () => {
+      const [red, green, blue] = await pixel(80, 80);
+      return red > 220 && green > 125 && blue < 95;
+    }).toBe(true);
+  };
+  await expect(secondView.locator("#attach-toggle")).toHaveAttribute("data-mode", "attached", { timeout: 20_000 });
+  await expect(secondView.locator("#browser-tab-list .browser-tab.is-active .browser-tab-label")).toHaveText("RECOVERED_BLUE");
+  await expect.poll(async () => {
+    const [red, green, blue] = await pixel(80, 80);
+    return red < 70 && green < 120 && blue > 175;
+  }).toBe(true);
+  result.warmAttachFrameMs = performance.now() - warmStarted;
+  await assertRemoteInput();
+  result.warmAttachInteractiveMs = performance.now() - warmStarted;
+  await expect.poll(() => ownerView).toEqual({ ...originalOwnerView, clients: 2 });
+  await expect(secondView.locator("#agent-lock-toggle")).toHaveAttribute("aria-label", "另一位用户已锁定 AI");
+  result.agentLockPreservedThroughIdle = true;
+  await attachedPage.getByLabel("浏览器操作", { exact: true }).click();
+  await agentLock.click();
+  await expect(secondView.locator("#agent-lock-toggle")).toHaveAttribute("aria-pressed", "false");
+  await attachedPage.getByLabel("浏览器操作", { exact: true }).click();
+  result.idle = await idleWindow("idle");
+  trafficPhase = "active";
+  const sharedAddress = secondView.getByRole("textbox", { name: "浏览器地址" });
+  await sharedAddress.fill(firstTabUrl);
+  await sharedAddress.press("Enter");
+  await expect(attachedPage.locator("#browser-tab-list .browser-tab.is-active .browser-tab-label")).toHaveText("TAB_ONE_GREEN");
+  await expect(overlay).toBeHidden({ timeout: 20_000 });
+  await expect.poll(() => canvas.evaluate(element => {
+    const [red, green, blue] = element.getContext("2d").getImageData(20, 20, 1, 1).data;
+    return green > 150 && red < 80 && blue < 80;
+  })).toBe(true);
+
+  await attachedPage.getByLabel("浏览器操作", { exact: true }).click();
+  await attachedPage.getByRole("button", { name: "在编辑器中打开" }).click();
+  await expect(thread).toBeHidden();
+  const editorView = page.frameLocator(`${iframeSelector}:visible`);
+  await expect(editorView.locator("#attach-toggle")).toHaveAttribute("data-mode", "attached", { timeout: 20_000 });
+  await expect(editorView.locator("#return-to-resources")).toBeHidden();
+  await expect(editorView.locator("#browser-tab-list .browser-tab.is-active .browser-tab-label")).toHaveText("TAB_ONE_GREEN");
+  await expect(secondView.locator("#attach-toggle")).toHaveAttribute("data-mode", "attached");
+  await editorView.getByLabel("浏览器操作", { exact: true }).click();
+  await editorView.getByRole("button", { name: "截图与录制…" }).click();
+  const availableCaptures = page.locator(".quick-input-widget .quick-input-list");
+  await expect(availableCaptures.getByText(/\.jpg$/)).toHaveCount(1);
+  await expect(availableCaptures.getByText(/\.webm$/)).toHaveCount(1);
+  await page.keyboard.press("Escape");
+
+  await secondView.getByLabel("浏览器操作", { exact: true }).click();
+  await secondView.locator('[data-recording-action="start"]').click();
+  const editorRecording = editorView.locator("#browser-recording");
+  await expect(editorRecording).toHaveAttribute("data-phase", "recording", { timeout: 20_000 });
+  trafficPhase = "recovery";
+  const resumeAt = performance.now();
+  await secondView.locator("body").evaluate(() => {
+    window.disconnectedBrowserSocket = window.browserUnderTestSocket;
+    window.disconnectedBrowserSocket.close();
+  });
+  await expect.poll(() => secondView.locator("body").evaluate(() =>
+    window.browserUnderTestSocket !== window.disconnectedBrowserSocket), { timeout: 20_000 }).toBe(true);
+  await expect(secondView.locator("#attach-toggle")).toHaveAttribute("data-mode", "attached", { timeout: 20_000 });
+  await expect(secondView.locator("#browser-tab-list .browser-tab.is-active .browser-tab-label")).toHaveText("TAB_ONE_GREEN");
+  await expect(secondView.locator("#browser-recording")).toHaveAttribute("data-phase", "recording");
+  await expect.poll(async () => {
+    const [red, green, blue] = await pixel(80, 80);
+    return red < 80 && green > 150 && blue < 80;
+  }).toBe(true);
+  const recoveryFrameMs = performance.now() - resumeAt;
+  await assertRemoteInput();
+  const recoveryMs = performance.now() - resumeAt;
+  await second.close();
+  await expect(editorView.locator("#attach-toggle")).toHaveAttribute("data-mode", "attached");
+  await expect(editorRecording).toHaveAttribute("data-phase", "recording");
+  await expect.poll(() => ownerView).toEqual(originalOwnerView);
+  await editorView.getByRole("textbox", { name: "浏览器地址" }).fill(recoveredUrl);
+  await editorView.getByRole("textbox", { name: "浏览器地址" }).press("Enter");
+  await expect(editorView.locator("#browser-tab-list .browser-tab.is-active .browser-tab-label")).toHaveText("RECOVERED_BLUE");
+  await expect(editorRecording).toHaveAttribute("data-phase", "recording");
+  await editorView.locator("#browser-pages > summary").click();
+  await editorView.locator("#new-tab-button").click();
+  await expect.poll(() => recordingStates.at(-1)?.capture?.reason).toBe("page_changed");
+  result.recordingAfterDisconnect = recordingStates.at(-1).capture;
+  await editorView.locator("#browser-pages > summary").click();
+  await editorView.getByRole("button", { name: "RECOVERED_BLUE", exact: true }).click();
+  result.shared = { independentClients: 2, samePage: true, editorFromSession: true, singleClientClosed: true,
+    recoveryFrameMs, recoveryMs, owner: { generation: ownerView.generation, clientCounts: [1, 2, 1] } };
+  const editorTab = page.locator(`.tabs-container .tab[data-resource-name="${browserId}"]`);
+  await activate(fixture.sessionId);
+  await expect(thread.locator('[data-resource-kind="browser"] .resource-tree-main')).toBeVisible();
+  await expect(iframe).toHaveCount(0);
+  await ensureAttached();
+  if (await attachedPage.locator("#browser-tools").getAttribute("open") === null) {
+    await attachedPage.getByLabel("浏览器操作", { exact: true }).click();
+  }
+  await attachedPage.getByRole("button", { name: "在编辑器中打开" }).click();
+  await expect(editorTab).toHaveCount(1);
+  await expect(editorView.locator("#attach-toggle")).toHaveAttribute("data-mode", "attached");
+  result.shared.sameGroupReused = true;
+  const beforeSplit = ownerView;
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.splitEditorRight"));
+  const splitFrames = page.locator(`${iframeSelector}:visible`);
+  await expect(splitFrames).toHaveCount(2);
+  for (const splitFrame of await splitFrames.all()) {
+    await expect(splitFrame.contentFrame().locator("#attach-toggle")).toHaveAttribute("data-mode", "attached");
+  }
+  await expect.poll(() => ownerView).toEqual({ ...beforeSplit, clients: 2 });
+  result.splitIdle = await idleWindow("split-idle");
+  trafficPhase = "active";
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.closeEditorsAndGroup"));
+  await expect(splitFrames).toHaveCount(1);
+  await expect.poll(() => ownerView).toEqual({ ...beforeSplit, clients: 1 });
+  result.requests = traffic;
 
   const randomUuidUnavailablePage = await context.newPage();
   await randomUuidUnavailablePage.addInitScript(() => {
@@ -305,7 +904,7 @@ try {
     timeout: 30_000,
   });
   await randomUuidUnavailablePage.waitForFunction(
-    () => document.querySelector("#attach-state-badge")?.getAttribute("aria-label")?.includes("已连接"),
+    () => document.querySelector("#attach-toggle")?.dataset.mode === "attached",
     undefined,
     { timeout: 20_000 },
   );
@@ -314,8 +913,7 @@ try {
     ready: await randomUuidUnavailablePage.evaluate(
       () => window.BOXTEAM_BROWSER_CLIENT_READY === true,
     ),
-    badge: (await randomUuidUnavailablePage.locator("#attach-state-badge")
-      .getAttribute("aria-label"))?.trim() || "",
+    attached: await randomUuidUnavailablePage.locator("#attach-toggle").getAttribute("data-mode") === "attached",
   };
   assertCondition(
     result.random_uuid_unavailable.randomUuidType === "undefined",
@@ -323,8 +921,8 @@ try {
   );
   assertCondition(result.random_uuid_unavailable.ready, "randomUUID 不可用时浏览器客户端未完成初始化");
   assertCondition(
-    result.random_uuid_unavailable.badge.includes("已连接"),
-    `randomUUID 不可用时浏览器没有连接: ${result.random_uuid_unavailable.badge}`,
+    result.random_uuid_unavailable.attached,
+    `randomUUID 不可用时浏览器没有连接: ${result.random_uuid_unavailable.attached}`,
   );
   await randomUuidUnavailablePage.close();
 
@@ -339,29 +937,31 @@ try {
   });
   abortClientModuleOnce = true;
   await recoveryPage.goto(result.attach_url, { waitUntil: "domcontentloaded", timeout: 30_000 });
-  const recoveryBadge = recoveryPage.locator("#attach-state-badge");
+  const recoveryAttach = recoveryPage.locator("#attach-toggle");
   const recoveryStatus = recoveryPage.locator("#status-line");
   const recoveryOverlay = recoveryPage.locator("#screen-overlay");
-  await recoveryBadge.waitFor({ state: "visible", timeout: 5_000 });
   await recoveryPage.waitForFunction(
-    () => document.querySelector("#attach-state-badge")?.getAttribute("aria-label") === "初始化失败",
+    () => document.querySelector("#screen-overlay")?.textContent?.includes("初始化失败"),
     undefined,
     { timeout: 5_000 },
   );
-  const failedStatus = (await recoveryStatus.getAttribute("aria-label"))?.trim() || "";
+  const failedStatus = (await recoveryStatus.textContent())?.trim() || "";
   assertCondition(failedStatus.includes("点击画面区域重新加载"), `初始化失败提示不完整: ${failedStatus}`);
   await recoveryOverlay.click();
   await recoveryPage.waitForFunction(
-    () => document.querySelector("#attach-state-badge")?.getAttribute("aria-label")?.includes("已连接"),
+    () => document.querySelector("#attach-toggle")?.dataset.mode === "attached",
     undefined,
     { timeout: 20_000 },
   );
   result.recovery = {
     failedStatus,
-    reloadedBadge: (await recoveryBadge.getAttribute("aria-label"))?.trim() || "",
+    reattached: await recoveryAttach.getAttribute("data-mode") === "attached",
   };
-  assertCondition(result.recovery.reloadedBadge.includes("已连接"), "初始化失败后点击重载没有恢复连接");
+  assertCondition(result.recovery.reattached, "初始化失败后点击重载没有恢复连接");
   await recoveryPage.close();
+  }
+  }
+  result.recordingStates = recordingStates;
   await writeFile(resultPath, `${JSON.stringify(result, null, 2)}\n`, "utf8");
 } catch (error) {
   releaseClientStylesheet();
@@ -370,6 +970,7 @@ try {
   result.console_errors = consoleErrors;
   result.page_errors = pageErrors;
   result.request_failures = requestFailures;
+  result.requests = traffic;
   const pageStates = [];
   for (const candidate of context?.pages() ?? []) {
     const entry = { url: candidate.url() };
@@ -377,8 +978,8 @@ try {
       entry.iframes = await candidate.locator("iframe").evaluateAll(frames => frames.map((frame) => ({
         title: frame.title,
         src: frame.getAttribute("src"),
-        badge: frame.contentDocument?.querySelector("#attach-state-badge")?.getAttribute("aria-label") ?? null,
-        status: frame.contentDocument?.querySelector("#status-line")?.getAttribute("aria-label") ?? null,
+        attachMode: frame.contentDocument?.querySelector("#attach-toggle")?.dataset.mode ?? null,
+        status: frame.contentDocument?.querySelector("#status-line")?.textContent ?? null,
         overlay: frame.contentDocument?.querySelector("#screen-overlay")?.textContent ?? null,
         clientReady: frame.contentWindow?.BOXTEAM_BROWSER_CLIENT_READY ?? null,
       })));
@@ -388,6 +989,8 @@ try {
     pageStates.push(entry);
   }
   result.page_states = pageStates;
+  result.wheel_messages = wheelMessages;
+  result.recordingStates = recordingStates;
   result.error = error instanceof Error ? error.stack || error.message : String(error);
   await writeFile(resultPath, `${JSON.stringify(result, null, 2)}\n`, "utf8");
   throw error;

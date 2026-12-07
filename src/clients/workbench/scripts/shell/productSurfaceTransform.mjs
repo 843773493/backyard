@@ -3,6 +3,8 @@ import { relative, sep } from 'node:path';
 const commonMain = 'src/vs/workbench/workbench.common.main.ts';
 const webMain = 'src/vs/workbench/workbench.web.main.ts';
 const helpActions = 'src/vs/workbench/browser/actions/helpActions.ts';
+const windowActions = 'src/vs/workbench/browser/actions/windowActions.ts';
+const browserDialog = 'src/vs/workbench/browser/parts/dialogs/dialog.ts';
 const editorConfiguration = 'src/vs/workbench/browser/parts/editor/editorConfiguration.ts';
 const issueService = 'src/vs/workbench/contrib/issue/browser/issueService.ts';
 const issueReporterOverlay = 'src/vs/workbench/contrib/issue/browser/issueReporterOverlay.ts';
@@ -25,7 +27,7 @@ const issueProductIdentity = "declare const __BOXTEAM_PRODUCT__: { version: stri
 export const productSurfaceSourcePaths = [
   commonMain, webMain, helpActions, editorConfiguration, issueService, issueReporterOverlay, issueReporterModel, baseIssueReporterService,
   startupPage, gettingStarted, gettingStartedContent, gettingStartedService, layout, commandsQuickAccess, anythingQuickAccess, quickAccess,
-  workbenchConfiguration, editorAccessibilityHelp, standaloneStrings, chatSessionStore,
+  workbenchConfiguration, editorAccessibilityHelp, standaloneStrings, chatSessionStore, windowActions, browserDialog,
 ];
 
 function removeSection(source, from, to) {
@@ -54,6 +56,33 @@ export function transformProductSurfaces(upstream, path, source, replaceOnce) {
       source = replaceOnce(source, 'registerAction2(AskVSCodeCopilot);\n', '');
       source = replaceOnce(source, 'registerAction2, MenuRegistry }', 'registerAction2 }');
       return replaceOnce(source, "import { ContextKeyExpr } from '../../../platform/contextkey/common/contextkey.js';\n", '');
+    }
+    case windowActions:
+      source = replaceOnce(source, `localize2('about', "About")`,
+        `localize2('boxteamAbout', "About {0}", __BOXTEAM_PRODUCT__.nameLong)`);
+      return 'declare const __BOXTEAM_PRODUCT__: { nameLong: string };\n' +
+        replaceOnce(source, `key: 'miAbout', comment: ['&& denotes a mnemonic'] }, "&&About")`,
+          `key: 'miBoxteamAbout', comment: ['&& denotes a mnemonic'] }, "&&About {0}", __BOXTEAM_PRODUCT__.nameLong)`);
+    case browserDialog: {
+      // 原弹窗只展示本产品的构建身份；扩展宿主的上游 API 版本不变。
+      source = replaceOnce(source, "import { fromNow } from '../../../../base/common/date.js';\n", '');
+      const entry = 'export function createBrowserAboutDialogDetails(';
+      const start = source.indexOf(entry);
+      const end = source.indexOf('\n}', start);
+      if (start < 0 || end < start) throw new Error('上游 About 函数边界已变化');
+      return replaceOnce(source, source.slice(start, end + 2),
+        `declare const __BOXTEAM_PRODUCT__: Pick<IProductService, 'nameLong' | 'version' | 'commit' | 'date'>;
+${entry}_productService: IProductService): { title: string; details: string; detailsToCopy: string } {
+  const { nameLong: title, version, commit, date } = __BOXTEAM_PRODUCT__;
+  const userAgent = navigator.userAgent;
+  const electron = userAgent.match(/\\bElectron\\/([^\\s]+)/)?.[1];
+  const client = electron
+    ? localize('boxteamDesktopClient', "Desktop (Electron {0})", electron)
+    : localize('boxteamWebClient', "Web");
+  const details = localize('boxteamAboutDetails',
+    "Version: {0}\\nCommit: {1}\\nCommit date: {2}\\nClient: {3}", version, commit, date, client);
+  return { title, details, detailsToCopy: [title, details, 'User Agent: ' + userAgent].join('\\n') };
+}`);
     }
     case editorConfiguration:
       source = replaceOnce(source, "\t\t'mainThreadWebview-simpleBrowser.view',\n", '');

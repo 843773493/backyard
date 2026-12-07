@@ -37,10 +37,11 @@ from configs.maintenance.session_history import (
     SESSION_ARCHIVE_JOURNAL,
     THREAD_COLLABORATION_JOURNAL,
     TURNLESS_EXECUTION_INDEX_JOURNAL,
+    WORKSPACE_COPY_JOURNAL,
     UnsupportedHistorySchemaError,
     migrate_session_history,
     preview_session_archive,
-    preview_thread_collaboration,
+    preview_workspace_copy,
 )
 from configs.maintenance.workspace_identity_commit import (
     commit_workspace_identity_migration,
@@ -138,11 +139,12 @@ def prepare_startup_migrations(
     # 旧索引阶段只恢复已经冻结的 journal，不以中间版本作为本次启动目标。
     history_journals = {
         "thread_collaboration": THREAD_COLLABORATION_JOURNAL,
+        "workspace_copy": WORKSPACE_COPY_JOURNAL,
         "fork_indexes": FORK_INDEX_JOURNAL,
         "replay_header_index": REPLAY_HEADER_INDEX_JOURNAL,
         "turnless_execution_index": TURNLESS_EXECUTION_INDEX_JOURNAL,
     }
-    collaboration_upgrades: list[Path] = []
+    workspace_copy_upgrades: list[Path] = []
     index_recoveries: dict[str, list[Path]] = {key: [] for key in history_journals}
     compatible_roots: list[Path] = []
     workspace_sql_upgrades: list[dict[str, object]] = []
@@ -158,8 +160,10 @@ def prepare_startup_migrations(
         try:
             sql_upgrade = _sqlite_upgrade(root / ".boxteam/state/workspace.sqlite", _WORKSPACE_MIGRATIONS)
             archive_upgrade = state in {None, "completed"} and preview_session_archive(root) is not None
-            collaboration_upgrade = index_states["thread_collaboration"] is None and (
-                archive_upgrade or state not in {None, "completed"} or preview_thread_collaboration(root) is not None
+            copy_upgrade = index_states["workspace_copy"] in {None, "completed"} and (
+                archive_upgrade or state not in {None, "completed"}
+                or index_states["thread_collaboration"] not in {None, "completed"}
+                or preview_workspace_copy(root) is not None
             )
         except (_StartupSQLiteSchemaError, UnsupportedHistorySchemaError) as error:
             # 显式预检仍报告拒绝；已开始的转换也不能跳过冻结计划。
@@ -181,8 +185,10 @@ def prepare_startup_migrations(
         for key, index_state in index_states.items():
             if index_state not in {None, "completed"}:
                 index_recoveries[key].append(root)
-            elif key == "thread_collaboration" and collaboration_upgrade:
-                collaboration_upgrades.append(root)
+            elif key == "workspace_copy" and copy_upgrade:
+                if index_state == "completed":
+                    raise ValueError(f"已完成工作区复制升级的会话目录又变回旧版，须核对原备份: {root}")
+                workspace_copy_upgrades.append(root)
     roots = compatible_roots
     recovering = (*session_recoveries, *(root for paths in index_recoveries.values() for root in paths))
     if preview and recovering:
@@ -297,12 +303,12 @@ def prepare_startup_migrations(
             "migrations": session_reports,
         }
     if not preview:
-        for root in collaboration_upgrades:
-            report = migrate_session_history(root, thread_collaboration=True)
+        for root in workspace_copy_upgrades:
+            report = migrate_session_history(root, workspace_copy=True)
             if report is not None:
-                index_reports["thread_collaboration"].append(report)
+                index_reports["workspace_copy"].append(report)
     for key, migrations in index_reports.items():
-        planned = collaboration_upgrades if key == "thread_collaboration" else []
+        planned = workspace_copy_upgrades if key == "workspace_copy" else []
         if (preview and planned) or migrations:
             reports[key] = {
                 "state": "migration_required" if preview else "completed",

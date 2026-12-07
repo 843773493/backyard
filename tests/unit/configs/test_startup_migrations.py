@@ -36,6 +36,7 @@ from configs.maintenance.session_history import (
     REPLAY_HEADER_INDEX_JOURNAL,
     SESSION_ARCHIVE_JOURNAL,
     TURNLESS_EXECUTION_INDEX_JOURNAL,
+    WORKSPACE_COPY_JOURNAL,
     migrate_session_history,
     preview_request_budget_index,
 )
@@ -45,6 +46,15 @@ from tests.support.canonical_id_at import session_id_at, thread_id_at
 from tests.support.catalog_session_bundle import seed_catalog_session_bundle
 from tests.support.graph_binding import TEST_THREAD_GRAPH_BINDING
 from tests.unit.configs.conftest import LegacyGateway
+
+
+def _restore_v15_catalog_shape(source: sqlite3.Connection) -> None:
+    source.execute("DROP INDEX idx_workspace_copy_capture_owner")
+    source.execute("DROP TABLE workspace_copy_entries")
+    source.execute("DROP TABLE workspace_copy_operations")
+    source.execute("ALTER TABLE fork_source_captures DROP COLUMN workspace_copy_creation_key")
+    source.execute("ALTER TABLE session_creation_records DROP COLUMN model_cache_affinity_id")
+    source.execute("PRAGMA user_version=15")
 
 
 @pytest.fixture
@@ -92,6 +102,7 @@ def pre_archive_session(tmp_path: Path) -> tuple[Path, Path, Path, str, str]:
     with closing(SessionControlStore(control)) as store:
         store.initialize_main_thread(thread_id, moment, TEST_THREAD_GRAPH_BINDING, agent_id="test", model_plan_id="test")
     with closing(sqlite3.connect(catalog)) as source, source:
+        _restore_v15_catalog_shape(source)
         source.execute("DROP INDEX idx_nodes_archived")
         source.execute("DROP INDEX idx_navigation_archive_target")
         source.execute("ALTER TABLE nodes DROP COLUMN archived_at")
@@ -180,6 +191,65 @@ def test_initialize_upgrades_session_archive_and_resumes_publication(
     main()
     assert json.loads(capsys.readouterr().out)["upgrades"] == {}
     assert {path: path.read_bytes() for path in files} == upgraded
+
+
+def test_initialize_upgrades_v15_local_fork_lineage_and_control_before_serving(
+    startup_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    workspace = tmp_path / "source-v15"
+    sessions = workspace / ".boxteam/sessions"
+    base = seed_catalog_session_bundle(sessions, session_id_at(datetime(2026, 12, 1, tzinfo=UTC)))
+    child = seed_catalog_session_bundle(sessions, session_id_at(datetime(2026, 12, 2, tzinfo=UTC)))
+    catalog = sessions.parent / "navigation/session-catalog.sqlite"
+    controls = [bundle.directory / "session-control.sqlite" for bundle in (base, child)]
+    with closing(sqlite3.connect(catalog)) as source, source:
+        _restore_v15_catalog_shape(source)
+        source.execute(
+            """INSERT INTO session_creation_records (
+                session_creation_idempotency_key, session_id, main_thread_id, workspace_id,
+                display_name, title_source, purpose, graph_id, graph_revision, graph_schema_hash,
+                capability_profile_hash, session_metadata_json, request_intent_json,
+                created_at, storage_relative_locator, preimage_hash, state, record_created_at, record_updated_at
+            )
+            SELECT node_id, node_id, main_thread_id, workspace_id, display_name, title_source,
+                   CASE WHEN node_id=? THEN 'context_fork' ELSE 'normal' END,
+                   'graph', 1, 'graph-hash', 'capability-hash', '{}',
+                   CASE WHEN node_id=? THEN ? ELSE NULL END,
+                   created_at, storage_relative_locator, 'old-preimage', 'published', created_at, created_at
+            FROM nodes WHERE kind='session'""",
+            (child.session_id, child.session_id,
+             json.dumps({"source_session_id": base.session_id, "capture_decision": {"capture_owner": "local"}})),
+        )
+        before = source.execute(
+            "SELECT session_id, request_intent_json, preimage_hash FROM session_creation_records ORDER BY session_id",
+        ).fetchall()
+    for control in controls:
+        with closing(sqlite3.connect(control)) as source, source:
+            source.execute("PRAGMA user_version=26")
+    originals = {path: path.read_bytes() for path in (catalog, *controls)}
+    arguments = ["boxteam", "initialize", "--workspace", str(workspace)]
+    monkeypatch.setattr("sys.argv", [*arguments, "--preview"])
+    main()
+    assert json.loads(capsys.readouterr().out)["upgrades"]["workspace_copy"]["state"] == "migration_required"
+    assert {path: path.read_bytes() for path in originals} == originals
+    assert not startup_home.exists()
+
+    monkeypatch.setattr("sys.argv", arguments)
+    main()
+    assert json.loads(capsys.readouterr().out)["upgrades"]["workspace_copy"]["state"] == "completed"
+    journal = json.loads((sessions.parent / WORKSPACE_COPY_JOURNAL).read_bytes())
+    assert {Path(asset["path"]): Path(asset["before"]).read_bytes() for asset in journal["assets"]} == originals
+    with closing(SessionCatalogStore(catalog, sessions, read_only=True)) as store:
+        assert store.get_model_cache_affinity_id(
+            child.session_id, workspace_id=child.node.workspace_id,
+        ) == base.session_id
+        with store.read_transaction() as connection:
+            assert [tuple(row) for row in connection.execute(
+                "SELECT session_id, request_intent_json, preimage_hash FROM session_creation_records ORDER BY session_id",
+            )] == before
+    for control, bundle in zip(controls, (base, child), strict=True):
+        with closing(SessionControlStore(control, read_only=True)) as store:
+            assert store.get_main_thread()["thread_id"] == bundle.main_thread_id
 
 
 def test_initialize_rejects_unrecognized_session_control_before_writing(

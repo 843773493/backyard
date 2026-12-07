@@ -35,6 +35,12 @@ from app.core.session_catalog_store.migrations.v14_sqlite_to_v15_sqlite import (
     # boxteam.source:_SESSION_ARCHIVE_SOURCE
     upgrade_catalog_v14,
 )
+from app.core.session_catalog_store.migrations.v15_sqlite_to_v17_sqlite import (
+    # boxteam.migrations:session.catalog.sqlite:15:17
+    # boxteam.plan:workspace-copy
+    # boxteam.source:_WORKSPACE_COPY_SOURCE
+    upgrade_catalog_v15,
+)
 from app.core.session_catalog_store.schema_validation import require_catalog_schema
 from app.core.session_catalog_store.validators import validate_session_storage_identity
 from app.core.session_control_store import SessionControlStore
@@ -74,6 +80,12 @@ from app.core.session_control_store.migrations.v25_sqlite_to_v26_sqlite import (
     # boxteam.plan:thread-collaboration
     # boxteam.source:_THREAD_COLLABORATION_SOURCE
     upgrade_control_v25,
+)
+from app.core.session_control_store.migrations.v26_sqlite_to_v27_sqlite import (
+    # boxteam.migrations:session.control.sqlite:26:27
+    # boxteam.plan:workspace-copy
+    # boxteam.source:_WORKSPACE_COPY_SOURCE
+    upgrade_control_v26,
 )
 from app.core.session_control_thread_catalog.thread_catalog import (
     read_published_child_thread_locator,
@@ -159,6 +171,8 @@ _SESSION_ARCHIVE_SOURCE = "e63b4f1d6ff02400c286112d99353bcab1dc9ccb"
 SESSION_ARCHIVE_JOURNAL = ".session-archive-migration.json"
 _THREAD_COLLABORATION_SOURCE = "fd00594435e90fd7292dcc029477036c2122d88a"
 THREAD_COLLABORATION_JOURNAL = ".thread-collaboration-migration.json"
+_WORKSPACE_COPY_SOURCE = "239d376789ad8573a7cc37a182d67f5fa01103eb"
+WORKSPACE_COPY_JOURNAL = ".workspace-copy-history-migration.json"
 _FORK_INDEX_SOURCE = "9e6aad330dda223fed2fc3e678ea9b1b0deb234f"
 FORK_INDEX_JOURNAL = ".session-fork-index-migration.json"
 _REQUEST_BUDGET_INDEX_SOURCE = "6c76bab3d14c9d579ccbbc6af9fda3ca4e03f5b4"
@@ -210,9 +224,9 @@ def preview_session_archive(workspace: Path) -> SessionHistoryPlan | None:
         return None
     with closing(_readonly(catalog)) as connection:
         version = connection.execute("PRAGMA user_version").fetchone()[0]
-        if version == SessionCatalogStore.SCHEMA_VERSION:
+        if version in {15, SessionCatalogStore.SCHEMA_VERSION}:
             return None
-        if (version, SessionCatalogStore.SCHEMA_VERSION) != (14, 15):
+        if version != 14:
             raise UnsupportedHistorySchemaError(
                 f"会话目录 catalog v{version} 缺少到当前 catalog v{SessionCatalogStore.SCHEMA_VERSION}、"
                 f"control v{SessionControlStore.SCHEMA_VERSION} 的完整升级链，保留原件: {catalog}"
@@ -252,7 +266,7 @@ def preview_thread_collaboration(workspace: Path) -> SessionHistoryPlan | None:
         return None
     with closing(_readonly(catalog)) as connection:
         version = connection.execute("PRAGMA user_version").fetchone()[0]
-        if version != SessionCatalogStore.SCHEMA_VERSION:
+        if version != 15:
             return None  # 前置 catalog 升级仍由原维护阶段执行。
         sessions = connection.execute(
             "SELECT node_id,created_at,storage_relative_locator,main_thread_id FROM nodes WHERE kind='session' ORDER BY node_id",
@@ -265,7 +279,7 @@ def preview_thread_collaboration(workspace: Path) -> SessionHistoryPlan | None:
             raise ValueError(f"控制库与 catalog 登记来源不符，保留原件: {control}")
         with closing(_readonly(control)) as before:
             current = before.execute("PRAGMA user_version").fetchone()[0]
-            if current == SessionControlStore.SCHEMA_VERSION:
+            if current in {26, SessionControlStore.SCHEMA_VERSION}:
                 continue
             if current != 25:
                 raise UnsupportedHistorySchemaError(f"通信协作升级只接受 v25，实际 v{current}，保留原件: {control}")
@@ -274,6 +288,48 @@ def preview_thread_collaboration(workspace: Path) -> SessionHistoryPlan | None:
                 raise ValueError(f"控制库与 catalog 主 Thread 不一致，保留原件: {session_id}")
         databases.append((control, upgrade_control_v25))
     return SessionHistoryPlan(workspace, tuple(databases), (), _THREAD_COLLABORATION_SOURCE) if databases else None
+
+
+def preview_workspace_copy(workspace: Path) -> SessionHistoryPlan | None:
+    """根据 v15 权威目录定位控制库；不扫描磁盘找会话或重建历史。"""
+    box = workspace / ".boxteam"
+    catalog = box / "navigation/session-catalog.sqlite"
+    if not catalog.exists():
+        return None
+    with closing(_readonly(catalog)) as source:
+        version = source.execute("PRAGMA user_version").fetchone()[0]
+        if version == SessionCatalogStore.SCHEMA_VERSION:
+            return None
+        if version != 15 or catalog.resolve() != catalog:
+            raise UnsupportedHistorySchemaError(f"工作区复制升级只接受原会话目录 v15，实际 v{version}: {catalog}")
+        require_catalog_schema(source, database_path=catalog, current=15, database_label="工作区复制迁移来源")
+        if source.execute("SELECT 1 FROM session_creation_records WHERE state='preparing' LIMIT 1").fetchone():
+            raise ValueError(f"会话目录存在尚未发布的本地创建，须由原版本恢复后再升级: {catalog}")
+        sessions = source.execute(
+            "SELECT node_id, created_at, storage_relative_locator, workspace_id, main_thread_id "
+            "FROM nodes WHERE kind='session' ORDER BY node_id",
+        ).fetchall()
+    workspace_id = read_workspace_id(workspace) if sessions else None
+    databases: list[tuple[Path, Callable[[sqlite3.Connection], None]]] = []
+    for session_id, created_at, locator, owner, main_thread_id in sessions:
+        validate_session_storage_identity(session_id, datetime.fromisoformat(created_at), locator)
+        control = box / locator / "session-control.sqlite"
+        if owner != workspace_id or not control.is_file() or control.resolve() != control:
+            raise ValueError(f"控制库与 catalog 登记来源不符，保留原件: {control}")
+        with closing(_readonly(control)) as source:
+            current = source.execute("PRAGMA user_version").fetchone()[0]
+            if current not in {25, 26}:
+                raise UnsupportedHistorySchemaError(f"工作区复制升级要求会话控制库 v25 或 v26，实际 v{current}: {control}")
+            if [row[0] for row in source.execute("SELECT thread_id FROM thread_catalog WHERE kind='main'")] != [main_thread_id]:
+                raise ValueError(f"控制库与 catalog 主 Thread 不一致，保留原件: {session_id}")
+        databases.append((control, _upgrade_control_after_archive if current == 25 else upgrade_control_v26))
+    databases.append((catalog, partial(upgrade_catalog_v15, path=catalog)))
+    return SessionHistoryPlan(workspace, tuple(databases), (), _WORKSPACE_COPY_SOURCE)
+
+
+def _upgrade_control_after_archive(connection: sqlite3.Connection) -> None:
+    upgrade_control_v25(connection)
+    upgrade_control_v26(connection)
 
 
 def preview_fork_indexes(workspace: Path) -> SessionHistoryPlan | None:
@@ -502,6 +558,7 @@ def _prepare(plan: SessionHistoryPlan) -> SessionHistoryJournal:
     format_notice = {
         _TASK_TURNS_SOURCE: "完整原始 SQLite 和 JSONL 保存在 backup_root；只改写 canonical envelope 版本，保留正文与偏移。",
         _THREAD_COLLABORATION_SOURCE: "保留原通信 ID、载荷摘要、租约和回执；不改写消息正文。",
+        _WORKSPACE_COPY_SOURCE: "保留目录、创建意图、冻结缓存路由及线程身份；不改写消息正文。",
         _SESSION_ARCHIVE_SOURCE: "原会话目录和控制库保存在 backup_root；消息正文与 Trace 不重写。",
         _FORK_INDEX_SOURCE: "只补建 v37 rollout 定位索引，保留原始 SQLite，消息正文与提交偏移不变。",
         _REQUEST_BUDGET_INDEX_SOURCE: "只补建 v37 输入用量索引，保留原始 SQLite，消息正文与提交偏移不变。",
@@ -596,6 +653,7 @@ def migrate_session_history(
     workspace: Path, *, restore: bool = False, queue_dispatch: bool = False, thread_selection: bool = False,
     task_turns: bool = False, archive: bool = False, fork_indexes: bool = False, request_budget_index: bool = False,
     replay_header_index: bool = False, turnless_execution_index: bool = False, thread_collaboration: bool = False,
+    workspace_copy: bool = False,
 ) -> dict[str, object] | None:
     workspace = workspace.expanduser().resolve()
     journal_name = ".session-history-migration.json"
@@ -615,6 +673,9 @@ def migrate_session_history(
     if thread_collaboration:
         journal_name = THREAD_COLLABORATION_JOURNAL
         plan_builder = preview_thread_collaboration
+    if workspace_copy:
+        journal_name = WORKSPACE_COPY_JOURNAL
+        plan_builder = preview_workspace_copy
     if fork_indexes:
         journal_name = FORK_INDEX_JOURNAL
         plan_builder = preview_fork_indexes
@@ -670,6 +731,7 @@ if __name__ == "__main__":
     source.add_argument("--thread-selection", action="store_true", help="显式转换已授权的 dev catalog v13／控制库 v22")
     source.add_argument("--task-turns", action="store_true", help="显式转换已授权的 dev control v23／rollout v36 与 JSONL v3")
     source.add_argument("--archive", action="store_true", help="预检或维护启动使用的 catalog v14／control v24 归档升级")
+    source.add_argument("--workspace-copy", action="store_true", help="预检或恢复 catalog v15／control v26 工作区复制升级")
     source.add_argument("--fork-indexes", action="store_true", help="核对或恢复启动使用的 v37 Fork 索引维护")
     source.add_argument("--request-budget-index", action="store_true", help="显式补建 v37 输入用量索引并保留原库")
     source.add_argument("--replay-header-index", action="store_true", help="核对或恢复启动使用的 v37→v38 Replay header 索引升级")
@@ -687,6 +749,8 @@ if __name__ == "__main__":
             plan = preview_fork_indexes(workspace)
         elif args.archive:
             plan = preview_session_archive(workspace)
+        elif args.workspace_copy:
+            plan = preview_workspace_copy(workspace)
         elif args.task_turns:
             plan = preview_task_turns(workspace)
         elif args.thread_selection:
@@ -706,5 +770,6 @@ if __name__ == "__main__":
                                          thread_selection=args.thread_selection, task_turns=args.task_turns,
                                          archive=args.archive, fork_indexes=args.fork_indexes,
                                          request_budget_index=args.request_budget_index, replay_header_index=args.replay_header_index,
-                                         turnless_execution_index=args.turnless_execution_index)
+                                         turnless_execution_index=args.turnless_execution_index,
+                                         workspace_copy=args.workspace_copy)
     print(json.dumps(result, ensure_ascii=False))

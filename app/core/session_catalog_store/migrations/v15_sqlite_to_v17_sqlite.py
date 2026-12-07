@@ -11,7 +11,9 @@ from app.core.session_catalog_store._schema import (
 )
 from app.core.session_catalog_store.queries import _register_session_list_functions
 from app.core.session_catalog_store.schema_validation import require_catalog_schema
-from app.core.session_catalog_store.sqlite_integrity import verify_catalog_sqlite_integrity
+from app.core.session_catalog_store.sqlite_integrity import (
+    verify_catalog_sqlite_integrity,
+)
 from app.core.sqlite_state import _execute_migration_sql, load_sql
 
 

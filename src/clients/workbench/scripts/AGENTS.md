@@ -20,7 +20,7 @@ Web 与 Electron 共用的唯一完整 Code OSS 工作台入口。复用同级 w
 
 根目录保留构建、启动、静态服务和转换总入口。领域转换与定向测试分布在 `extensions/`、`mcp/`、`panels/`、`plugins/`、`search/`、`settings/`、`shell/` 和 `workspace/`。领域转换声明覆盖的上游路径，由 `sourceTransform.mjs` 汇入构建、Vite 和类型检查共用的清单。
 
-`buildEnvironment.mjs` 为正式构建和局部源码测试提供 Workbench 声明的 esbuild 及统一产品元数据。产品版本和 Git 身份均从调用方明确传入的同一 checkout 读取。
+`buildEnvironment.mjs` 为正式构建和局部源码测试提供 Workbench 声明的 esbuild 及统一产品元数据。产品版本取明确的 checkout；打包使用发布入口已核验的同一 checkout 的 Git 身份，独立构建才直接读取 Git。
 
 原 Layout 隐藏底部面板前先记录焦点是否属于该面板；仅此时交回编辑器，自动恢复不得抢走 Quick Input 等外部控件焦点。工作区面板的标签／尺寸恢复仍沿原 owner 和原生面板服务，不能另存选中状态或靠隐藏后重新 focus 补偿。
 

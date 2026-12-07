@@ -81,12 +81,12 @@ export function assertReleaseSource(projectRoot, { development = false } = {}) {
     ? realpathSync.native(projectRoot)
     : path.resolve(projectRoot);
   if (context.checkout !== requestedRoot) throw new Error("打包目录必须为 checkout 根目录");
-  const commit = gitText(projectRoot, ["rev-parse", "HEAD"]);
-  if (development) return { projectRoot, commit, purpose: "development-verification" };
+  const [commit, date] = gitText(projectRoot, ["show", "-s", "--format=%H%n%cI", "HEAD"]).split(/\r?\n/);
+  if (development) return { projectRoot, commit, date, purpose: "development-verification" };
   const metadata = readMetadata(projectRoot);
   if (projectRoot !== path.join(context.pool, "release") || metadata?.role !== "release" || metadata.primary_root !== context.root || metadata.archived) throw new Error("正式发布必须从受管 out/worktrees/release 构建；定向构建验证请显式传 --development");
   if (git(projectRoot, ["symbolic-ref", "-q", "HEAD"], { allowFailure: true }).status === 0) throw new Error("release 必须 detached，先选定明确提交");
   if (metadata.base_commit !== commit) throw new Error("release HEAD 与选定提交不一致，请运行 bun run worktree sync release --ref <候选提交>");
   assertCleanCheckout(projectRoot);
-  return { projectRoot, commit, purpose: "release-candidate" };
+  return { projectRoot, commit, date, purpose: "release-candidate" };
 }

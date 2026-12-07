@@ -68,6 +68,7 @@ ${description}
     const result = spawnSync(process.execPath, [path.join(projectRoot, script), "--output-root", output], {
       cwd: projectRoot,
       env: { ...process.env, BOXTEAM_PROJECT_ROOT: projectRoot, BOXTEAM_RELEASE_COMMIT: source.commit,
+        BOXTEAM_RELEASE_DATE: source.date,
         BOXTEAM_WINDOWS_UPDATE_TRUST: windowsTrust },
       stdio: "inherit",
     });

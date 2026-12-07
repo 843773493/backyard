@@ -37,6 +37,7 @@ childProcess.spawnSync = (command, args, options) => {
   if (args[0]?.startsWith(path.join(workspace, 'packaging'))) {
     const script = path.relative(workspace, args[0]).replaceAll('\\\\', '/');
     calls.push({ script, command, args, cwd: options.cwd, root: options.env.BOXTEAM_PROJECT_ROOT,
+      commit: options.env.BOXTEAM_RELEASE_COMMIT, date: options.env.BOXTEAM_RELEASE_DATE,
       staleRelease: existsSync(path.join(${JSON.stringify(output)}, 'release.json')),
       stagePresent: existsSync(path.join(args[2], script.startsWith('packaging/electron/') ? 'runtime/stage' : 'stage')) });
     writeFileSync(${JSON.stringify(callsPath)}, JSON.stringify(calls));
@@ -75,11 +76,17 @@ for (const [product, platform, stages] of [
   const probe = fixture(`${product}-${platform}`);
   const { result, output, calls } = runEntry(probe, { product, platform, args: ["--development", "--platform", platform === "win32" ? "windows-x64" : "linux-x64"] });
   expect(result.status).toBe(0);
+  const identity = spawnSync("git", ["show", "-s", "--format=%H%n%cI", "HEAD"], {
+    cwd: probe.workspace, encoding: "utf8", timeout: 5_000,
+  });
+  expect(identity.status).toBe(0);
+  const [commit, date] = identity.stdout.trim().split(/\r?\n/);
   expect(calls.map(call => call.script)).toEqual(stages.map(stage => `packaging/${stage}`));
   for (const call of calls) {
     expect(call.command).toBe(realpathSync(Bun.which("node")));
     expect(call.cwd).toBe(probe.workspace);
     expect(call.root).toBe(probe.workspace);
+    expect([call.commit, call.date]).toEqual([commit, date]);
     expect(call.args.slice(1)).toEqual(["--output-root", product === "desktop" && call.script.startsWith("packaging/runtime/") ? path.join(output, "runtime") : output]);
     expect(call.staleRelease).toBe(false);
     if (platform === "win32" && !call.script.includes("build-windows")) expect(call.stagePresent).toBe(false);

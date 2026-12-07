@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 import threading
 from collections.abc import Awaitable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -182,3 +184,26 @@ async def test_gc_propagates_original_io_failure_and_retries_frozen_locator(
         pass
     assert await service.collect_expired_operation_replays(now=now) is None
     assert not target.exists() and store.get_subtree_delete_record(key) == record
+
+
+async def test_gc_preserves_unknown_isolated_history_without_blocking_other_deletes(
+    service: SessionSubtreeDeleteService, store: SessionCatalogStore, sessions_root: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    old = create_physical_session(store, sessions_root, parent_node_id=None)
+    current = create_physical_session(store, sessions_root, parent_node_id=None)
+    await service.delete(idempotency_key="unknown-history", root_node_id=old.node_id)
+    await service.delete(idempotency_key="known-history", root_node_id=current.node_id)
+    old_target = deletion.session_delete_isolation_directory(sessions_root, "unknown-history", old.node_id)
+    current_target = deletion.session_delete_isolation_directory(sessions_root, "known-history", current.node_id)
+    old_db = old_target / "session-control.sqlite"
+    with closing(sqlite3.connect(old_db)) as connection:
+        connection.execute("PRAGMA user_version=20")
+    original = old_db.read_bytes()
+    record = store.get_subtree_delete_record("known-history")
+    await service.collect_expired_operation_replays(
+        now=datetime.fromisoformat(record.record_updated_at) + timedelta(days=2),
+    )
+    assert old_db.read_bytes() == original
+    assert not current_target.exists()
+    assert old.node_id in caplog.text and "原件保留" in caplog.text

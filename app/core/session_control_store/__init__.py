@@ -101,6 +101,7 @@ __all__ = [
     "CollaborationMemberInput",
     "CommunicationInboxRecord",
     "CommunicationOutboxRecord",
+    "SessionControlSchemaVersionError",
     "SessionControlStore",
     "ThreadCreationRecord",
     "ThreadExecutionIntent",
@@ -129,6 +130,10 @@ def _store_failure(path: object, stage: str, reason: str, error: BaseException |
 # 同一 Session 的不同控制库句柄共享提交信号；观察不创建数据库或周期读取。
 _commit_observers: dict[tuple[Path, str | None, str | None], set[tuple[asyncio.AbstractEventLoop, asyncio.Event]]] = {}
 _commit_observers_lock = threading.RLock()
+
+
+class SessionControlSchemaVersionError(RuntimeError):
+    """当前 owner 无法打开该版本；调用方不得当作空库使用。"""
 
 
 class SessionControlStore(
@@ -393,7 +398,7 @@ class SessionControlStore(
         connection = self._connection
         current = int(connection.execute("PRAGMA user_version").fetchone()[0])
         if current not in ((self.SCHEMA_VERSION,) if self._read_only else (0, self.SCHEMA_VERSION)):
-            raise RuntimeError(_store_failure(self.database_path, "schema_version",
+            raise SessionControlSchemaVersionError(_store_failure(self.database_path, "schema_version",
                 "session control schema 版本不受支持，fail-closed 拒绝打开（旧生成数据不迁移）: "
                 f"user_version={current}, supported={self.SCHEMA_VERSION}",
             ))

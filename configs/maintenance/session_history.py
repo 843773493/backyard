@@ -42,7 +42,9 @@ from app.core.session_catalog_store.migrations.v15_sqlite_to_v17_sqlite import (
     upgrade_catalog_v15,
 )
 from app.core.session_catalog_store.schema_validation import require_catalog_schema
+from app.core.session_catalog_store.subtree_delete import read_completed_subtree_deletes
 from app.core.session_catalog_store.validators import validate_session_storage_identity
+from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
 from app.core.session_control_store.migrations.v18_sqlite_to_v20_sqlite import (
     # boxteam.migrations:session.control.sqlite:18:20
@@ -88,8 +90,10 @@ from app.core.session_control_store.migrations.v26_sqlite_to_v27_sqlite import (
     upgrade_control_v26,
 )
 from app.core.session_control_thread_catalog.thread_catalog import (
+    read_fence_row,
     read_published_child_thread_locator,
 )
+from app.core.session_subtree_delete import session_delete_isolation_directory
 from app.core.sqlite_state import sqlite_file_uri
 from app.core.workspace_identity import read_workspace_id
 from app.services.infrastructure.rollout_context.storage.migrations.fork_indexes import (
@@ -309,11 +313,12 @@ def preview_workspace_copy(workspace: Path) -> SessionHistoryPlan | None:
             "SELECT node_id, created_at, storage_relative_locator, workspace_id, main_thread_id "
             "FROM nodes WHERE kind='session' ORDER BY node_id",
         ).fetchall()
-    workspace_id = read_workspace_id(workspace) if sessions else None
+        workspace_id = read_workspace_id(workspace)
+        completed_deletes = read_completed_subtree_deletes(source, workspace_id)
     databases: list[tuple[Path, Callable[[sqlite3.Connection], None]]] = []
     for session_id, created_at, locator, owner, main_thread_id in sessions:
         validate_session_storage_identity(session_id, datetime.fromisoformat(created_at), locator)
-        control = box / locator / "session-control.sqlite"
+        control = box / locator / CONTROL_DATABASE_NAME
         if owner != workspace_id or not control.is_file() or control.resolve() != control:
             raise ValueError(f"控制库与 catalog 登记来源不符，保留原件: {control}")
         with closing(_readonly(control)) as source:
@@ -323,6 +328,20 @@ def preview_workspace_copy(workspace: Path) -> SessionHistoryPlan | None:
             if [row[0] for row in source.execute("SELECT thread_id FROM thread_catalog WHERE kind='main'")] != [main_thread_id]:
                 raise ValueError(f"控制库与 catalog 主 Thread 不一致，保留原件: {session_id}")
         databases.append((control, _upgrade_control_after_archive if current == 25 else upgrade_control_v26))
+    for record in completed_deletes:
+        for session_id in record.frozen_session_locators:
+            directory = session_delete_isolation_directory(box / "sessions", record.subtree_delete_idempotency_key, session_id)
+            if not directory.exists() and not directory.is_symlink():
+                continue  # 回放窗口结束后原 owner 已回收物理节点。
+            control = directory / CONTROL_DATABASE_NAME
+            if not control.is_file() or control.resolve() != control:
+                raise ValueError(f"隔离控制库与冻结删除记录不符，保留原件: {control}")
+            with closing(_readonly(control)) as source:
+                if source.execute("PRAGMA user_version").fetchone()[0] != 26:
+                    continue  # 早于已支持来源的隔离旧库只保留原件。
+                if read_fence_row(source, database_path=control)["state"] != "deleting":
+                    raise ValueError(f"隔离控制库的 fence 与冻结删除记录不符，保留原件: {control}")
+            databases.append((control, upgrade_control_v26))
     databases.append((catalog, partial(upgrade_catalog_v15, path=catalog)))
     return SessionHistoryPlan(workspace, tuple(databases), (), _WORKSPACE_COPY_SOURCE)
 

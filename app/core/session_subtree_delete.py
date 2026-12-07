@@ -63,6 +63,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import shutil
 import sqlite3
@@ -91,7 +92,11 @@ from app.core.session_control_communication_ledger.observations import (
     RemoteObservationError,
 )
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
-from app.core.session_control_store import SessionControlStore, ThreadCreationRecord
+from app.core.session_control_store import (
+    SessionControlSchemaVersionError,
+    SessionControlStore,
+    ThreadCreationRecord,
+)
 from app.core.session_lifecycle_gate import (
     NavigationTopologyGate,
     OperationHolderGate,
@@ -104,6 +109,11 @@ __all__ = ["SessionSubtreeDeleteService", "SubtreeDeleteResult", "SubtreeDeleteW
 
 # 物理隔离区：sessions_root / ".deleting" / <idempotency_key> / <session_id>。
 _DELETING_DIR_NAME = ".deleting"
+logger = logging.getLogger(__name__)
+
+
+def session_delete_isolation_directory(sessions_root: Path, key: str, session_id: str) -> Path:
+    return sessions_root / _DELETING_DIR_NAME / key / session_id
 
 # fence 初始 generation（R12/R13 初始化值）；CAS 成功后推进为 2。
 _FENCE_INITIAL_GENERATION = 1
@@ -245,7 +255,7 @@ class SessionSubtreeDeleteService:
         if now >= datetime.fromisoformat(record.record_updated_at) + timedelta(days=1, seconds=30):
             raise RemoteObservationError("operation-retry-expired")
         source = self._date_bucket_dir(record.frozen_session_locators[session_id])
-        target = self._deleting_dir(record.subtree_delete_idempotency_key) / session_id
+        target = session_delete_isolation_directory(self._sessions_root, record.subtree_delete_idempotency_key, session_id)
         if session_id not in record.drained_session_ids and not target.exists():
             if not source.is_dir() or source.is_symlink():
                 raise RuntimeError("删除 journal 的原 operation 节点缺失")
@@ -266,9 +276,14 @@ class SessionSubtreeDeleteService:
             for session_id in record.frozen_session_locators:
                 async with self._session_gate.exclusive(session_id):
                     # 校验、删除及barrier均由同一worker完成，取消须先结算原I/O再归还gate。
-                    retained_until = await run_sync_shielded(
-                        self._collect_operation_replay, record, session_id, now, journal_deadline,
-                    )
+                    try:
+                        retained_until = await run_sync_shielded(
+                            self._collect_operation_replay, record, session_id, now, journal_deadline,
+                        )
+                    except SessionControlSchemaVersionError as error:
+                        # 不删除未知旧库；已删除节点的 GC 不应使活动会话通信失败。
+                        logger.warning("隔离会话控制库版本需维护，原件保留: session_id=%s: %s", session_id, error)
+                        continue
                 if retained_until is not None:
                     next_expiry = retained_until if next_expiry is None else min(next_expiry, retained_until)
         return next_expiry
@@ -278,7 +293,7 @@ class SessionSubtreeDeleteService:
         now: datetime, journal_deadline: datetime,
     ) -> datetime | None:
         source = self._date_bucket_dir(record.frozen_session_locators[session_id])
-        target = self._deleting_dir(record.subtree_delete_idempotency_key) / session_id
+        target = session_delete_isolation_directory(self._sessions_root, record.subtree_delete_idempotency_key, session_id)
         if not target.exists() and not target.is_symlink():
             if source.exists() or source.is_symlink():
                 raise RuntimeError("GC 后原 Session locator 重新出现")
@@ -449,9 +464,6 @@ class SessionSubtreeDeleteService:
         relative = storage_relative_locator[len("sessions/"):]
         return self._sessions_root / relative
 
-    def _deleting_dir(self, idempotency_key: str) -> Path:
-        return self._sessions_root / _DELETING_DIR_NAME / idempotency_key
-
     # ------------------------------------------------------------------
     # drain 阶段
     # ------------------------------------------------------------------
@@ -470,7 +482,7 @@ class SessionSubtreeDeleteService:
         for session_id in sorted(record.frozen_session_locators):
             if session_id in record.drained_session_ids:
                 continue
-            target = self._deleting_dir(idempotency_key) / session_id
+            target = session_delete_isolation_directory(self._sessions_root, idempotency_key, session_id)
             # 前序探测只持同key锁；取消仍先结算原worker，不提前进入排空。
             if await run_sync_shielded(lambda path=target: path.exists() or path.is_symlink()):
                 # 恢复窗口（上次运行已隔离、进度未记）：隔离目标存在即证
@@ -565,7 +577,7 @@ class SessionSubtreeDeleteService:
         目标存在只证明 fence 已关闭，不能证明上次 fsync 已经完成。
         """
         source = self._date_bucket_dir(storage_relative_locator)
-        target = self._deleting_dir(idempotency_key) / session_id
+        target = session_delete_isolation_directory(self._sessions_root, idempotency_key, session_id)
         already_isolated = await run_sync_shielded(
             self._prepare_session_isolation, source, target, session_id, idempotency_key,
         )

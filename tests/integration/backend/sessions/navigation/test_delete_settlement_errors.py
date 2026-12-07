@@ -244,7 +244,7 @@ async def test_delete_budget_returns_durable_receipt_and_keeps_navigation_worker
             assert failed.settlement == (None if stage == "before-mark" else "repair_required")
             assert str(source) not in str(failed.error_detail)
             assert source.is_dir() and _catalog_dump(source / "session-control.sqlite") == original_control
-            assert not (resolver._delete_service._deleting_dir(operation_id) / sid).exists()
+            assert not deletion.session_delete_isolation_directory(resolver.sessions_root, operation_id, sid).exists()
             if stage == "before-mark":
                 with pytest.raises(KeyError):
                     resolver.catalog_store.get_subtree_delete_record(operation_id)
@@ -349,7 +349,7 @@ async def test_preparation_and_subtree_delete_share_deadline_without_blocking_er
             assert failed.settlement == (None if stage == "preparation" else "repair_required")
             assert (sid, None) not in jobs._closed_scopes
             assert source.is_dir() and _catalog_dump(source / "session-control.sqlite") == original_control
-            assert not (resolver._delete_service._deleting_dir(operation_id) / sid).exists()
+            assert not deletion.session_delete_isolation_directory(resolver.sessions_root, operation_id, sid).exists()
             if stage == "preparation":
                 assert not preparation.done() and jobs._preparations[(sid, None)] == 1
                 assert resolver.catalog_store.get_node(sid).state == "active"

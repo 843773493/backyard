@@ -248,7 +248,7 @@ async def add_local_workspace(
     except ValueError as error:
         raise HTTPException(status_code=400, detail=failure_detail(error, stage="workspace_create", label="工作区创建失败")) from error
     except (OSError, RuntimeError, httpx.HTTPError) as error:
-        raise HTTPException(status_code=502, detail=failure_detail(error, stage="workspace_create", label="工作区挂载失败")) from error
+        raise HTTPException(status_code=500, detail=failure_detail(error, stage="workspace_create", label="工作区挂载失败")) from error
     return APIResponse(
         data=GatewayWorkspaceListDTO(
             active_workspace=registry.active_workspace_dto,

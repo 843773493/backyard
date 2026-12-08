@@ -64,4 +64,3 @@ WHEN NEW.phase='final_answer' AND OLD.phase IS NOT NEW.phase BEGIN
     ON CONFLICT(view_id,block_ordinal,facet) DO UPDATE
        SET first_ordinal=MIN(first_ordinal,excluded.first_ordinal);
 END;
-

@@ -421,7 +421,7 @@ async def test_catalog_transaction_wait_keeps_diagnostics_and_original_close_own
             while not entered.is_set():
                 await asyncio.sleep(0.001)
         assert not settled.is_set(), "catalog锁竞争不得阻塞事件循环直到事务自行超时"
-        assert all(workspace.closed for workspace in backend.workspaces)
+        assert all(workspace.closed for workspace in backend.workspaces.values())
         owner = backend._close_owner
         assert owner is not None and not owner.done()
         assert len(deadlines) == 1

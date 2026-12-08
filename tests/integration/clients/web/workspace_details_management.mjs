@@ -195,7 +195,7 @@ try {
   const confirm = page.locator('form.workspace-action-dialog');
   await showDetails(fixture.gatewayA, registered.workspace_id);
   await details.getByRole('button', { name: '移除工作区登记', exact: true }).click();
-  await expect(confirm).toContainText(registered.workspace_id);
+  await expect(confirm).toContainText(registered.name);
   await confirm.getByRole('button', { name: '取消', exact: true }).click();
   assert.equal(result.requests.filter(item => item.method === 'DELETE').length, 0);
   await showDetails(fixture.gatewayA, registered.workspace_id);
@@ -225,13 +225,12 @@ try {
   await expect(row).toBeVisible();
   await showDetails(fixture.gatewayA, registered.workspace_id);
   await details.getByRole('button', { name: '移除工作区登记', exact: true }).click();
-  await expect(confirm).toContainText(registered.workspace_id);
+  await expect(confirm).toContainText(registered.name);
   const safeRemoved = page.waitForResponse(response => new URL(response.url()).pathname === '/api/gateway/workspaces/' + registered.workspace_id && response.request().method() === 'DELETE', { timeout: 150000 });
   await confirm.getByRole('button', { name: '移除', exact: true }).click();
   const safeRemoval = await safeRemoved;
   assert.equal(safeRemoval.status(), 200, await safeRemoval.text());
-  assert.deepEqual(safeRemoval.request().postDataJSON().expected_workspace_ids, [registered.workspace_id]);
-  assert.deepEqual(safeRemoval.request().postDataJSON().desired_workspace_ids, []);
+  assert.equal(safeRemoval.request().postData(), null);
   assert.equal(new URL(safeRemoval.url()).searchParams.get('force'), 'false');
   await expect(confirm).toBeHidden();
   await expect(row).toHaveCount(0);

@@ -1,4 +1,4 @@
-"""Backend 进程启动时固定的已挂载工作区注册表。"""
+"""Backend 进程内的工作区挂载注册表。"""
 
 from __future__ import annotations
 
@@ -9,7 +9,11 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import ClassVar
 
-from app.core.workspace_identity import bind_workspace_id, validate_workspace_id
+from app.core.workspace_identity import (
+    bind_workspace_id,
+    read_workspace_id,
+    validate_workspace_id,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,7 +47,7 @@ def mounted_workspace_manifest_digest(mounts: tuple[MountedWorkspace, ...]) -> s
 
 
 class MountedWorkspaceRegistry:
-    """提供按 backend workspace UUID 精确查找的只读 mount 集合。"""
+    """按 UUID 寻址；变更由原 Backend 生命周期串行提交。"""
 
     ENVIRONMENT_VARIABLE: ClassVar[str] = "BOXTEAM_MOUNTED_WORKSPACES"
 
@@ -51,37 +55,41 @@ class MountedWorkspaceRegistry:
         if not isinstance(mounts, list) or not mounts:
             raise ValueError("已挂载工作区集合必须是非空数组")
 
-        by_id: dict[str, MountedWorkspace] = {}
-        roots: dict[Path, str] = {}
-        normalized: list[MountedWorkspace] = []
+        self._by_id: dict[str, MountedWorkspace] = {}
+        self._roots: dict[Path, str] = {}
         for mount in mounts:
-            if not isinstance(mount, MountedWorkspace):
-                raise TypeError(f"mount 必须是 MountedWorkspace: {mount!r}")
-            workspace_id = validate_workspace_id(mount.workspace_id)
-            workspace_root = mount.workspace_root.expanduser().resolve(strict=True)
-            if not workspace_root.is_dir():
-                raise NotADirectoryError(f"挂载工作区根不是目录: {workspace_root}")
-            if workspace_id in by_id:
-                raise ValueError(f"挂载集合包含重复 workspace_id: {workspace_id}")
-            previous_id = roots.get(workspace_root)
-            if previous_id is not None:
-                raise ValueError(
-                    "挂载集合包含重复工作区根: "
-                    f"workspace_id={workspace_id}, previous_workspace_id={previous_id}, "
-                    f"root={workspace_root}"
-                )
-            bind_workspace_id(workspace_root, workspace_id)
-            normalized_mount = MountedWorkspace(
-                workspace_id, workspace_root,
-                mount.config_candidate_ref, mount.config_generation, mount.config_fencing_token,
-            )
-            by_id[workspace_id] = normalized_mount
-            roots[workspace_root] = workspace_id
-            normalized.append(normalized_mount)
+            self.add(self.normalize(mount))
 
-        self._by_id = by_id
-        self._mounts = tuple(normalized)
-        self._manifest_digest = mounted_workspace_manifest_digest(self._mounts)
+    @staticmethod
+    def normalize(mount: MountedWorkspace, *, initialize: bool = True) -> MountedWorkspace:
+        if not isinstance(mount, MountedWorkspace):
+            raise TypeError(f"mount 必须是 MountedWorkspace: {mount!r}")
+        workspace_id = validate_workspace_id(mount.workspace_id)
+        workspace_root = mount.workspace_root.expanduser().resolve(strict=True)
+        if not workspace_root.is_dir():
+            raise NotADirectoryError(f"挂载工作区根不是目录: {workspace_root}")
+        if initialize:
+            bind_workspace_id(workspace_root, workspace_id)
+        elif read_workspace_id(workspace_root) != workspace_id:
+            raise ValueError(f"工作区根与登记身份不匹配: {workspace_id}")
+        return MountedWorkspace(
+            workspace_id, workspace_root,
+            mount.config_candidate_ref, mount.config_generation, mount.config_fencing_token,
+        )
+
+    def add(self, mount: MountedWorkspace) -> None:
+        if mount.workspace_id in self._by_id:
+            raise ValueError(f"挂载集合包含重复 workspace_id: {mount.workspace_id}")
+        if mount.workspace_root in self._roots:
+            raise ValueError(f"挂载集合包含重复工作区根: {mount.workspace_root}")
+        self._by_id[mount.workspace_id] = mount
+        self._roots[mount.workspace_root] = mount.workspace_id
+        self._manifest_digest = None
+
+    def remove(self, workspace_id: str) -> None:
+        mount = self._by_id.pop(workspace_id)
+        del self._roots[mount.workspace_root]
+        self._manifest_digest = None
 
     @classmethod
     def from_environment(cls) -> MountedWorkspaceRegistry:
@@ -136,15 +144,17 @@ class MountedWorkspaceRegistry:
 
     @property
     def manifest_digest(self) -> str:
+        if self._manifest_digest is None:
+            self._manifest_digest = mounted_workspace_manifest_digest(self.mounts)
         return self._manifest_digest
 
     @property
     def workspace_ids(self) -> tuple[str, ...]:
-        return tuple(mount.workspace_id for mount in self._mounts)
+        return tuple(self._by_id)
 
     @property
     def mounts(self) -> tuple[MountedWorkspace, ...]:
-        return self._mounts
+        return tuple(self._by_id.values())
 
     def resolve(self, workspace_id: str) -> MountedWorkspace:
         canonical_id = validate_workspace_id(workspace_id)

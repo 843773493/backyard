@@ -34,16 +34,17 @@ import { settingsSourceScope } from '../sources/sourceOwner.js';
 import { CompactionPolicyCatalog } from '../models/compactionPolicyCatalog.js';
 import { AppearanceSettingsPage } from './appearanceSettings.js';
 import { captureAppearanceReadingState, type AppearanceReadingState } from './appearanceReadingState.js';
+import { auxiliaryWindowSettings } from './auxiliaryWindowSettings.js';
 import { networkSettings } from './networkSettings.js';
 import { selectPluginTheme } from '../../extensions/packages/pluginThemes.js';
 import { t } from '../../../../shared/core/i18n/index.js';
 import styles from './management.css?text';
 import './management.css';
 
-const pageCategory = { connections: 'connections', credentials: 'connections', runtime: 'runtime', diagnostics: 'observability', appearance: 'client', channels: 'plugins', network: 'network' } as const;
+const pageCategory = { connections: 'connections', credentials: 'connections', runtime: 'runtime', diagnostics: 'observability', appearance: 'client', channels: 'plugins', network: 'network', auxiliaryWindows: 'auxiliaryWindows' } as const;
 const pageTitle = { connections: 'gateway.control.connections', credentials: 'gateway.control.connectionsAndCredentials',
   runtime: 'gateway.control.runtime', diagnostics: 'gateway.control.diagnostics', appearance: 'settings.client.appearance',
-  channels: 'channels.title', network: 'settings.category.network' } as const;
+  channels: 'channels.title', network: 'settings.category.network', auxiliaryWindows: 'workbench.auxiliaryWindows.title' } as const;
 
 export interface ManagementViewState {
   page: keyof typeof pageCategory | null;
@@ -143,7 +144,7 @@ export class SettingsManagementView extends Disposable {
     const localConnections = category === 'connections' && source?.location.gateway_id === workspaceContext.getSnapshot().gatewayId;
     const defaultPage = preservePage ? previousPage : localConnections ? 'connections' : undefined;
     this.page = searching ? undefined : category === 'client' ? (isAppearanceSection(request.settingsSection) ? 'appearance' : undefined)
-      : category === 'network' ? (source ? 'network' : undefined)
+      : category === 'network' || category === 'auxiliaryWindows' ? (source ? category : undefined)
       : request.managementPage ?? (restored ? restored.page ?? undefined : defaultPage);
     this.restoreAppearance = this.page === 'appearance' ? restored?.appearance : undefined;
     if (this.page && pageCategory[this.page] !== category) this.page = undefined;
@@ -153,9 +154,9 @@ export class SettingsManagementView extends Disposable {
   hide(): void { this.page = undefined; this.restoreAppearance = undefined; this.dialog = undefined; this.surface.render(null); this.element.style.display = 'none'; this.visible(false); this.updateActions(); }
   setVisible(visible: boolean): void { this.paneVisible = visible; this.updateActions(); this.render(); }
   updateConfiguration(source: SourceSettings): void {
-    if (this.page === 'network' && this.paneVisible && this.source === source) {
-      this.surface.render(networkSettings(source, () => this.lifetime.check(), this.notifications));
-    }
+    if (!this.paneVisible || this.source !== source) return;
+    if (this.page === 'network') this.surface.render(networkSettings(source, () => this.lifetime.check(), this.notifications));
+    if (this.page === 'auxiliaryWindows') { this.updateActions(); this.render(); }
   }
   focus(): void {
     const appearance = this.restoreAppearance && this.surface.content.querySelector<HTMLElement>('.appearance-settings');
@@ -175,16 +176,21 @@ export class SettingsManagementView extends Disposable {
     this.actions.clear();
     const action = (id: string, label: string, icon: string, run: () => Promise<unknown> | void) =>
       this.actions.add(new Action(id, label, ThemeIcon.asClassName(ThemeIcon.fromId(icon)), true, () => this.run(run)));
-    if (this.page === 'network' && this.source) {
+    if ((this.page === 'network' || this.page === 'auxiliaryWindows') && this.source) {
       const source = this.source;
-      const save = action('settings.network.save', t('configuration.entities.save'), 'save', async () => { await source.model.save(); });
-      save.enabled = source.document.writable;
-      this.toolbar.setActions([save], [
-        action('settings.network.source', t('configuration.entities.openJsonc'), 'json', () =>
-          this.commands.executeCommand('boxteam.settings.openSource', { location: source.location })),
+      const network = this.page === 'network';
+      if (!network && source.location.gateway_id !== this.lifetime.entryGatewayId) {
+        this.toolbar.setActions([]);
+        return;
+      }
+      const save = action(network ? 'settings.network.save' : 'settings.auxiliaryWindows.save', t('configuration.entities.save'), 'save', async () => { await source.model.save(); });
+      save.enabled = source.document.writable && (network || source.model.isDirty());
+      const sourceAction = action(network ? 'settings.network.source' : 'settings.auxiliaryWindows.source', t('configuration.entities.openJsonc'), 'json', () =>
+        this.commands.executeCommand('boxteam.settings.openSource', { location: source.location }));
+      this.toolbar.setActions([save], [sourceAction, ...(network ? [
         action('settings.network.secrets', t('settings.secrets.manage'), 'key', () =>
           this.commands.executeCommand('boxteam.settings.secrets', source.location)),
-      ]);
+      ] : [])]);
       return;
     }
     const openPage = (page: ManagementPage) => {
@@ -274,6 +280,17 @@ export class SettingsManagementView extends Disposable {
       this.surface.render(networkSettings(this.source!, () => this.lifetime.check(), this.notifications));
       return;
     }
+    if (this.page === 'auxiliaryWindows') {
+      const check = () => this.lifetime.check();
+      this.surface.render(location?.gateway_id === this.lifetime.entryGatewayId
+        ? auxiliaryWindowSettings(this.source!, check, this.notifications)
+        : <div className="settings-auxiliary-window-content">
+          <p>{t('workbench.auxiliaryWindows.entryOnly')}</p>
+          <button type="button" className="settings-auxiliary-window-button" onClick={() =>
+            this.run(() => this.commands.executeCommand('boxteam.window.settings'))}>{t('workbench.auxiliaryWindows.settings')}</button>
+        </div>);
+      return;
+    }
     if (this.page === 'appearance') {
       this.renderAppearance();
       return;
@@ -315,8 +332,8 @@ export class SettingsManagementView extends Disposable {
       onOpenLog={target => this.commands.executeCommand('boxteam.output.openLog', target)}
       onStart={id => this.commands.executeCommand(workspaceActionCommands.start, workspaceOwnerFromKey(id))}
       onStop={id => this.commands.executeCommand(workspaceActionCommands.stop, workspaceOwnerFromKey(id))}
-      onSafeRestart={(id, request) => this.commands.executeCommand(workspaceActionCommands.safeRestart, workspaceOwnerFromKey(id), request)}
-      onForceRestart={(id, request) => this.commands.executeCommand(workspaceActionCommands.forceRestart, workspaceOwnerFromKey(id), request)}
+      onSafeRestart={id => this.commands.executeCommand(workspaceActionCommands.safeRestart, workspaceOwnerFromKey(id))}
+      onForceRestart={id => this.commands.executeCommand(workspaceActionCommands.forceRestart, workspaceOwnerFromKey(id))}
     /></WarmConfirmProvider>);
   }
 

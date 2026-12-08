@@ -543,6 +543,11 @@ class WorkspaceContainerRegistry:
 
     def get(self, workspace_id: str) -> AppContainer:
         self._require_open()
+        existing = self._containers.get(workspace_id)
+        if existing is not None and workspace_id not in self._pending_catalog_closes:
+            return existing
+        # 陈旧目标直接拒绝，不等待另一个工作区持锁装配；锁内仍复核实际挂载。
+        self._mounted_workspaces.resolve(workspace_id)
         with self._lock:
             self._require_open()
             mount = self._mounted_workspaces.resolve(workspace_id)
@@ -592,6 +597,13 @@ class WorkspaceContainerRegistry:
         del self._catalog_components[workspace_id]
         self._containers.pop(workspace_id, None)
         self._pending_catalog_closes.discard(workspace_id)
+
+    def close_workspace(self, workspace_id: str) -> None:
+        """调用方已关闭该成员准入并等写入者退出。"""
+        with self._lock:
+            if workspace_id in self._catalog_components:
+                self._pending_catalog_closes.add(workspace_id)
+                self._close_catalog_components(workspace_id)
 
     def close_admission(self) -> None:
         """线程排队或原生关闭持锁前撤销装配准入；锁内仍须复核。"""

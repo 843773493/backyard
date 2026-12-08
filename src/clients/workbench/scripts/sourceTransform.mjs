@@ -28,6 +28,7 @@ import { outputSourcePaths, transformOutput } from './panels/outputTransform.mjs
 import { localHistorySourcePaths, transformLocalHistory } from './workspace/localHistoryTransform.mjs';
 import { fileEditorsSourcePaths, transformFileEditors } from './workspace/fileEditorsTransform.mjs';
 import { quickAccessSourcePaths, transformQuickAccess } from './search/quickAccessTransform.mjs';
+import { auxiliaryWindowSourcePaths, transformAuxiliaryWindows } from './shell/auxiliaryWindowTransform.mjs';
 import { productSurfaceSourcePaths, transformProductSurfaces } from './shell/productSurfaceTransform.mjs';
 
 export const pinnedUpstreamCommit = 'fc8954c90fe6dea1f4c411dd73fdfe5f1913b5ca';
@@ -39,7 +40,7 @@ export const transformedSourcePaths = [...new Set([
   'src/vs/workbench/contrib/files/browser/editors/textFileSaveErrorHandler.ts',
   'src/vs/workbench/services/themes/browser/workbenchThemeService.ts',
   'src/vs/workbench/services/auxiliaryWindow/browser/auxiliaryWindowService.ts',
-  'src/vs/workbench/browser/parts/editor/auxiliaryEditorPart.ts',
+  ...auxiliaryWindowSourcePaths,
   'src/vs/workbench/services/themes/common/colorThemeData.ts',
   'src/vs/workbench/contrib/themes/browser/themes.contribution.ts',
   'src/vs/workbench/browser/web.main.ts',
@@ -139,6 +140,7 @@ export function sourceTransform(root, productConfiguration, extensions, nlsMessa
         replaceOnce(contents, '/*BUILD->INSERT_PRODUCT_CONFIGURATION*/',
           `${productFields}, nameShort: __BOXTEAM_PRODUCT__.nameShort, nameLong: __BOXTEAM_PRODUCT__.nameLong, reportIssueUrl: __BOXTEAM_PRODUCT__.reportIssueUrl`);
     }
+    contents = transformAuxiliaryWindows(root, path, contents, replaceOnce);
     contents = transformProductSurfaces(upstream, path, contents, replaceOnce);
     if (path === join(upstream, 'src/vs/workbench/services/auxiliaryWindow/browser/auxiliaryWindowService.ts')) {
       // React DOM 从容器所属文档创建节点。沿用主窗口的构造域，插入时由浏览器将节点收归目标文档。

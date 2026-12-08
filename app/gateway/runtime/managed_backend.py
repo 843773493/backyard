@@ -77,6 +77,9 @@ class ManagedBackendOwner:
         self.error: str | None = None
         self.backend_id: str | None = None
         self.lock = asyncio.Lock()
+        self.editing_member: str | None = None
+        self.sealed_member: str | None = None
+        self.unsettled_mount: str | None = None
         self.unpublished_runtimes: dict[str, WorkspaceRuntime] = {}
 
     def assert_healthy(self) -> None:
@@ -99,6 +102,8 @@ class ManagedBackendOwner:
             self.process.close(timeout_seconds=timeout_seconds)
             self.process = None
             self.adopted = False
+        self.unsettled_mount = None
+        self.sealed_member = None
         errors = []
         for workspace_id, runtime in tuple(self.unpublished_runtimes.items()):
             try:

@@ -18,8 +18,8 @@ const fixture = JSON.parse(required("BOXTEAM_BROWSER_FIXTURE"));
 const resultPath = required("BOXTEAM_BROWSER_RESULT_PATH");
 const screenshotPath = required("BOXTEAM_BROWSER_SCREENSHOT_PATH");
 const scope = TestRunContext.fromTestFile("tests/integration/clients/web/test_managed_backend_runtime.py");
-const result = { classification: "Integration", provider_boundary: "OpenAI HTTP stub", route_stubs: [],
-  requests: [], errors: [], warm_api_samples: [], cancel: null, joined: null, blocked: null, forced: null, stale: null, removed: null, empty_exit: null, deleted: null };
+const result = { classification: "Integration", provider_boundary: "model_stream", route_stubs: [],
+  requests: [], errors: [], warm_api_samples: [], cancel: null, joined: null, blocked: null, forced: null, stale: null, removed: null, deleted: null };
 let phase = "initial";
 let page;
 let failure;
@@ -59,10 +59,10 @@ try {
   }
   const panel = page.getByRole("region", { name: "托管 Backend 运行时", exact: true });
   const dialog = page.getByRole("dialog").filter({ has: page.locator(".workspace-dialog-actions") });
-  async function openRuntime() {
+  async function openRuntime(workspaceId) {
     await expect(page.locator("#workbench .monaco-workbench")).toBeVisible();
     const started = performance.now();
-    await page.evaluate(gatewayId => globalThis.workbench.commands.executeCommand("boxteam.gateway.runtime", gatewayId), fixture.gatewayId);
+    await page.evaluate(({ gatewayId, workspaceId }) => globalThis.workbench.commands.executeCommand("boxteam.gateway.runtime", gatewayId, workspaceId), { gatewayId: fixture.gatewayId, workspaceId });
     await expect(panel).toBeVisible();
     await expect(primaryArticle().getByRole("button", { name: "复制运行时诊断" })).toBeVisible();
     result.first_available_ms ??= performance.now() - started;
@@ -87,17 +87,16 @@ try {
     await dialog.waitFor({ state: "hidden" });
     return text;
   }
-  async function lifecycleResponse(action, trigger, expected = 200) {
+  async function lifecycleResponse(action, trigger, expected = 200, workspaceId = fixture.primaryId) {
     const pending = page.waitForResponse((response) => response.request().method() === "POST"
-      && new URL(response.url()).pathname === `/api/gateway/workspaces/${fixture.primaryId}/runtime/${action}`,
+      && new URL(response.url()).pathname === `/api/gateway/workspaces/${workspaceId}/runtime/${action}`,
     { timeout: 120_000 });
-    await trigger();
-    const response = await pending;
+    const [response] = await Promise.all([pending, trigger()]);
     const payload = await response.json();
     check(response.status() === expected, `生命周期请求 ${response.status()}: ${JSON.stringify(payload)}`);
     check(response.headers()["x-request-id"] === payload.request_id, "生命周期响应请求 ID 不一致");
     check(response.request().headers()["x-boxteam-target-gateway-id"] === fixture.gatewayId
-      && response.request().headers()["x-boxteam-workspace-id"] === fixture.primaryId, "生命周期请求 owner 改变");
+      && response.request().headers()["x-boxteam-workspace-id"] === workspaceId, "生命周期请求 owner 改变");
     return payload.data ?? payload;
   }
   function groupRequest(snapshot) {
@@ -123,17 +122,14 @@ try {
   check(result.requests.length === 0, "取消确认发送了生命周期 POST");
   result.cancel = { text: cancelText, generation: afterCancel.backend_generation, lifecycle_posts: 0 };
 
-  phase = "desired-join";
-  await primaryArticle().getByRole("button", { name: "调整成员", exact: true }).click();
-  const defaultCheckbox = primaryArticle().getByRole("checkbox", { name: new RegExp(fixture.primaryName) });
-  check(await defaultCheckbox.isDisabled(), "默认成员可被移出");
-  await primaryArticle().getByRole("checkbox", { name: fixture.secondaryName, exact: true }).check();
-  result.joined = await lifecycleResponse("restart-safe", async () => {
-    await primaryArticle().getByRole("button", { name: "确认安全重启所选成员", exact: true }).click();
-    await confirm("safe");
-  });
-  check(result.joined.status === "restarted", "成员合并未成功");
-  check(result.joined.affected_workspace_ids.length === 2, "合并没有返回完整 affected 集合");
+  phase = "mount";
+  const secondaryArticle = () => panel.locator("article").filter({ has: page.getByRole("heading", { name: fixture.secondaryName, exact: true }) });
+  result.joined = await lifecycleResponse("start", () =>
+    secondaryArticle().getByRole("button", { name: "启动", exact: true }).click(), 200, fixture.secondaryId);
+  check(result.joined.status === "started", "单个工作区挂载未成功");
+  check(result.joined.backend_generation === before.backend_generation, "挂载重启了共享 Backend");
+  check(result.joined.affected_workspace_ids.length === 1
+    && result.joined.affected_workspace_ids[0] === fixture.secondaryId, "挂载回执范围不准确");
   await primaryArticle().getByText("运行中 · 共享 2 个工作区", { exact: true }).waitFor({ state: "visible", timeout: 30_000 });
   await expect(panel.locator("article")).toHaveCount(1);
   const members = primaryArticle().getByLabel("当前完整成员", { exact: true });
@@ -161,26 +157,34 @@ try {
   result.warm_api_budget = { p50: warm[Math.ceil(warm.length * .5) - 1], p95: warm[Math.ceil(warm.length * .95) - 1], max: warm.at(-1) };
   check(result.warm_api_budget.p95 <= 500 && result.warm_api_budget.max <= 1500, JSON.stringify(result.warm_api_budget));
 
-  // 保持真实 Gateway SSE 引用；安全重启必须 blocked，force 在 durable 中断后撤销旧租约。
+  // 保持独立 Gateway 实时订阅；安全重启必须 blocked，force 才能撤销原租约。
   await page.evaluate(async ({ gatewayId, workspaceId }) => {
     const token = (await (await fetch("/api/gateway/auth/local-credential")).json()).data.token;
-    const controller = new AbortController();
-    const response = await fetch("/api/v1/session-catalog/events/stream", {
-      headers: { "X-Local-Token": token, "X-BoxTeam-Target-Gateway-Id": gatewayId, "X-BoxTeam-Workspace-Id": workspaceId }, signal: controller.signal,
-    });
-    if (!response.ok || !response.body) throw new Error(`SSE 连接失败 ${response.status}`);
-    const state = { controller, chunks: [], closed: false };
-    window.__managedBackendStream = state;
-    state.reader = response.body.getReader();
-    state.consume = (async () => {
-      try {
-        while (true) {
-          const { done, value } = await state.reader.read();
-          if (done) break;
-          state.chunks.push(new TextDecoder().decode(value));
+    const url = new URL("/api/gateway/realtime", location.href);
+    url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+    await new Promise((resolve, reject) => {
+      const socket = new WebSocket(url);
+      const state = { closed: false, chunks: [] };
+      window.__managedBackendStream = state;
+      socket.onopen = () => socket.send(JSON.stringify({ type: "auth", token }));
+      socket.onerror = () => reject(new Error("独立实时订阅连接失败"));
+      socket.onclose = () => { state.closed = true; };
+      socket.onmessage = ({ data }) => {
+        const value = JSON.parse(data);
+        if (value.type === "ready") socket.send(JSON.stringify({ type: "subscribe", subscription_id: 1,
+          path: "/api/v1/session-catalog/snapshot/events",
+          headers: { "X-BoxTeam-Target-Gateway-Id": gatewayId, "X-BoxTeam-Workspace-Id": workspaceId } }));
+        if (value.type === "event" || value.type === "heartbeat") {
+          socket.send(JSON.stringify({ type: "ack", subscription_id: 1, consumed_bytes: new TextEncoder().encode(data).length }));
+          if (value.event === "session_navigation") resolve();
+        } else if (value.type === "end" || value.type === "error") {
+          state.closed = true;
+          state.chunks.push(data);
+          socket.close();
+          reject(new Error(data));
         }
-      } finally { state.closed = true; }
-    })();
+      };
+    });
   }, { gatewayId: fixture.gatewayId, workspaceId: fixture.secondaryId });
   phase = "blocked";
   const blockedGeneration = result.joined.backend_generation;
@@ -188,7 +192,7 @@ try {
     await primaryArticle().getByRole("button", { name: "安全重启", exact: true }).click();
     await confirm("safe");
   });
-  check(result.blocked.status === "blocked", "活动 SSE 未阻止安全重启");
+  check(result.blocked.status === "blocked", "活动订阅 未阻止安全重启");
   check(result.blocked.backend_generation === blockedGeneration, "blocked 改变了 generation");
   check(result.blocked.blockers.some((item) => item.workspace_id === fixture.secondaryId && item.kind === "proxy_stream"),
     "blocker 丢失另一成员的工作区 ID");
@@ -207,15 +211,13 @@ try {
     closed: window.__managedBackendStream.closed,
     chunks: window.__managedBackendStream.chunks,
   }));
-  check(result.old_stream.closed && result.old_stream.chunks.join("").includes("gateway-route-invalidated"),
-    "旧 SSE 租约未通过真实代理失效");
+  check(result.old_stream.closed && result.old_stream.chunks.some(chunk => ["end", "error"].includes(JSON.parse(chunk).type)),
+    "旧订阅 租约未通过真实代理失效");
   await primaryArticle().getByText("运行中 · 共享 2 个工作区", { exact: true }).waitFor({ state: "visible" });
 
   // 用户确认期间另一调用方提交新 generation：真实 CAS 必须拒绝旧选择，并刷新镜像。
   phase = "stale-confirmation";
-  await primaryArticle().getByRole("button", { name: "调整成员", exact: true }).click();
-  await primaryArticle().getByRole("checkbox", { name: fixture.secondaryName, exact: true }).uncheck();
-  await primaryArticle().getByRole("button", { name: "确认安全重启所选成员", exact: true }).click();
+  await primaryArticle().getByRole("button", { name: "安全重启", exact: true }).click();
   await dialog.waitFor({ state: "visible" });
   const oldRequest = groupRequest(result.forced);
   phase = "external-generation-change";
@@ -224,56 +226,32 @@ try {
     "另一调用方未真正推进 generation");
   phase = "stale-confirmation";
   result.stale = await lifecycleResponse("restart-safe", () => confirm("safe"), 409);
-  // 现行公开错误只携带阶段和异常类别；Python 通过同一 request_id 核验原始 generation 诊断。
-  check(result.stale.detail === "工作区安全重启失败: stage=workspace_restart_safe, error=ValueError",
+  // 界面显示可读原因，请求 ID 仍由协议和 Gateway 原始诊断关联。
+  check(result.stale.detail === "工作区安全重启失败: stage=workspace_restart_safe, error=ValueError, reason=managed Backend generation 已陈旧；重新获取完整组状态",
     "陈旧合同错误阶段或类别不一致");
-  await panel.getByRole("alert").waitFor({ state: "visible" });
-  await expect(panel.getByRole("alert")).toContainText(result.stale.request_id);
-  await expect(panel.getByRole("alert")).toContainText(fixture.gatewayId);
+  await expect(panel.getByRole("alert")).toContainText("managed Backend generation 已陈旧；重新获取完整组状态");
   const fresh = (await api("/api/gateway/workspaces")).items.find((item) => item.workspace_id === fixture.primaryId);
   check(fresh.backend_generation === advanced.backend_generation && fresh.affected_workspace_ids.length === 2,
     "陈旧提交改变了已公布完整组");
 
-  phase = "desired-remove";
-  await primaryArticle().getByRole("button", { name: "调整成员", exact: true }).click();
-  await primaryArticle().getByRole("checkbox", { name: fixture.secondaryName, exact: true }).uncheck();
-  result.removed = await lifecycleResponse("restart-safe", async () => {
-    await primaryArticle().getByRole("button", { name: "确认安全重启所选成员", exact: true }).click();
-    await confirm("safe");
-  });
-  check(result.removed.status === "restarted", "完整 desired 成员移出失败");
+  phase = "unmount";
+  await openRuntime(fixture.secondaryId);
+  result.removed = await lifecycleResponse("stop", async () => {
+    await primaryArticle().getByRole("button", { name: "关闭", exact: true }).click();
+    const stopDialog = page.getByRole("dialog", { name: "关闭工作区", exact: true });
+    await stopDialog.waitFor({ state: "visible" });
+    const text = await stopDialog.innerText();
+    check(text.includes(fixture.secondaryId) && !text.includes(fixture.primaryId), "停止确认包含无关成员");
+    await stopDialog.locator("button[type=submit]").click();
+  }, 200, fixture.secondaryId);
+  check(result.removed.status === "stopped" && result.removed.backend_generation === advanced.backend_generation,
+    "单工作区停止没有保留共享 generation");
   const primary = result.removed.workspaces.items.find((item) => item.workspace_id === fixture.primaryId);
   const secondary = result.removed.workspaces.items.find((item) => item.workspace_id === fixture.secondaryId);
-  check(primary.status === "ready" && primary.affected_workspace_ids.length === 1, "默认成员未保持就绪 singleton");
-  check(secondary.status === "offline", "移出成员的辅助服务没有关闭");
-  check(result.removed.affected_workspace_ids.includes(fixture.secondaryId), "移出成员没有纳入 affected 回执");
-  // 非默认 singleton 的发起成员可以全部退出；页面消费 stopped 并保持注册项离线。
-  phase = "empty-exit";
-  await api(`/api/gateway/workspaces/${fixture.secondaryId}/runtime/start`, { method: "POST" });
-  await page.reload({ waitUntil: "domcontentloaded" });
-  await openRuntime();
-  const secondaryArticle = () => panel.locator("article").filter({ has: page.locator("h2").filter({ hasText: fixture.secondaryName }) }).first();
-  await secondaryArticle().getByText("运行中 · 共享 1 个工作区", { exact: true }).waitFor({ state: "visible", timeout: 30_000 });
-  await secondaryArticle().getByRole("button", { name: "调整成员", exact: true }).click();
-  const initiatingCheckbox = secondaryArticle().getByRole("checkbox", { name: fixture.secondaryName, exact: true });
-  check(!(await initiatingCheckbox.isDisabled()), "非默认发起成员仍被禁止退出");
-  await initiatingCheckbox.uncheck();
-  const emptyPending = page.waitForResponse((response) => response.request().method() === "POST"
-    && new URL(response.url()).pathname === `/api/gateway/workspaces/${fixture.secondaryId}/runtime/restart-safe`, { timeout: 120_000 });
-  await secondaryArticle().getByRole("button", { name: "排空并退出全部成员", exact: true }).click();
-  await dialog.waitFor({ state: "visible" });
-  check((await dialog.innerText()).includes(fixture.secondaryId), "空目标确认缺少发起成员");
-  await dialog.getByRole("button", { name: "关闭并退出", exact: true }).click();
-  const emptyResponse = await emptyPending;
-  check(emptyResponse.status() === 200, `空目标退出 HTTP ${emptyResponse.status()}`);
-  result.empty_exit = (await emptyResponse.json()).data;
-  check(result.empty_exit.status === "stopped", "空目标退出没有 stopped 回执");
-  check((await api("/api/gateway/workspaces")).items.find((item) => item.workspace_id === fixture.secondaryId).backend_generation === null,
-    "空目标退出仍保有 owner");
-  await dialog.waitFor({ state: "hidden" });
+  check(primary.status === "ready" && primary.affected_workspace_ids.length === 1, "默认工作区未保持就绪");
+  check(secondary.status === "offline" && secondary.backend_generation === null, "退出目标仍保有路由或 owner");
 
-  // 真实主窗口删除入口提交最后成员的完整合同，成功后从权威列表收敛。
-  phase = "delete-last-member";
+  phase = "delete-member";
   await api(`/api/gateway/workspaces/${fixture.secondaryId}/runtime/start`, { method: "POST" });
   await page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.closeActiveEditor"));
   const row = page.getByTestId(`workspace-node-${gatewayWorkspaceKey({ gatewayId: fixture.gatewayId, workspaceId: fixture.secondaryId })}`);
@@ -282,19 +260,18 @@ try {
   await page.getByRole("menuitem", { name: "移除工作区登记", exact: true }).click();
   await dialog.waitFor({ state: "visible" });
   const deleteText = await dialog.innerText();
-  check(deleteText.includes(fixture.secondaryId) && deleteText.includes("最后成员退出"), "删除确认未展示最后成员完整影响");
+  check(deleteText.includes(fixture.secondaryName) && !deleteText.includes(fixture.primaryName), "删除确认误含 sibling");
   const deletePending = page.waitForResponse((response) => response.request().method() === "DELETE"
     && new URL(response.url()).pathname === `/api/gateway/workspaces/${fixture.secondaryId}`, { timeout: 120_000 });
-  await dialog.getByRole("button", { name: "删除", exact: true }).click();
+  await dialog.getByRole("button", { name: "移除", exact: true }).click();
   const deleteResponse = await deletePending;
-  check(deleteResponse.status() === 200, `删除最后成员 HTTP ${deleteResponse.status()}: ${await deleteResponse.text()}`);
+  check(deleteResponse.status() === 200, `删除成员 HTTP ${deleteResponse.status()}: ${await deleteResponse.text()}`);
   const deleteBody = deleteResponse.request().postDataJSON();
-  check(deleteBody.expected_workspace_ids.length === 1 && deleteBody.expected_workspace_ids[0] === fixture.secondaryId
-    && deleteBody.desired_workspace_ids.length === 0, "Web DELETE 丢失完整 singleton/显式空目标");
+  check(deleteBody === null, "安全删除不应发送整组确认");
   result.deleted = { workspaces: (await deleteResponse.json()).data, request: deleteBody, confirmation: deleteText };
   check(!result.deleted.workspaces.items.some((item) => item.workspace_id === fixture.secondaryId), "删除成功仍保留目标登记");
   await row.waitFor({ state: "hidden", timeout: 30_000 });
-  for (const action of ["desired-join", "blocked", "force", "stale-confirmation", "desired-remove"]) {
+  for (const action of ["mount", "blocked", "force", "stale-confirmation", "unmount"]) {
     check(result.requests.filter(request => request.phase === action).length === 1, `${action} 未按完整组只提交一次`);
   }
   check(result.errors.length === 0, `页面异常: ${result.errors.join("; ")}`);

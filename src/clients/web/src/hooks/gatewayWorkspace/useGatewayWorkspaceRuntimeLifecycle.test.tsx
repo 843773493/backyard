@@ -25,7 +25,6 @@ const SIBLING_WORKSPACE_ID = workspaceKey("ws-sibling");
 const GROUP_REQUEST: GatewayRuntimeGroupRequest = {
   expected_backend_generation: "generation-1",
   expected_workspace_ids: [workspaceOwnerFromKey(WORKSPACE_ID).workspaceId, workspaceOwnerFromKey(SIBLING_WORKSPACE_ID).workspaceId],
-  desired_workspace_ids: [workspaceOwnerFromKey(WORKSPACE_ID).workspaceId, workspaceOwnerFromKey(SIBLING_WORKSPACE_ID).workspaceId],
 };
 
 function gatewayWorkspace(
@@ -625,7 +624,7 @@ describe("Gateway 工作区运行时生命周期收尾", () => {
       expectObservationsResumed();
       expect(state().gatewayWorkspaces).toBe(originalWorkspaces);
       expect(state().gatewayError).toBe(apiFailure.message);
-      expect(state().status).toContain(action === "stop" ? "关闭后端失败：Gateway 操作被拒绝" : "失败: Gateway 操作被拒绝");
+      expect(state().status).toContain(action === "stop" ? "关闭工作区失败：Gateway 操作被拒绝" : "失败: Gateway 操作被拒绝");
       expect(calls.finish).toBe(0);
       expect(calls.refresh).toBe(1);
     });
@@ -664,14 +663,14 @@ describe("Gateway 工作区运行时生命周期收尾", () => {
     const { hook, state, calls } = await mountHook();
     const observations = registerObservations();
 
-    await expect(invokeAction("stop", hook)).rejects.toThrow("后端组仍有 1 个活动任务，未关闭");
+    await expect(invokeAction("stop", hook)).rejects.toThrow("工作区仍有 1 个活动任务，未关闭");
 
     expect(observations.map((controller) => controller.signal.aborted)).toEqual([true, true]);
     expectObservationsResumed();
     expect(state().gatewayWorkspaces).toBe(result.workspaces.items);
     expect(state().activeGatewayWorkspaceId).toBe(nullableGatewayWorkspaceKey(result.workspaces.active_workspace));
     expect(state().gatewayError).toContain("未关闭");
-    expect(state().status).toContain("关闭后端失败：后端组仍有");
+    expect(state().status).toContain("关闭工作区失败：工作区仍有");
     expect(calls.finish).toBe(0);
     expect(calls.refresh).toBe(1);
   });

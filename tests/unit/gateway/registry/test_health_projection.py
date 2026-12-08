@@ -11,7 +11,10 @@ import pytest
 from fastapi import FastAPI
 
 from app.core import failures
-from app.core.mounted_workspaces import mounted_workspace_manifest_digest
+from app.core.mounted_workspaces import (
+    MountedWorkspace,
+    mounted_workspace_manifest_digest,
+)
 from app.core.trace_middleware import TraceMiddleware
 from app.gateway.auth import verify_gateway_token
 from app.gateway.control.gateway_state import GatewayStateStore
@@ -149,6 +152,54 @@ async def test_backend_dtos_probe_published_contract_inside_lifecycle_lock(
 
 
 @pytest.mark.asyncio
+async def test_member_mount_rollback_does_not_poison_health_of_published_siblings(
+    backend_dto_case: tuple[GatewayWorkspaceRegistry, ManagedBackendGraph],
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    registry, graph = backend_dto_case
+    owner = graph.owner
+    admitted, mounting, sampled, rolled_back = (asyncio.Event() for _ in range(4))
+    client_type = httpx.AsyncClient
+    candidate = MountedWorkspace("00000000-0000-4000-8000-000000000003", tmp_path / "candidate")
+    mounted = registry.resolve_backend_mounts(owner.contract)
+
+    async def response(request: httpx.Request) -> httpx.Response:
+        if request.url.path != "/api/v1/health":
+            return httpx.Response(200, json={"data": {"healthy": True}})
+        admitted.set()
+        await mounting.wait()
+        payload = {
+            "status": "ok",
+            "workspace_id": request.headers["X-BoxTeam-Workspace-Id"],
+            "backend_generation": owner.contract.generation,
+            "mount_manifest_digest": mounted_workspace_manifest_digest((*mounted, candidate)),
+        }
+        sampled.set()
+        await rolled_back.wait()
+        return httpx.Response(200, json=payload)
+
+    monkeypatch.setattr("app.gateway.registry.httpx.AsyncClient", lambda **options: client_type(
+        **options, transport=httpx.MockTransport(response),
+    ))
+    pending = asyncio.create_task(registry.list_dtos())
+    try:
+        await asyncio.wait_for(admitted.wait(), 2)
+        async with owner.lock:
+            owner.editing_member = candidate.workspace_id
+            mounting.set()
+            await asyncio.wait_for(sampled.wait(), 2)
+            owner.editing_member = None
+        rolled_back.set()
+        items = await asyncio.wait_for(pending, 2)
+        assert all(item.status == "ready" and item.connection_error is None for item in items)
+        assert owner.error is None
+        assert registry.resolve_service_url(graph.targets[0].key, "workspace_api") == owner.contract.backend_url
+    finally:
+        pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("during_transition", [True, False])
 async def test_backend_dto_probe_failure_is_visible_and_only_stable_owner_persists_it(
     backend_dto_case: tuple[GatewayWorkspaceRegistry, ManagedBackendGraph], monkeypatch: pytest.MonkeyPatch, during_transition: bool,
@@ -175,7 +226,7 @@ async def test_backend_dto_probe_failure_is_visible_and_only_stable_owner_persis
     try:
         items = await registry.list_dtos()
         assert all(item.status == "offline" and item.connection_error is not None and "stage=workspace_health, error=RuntimeError" in item.connection_error for item in items)
-        assert "managed Backend 完整组健康证明不匹配" in caplog.text
+        assert "managed Backend 健康状态或 generation 不匹配" in caplog.text
         if during_transition:
             assert graph.owner.error is None
             assert all(registry.resolve(member_id).connection_error is None for member_id in graph.owner.contract.workspace_ids)

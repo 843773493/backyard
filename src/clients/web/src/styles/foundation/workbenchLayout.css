@@ -261,11 +261,11 @@ body.is-layout-resizing {
   cursor: pointer;
 }
 
-.workspace-preview-toolbar-actions button:hover:not(:disabled) {
+.workspace-preview-toolbar-actions button:hover:not(:disabled, [aria-disabled="true"]) {
   background: color-mix(in srgb, var(--bt-text-muted) 10%, transparent);
 }
 
-.workspace-preview-toolbar-actions button:disabled {
+.workspace-preview-toolbar-actions button:is(:disabled, [aria-disabled="true"]) {
   cursor: default;
   opacity: 0.48;
 }
@@ -337,7 +337,7 @@ body.is-layout-resizing {
   width: 100%;
   min-width: 0;
   min-height: 0;
-  background: var(--bt-panel-background);
+  /* 正文和留白都由宿主编辑器绘制，不再叠加另一层产品底色。 */
 }
 
 .workspace-markdown-preview {

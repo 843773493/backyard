@@ -231,7 +231,6 @@ export function useGatewayWorkspaceRuntimeLifecycle({
       const resumeObservations = pauseWorkspaceObservations([
         workspaceId,
         ...(groupRequest?.expected_workspace_ids ?? []).map(id => gatewayWorkspaceKey({ gatewayId: workspaceOwnerFromKey(workspaceId).gatewayId, workspaceId: id })),
-        ...(groupRequest?.desired_workspace_ids ?? []).map(id => gatewayWorkspaceKey({ gatewayId: workspaceOwnerFromKey(workspaceId).gatewayId, workspaceId: id })),
       ]);
       try {
         const resolvedApiPort = apiPort ?? DEFAULT_BACKEND_PORT;
@@ -301,7 +300,6 @@ export function useGatewayWorkspaceRuntimeLifecycle({
       const resumeObservations = pauseWorkspaceObservations([
         workspaceId,
         ...(groupRequest?.expected_workspace_ids ?? []).map(id => gatewayWorkspaceKey({ gatewayId: workspaceOwnerFromKey(workspaceId).gatewayId, workspaceId: id })),
-        ...(groupRequest?.desired_workspace_ids ?? []).map(id => gatewayWorkspaceKey({ gatewayId: workspaceOwnerFromKey(workspaceId).gatewayId, workspaceId: id })),
       ]);
       try {
         const resolvedApiPort = apiPort ?? DEFAULT_BACKEND_PORT;
@@ -364,7 +362,6 @@ export function useGatewayWorkspaceRuntimeLifecycle({
       const resumeObservations = pauseWorkspaceObservations([
         workspaceId,
         ...(groupRequest?.expected_workspace_ids ?? []).map(id => gatewayWorkspaceKey({ gatewayId: workspaceOwnerFromKey(workspaceId).gatewayId, workspaceId: id })),
-        ...(groupRequest?.desired_workspace_ids ?? []).map(id => gatewayWorkspaceKey({ gatewayId: workspaceOwnerFromKey(workspaceId).gatewayId, workspaceId: id })),
       ]);
       try {
         const resolvedApiPort = apiPort ?? DEFAULT_BACKEND_PORT;
@@ -444,7 +441,6 @@ export function useGatewayWorkspaceRuntimeLifecycle({
       const resumeObservations = pauseWorkspaceObservations([
         workspaceId,
         ...(groupRequest?.expected_workspace_ids ?? []).map(id => gatewayWorkspaceKey({ gatewayId: workspaceOwnerFromKey(workspaceId).gatewayId, workspaceId: id })),
-        ...(groupRequest?.desired_workspace_ids ?? []).map(id => gatewayWorkspaceKey({ gatewayId: workspaceOwnerFromKey(workspaceId).gatewayId, workspaceId: id })),
       ]);
       try {
         const resolvedApiPort = apiPort ?? DEFAULT_BACKEND_PORT;

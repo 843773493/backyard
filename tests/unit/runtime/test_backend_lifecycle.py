@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from threading import Event
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -90,11 +91,11 @@ async def case(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Case]:
     backend.registry = registry
     trace: list[str] = []
     workspaces = [Workspace(Container(name), trace) for name in ("peer", "blocked")]
-    backend.workspaces.extend(workspaces)
+    backend.workspaces.update((workspace.container.workspace_id, workspace) for workspace in workspaces)
     application.state.workspace_lifespan = backend
     application.state.workspace_container_registry = registry
     released_access: list[bool] = []
-    backend._access.callback(lambda: released_access.append(True))
+    backend._access["peer"] = SimpleNamespace(release=lambda: released_access.append(True))
     deadlines: list[asyncio.Timeout] = []
 
     def capture(seconds: float) -> asyncio.Timeout:
@@ -284,7 +285,7 @@ async def test_sync_close_worker_and_executor_queue_preserve_budget_and_one_owne
     if stage == "catalog":
         monkeypatch.setattr(case.registry, "close", blocked_close)
     else:
-        case.backend._access.callback(blocked_close)
+        case.backend._access["blocked"] = SimpleNamespace(release=blocked_close)
     with ThreadPoolExecutor(max_workers=1) as executor, monkeypatch.context() as patch:
         patch.setattr(loop, "_default_executor", executor)
         filler = executor.submit(occupy_executor) if queued and stage == "catalog" else None
@@ -352,10 +353,12 @@ async def test_maintenance_stack_failure_preserves_error_and_consumed_callbacks(
     failure = OSError("维护锁原生释放失败")
 
     def failed_release() -> None:
+        if attempts:
+            return  # 原生锁先消耗自己的 fd，下一次 release 不重复原副作用。
         attempts.append(1)
         raise failure
 
-    case.backend._access.callback(failed_release)
+    case.backend._access["blocked"] = SimpleNamespace(release=failed_release)
     with pytest.raises(OSError) as caught:
         await case.backend.close()
     assert caught.value is failure

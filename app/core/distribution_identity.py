@@ -133,10 +133,10 @@ def _require_field(payload: dict[str, object], field: str, path: Path) -> str:
     return value
 
 
-def load_bundled_plugin_versions() -> dict[str, str]:
+def load_bundled_plugin_versions(manifest_path: Path | str | None = None) -> dict[str, str]:
     """只由 Launcher 选中的发行清单声明当前内置包，不按库存版本名推断。"""
-    if not os.environ.get(MANIFEST_ENV):
+    if manifest_path is None and not os.environ.get(MANIFEST_ENV):
         return {}
-    path = _resolve_manifest_path(None)
+    path = _resolve_manifest_path(manifest_path)
     return {entry["package_id"]: entry["package_version"]
             for entry in _load_manifest(path).get("bundled_plugins", ())}

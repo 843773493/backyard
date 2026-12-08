@@ -80,6 +80,7 @@ class RegistryRoutesMixin:
             candidates.append((owner, members, owner.backend_id, contract.backend_url, contract.generation))
         for target in registry.targets():
             if (target.gateway_id != registry.gateway_id or target.connection_kind != "local"
+                or target.managed
                 or target.workspace_id in owned_members or backend_id is not None and target.backend_id != backend_id):
                 continue
             if workspace_ids and not set(workspace_ids).issubset((target.workspace_id,)):
@@ -95,25 +96,27 @@ class RegistryRoutesMixin:
         with ExitStack() as references:
             routes = []
             for owner, members, confirmed_id, base_url, generation in candidates:
+                selected_members = tuple(member for member in members
+                                         if not workspace_ids or member.workspace_id in workspace_ids)
                 if owner is not None:
-                    if owner.lock.locked() and not (allow_starting and owner.starting_contract is not None):
+                    if owner.lock.locked() and owner.editing_member is None and not (
+                        allow_starting and owner.starting_contract is not None
+                    ):
                         raise LookupError("Backend 完整组正在切换管理路由")
                     owner.assert_healthy()
-                elif members[0].managed:
-                    raise RuntimeError("受管 Backend 缺少唯一原 registry owner")
                 # 启动合同已绑定新进程，旧连接错误需等健康验证后才清除；不能阻断认证配置交接。
                 starting = allow_starting and owner is not None and owner.starting_contract is not None
-                if not base_url or (not starting and any(member.connection_error is not None for member in members)):
+                if not base_url or (not starting and any(member.connection_error is not None for member in selected_members)):
                     raise LookupError("所选 Backend 管理路由不可用")
                 leases = []
-                for member in members:
+                for member in selected_members:
                     lease = registry.acquire_route_reference(member.key, streaming=streaming)
                     leases.append(lease)
                     references.callback(registry.release_route_reference, lease, streaming=streaming)
-                member_owners = tuple(registry.backend_owner(member.key) for member in members)
+                member_owners = tuple(registry.backend_owner(member.key) for member in selected_members)
                 routes.append(BackendManagementRoute(base_url, any(member.system_default for member in members),
                     tuple(leases), confirmed_id, owner, None if owner is not None else members[0], generation,
-                    members, member_owners))
+                    selected_members, member_owners))
             yield tuple(routes)
 
     def confirm_backend_management_identity(self, route: BackendManagementRoute, backend_id: object) -> None:
@@ -207,6 +210,9 @@ class RegistryRoutesMixin:
 
         workspace_id = self.workspace_key(workspace_id)
         target = self.resolve(workspace_id)
+        owner = self.backend_owner(workspace_id) if target.managed and target.connection_kind == "local" else None
+        if owner is not None and owner.sealed_member == target.workspace_id:
+            raise LookupError(f"工作区正在卸载: {target.workspace_id}")
         lease = self.route_lease(workspace_id)
         if target.connection_kind == "remote_gateway":
             connection = self.remote_connection_for_target(target, connection_id=gateway_connection_id)
@@ -319,7 +325,7 @@ class RegistryRoutesMixin:
             owner = runtime.backend_owner
             if owner is None or self.backend_owner(target.key) is not owner:
                 raise RuntimeError("managed target 缺少唯一完整 Backend owner")
-            if owner.lock.locked():
+            if owner.sealed_member == target.workspace_id or (owner.lock.locked() and owner.editing_member is None):
                 raise LookupError(f"Backend 完整组正在切换路由: workspace_id={workspace_id}")
             owner.assert_healthy()
             if service == "workspace_api":
@@ -343,16 +349,20 @@ class RegistryRoutesMixin:
         workspace_id = self.workspace_key(workspace_id)
         return workspace_id in self._targets
     def mark_connection_error(self, workspace_id: WorkspaceSelector, error: str) -> None:
-        target = self.resolve(workspace_id)
         backend_owner = self.backend_owner(workspace_id)
         if backend_owner is not None:
             self.mark_backend_error(backend_owner, error)
         else:
-            target.connection_error = error
-            self._save(
-                owner=target.owner,
-                remote_gateway_connection_ids=target.remote_gateway_connection_ids,
-            )
+            self.mark_workspace_connection_error(workspace_id, error)
+
+    def mark_workspace_connection_error(self, workspace_id: WorkspaceSelector, error: str) -> None:
+        """工作区自己的错误不改变 Backend owner 的健康或 sibling 的路由。"""
+        target = self.resolve(workspace_id)
+        targets = {**self._targets, target.key: replace(target, connection_error=error)}
+        self._save(
+            owner=target.owner, remote_gateway_connection_ids=target.remote_gateway_connection_ids,
+            targets=targets, publish=lambda: setattr(target, "connection_error", error),
+        )
     def target_request_headers(self, target: WorkspaceTarget, *, gateway_connection_id: str | None = None) -> dict[str, str]:
         """统一查询的定位和凭据；发送方身份与 request_id 由原调用方提供。"""
         validate_workspace_id(target.workspace_id)

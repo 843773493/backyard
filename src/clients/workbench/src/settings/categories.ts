@@ -14,6 +14,7 @@ export const settingsCategories = [
   { id: 'agents', label: 'configuration.entities.agentsTitle', scopes: ['backend', 'workspace'], groups: ['agents', 'default_agent', ...agentSharedGroups] },
   { id: 'plugins', label: 'settings.category.plugins', scopes: ['gateway', 'workspace'], groups: ['plugins'] },
   { id: 'connections', label: 'settings.category.connections', scopes: ['gateway'], groups: ['workspaces'] },
+  { id: 'auxiliaryWindows', label: 'workbench.auxiliaryWindows.title', scopes: ['gateway'], groups: ['auxiliary_windows'] },
   { id: 'network', label: 'settings.category.network', scopes: ['backend', 'workspace', 'gateway'], groups: ['network'] },
   { id: 'observability', label: 'settings.category.observability', scopes: ['gateway', 'backend', 'workspace'], groups: ['logging', 'telemetry', 'statistics', 'development'] },
   { id: 'runtime', label: 'settings.category.runtime', scopes: ['backend', 'workspace', 'gateway'], groups: ['runtime', 'context', 'ui', 'features', 'permissions'] },

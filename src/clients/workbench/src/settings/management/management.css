@@ -200,3 +200,90 @@
   .gateway-connection-detail-heading .gateway-connections-back { display: inline-flex; }
   .gateway-connection-facts > div { grid-template-columns: minmax(60px, 90px) minmax(0, 1fr); }
 }
+
+.settings-auxiliary-window-content {
+  box-sizing: border-box;
+  height: 100%;
+  overflow: auto;
+  padding: 8px 24px 20px;
+  container-type: inline-size;
+  font-size: 13px;
+  color: var(--bt-text-body);
+}
+.settings-auxiliary-window-content p { margin: 4px 0 12px; color: var(--bt-text-muted); overflow-wrap: anywhere; }
+.settings-auxiliary-window-content p[role=alert] {
+  color: inherit;
+  border-inline-start: 2px solid var(--bt-status-danger);
+  padding-inline-start: 8px;
+}
+.settings-auxiliary-window-layout {
+  display: grid;
+  grid-template-columns: minmax(130px, 180px) minmax(0, 1fr);
+  gap: 16px;
+  max-inline-size: 600px;
+}
+.settings-auxiliary-window-layout > section { min-inline-size: 0; }
+.settings-auxiliary-window-list-header { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+.settings-auxiliary-window-list { margin: 4px 0 0; padding: 0; list-style: none; max-block-size: 230px; overflow: auto; }
+.settings-auxiliary-window-list button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  inline-size: 100%;
+  min-block-size: 26px;
+  padding: 2px 6px;
+  text-align: start;
+}
+.settings-auxiliary-window-list button span:last-child {
+  min-inline-size: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.settings-auxiliary-window-list button[aria-pressed=true] {
+  background: var(--vscode-list-inactiveSelectionBackground);
+  color: var(--vscode-list-inactiveSelectionForeground, inherit);
+}
+.settings-auxiliary-window-list button, .settings-auxiliary-window-icon {
+  color: inherit;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  font: inherit;
+}
+.settings-auxiliary-window-list button:hover:not([aria-pressed=true]), .settings-auxiliary-window-icon:not(:disabled):hover {
+  background: var(--vscode-toolbar-hoverBackground);
+}
+.settings-auxiliary-window-icon {
+  display: inline-grid;
+  place-items: center;
+  min-block-size: 26px;
+  min-inline-size: 26px;
+}
+.settings-auxiliary-window-icon:disabled { opacity: .5; }
+.settings-auxiliary-window-fields { display: grid; align-content: start; gap: 10px; }
+.settings-auxiliary-window-name { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 4px; }
+.settings-auxiliary-window-preview {
+  display: block;
+  inline-size: 100%;
+  block-size: 78px;
+  object-fit: cover;
+  border-radius: 3px;
+}
+.settings-auxiliary-window-content :is(button, input, select):focus-visible {
+  outline: 1px solid var(--bt-focus-border);
+  outline-offset: -1px;
+}
+.settings-auxiliary-window-content .settings-auxiliary-window-draft { margin-block-start: 12px; }
+.settings-auxiliary-window-button {
+  padding: 4px 8px;
+  border-radius: 3px;
+  font: inherit;
+  color: var(--bt-button-secondary-foreground);
+  background: var(--bt-button-secondary-background);
+  border: 1px solid var(--bt-button-secondary-border);
+}
+@container (max-width: 360px) {
+  .settings-auxiliary-window-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .settings-auxiliary-window-list { max-block-size: 108px; }
+}

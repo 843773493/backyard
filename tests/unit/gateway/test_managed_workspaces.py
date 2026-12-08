@@ -54,13 +54,13 @@ def creation_boundary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     boundary = CreationBoundary()
     backend_id = "00000000-0000-4000-8000-000000000001"
     monkeypatch.setattr("app.gateway.registry.runtime.resolve_backend_workspace_id", lambda *_, **__: backend_id)
-    monkeypatch.setattr("app.gateway.runtime.group_actions.resolve_backend_workspace_id", lambda *_, **__: backend_id)
 
     async def validate(*_):
         if boundary.fail_validation and boundary.error is not None:
             raise boundary.error
 
     async def start(*, owner: ManagedBackendOwner, **_):
+        await validate()
         process = ProcessProbe("backend")
         boundary.processes.append(process)
         owner.set_process(process)
@@ -130,7 +130,6 @@ def creation_app(creation_registry: GatewayWorkspaceRegistry, tmp_path: Path, mo
     for module in (workspaces_lifecycle, workspaces_managed, federation):
         application.include_router(module.router)
         monkeypatch.setattr(module, "get_project_root", lambda: tmp_path)
-        monkeypatch.setattr(module, "get_runtime_log_root", lambda: tmp_path / "logs")
     return application
 
 
@@ -200,7 +199,7 @@ async def test_external_registration_confirms_health_installation_domain_without
 @pytest.mark.parametrize("damage", ["missing", "mismatch", "root_missing"])
 async def test_reregister_known_root_never_reinitializes_or_rebinds_identity(
     creation_app: FastAPI, creation_registry: GatewayWorkspaceRegistry,
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, external: bool, damage: str, creation_inputs,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, external: bool, damage: str, creation_inputs, controlled_controller_factory,
 ) -> None:
     root = tmp_path / "registered"
     root.mkdir()
@@ -248,7 +247,7 @@ async def test_reregister_known_root_never_reinitializes_or_rebinds_identity(
         with pytest.raises((RuntimeError, ValueError, FileNotFoundError)):
             await create_direct_managed_workspace(
                 config=creation_inputs[0], plugins=creation_inputs[1],
-                registry=creation_registry, project_root=Path.cwd(), log_dir=tmp_path / "logs",
+                registry=creation_registry, project_root=Path.cwd(), controller=controlled_controller_factory(creation_registry),
                 root_path=str(root), name=None, create_directory=True, request_id="known-root-reregister",
             )
     assert (identity.read_bytes() if identity.exists() else None) == before
@@ -488,20 +487,20 @@ async def test_create_and_remove_direct_managed_workspace_preserves_directory(
         )
         owner.unpublished_runtimes[member.workspace_id] = runtime
         return contract, {member.workspace_id: runtime}
-    async def listed():
+    async def listed(**_):
         return []
-    monkeypatch.setattr("app.gateway.runtime.group_actions.resolve_backend_workspace_id", lambda *_, **__: "00000000-0000-4000-8000-000000000001")
     async def bindings_valid(*_):
         return None
     monkeypatch.setattr("app.gateway.runtime.group_actions.validate_managed_backend_bindings", bindings_valid)
     monkeypatch.setattr("app.gateway.runtime.group_actions.start_managed_backend_runtime", start_runtime)
     monkeypatch.setattr(registry, "list_dtos", listed)
+    controller = controlled_controller_factory(registry)
 
     target = await create_direct_managed_workspace(
         config=creation_inputs[0], plugins=creation_inputs[1],
         registry=registry,
         project_root=tmp_path,
-        log_dir=tmp_path / "logs",
+        controller=controller,
         root_path=str(workspace_root),
         name="Remote project",
         create_directory=True,
@@ -521,7 +520,7 @@ async def test_create_and_remove_direct_managed_workspace_preserves_directory(
     with pytest.raises(ValueError, match="已经由当前 Gateway 托管") as duplicate:
         await create_direct_managed_workspace(
             config=creation_inputs[0], plugins=creation_inputs[1],
-            registry=registry, project_root=tmp_path, log_dir=tmp_path / "logs",
+            registry=registry, project_root=tmp_path, controller=controller,
             root_path=str(workspace_root), name=None, create_directory=False,
             request_id="req_create_duplicate",
         )
@@ -541,7 +540,7 @@ async def test_create_and_remove_direct_managed_workspace_preserves_directory(
     )
 
     result = await remove_direct_managed_workspace(
-        registry, target.workspace_id, controller=controlled_controller_factory(registry), request_id="remove",
+        registry, target.workspace_id, controller=controller, request_id="remove",
     )
     assert result.status == "stopped"
 
@@ -553,16 +552,17 @@ async def test_create_and_remove_direct_managed_workspace_preserves_directory(
 
 @pytest.mark.asyncio
 async def test_create_direct_managed_workspace_requires_existing_directory_when_disabled(
-    tmp_path: Path, creation_inputs,
+    tmp_path: Path, creation_inputs, controlled_controller_factory,
 ) -> None:
     registry = GatewayWorkspaceRegistry(gateway_id=GATEWAY_ID, storage_path=tmp_path / "workspaces.json")
+    controller = controlled_controller_factory(registry)
 
     with pytest.raises(FileNotFoundError, match="目录不存在"):
         await create_direct_managed_workspace(
             config=creation_inputs[0], plugins=creation_inputs[1],
             registry=registry,
             project_root=tmp_path,
-            log_dir=tmp_path / "logs",
+            controller=controller,
             root_path=str(tmp_path / "missing"),
             name=None,
             create_directory=False,
@@ -574,7 +574,7 @@ async def test_create_direct_managed_workspace_requires_existing_directory_when_
             config=creation_inputs[0], plugins=creation_inputs[1],
             registry=registry,
             project_root=tmp_path,
-            log_dir=tmp_path / "logs",
+            controller=controller,
             root_path="relative/workspace",
             name=None,
             create_directory=True,
@@ -683,7 +683,7 @@ async def test_remote_management_request_forwards_federation_and_request_ids(
 
 @pytest.mark.asyncio
 async def test_creation_keeps_frozen_template_after_failed_start_and_cold_reload(
-    creation_registry, creation_boundary, creation_inputs, tmp_path,
+    creation_registry, creation_boundary, creation_inputs, tmp_path, controlled_controller_factory,
 ):
     config, plugins = creation_inputs
     binding = {"package_id": "probe.frozen", "plugin_id": "debug", "package_version": "1", "enabled": False}
@@ -692,7 +692,7 @@ async def test_creation_keeps_frozen_template_after_failed_start_and_cold_reload
     root = tmp_path / "frozen-project"
     with pytest.raises(RuntimeError, match="controlled start failure"):
         await create_direct_managed_workspace(registry=creation_registry, project_root=tmp_path,
-            log_dir=tmp_path / "logs", root_path=str(root), name=None, create_directory=True,
+            controller=controlled_controller_factory(creation_registry), root_path=str(root), name=None, create_directory=True,
             request_id="create-frozen", config=config, plugins=plugins)
     target, = creation_registry.targets()
     frozen = target.plugin_creation
@@ -710,9 +710,13 @@ async def test_creation_keeps_frozen_template_after_failed_start_and_cold_reload
 
 @pytest.mark.asyncio
 async def test_cancelled_identity_creation_finishes_registration_with_original_template(
-    creation_registry, creation_inputs, tmp_path, monkeypatch,
+    creation_registry, creation_inputs, tmp_path, monkeypatch, controlled_controller_factory,
 ):
     config, plugins = creation_inputs
+    binding = {"package_id": "probe.frozen", "plugin_id": "debug", "package_version": "1", "enabled": False}
+    config.config = GatewayConfig(revision="original-template", payload={
+        "plugins": {"workspace_defaults": {"entries": [binding]}},
+    })
     entered, release = Event(), Event()
     root = tmp_path / "cancelled-create"
 
@@ -725,7 +729,7 @@ async def test_cancelled_identity_creation_finishes_registration_with_original_t
 
     monkeypatch.setattr(creation_registry, "resolve_local_workspace_identity", identity)
     creation = asyncio.create_task(create_direct_managed_workspace(registry=creation_registry,
-        project_root=tmp_path, log_dir=tmp_path / "logs", root_path=str(root), name=None,
+        project_root=tmp_path, controller=controlled_controller_factory(creation_registry), root_path=str(root), name=None,
         create_directory=True, request_id="cancel-identity", config=config, plugins=plugins))
     try:
         assert await asyncio.to_thread(entered.wait, 5)
@@ -739,4 +743,4 @@ async def test_cancelled_identity_creation_finishes_registration_with_original_t
     target, = creation_registry.targets()
     assert target.root_path == str(root) and not target.desired_running
     assert target.plugin_creation is not None
-    assert target.plugin_creation["revision"] == "template-empty"
+    assert target.plugin_creation["revision"] == "original-template"

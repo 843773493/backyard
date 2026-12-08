@@ -8,7 +8,8 @@
 runtime/
 ├── __init__.py           运行时包说明
 ├── controller.py          启动恢复与运行时编排
-├── group_actions.py       完整 Backend 成员组的变更
+├── group_actions.py       进程级操作与成员操作选择
+├── member_actions.py      在线挂载及单成员排空／卸载
 ├── local_workspace.py     本地工作区目标生命周期
 ├── managed_backend.py     Backend 组合同与唯一进程 owner
 ├── workspace.py           单工作区运行时句柄和服务地址

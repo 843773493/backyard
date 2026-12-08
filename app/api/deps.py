@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from typing import Annotated, Protocol, TypeVar, cast
 
@@ -195,6 +196,10 @@ def verify_local_token(x_local_token: str | None = Header(default=None)) -> str:
 
 
 def get_workspace_container(request: HTTPConnection) -> _AppContainerProtocol:
+    return _resolve_workspace_container(request, allow_starting=False)
+
+
+def _resolve_workspace_container(request: HTTPConnection, *, allow_starting: bool) -> _AppContainerProtocol:
     """从显式 path UUID 或 Gateway 内部头取得唯一 workspace 服务图。"""
 
     path_workspace_id = request.path_params.get("workspace_id")
@@ -229,6 +234,9 @@ def get_workspace_container(request: HTTPConnection) -> _AppContainerProtocol:
     if registry is None:
         raise RuntimeError("已挂载工作区服务图注册表尚未初始化")
     try:
+        lifecycle = getattr(request.app.state, "workspace_lifespan", None)
+        if lifecycle is not None:
+            lifecycle.assert_workspace_admission(workspace_id, allow_starting=allow_starting)
         return registry.get(workspace_id)
     except KeyError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
@@ -239,15 +247,30 @@ async def workspace_container_scope(
 ) -> AsyncIterator[_AppContainerProtocol]:
     """在 HTTP 或 WebSocket 连接期间绑定显式工作区上下文。"""
 
-    container = get_workspace_container(request)
+    async with _workspace_request_scope(request, wait_ready=True) as container:
+        yield container
+
+
+async def workspace_control_scope(request: HTTPConnection) -> AsyncIterator[_AppContainerProtocol]:
+    """配置交接可以在业务恢复前读取容器，但同样计入卸载引用。"""
+    async with _workspace_request_scope(request, wait_ready=False) as container:
+        yield container
+
+
+@asynccontextmanager
+async def _workspace_request_scope(
+    request: HTTPConnection, *, wait_ready: bool,
+) -> AsyncIterator[_AppContainerProtocol]:
+    container = _resolve_workspace_container(request, allow_starting=not wait_ready)
     lifecycle = getattr(request.app.state, "workspace_lifespan", None)
-    if lifecycle is not None:
-        await lifecycle.wait_business_ready(container.workspace_id)
-    with workspace_context(
+    with (lifecycle.hold_workspace_request(container.workspace_id, allow_starting=not wait_ready)
+          if lifecycle is not None else nullcontext()), workspace_context(
         container.workspace_id,
         container.workspace_root,
         session_catalog=container.session_catalog,
     ):
+        if lifecycle is not None and wait_ready:
+            await lifecycle.wait_business_ready(container.workspace_id)
         yield container
 
 

@@ -11,6 +11,7 @@ import httpx
 import pytest
 
 import app.core.session_subtree_delete as deletion
+from app.abstractions.terminal.resources import TerminalRequestError
 from app.container import AppContainer
 from app.core.identifier import create_prefixed_id
 from app.core.session_catalog_store.contracts import SubtreeDeleteRecord
@@ -18,6 +19,7 @@ from app.schemas.internal_v2.session import SessionCreateRequest
 from app.schemas.internal_v2.session_navigation.operations import (
     NavigationMutationReceiptDTO,
 )
+from app.services.business.workspace_resources.facts import public_error
 from tests.integration.backend.sessions.navigation.test_public_errors import (
     navigation_api as navigation_api,  # noqa: PLC0414
 )
@@ -56,7 +58,7 @@ async def _settlement(
 
 
 @pytest.mark.parametrize("kind", ["delete_folder", "delete_session"])
-@pytest.mark.parametrize("error_kind", ["runtime", "os", "sqlite"])
+@pytest.mark.parametrize("error_kind", ["runtime", "os", "sqlite", "terminal"])
 async def test_delete_settlement_failure_is_safe_durable_and_recoverable(
     navigation_api: tuple[AppContainer, httpx.AsyncClient, str],
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
@@ -86,6 +88,14 @@ async def test_delete_settlement_failure_is_safe_durable_and_recoverable(
             connection.execute(f'SELECT * FROM "{_PRIVATE}"')
         failure = caught.value
         code = "sqlite_errorcode=1"
+    elif error_kind == "terminal":
+        code = "package_version=0.1.1+boxteam.0.0.50"
+        failure = TerminalRequestError(
+            method="DELETE", path="/api/terminals/test", status=500,
+            response_body=_PRIVATE, package_version="0.1.1+boxteam.0.0.50",
+        )
+        failure.__cause__ = RuntimeError(f"注入的终端传输故障: {_PRIVATE}")
+        public_error(failure)
     else:
         failure = RuntimeError(f"注入的收尾故障: {_PRIVATE}")
         failure.__cause__ = OSError(5, "保留底层异常链", _WINDOWS)
@@ -124,6 +134,8 @@ async def test_delete_settlement_failure_is_safe_durable_and_recoverable(
         detail = str(failed.error_detail)
         for expected in (operation_id, str(target), "artifact=session-subtree", "stage=delete_settlement", type(failure).__name__, code):
             assert expected in detail
+        if error_kind == "terminal":
+            assert "终端管理器请求失败: method=DELETE, status=500" in detail
         assert failed.receipt_revision > pending.receipt_revision
         store = catalog.path_resolver.catalog_store
         journal = store.get_subtree_delete_record(operation_id)

@@ -46,10 +46,11 @@ from app.services.infrastructure.config.state import (
     prepare_config_for_persistence,
 )
 from app.services.infrastructure.config.workspace_plugins import (
-    workspace_plugin_bindings_for_root,
+    workspace_plugin_entries,
 )
 from configs.inheritance.values import json_pointer, thaw
 from configs.plugin_parameters import plugin_parameters
+from configs.plugin_versions import project_plugin_versions
 
 if TYPE_CHECKING:
     from app.services.infrastructure.config_service import ConfigService
@@ -241,8 +242,9 @@ class ConfigSourceEditMixin:
             active_revision=active.active_revision if active is not None else None,
             active_digest=active.effective_digest if active is not None else None,
             json_schema=service._load_schema(),
-            effective=cast(dict[str, object], redact_source_payload(service._require_snapshot().to_dict())),
-            source_effective=cast(dict[str, object], redact_source_payload(source_effective)),
+            effective=cast(dict[str, object], redact_source_payload(project_plugin_versions(
+                service._require_snapshot().to_dict(), "runtime"))),
+            source_effective=cast(dict[str, object], redact_source_payload(project_plugin_versions(source_effective, "runtime"))),
             source_inherited=cast(dict[str, object], redact_source_payload(inherited_payload)),
             source_inherited_origins=inherited_origins,
             nodes=inspect_config_nodes(graph, graph.nodes),
@@ -390,8 +392,7 @@ class ConfigSourceEditMixin:
             current = service._require_snapshot().to_dict()
             desired = candidate.to_dict()
             if not service_plugin_runtime_manage and (
-                workspace_plugin_bindings_for_root(current, workspace_root=service._workspace_root)
-                != workspace_plugin_bindings_for_root(desired, workspace_root=service._workspace_root)
+                workspace_plugin_entries(current) != workspace_plugin_entries(desired)
                 or plugin_parameters(current) != plugin_parameters(desired)
             ):
                 raise PermissionError("当前 Gateway 未授权修改 Workspace 插件运行绑定")

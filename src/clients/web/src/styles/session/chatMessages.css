@@ -175,6 +175,7 @@ button.chat-context-heading:is(:hover, :focus-visible) {
 .chat-virtual-list {
   height: 100%;
   padding: 0;
+  scrollbar-color: var(--bt-scrollbar-background) transparent;
   scrollbar-width: thin;
   scrollbar-gutter: stable both-edges;
 }

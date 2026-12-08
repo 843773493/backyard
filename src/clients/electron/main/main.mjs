@@ -32,9 +32,12 @@ if (!app.requestSingleInstanceLock({ trayOnly, quitToken }) || quitToken) {
   app.exit(0);
 } else {
   // 入口求值必须先结束，Electron 才能派发 ready；不能顶层等待 whenReady。
-  void start().catch(cause => {
+  void start().catch(async cause => {
     console.error('Electron 工作台启动失败', cause);
-    if (process.platform === 'win32') dialog.showErrorBox('BoxTeam 启动失败', String(cause));
+    if (process.platform === 'win32') {
+      // 启动错误可能长时间无人确认，退出请求仍需由主进程处理。
+      await dialog.showMessageBox({ type: 'error', title: 'BoxTeam 启动失败', message: 'BoxTeam 启动失败', detail: String(cause) });
+    }
     app.exit(1);
   });
 }
@@ -74,8 +77,8 @@ async function start() {
       if (!trayMode) dialog.showErrorBox('BoxTeam', '请关闭当前便携客户端，再启动已安装的 BoxTeam 托盘。');
     } else showClient();
   });
-  if (!gatewayValue && !trayOnly) throw new Error('请通过 --gateway=<HTTP(S)地址> 指定已有 Workspace Gateway');
   await app.whenReady();
+  if (!gatewayValue && !trayOnly) throw new Error('请通过 --gateway=<HTTP(S)地址> 指定已有 Workspace Gateway');
   if (process.platform === 'win32') Menu.setApplicationMenu(null);
   const gateway = new URL(trayOnly ? await connectInstalledGateway() : gatewayValue);
   if (!['http:', 'https:'].includes(gateway.protocol) || gateway.username || gateway.password) {

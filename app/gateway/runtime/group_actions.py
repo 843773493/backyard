@@ -28,7 +28,7 @@ from app.gateway.runtime.managed_backend import (
     ManagedBackendMember,
     ManagedBackendOwner,
 )
-from app.gateway.runtime.workspace_process import resolve_backend_workspace_id
+from app.gateway.runtime.member_actions import ManagedWorkspaceMemberActions
 from app.schemas.gateway.lifecycle import (
     GatewayRuntimeBlockerDTO,
     GatewayRuntimeGroupRequest,
@@ -39,7 +39,7 @@ from app.schemas.gateway.search import GatewaySearchWorkspaceOwnerDTO
 from app.schemas.gateway.workspaces import GatewayWorkspaceListDTO
 
 
-class ManagedBackendGroupActions:
+class ManagedBackendGroupActions(ManagedWorkspaceMemberActions):
     """由 controller 共享同一注册表、启动参数和配置 owner 调用。"""
 
     _registry: GatewayWorkspaceRegistry
@@ -51,8 +51,6 @@ class ManagedBackendGroupActions:
     ) -> bool:
         contract = owner.contract
         if request is None or request.expected_backend_generation is None:
-            if request is not None and request.desired_workspace_ids is not None:
-                raise ValueError("成员变更必须提交完整 generation/成员前置条件")
             return len(contract.members) == 1
         if request.expected_backend_generation != contract.generation:
             raise ValueError("managed Backend generation 已陈旧；重新获取完整组状态")
@@ -75,6 +73,8 @@ class ManagedBackendGroupActions:
             return await self._delegated_restart(target, request_id=request_id, forced=action == "restart-force", group_request=group_request)
         if target.gateway_id != self._registry.gateway_id or target.connection_kind != "local" or not target.managed:
             raise ValueError("只有 Gateway 托管本地工作区可以操作 Backend")
+        if group_request is not None and group_request.desired_workspace_ids is not None:
+            raise ValueError("不再支持整组变更成员，请通过逐工作区启动或停止操作")
         workspace_id = target.workspace_id
         # 拓扑操作先串行，随后在唯一 owner 锁内重核合同；成员不能各拿 shard 锁。
         async with self._registry.backend_topology_lock:
@@ -83,33 +83,61 @@ class ManagedBackendGroupActions:
                 self._registry.validate_target_removal(workspace_id, owner="manual_crud")
             owner = self._registry.backend_owner(workspace_id)
             if owner is None and group_request is not None:
-                raise ValueError("Backend owner 已释放；重新获取工作区状态")
+                raise ValueError("工作区未挂载；重新获取工作区状态")
             if owner is None and remove_target:
                 if self._registry.has_runtime(workspace_id):
                     raise RuntimeError("managed 成员运行时缺少唯一 Backend owner")
+                if any(candidate.unsettled_mount == workspace_id for candidate in self._registry.backend_owners()):
+                    raise ValueError("原工作区挂载结果尚未结算，请先重试原启动操作")
                 self._registry.remove(workspace_id, owner="manual_crud")
                 return await self._group_result(workspace_id, "stopped", None, [workspace_id], restart=True, forced=action == "restart-force")
             if owner is None:
-                actual_workspace_id = await asyncio.to_thread(
-                    resolve_backend_workspace_id, self._project_root,
-                    self._registry.local_workspace_root(workspace_id), initialize=False,
-                )
-                if workspace_id != actual_workspace_id:
-                    raise RuntimeError("Gateway target 与根的 Backend UUID 不匹配")
-                owner = ManagedBackendOwner(ManagedBackendContract(
-                    gateway_id=target.gateway_id,
-                    owner_id=f"backend_owner_{uuid4().hex}", generation=f"backend_generation_{uuid4().hex}",
-                    members=(ManagedBackendMember(workspace_id),), backend_url=target.backend_url,
-                ))
-                self._registry.register_backend_owner(owner)
+                if action != "start":
+                    raise ValueError("工作区未挂载；请先启动工作区")
+                shared = self._registry.shared_backend_owner()
+                if shared is not None and shared.process is not None and shared.process.is_alive():
+                    async with shared.lock:
+                        if shared.sealed_member is not None or shared.unsettled_mount not in (None, workspace_id):
+                            raise ValueError("原工作区挂载或卸载尚未结算，请先重试原操作")
+                        return await self._mount_managed_member(target, shared, request_id=request_id)
+                if shared is not None:
+                    owner = shared
+                else:
+                    owner = ManagedBackendOwner(ManagedBackendContract(
+                        gateway_id=target.gateway_id,
+                        owner_id=f"backend_owner_{uuid4().hex}", generation=f"backend_generation_{uuid4().hex}",
+                        members=(ManagedBackendMember(workspace_id),), backend_url=target.backend_url,
+                    ))
+                    self._registry.register_backend_owner(owner)
             async with owner.lock:
                 if owner.contract.gateway_id != self._registry.gateway_id:
                     raise RuntimeError("managed Backend 完整组不属于当前 Gateway")
-                allowed = self._validate_group_request(owner, group_request)
-                if remove_target and action == "restart-force" and (
-                    group_request is None or group_request.expected_backend_generation is None
+                if owner.process is not None and not owner.process.is_alive():
+                    await run_sync_shielded(owner.close)
+                if owner.unsettled_mount is not None and owner.process is not None and owner.process.is_alive():
+                    raise ValueError("原工作区挂载尚未结算，请先重试原启动操作")
+                if owner.sealed_member is not None and not (
+                    owner.sealed_member == workspace_id and (remove_target or action == "stop")
                 ):
-                    allowed = False
+                    raise ValueError("原工作区卸载尚未结算，请先重试原操作")
+                single_stop = action == "stop" and group_request is None
+                if remove_target or single_stop:
+                    if target.system_default or not target.removable:
+                        raise PermissionError(f"默认或受保护工作区不能停止或移除: {target.name}")
+                    if group_request is not None:
+                        self._validate_group_request(owner, group_request)
+                    if action == "restart-force" and (
+                        group_request is None or group_request.expected_backend_generation is None
+                    ):
+                        raise ValueError("强制移除须明确确认当前 Backend generation 和成员")
+                    if len(owner.contract.members) > 1 and owner.process is not None and owner.process.is_alive():
+                        return await self._unmount_managed_member(
+                            target, owner, request_id=request_id, remove=remove_target, force=action == "restart-force",
+                        )
+                new_member = action == "start" and workspace_id not in owner.contract.workspace_ids
+                allowed = new_member or remove_target or single_stop or (
+                    action == "start" and group_request is None and owner.process is None
+                ) or self._validate_group_request(owner, group_request)
                 affected = list(owner.contract.workspace_ids)
                 restart = action.startswith("restart")
                 forced = action == "restart-force"
@@ -121,38 +149,24 @@ class ManagedBackendGroupActions:
                         detail="共享 Backend 需要确认完整成员与 generation",
                     )]
                     return await self._group_result(workspace_id, "blocked", owner, affected, restart=restart, forced=forced, blockers=blockers)
-                desired = group_request.desired_workspace_ids if group_request is not None else None
-                if desired is not None and not restart:
-                    raise ValueError("desired_workspace_ids 只用于完整组受控重启")
-                desired_ids = tuple(desired) if desired is not None else owner.contract.workspace_ids
-                if remove_target:
-                    remaining_ids = tuple(member_id for member_id in owner.contract.workspace_ids if member_id != workspace_id)
-                    if desired is not None and set(desired) != set(remaining_ids):
-                        raise ValueError("删除成员的 desired_workspace_ids 必须精确等于其余完整成员")
-                    desired_ids = remaining_ids
-                members = []
-                previous_members = {member.workspace_id: member for member in owner.contract.members}
-                for member_id in desired_ids:
-                    member_target = self._registry.resolve(member_id)
-                    if member_target.connection_kind != "local" or not member_target.managed:
-                        raise ValueError("加入项必须是已登记 local managed target")
-                    other = self._registry.backend_owner(member_id)
-                    if other is not None and other is not owner and (
-                        other.process is not None or other.unpublished_runtimes or self._registry.has_runtime(member_id)
-                        or other.lock.locked() or len(other.contract.members) != 1
-                    ):
-                        raise ValueError("加入项属于另一 owner；活动 singleton 必须先自身 stop")
-                    if member_id in previous_members:
-                        members.append(previous_members[member_id])
-                    else:
-                        if self._registry.has_runtime(member_id):
-                            raise ValueError("加入项仍持有成员辅助运行时；先完成原组受控清理")
-                        members.append(ManagedBackendMember(member_id))
-                affected = sorted(set(owner.contract.workspace_ids) | set(desired_ids))
+                exiting_member = remove_target or (single_stop and owner.process is None)
+                members = tuple(member for member in owner.contract.members
+                                if not exiting_member or member.workspace_id != workspace_id)
+                desired_ids = tuple(member.workspace_id for member in members)
+                affected = [workspace_id] if exiting_member else list(owner.contract.workspace_ids)
                 if action == "start":
                     if owner.process is not None and owner.process.is_alive() and owner.error is None:
                         raise ValueError("Backend 完整组已经启动")
                     old_contract = owner.contract
+                    startup_members = old_contract.members
+                    if group_request is None:
+                        startup_members = tuple(
+                            member for member in startup_members if member.workspace_id == workspace_id
+                            or self._registry.resolve(member.workspace_id).desired_running
+                        )
+                    if new_member:
+                        startup_members = (*startup_members, ManagedBackendMember(workspace_id))
+                    start_contract = replace(old_contract, members=startup_members)
                     previous_runtimes = {
                         member_id: self._registry.managed_runtime(member_id)
                         for member_id in old_contract.workspace_ids if self._registry.has_runtime(member_id)
@@ -160,10 +174,10 @@ class ManagedBackendGroupActions:
                     contract = None
                     try:
                         # start 的目录/身份校验也由唯一 owner 结算，不由创建入口补写状态。
-                        await validate_managed_backend_bindings(self._registry.resolve_backend_mounts(old_contract), self._project_root)
                         await run_sync_shielded(owner.close)
                         contract, runtimes = await start_managed_backend_runtime(
                             owner=owner, registry=self._registry, project_root=self._project_root, log_dir=self._log_dir,
+                            mount_contract=start_contract,
                             reusable_runtimes=previous_runtimes, **self._startup_options(),
                         )
                         self._registry.publish_backend_runtime(owner, contract, runtimes)
@@ -182,13 +196,13 @@ class ManagedBackendGroupActions:
                         except BaseException as record_error:  # noqa: BLE001 — 状态记录失败不能替换启动或取消原异常。
                             start_error.add_note(f"记录Backend启动失败状态出错: {record_error}")
                         raise
-                    return await self._group_result(workspace_id, "started", owner, affected)
+                    return await self._group_result(workspace_id, "started", owner, list(contract.workspace_ids))
                 if members:
                     # 完整身份集合在排空前校验；空目标只表达退出，不构造空运行合同。
                     desired_contract = replace(owner.contract, members=tuple(members))
                     await validate_managed_backend_bindings(self._registry.resolve_backend_mounts(desired_contract), self._project_root)
                 await validate_managed_backend_bindings(self._registry.resolve_backend_mounts(owner.contract), self._project_root)
-                for member in owner.contract.members:
+                for member in owner.contract.members if not exiting_member else ():
                     member_id = member.workspace_id
                     member_target = self._registry.resolve(member_id)
                     if (action == "stop" or member_id not in desired_ids) and (
@@ -199,11 +213,11 @@ class ManagedBackendGroupActions:
                             if member_target.system_default else f"此工作区不可关闭或移出: {member_target.name}"
                         )
                 if owner.process is None:
-                    if desired is None and not remove_target:
+                    if not exiting_member:
                         raise ValueError("Backend 完整组尚未启动；使用完整组 start 恢复")
                     blockers = [blocker for member_id in affected for blocker in self._route_reference_blockers(member_id)]
                     if blockers and not forced:
-                        return await self._group_result(workspace_id, "blocked", owner, affected, restart=True, blockers=blockers)
+                        return await self._group_result(workspace_id, "blocked", owner, affected, restart=remove_target, blockers=blockers)
                     old_contract = owner.contract
                     changed = set(desired_ids) != set(old_contract.workspace_ids)
                     candidate_contract = replace(
@@ -217,18 +231,19 @@ class ManagedBackendGroupActions:
                         self._registry.publish_backend_runtime(
                             owner, candidate_contract, None if desired_ids else {},
                             removed_target_id=workspace_id if remove_target else None,
+                            changed_member_id=workspace_id if candidate_contract is not None else None,
                         )
                     except BaseException as exit_error:
                         if owner in self._registry.backend_owners() and owner.contract is not candidate_contract:
                             try:
-                                self._registry.mark_backend_error(owner, failure_detail(
-                                    exit_error, stage="backend_stopped_exit", label=f"Backend 停机成员退出失败: owner={owner.contract.owner_id}",
+                                self._registry.mark_workspace_connection_error(workspace_id, failure_detail(
+                                    exit_error, stage="backend_stopped_exit", label=f"Backend 停机成员退出失败: workspace={workspace_id}",
                                 ))
                             except BaseException as record_error:  # noqa: BLE001 — 记录失败不能掩盖退出/CAS 的原异常。
                                 exit_error.add_note(f"记录停机成员退出失败状态出错: {record_error}")
                         raise
                     return await self._group_result(
-                        workspace_id, "stopped", owner, affected, restart=True, forced=forced, blockers=blockers if forced else None,
+                        workspace_id, "stopped", owner, affected, restart=remove_target, forced=forced, blockers=blockers if forced else None,
                     )
                 startup_contract = await self._pending_startup_contract(
                     target, request_id=request_id,
@@ -379,7 +394,7 @@ class ManagedBackendGroupActions:
                 active_workspace=GatewaySearchWorkspaceOwnerDTO(
                     gateway_id=self._registry.active_workspace[0], workspace_id=self._registry.active_workspace[1],
                 ) if self._registry.active_workspace is not None else None,
-                items=await self._registry.list_dtos(),
+                items=await self._registry.list_dtos(check_health=False),
             ),
         }
         return GatewayRuntimeRestartResultDTO.model_validate({**data, "forced": forced}) if restart else GatewayRuntimeStateResultDTO.model_validate(data)

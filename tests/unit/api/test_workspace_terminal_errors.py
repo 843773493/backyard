@@ -84,7 +84,8 @@ def test_transport_error_body_stays_in_diagnostics_after_owner_restart(
     assert failed.status_code == (400 if value_error else 500), failed.text
     error_type = "ValueError" if value_error else "TypeError"
     expected = (
-        "TerminalRequestError: 终端管理器请求失败: method=DELETE, status=500；请查看工作区终端服务日志"
+        "TerminalRequestError: 终端管理器请求失败: method=DELETE, status=500, "
+        "package_version=0.1.0；请查看工作区终端服务日志"
         if failure == "http" else
         f"{error_type}: 终端管理器响应协议错误: stage={stage}；请查看工作区终端服务日志"
     )

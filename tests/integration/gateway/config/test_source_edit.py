@@ -9,6 +9,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
+import commentjson
 import httpx
 import pytest
 
@@ -51,7 +52,7 @@ class SourceGateway:
         }
         endpoint = "/api/gateway/config/sources/" + source
         preflight = self.client.post(endpoint + "/preflight", json=request)
-        preflight.raise_for_status()
+        assert preflight.is_success, preflight.text
         assert self.document(source) == before
         response = self.client.put(endpoint, json=request)
         response.raise_for_status()
@@ -158,3 +159,30 @@ def test_restart_source_replay_keeps_original_candidate_and_active(source_gatewa
         assert response.json()["data"]["edit"] == saved["edit"]
     assert case.client.get("/api/gateway/config/events").raise_for_status().json()["data"]["events"] == events
     assert case.config_root.joinpath("gateway.jsonc").read_text() == request["jsonc"]
+
+
+def test_auxiliary_windows_projection_uses_active_config_and_replace_inheritance(source_gateway: SourceGateway) -> None:
+    case = source_gateway
+
+    def projection() -> dict:
+        response = case.client.get("/api/gateway/config/auxiliary-windows").raise_for_status()
+        assert response.headers["X-Request-ID"] == response.json()["request_id"]
+        assert response.headers["Cache-Control"] == "no-store"
+        return response.json()["data"]
+
+    user_document = case.document(SOURCE)
+    gateway_id = user_document["gateway_id"]
+    assert projection() == {"gateway_id": gateway_id, "windows": {}}
+    definitions = {"review": {"name": "审查台", "background_asset_id": "a" * 64}}
+    source = commentjson.loads(user_document["jsonc"])
+    source["settings"]["gateway"]["auxiliary_windows"] = definitions
+    first, _ = case.edit(SOURCE, json.dumps(source, ensure_ascii=False), "publish-window")
+    assert first["edit"]["state"] == "active"
+    assert projection() == {"gateway_id": gateway_id, "windows": definitions}
+
+    # 上层为空是明确删除，不应重新显示 USER 的条目或触发 Gateway 重启。
+    local = commentjson.loads(case.document(LOCAL)["jsonc"])
+    local["settings"].setdefault("gateway", {})["auxiliary_windows"] = {}
+    second, _ = case.edit(LOCAL, json.dumps(local), "hide-inherited-windows")
+    assert second["edit"]["state"] == "active"
+    assert projection() == {"gateway_id": gateway_id, "windows": {}}

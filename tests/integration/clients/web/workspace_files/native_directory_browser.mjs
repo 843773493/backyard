@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { mkdir, writeFile } from "node:fs/promises";
 import { chromium } from "playwright";
 import { expect } from "playwright/test";
-import { filePreviewEditor, readFilePreviewText, replaceFilePreviewText } from "../../../../support/workbench/file-preview.mjs";
+import { filePreviewEditor, pasteEditorText, readFilePreviewText, replaceFilePreviewText } from "../../../../support/workbench/file-preview.mjs";
 
 import { configureChromiumTemporaryDirectory } from "./chromium-temporary-directory.mjs";
 
@@ -188,12 +188,61 @@ try {
 
     const editor = await filePreviewEditor(page, thread, file.path);
     await expect.poll(() => readFilePreviewText(editor)).toBe(fixture.original);
-    await replaceFilePreviewText(page, thread, editor, fixture.edited);
+    await editor.locator(".view-line").first().click();
+    await expect(thread.getByRole("button", { name: "编辑文件", exact: true })).toBeVisible();
+    const openNative = thread.getByRole("button", { name: "在右侧原生编辑器打开", exact: true });
+    await replaceFilePreviewText(page, thread, editor, fixture.quick_edit);
+    await expect(openNative).toBeDisabled();
     const saveResponse = page.waitForResponse((response) => response.request().method() === "PUT"
       && new URL(response.url()).pathname === "/api/v1/workspace/files/content");
     await thread.getByRole("button", { name: "保存", exact: true }).click();
     const saved = await saveResponse;
     assert.equal(saved.status(), 200, await saved.text());
+    await openNative.click();
+    const native = page.locator('.monaco-editor[data-uri^="boxteam-file:"]:visible');
+    await expect(native).toBeVisible();
+    await expect.poll(() => readFilePreviewText(native)).toBe(fixture.quick_edit);
+    await expect(thread).toBeVisible();
+    const [conversationBounds, fileBounds] = await Promise.all([thread.boundingBox(), native.boundingBox()]);
+    assert.ok(fileBounds.x >= conversationBounds.x + conversationBounds.width - 1, "原生编辑器必须显示在会话右侧的独立分屏");
+    await expect(editor.locator(".line-numbers").first()).toHaveText("1");
+    const gutterWidth = target => target.locator(".margin").evaluate(node => node.getBoundingClientRect().width);
+    await expect.poll(() => gutterWidth(editor), { message: "右栏短文件的行号应贴近正文" }).toBeLessThan(28);
+    assert.ok(await gutterWidth(native) > await gutterWidth(editor), "原生编辑器不应套用右栏的紧凑行号槽");
+
+    // 通过真正的原生主题选择器热切换，同一个已打开的预览和编辑器不重建。
+    await page.waitForFunction(() => performance.getEntriesByName("code/didHandleExtensionPoint/themes", "mark").length > 0);
+    const palette = target => target.evaluate(node => {
+      const { color, backgroundColor } = getComputedStyle(node);
+      return [color, backgroundColor];
+    });
+    const backgrounds = new Set();
+    for (const [name, scheme] of [["Light Modern", "vs"], ["Dark Modern", "vs-dark"], ["Dark High Contrast", "hc-black"]]) {
+      const selected = page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.selectTheme"));
+      const picker = page.locator(".quick-input-widget input");
+      await picker.fill(name);
+      await page.locator(".quick-input-list .monaco-list-row").getByText(name, { exact: true }).click();
+      await selected;
+      await expect(page.locator("#workbench .monaco-workbench")).toHaveClass(new RegExp(`(?:^| )${scheme}(?: |$)`));
+      const nativeColors = await palette(native);
+      await expect.poll(() => palette(editor)).toEqual(nativeColors);
+      backgrounds.add(nativeColors[1]);
+      if (scheme === "vs-dark") await page.screenshot({ path: `${artifacts}/preview-and-native-editor.png` });
+    }
+    assert.equal(backgrounds.size, 3, "三种主题必须更新正文底色");
+    await pasteEditorText(page, native, fixture.edited);
+    const nativeWrite = page.waitForResponse(response => response.request().method() === "PUT"
+      && new URL(response.url()).pathname === "/api/v1/workspace/files/content");
+    await page.keyboard.press("ControlOrMeta+s");
+    const nativeSaved = await nativeWrite;
+    assert.equal(nativeSaved.status(), 200, await nativeSaved.text());
+    const groupClosed = page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.closeEditorsAndGroup"));
+    await groupClosed;
+    await expect(native).toHaveCount(0);
+    // 轻量预览显示已读取的快照；关闭再打开走真实文件 owner，不把原生未保存文本冒充落盘正文。
+    await thread.getByRole("button", { name: "关闭文件预览", exact: true }).click();
+    await (await revealTreeRow(thread.getByTitle(file.path, { exact: true }))).click();
+    const reopened = await filePreviewEditor(page, thread, file.path);
     await (await revealTreeRow(thread.getByTitle(directoryUri, { exact: true }))).click({ button: "right" });
     const shortcutResponse = page.waitForResponse((response) => response.request().method() === "POST"
       && new URL(response.url()).pathname === `/api/v1/sessions/${fixture.session_id}/file-tree-shortcuts`);
@@ -204,7 +253,7 @@ try {
     assert.equal(settings.session_shortcuts.length, 1);
     shortcut = settings.session_shortcuts[0];
     assert.ok(shortcut.path.startsWith("boxteam://gateway/"));
-    await expect.poll(() => readFilePreviewText(editor)).toBe(fixture.edited);
+    await expect.poll(() => readFilePreviewText(reopened)).toBe(fixture.edited);
     await flushView();
     await page.reload({ waitUntil: "domcontentloaded" });
     await selectSession();

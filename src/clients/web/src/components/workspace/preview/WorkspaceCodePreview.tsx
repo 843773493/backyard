@@ -7,7 +7,6 @@ export interface WorkspaceCodePreviewProps {
   language: string;
   readOnly: boolean;
   selection: WorkspaceFileSelection | null;
-  onBeginEdit: () => void;
   onChange: (content: string) => void;
   onSave: () => void;
 }

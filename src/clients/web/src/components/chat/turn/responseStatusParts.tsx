@@ -10,10 +10,11 @@ import { activityRendererRegistry } from "./activityRenderers";
 import MarkdownContent from "../MarkdownContent";
 import { TranscriptMedia } from "../TranscriptMedia";
 import ContextNotice from "../ContextNotice";
-import { copyItemAction, responseItemMenuActions, responseItemTarget, useChatItemMenu, type ForkItem } from "../itemContextMenu";
+import { copyItemAction, responseItemMenuActions, responseItemTarget, useChatHover, useChatItemMenu, type ForkItem } from "../itemContextMenu";
 import type { ChatTurnActions } from "./useChatTurnActions";
 import { MessageSearchLocationContext } from "../messageSearchLocation";
 import { errorMessage } from "../../../utils/errorMessage";
+import { formatDateTime } from "../../../utils/format";
 import { failureSummary } from "../../../../../shared/core/failurePresentation";
 import { ThreadSystemNoticeContext } from "../../composer/ThreadSystemNotices";
 
@@ -218,6 +219,11 @@ export function ResponsePart({
   onForkItem?: ForkItem;
 }): React.ReactNode {
   const menu = useChatItemMenu(() => responseItemMenuActions(item, onForkItem), true, () => responseItemTarget(item));
+  const lastPart = item.responseSources?.at(-1);
+  const replyAt = item.kind === "aggregated_text" && item.partKind === "markdown" && !item.active
+    && (lastPart?.final || lastPart?.kind === "final_text") ? lastPart.source.created_at : undefined;
+  const timing = replyAt ? { label: t("chat.turn.replyRecordedAt"), value: formatDateTime(replyAt) } : undefined;
+  const timingHover = useChatHover(timing ? [timing] : []);
   if (item.kind === "context_event") return <ContextNotice notices={item.notices} parentNode={parentNode} />;
   if (item.kind === "aggregated_text" && item.partKind === "content") {
     return <OutputContentPart item={item} parentNode={parentNode} menu={menu} load={load} />;
@@ -231,6 +237,8 @@ export function ResponsePart({
         preview="tail"
         responseSources={item.responseSources ? JSON.stringify(item.responseSources) : undefined}
         contextMenu={{ ...menu, "aria-label": t("chat.itemMenu.response") }}
+        rootRef={timing ? timingHover : undefined}
+        description={timing ? `${timing.label}: ${timing.value}` : undefined}
       /></div>
     );
   }

@@ -9,7 +9,7 @@ test("同一文件的草稿和列定位交给宿主，切换文件与卸载释�
   });
   const host = {};
   const props: WorkspaceCodePreviewProps = { path: "a.ts", content: "中文🙂", language: "typescript", readOnly: true,
-    selection: { startLine: 12, endLine: 12, startColumn: 7 }, onBeginEdit() {}, onChange() {}, onSave() {} };
+    selection: { startLine: 12, endLine: 12, startColumn: 7 }, onChange() {}, onSave() {} };
   const view = (value: WorkspaceCodePreviewProps) => <WorkspaceCodePreviewContext.Provider value={render}>
     <WorkspaceCodePreview {...value} />
   </WorkspaceCodePreviewContext.Provider>;

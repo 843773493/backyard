@@ -157,6 +157,24 @@ async function loadBoundaryCase(page, item) {
     async () => item.finalText ? (await turn.innerText()).includes(item.finalText) : turn.locator(".chat-turn-activity > .chat-thinking-toggle").isVisible(),
     `${item.name} 正文`,
   );
+  if (item.turnId === "boundary-turn-0001") {
+    const historyRequests = [];
+    const record = request => {
+      if (new URL(request.url()).pathname.endsWith("/history")) historyRequests.push(request.url());
+    };
+    page.on("request", record);
+    try {
+      for (const [bubble, label] of [
+        [turn.locator(".chat-user-bubble"), "发送时间"],
+        [turn.locator(".chat-response-bubble").filter({ hasText: item.finalText }), "回复时间"],
+      ]) {
+        await bubble.hover();
+        const row = page.locator(".monaco-hover:visible tr").filter({ has: page.getByRole("rowheader", { name: label, exact: true }) });
+        await expect(row.locator("td")).toHaveText(/\d{2}:\d{2}:\d{2}/);
+      }
+      expect(historyRequests).toEqual([]);
+    } finally { page.off("request", record); }
+  }
   const collapsedText = await turn.innerText();
   if (item.statusText && !collapsedText.includes(item.statusText)) {
     throw new Error(`${item.name} 缺少状态 ${item.statusText}: ${collapsedText}`);

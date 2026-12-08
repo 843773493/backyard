@@ -649,7 +649,7 @@ try {
   const created = await api(page, "/api/v1/sessions", {
     method: "POST",
     headers: workspaceHeaders,
-    body: JSON.stringify({ title: "浏览器工具循环", agent_id: "default" }),
+    body: JSON.stringify({ title: "新会话", agent_id: "default" }),
   });
   const sessionId = created?.data?.session_id;
   if (typeof sessionId !== "string" || !sessionId) {
@@ -679,6 +679,11 @@ try {
   await thread.waitFor({ state: "visible", timeout: 30_000 });
   const composer = thread.locator(webSelectors.composer);
   await composer.waitFor({ state: "visible", timeout: 30_000 });
+  const catalogRow = target => target.getByTestId(`catalog-node-${workspaceSelectionKey(owner)}-${sessionId}`);
+  const tabLabel = target => target.locator(`.tabs-container .tab[data-resource-name="${threadId}"] .tab-label`);
+  const threadTitle = target => target.locator(`section.boxteam-thread[data-thread-id="${threadId}"] .native-thread-picker .button-label`);
+  await expect(tabLabel(page)).toHaveText(/^新会话/);
+  await expect(threadTitle(page)).toHaveText("新会话");
   await waitUntil(
     async () => traceStreams.some(entry => entry.gatewayId === gatewayId && entry.workspaceId === workspaceId && entry.session_id === sessionId),
     "会话 Trace 实时订阅",
@@ -741,6 +746,34 @@ try {
     "Turn 消息实时订阅",
   );
   await testControl({ action: "acknowledged", operation_id: heldFinalCall, phase: "model.response_ready" });
+  result.phase = "rename-open-session";
+  const autoTitle = "请读取 README.md，然后告诉";
+  await expect(catalogRow(page)).toContainText(autoTitle);
+  await expect(tabLabel(page)).toContainText(autoTitle);
+  await expect(threadTitle(page)).toHaveText(autoTitle);
+  // 第二端是独立配置；在同一次执行仍进行时改名，两个已经打开的标签须即时更新。
+  const renameContext = await browser.newContext();
+  try {
+    const renamePage = await renameContext.newPage();
+    await openWorkbenchPage(renamePage);
+    await sessionRow(renamePage, owner).click();
+    await expect(tabLabel(renamePage)).toContainText(autoTitle);
+    await catalogRow(renamePage).click({ button: "right" });
+    await renamePage.getByRole("menuitem", { name: "重命名", exact: true }).click();
+    const rename = renamePage.getByRole("dialog", { name: "重命名会话", exact: true });
+    const manualTitle = "两个已打开标签同步改名";
+    await rename.getByLabel("会话名称", { exact: true }).fill(manualTitle);
+    await rename.getByRole("button", { name: "保存", exact: true }).click();
+    for (const target of [page, renamePage]) {
+      await expect(catalogRow(target)).toContainText(manualTitle);
+      await expect(tabLabel(target)).toContainText(manualTitle);
+      await expect(threadTitle(target)).toHaveText(manualTitle);
+    }
+    result.sessionTitleSync = { auto: autoTitle, renamed: manualTitle, contexts: 2 };
+  } finally {
+    await renameContext.close();
+  }
+  result.phase = "message-stream";
   const liveHeader = turn.locator(".chat-turn-activity > .chat-process-header > .chat-thinking-toggle");
   await expect(liveHeader).toHaveAttribute("aria-expanded", "true");
   await expect(turn.getByText(expectedFinalText, { exact: true })).toHaveCount(0);

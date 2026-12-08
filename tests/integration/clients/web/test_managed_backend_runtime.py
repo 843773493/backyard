@@ -92,16 +92,16 @@ async def test_complete_backend_group_confirmation_and_runtime_actions(
     assert result["blocked"]["status"] == "blocked"
     assert result["forced"]["forced"] is True
     assert result["old_stream"]["closed"] is True
-    assert result["removed"]["status"] == "restarted"
-    assert result["empty_exit"]["status"] == "stopped"
-    assert result["deleted"]["request"]["desired_workspace_ids"] == []
+    assert result["removed"]["status"] == "stopped"
+    assert result["removed"]["affected_workspace_ids"] == [secondary_id]
+    assert result["deleted"]["request"] is None
     assert not any(item["workspace_id"] == secondary["workspace_id"] for item in result["deleted"]["workspaces"]["items"])
     assert result["route_stubs"] == []
     assert result["errors"] == []
     assert result["first_available_ms"] <= 3000
     assert result["warm_api_budget"]["p95"] <= 500
     assert result["warm_api_budget"]["max"] <= 1500
-    # 公开错误正文不复制诊断原文，按请求 ID 对齐真实服务异常链，避免误认其它 409。
+    # 可读摘要与原始异常链用同一请求 ID 关联，避免把其它 409 当成陈旧确认。
     diagnostic = Path(case.gateway.stderr_file.name).read_text()
     entries = re.split(r"(?m)(?=^\d{4}-\d{2}-\d{2}T)", diagnostic)
     stale = next(entry for entry in entries

@@ -1414,13 +1414,13 @@ test("apiPort 为空时使用默认工作区后端端口", async () => {
 });
 
 
-test("受控删除对整个已确认组暂停观察，409后完整对账并释放暂停", async () => {
+test("受控删除只暂停目标观察，409后完整对账并释放暂停", async () => {
   const failure = new HttpRequestError(409, "Job 阻塞", { status: "blocked", blockers: [] }, "/api/gateway/workspaces/ws-other", null);
-  const group = { expected_backend_generation: "generation-1", expected_workspace_ids: ["ws-other", "ws-sibling"], desired_workspace_ids: ["ws-sibling"] };
+  const group = { expected_backend_generation: "generation-1", expected_workspace_ids: ["ws-other", "ws-sibling"] };
   const controllers = [new AbortController(), new AbortController()];
   const releases = controllers.map((controller, index) => registerWorkspaceObservation(workspaceKey(group.expected_workspace_ids[index]!), controller));
   const remove = spyOnGatewayApi("removeGatewayWorkspace").mockImplementation(async () => {
-    expect(controllers.every((controller) => controller.signal.aborted)).toBe(true);
+    expect(controllers.map((controller) => controller.signal.aborted)).toEqual([true, false]);
     throw failure;
   });
   spyOnGatewayApi("listGatewayWorkspaces").mockResolvedValue(workspaceList(workspaceKey("ws-active"), [

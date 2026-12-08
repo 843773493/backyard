@@ -1,5 +1,5 @@
 /* 宿主固定角色和属性；只有明确覆盖的属性才参与层叠，不改变其它原生样式。 */
-.monaco-workbench.boxteam-plugin-theme {
+.monaco-workbench.boxteam-theme-background {
   background-image: var(--bt-background-overlay), var(--bt-background-image);
   background-position: center, var(--bt-background-position);
   background-size: cover, var(--bt-background-size);

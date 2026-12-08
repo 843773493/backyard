@@ -85,6 +85,7 @@ from app.schemas.gateway.diagnostics import (
     DevelopmentRuntimeRestartDTO,
     GatewayHealthDTO,
 )
+from app.schemas.gateway.ui_settings import GatewayAuxiliaryWindowsDTO
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.sse import SseErrorDTO, event_responses
 from app.services.infrastructure.config.policy import gateway_config_policy
@@ -396,6 +397,33 @@ async def gateway_config_sources(
 
 
 @router.get(
+    "/api/gateway/config/auxiliary-windows",
+    response_model=APIResponse[GatewayAuxiliaryWindowsDTO],
+    dependencies=[Depends(_require_native_gateway_config_target)],
+)
+def gateway_auxiliary_windows(
+    request: Request,
+    response: Response,
+    auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
+    request_id: Annotated[str, Depends(get_request_id)],
+):
+    if auth.kind != "local":
+        raise HTTPException(status_code=403, detail="扩展窗口配置只供当前入口 Gateway 的客户端使用")
+    # 事件随 active 快照提交；不要在事件送达与运行时收尾之间读到上一版内存配置。
+    active = request.app.state.gateway_state.get_active_config_snapshot("gateway")
+    if active is None or active.state != "active":
+        raise HTTPException(status_code=409, detail="Gateway 没有可读取的已发布配置")
+    response.headers["Cache-Control"] = "no-store"
+    return APIResponse(
+        data=GatewayAuxiliaryWindowsDTO(
+            gateway_id=request.app.state.gateway_id,
+            windows=active.payload.get("auxiliary_windows", {}),
+        ),
+        request_id=request_id,
+    )
+
+
+@router.get(
     "/api/gateway/config/sources/{source_key}",
     response_model=APIResponse[GatewayConfigSourceDocumentDTO],
 )
@@ -487,17 +515,14 @@ async def save_gateway_config_source(
 
     require_write()
     try:
-        from app.gateway.runtime.service_plugins.runtime import (
-            gateway_plugin_bindings,
-            workspace_default_bindings,
-        )
         from configs.plugin_parameters import plugin_parameters
 
         def authorize_plugins(candidate) -> None:
             nonlocal plugin_binding_changed
+            previous_plugins = service.config.payload.get("plugins", {})
+            candidate_plugins = candidate.payload.get("plugins", {})
             plugin_binding_changed = (
-                gateway_plugin_bindings(candidate.payload) != gateway_plugin_bindings(service.config.payload)
-                or workspace_default_bindings(candidate.payload) != workspace_default_bindings(service.config.payload)
+                any(candidate_plugins.get(key) != previous_plugins.get(key) for key in ("runtime", "workspace_defaults"))
                 or plugin_parameters(candidate.payload) != plugin_parameters(service.config.payload)
             )
             if plugin_binding_changed:

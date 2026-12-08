@@ -45,6 +45,7 @@ from app.services.infrastructure.config.state import (
 )
 from configs import GATEWAY_CONFIG_VERSION
 from configs.inheritance.values import ConfigValue, json_pointer, thaw
+from configs.plugin_versions import project_plugin_versions
 from configs.runtime import read_jsonc_object
 
 from .loader import load_gateway_config
@@ -144,8 +145,8 @@ class GatewaySourceEditMixin:
             source_generation=record.source_generation if record else None,
             active_revision=active.active_revision if active else None, active_digest=active.effective_digest if active else None,
             json_schema=schema,
-            effective=cast(dict[str, object], redact_source_payload(service.config.payload)),
-            source_effective=cast(dict[str, object], redact_source_payload(source_payload)),
+            effective=cast(dict[str, object], redact_source_payload(project_plugin_versions(service.config.payload, "runtime", "workspace_defaults"))),
+            source_effective=cast(dict[str, object], redact_source_payload(project_plugin_versions(source_payload, "runtime", "workspace_defaults"))),
             source_inherited=cast(dict[str, object], redact_source_payload(inherited_payload)),
             nodes=inspect_config_nodes(source_config.graph, source_config.graph.nodes),
             layers=[GatewayConfigSourceLayerViewDTO(

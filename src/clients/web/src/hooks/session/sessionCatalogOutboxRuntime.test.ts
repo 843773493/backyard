@@ -55,6 +55,7 @@ import { CATALOG_OUTBOX_BROADCAST_CHANNEL } from "./sessionCatalogOutboxDriver";
 import { sessionScopeKey } from "../../state/session/sessionScope";
 import { CatalogReadSupersededError } from "../sessionResourceExplorer/resourceTreeSync";
 import { HttpRequestError } from "../../api/http";
+import { pauseWorkspaceObservations } from "../workspace/workspaceObservationLifecycle";
 
 const API_PORT = 49_441;
 const GATEWAY_ID = "gateway-test";
@@ -72,6 +73,7 @@ function navigationNotifications(snapshot: () => SessionCatalogSnapshot) {
       options: Parameters<NonNullable<Parameters<typeof createSessionCatalogOutboxRuntime>[0]["observeChanges"]>>[2]) => {
       deliver = () => {
         if (inFlight) return inFlight;
+        if (options.signal.aborted) return Promise.resolve();
         inFlight = options.onSnapshot(snapshot()).catch(options.onError).finally(() => { inFlight = null; });
         return inFlight;
       };
@@ -850,6 +852,67 @@ describe("navigation 事件的真实 runtime 消费", () => {
     } finally { runtime.dispose(); }
   });
 
+  test("关闭只取消目标工作区的观察和在途刷新，重新可用后继续原 outbox", async () => {
+    const sibling = { ...WORKSPACE_TARGET, workspace_id: "c6dd923e-4a7c-4db3-8c63-110ea072d3a5" };
+    const siblingKey = gatewayWorkspaceKey(sibling);
+    const observations: {
+      key: string;
+      options: Parameters<typeof observeSessionCatalogChanges>[2];
+    }[] = [];
+    const errors: string[] = [];
+    const refreshing = createDeferredResult<AbortSignal>();
+    const runtime = createSessionCatalogOutboxRuntime({
+      apiPort: API_PORT, onError: error => errors.push(error),
+      async observeChanges(_port, target, options) {
+        observations.push({ key: gatewayWorkspaceKey(target), options });
+      },
+      openPersistence: async () => ({
+        load: async () => [],
+        insert: async () => { throw new Error("观察不得写入 outbox"); },
+        applyReceipts: async () => [], delete: async () => {},
+      }),
+      async refreshSessionOwner(_target, signal) {
+        refreshing.release(signal);
+        await new Promise<void>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      },
+    });
+    const ready = new Set([GATEWAY_WORKSPACE_ID, siblingKey]);
+    let resume = () => {};
+    try {
+      runtime.setObservableWorkspaces(ready);
+      await runtime.openWorkspace(WORKSPACE_TARGET);
+      const siblingHandle = await runtime.openWorkspace(sibling);
+      expect(observations.map(({ key }) => key)).toEqual([GATEWAY_WORKSPACE_ID, siblingKey]);
+      const first = observations[1].options;
+      const refresh = first.onSnapshot({
+        workspace_id: sibling.workspace_id, event_seq_watermark: 0, catalog_revision: 7, generation: 1,
+      });
+      const refreshSignal = await refreshing.promise;
+      resume = pauseWorkspaceObservations([siblingKey]);
+      expect(first.signal.aborted).toBe(true);
+      expect(refreshSignal.aborted).toBe(true);
+      await refresh;
+      runtime.setObservableWorkspaces(new Set([GATEWAY_WORKSPACE_ID]));
+      resume();
+      expect(observations).toHaveLength(2);
+      expect(observations[0].options.signal.aborted).toBe(false);
+
+      runtime.setObservableWorkspaces(ready);
+      expect(observations.map(({ key }) => key)).toEqual([GATEWAY_WORKSPACE_ID, siblingKey, siblingKey]);
+      expect(observations[2].options.signal.aborted).toBe(false);
+      first.onError(new Error("旧观察的迟到错误"));
+      expect(errors).toEqual([]);
+      expect(await runtime.openWorkspace(sibling)).toBe(siblingHandle);
+      expect(observations).toHaveLength(3);
+    } finally {
+      resume();
+      runtime.dispose();
+    }
+    expect(observations.every(({ options }) => options.signal.aborted)).toBe(true);
+  });
+
   test("真实观察连接闲置不轮询；推送和断线首帧补齐目录，dispose释放reader", async () => {
     Object.defineProperty(globalThis, "window", { configurable: true, value: { setTimeout, clearTimeout, location: { origin: "http://127.0.0.1:49827" } } });
     const connections: { controller: ReadableStreamDefaultController<Uint8Array>; id: string; cancelled: boolean }[] = [];
@@ -1017,6 +1080,12 @@ describe("navigation 事件的真实 runtime 消费", () => {
         await initialized;
         watermark = 2;
         await notifications.send();
+        if (mode === "真实同文案错误") {
+          // 消费失败确实终止旧订阅；显式重开后从未提交的 cursor 恢复。
+          await notifications.send();
+          expect(refreshed).toEqual([7, 9]);
+          pauseWorkspaceObservations([GATEWAY_WORKSPACE_ID])();
+        }
         if (interruptedAt !== null) await notifications.send();
         await reconciled;
         await notifications.send();
@@ -1123,6 +1192,7 @@ describe("navigation 对账中的已打开会话 owner", () => {
       expect(errors.some((message) => message.includes("会话日期目录正在隔离"))).toBe(true);
       expect(errors).toContain(`对账会话目录操作失败 (${GATEWAY_WORKSPACE_ID}): 会话日期目录正在隔离 [request_id=request-catalog-owner-409]`);
       status = removedStatus; deleting = true; revision = 9;
+      pauseWorkspaceObservations([GATEWAY_WORKSPACE_ID])();
       await notifications.send();
       await removed;
       expect(mirror.current().currentSession).toBeNull();
@@ -1183,6 +1253,7 @@ describe("navigation 对账中的已打开会话 owner", () => {
         expect(errors).toEqual(Array.from({ length: attempt }, (_, index) =>
           `对账会话目录操作失败 (${GATEWAY_WORKSPACE_ID}): session_deletion_pending [request_id=request-owner-pending-${index + 1}]`));
         expect(mirror.current().currentSession).toEqual(owner);
+        pauseWorkspaceObservations([GATEWAY_WORKSPACE_ID])();
       }
       tick();
       await flushReactEffects();

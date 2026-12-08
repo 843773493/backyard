@@ -85,6 +85,13 @@ export function applySessionListConvergence(
   return next;
 }
 
+export function compareSessionMetadata(left: Session, right: Session): number {
+  const revision = (left.node_revision ?? -1) - (right.node_revision ?? -1);
+  if (revision !== 0) return revision;
+  if (left.updated_at === right.updated_at) return 0;
+  return left.updated_at < right.updated_at ? -1 : 1;
+}
+
 export function replaceSessionMetadata(
   state: AppState,
   updatedSession: Session,
@@ -95,10 +102,7 @@ export function replaceSessionMetadata(
   const visible = (state.currentSessionWorkspaceId ?? state.activeGatewayWorkspaceId) === workspaceId
     && state.currentSession?.session_id === updatedSession.session_id ? state.currentSession : undefined;
   const cached = state.sessionsByWorkspace.get(workspaceId)?.find(session => session.session_id === updatedSession.session_id);
-  if ([visible, cached].some(session => session && (
-    (session.node_revision ?? -1) > (updatedSession.node_revision ?? -1)
-    || (session.node_revision === updatedSession.node_revision && session.updated_at > updatedSession.updated_at)
-  ))) return state;
+  if ([visible, cached].some(session => session && compareSessionMetadata(session, updatedSession) > 0)) return state;
   const next: AppState = {
     ...state,
     sessionsByWorkspace: new Map(state.sessionsByWorkspace),

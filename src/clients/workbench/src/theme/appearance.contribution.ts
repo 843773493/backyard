@@ -3,6 +3,8 @@ import { Disposable, MutableDisposable, toDisposable } from '../../upstream/src/
 import { Color } from '../../upstream/src/vs/base/common/color.js';
 import { IWorkbenchThemeService, type IColorMap } from '../../upstream/src/vs/workbench/services/themes/common/workbenchThemeService.js';
 import { IWorkbenchLayoutService } from '../../upstream/src/vs/workbench/services/layout/browser/layoutService.js';
+import { IEditorGroupsService, type IAuxiliaryEditorPart } from '../../upstream/src/vs/workbench/services/editor/common/editorGroupsService.js';
+import { getWindow } from '../../upstream/src/vs/base/browser/dom.js';
 import { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
 import { ILogService } from '../../upstream/src/vs/platform/log/common/log.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../upstream/src/vs/workbench/common/contributions.js';
@@ -28,6 +30,7 @@ import { readWorkbenchBackground } from './appearanceConfiguration.js';
 import { getTerminalTheme } from './terminalColors.js';
 import { SceneWallpaper, type SceneBackground, type SceneWallpaperStatus } from './sceneWallpaper.js';
 import { wallpaperAssetUrl } from './wallpaperLibrary.js';
+import { auxiliaryWindowConfiguration, onDidChangeAuxiliaryWindowConfiguration } from '../shell/auxiliaryWindowConfiguration.js';
 
 declare global {
   interface Window {
@@ -58,6 +61,8 @@ class AppearanceContribution extends Disposable {
   private inventory?: PluginInventoryResultDTO | null;
   private images: PreparedAppearanceImages = new Map();
   private readonly unavailableImages = new Set<string>();
+  private readonly windowImages = new Map<string, 'loading' | 'ready' | 'unavailable'>();
+  private windowImagesLoad = new AbortController();
   private projection?: AppearanceProjection;
   private colorKey = '';
   private accessible = false;
@@ -65,6 +70,7 @@ class AppearanceContribution extends Disposable {
   constructor(
     @IConfigurationService private readonly configuration: IConfigurationService,
     @IWorkbenchLayoutService private readonly layout: IWorkbenchLayoutService,
+    @IEditorGroupsService private readonly editorGroups: IEditorGroupsService,
     @INotificationService private readonly notifications: INotificationService,
     @ILogService private readonly log: ILogService,
     @IWorkbenchThemeService private readonly themes: IWorkbenchThemeService,
@@ -81,6 +87,13 @@ class AppearanceContribution extends Disposable {
       if (event.affectsConfiguration(APPEARANCE_SETTING)) this.apply();
     }));
     this._register(onDidChangePluginThemePreview(() => this.apply()));
+    this._register(onDidChangeAuxiliaryWindowConfiguration(() => {
+      for (const container of this.layout.containers) if (container !== this.layout.mainContainer) this.paint(container);
+    }));
+    this._register(this.editorGroups.onDidCreateAuxiliaryEditorPart(part => {
+      const container = [...this.layout.containers].find(candidate => getWindow(candidate).vscodeWindowId === part.windowId);
+      if (container) this.paint(container);
+    }));
     this._register(this.layout.onDidAddContainer(({ container }) => {
       this.paint(container);
       publishResourceAppearance(container.ownerDocument, getTerminalTheme(this.themes.getColorTheme()));
@@ -127,8 +140,9 @@ class AppearanceContribution extends Disposable {
     this._register(toDisposable(onAppearanceAssetChanged(({ gatewayId, assetId, available }) => {
       if (gatewayId !== this.gatewayId) return;
       const url = this.userAssetUrl(assetId);
+      const windowAsset = this.windowImages.delete(url);
       if (available) {
-        if (!this.unavailableImages.delete(url)) return;
+        if (!this.unavailableImages.delete(url) && !windowAsset) return;
       } else {
         this.unavailableImages.add(url);
       }
@@ -140,6 +154,9 @@ class AppearanceContribution extends Disposable {
     return new URL('/api/gateway/ui-assets/' + encodeURIComponent(assetId), this.layout.mainContainer.ownerDocument.baseURI).href;
   }
   private clearGatewayAssets(): void {
+    this.windowImagesLoad.abort();
+    this.windowImagesLoad = new AbortController();
+    this.windowImages.clear();
     this.wallpaper.set();
     this.inventoryWatch.clear();
     this.inventory = undefined;
@@ -361,13 +378,15 @@ class AppearanceContribution extends Disposable {
     const active = appearance?.active;
     container.classList.toggle('boxteam-plugin-theme', Boolean(active));
     container.classList.toggle('boxteam-accessible-colors', this.accessible);
-    applyBackground(appearance?.background ?? DEFAULT_BACKGROUND, container);
+    const background = this.accessible ? DEFAULT_BACKGROUND
+      : this.auxiliaryBackground(container) ?? appearance?.background ?? DEFAULT_BACKGROUND;
+    applyBackground(background, container);
+    if (background.image) container.classList.add('boxteam-theme-background');
     if (!active) {
       container.style.removeProperty('--bt-surface-background-images');
       return;
     }
     container.style.setProperty('--bt-surface-background-images', 'none');
-    if (appearance.background.image) container.classList.add('boxteam-theme-background');
     for (const name of appearance.classes) container.classList.add(name);
     for (const [key, value] of appearance.styles) container.style.setProperty(key, value);
     if (appearance.classes.has('boxteam-theme-sidebar-mask')) {
@@ -379,8 +398,34 @@ class AppearanceContribution extends Disposable {
       }
     }
   }
+  private auxiliaryBackground(container: HTMLElement): typeof DEFAULT_BACKGROUND | undefined {
+    if (container === this.layout.mainContainer) return;
+    const windowId = getWindow(container).vscodeWindowId;
+    const part = this.editorGroups.parts.find(candidate => candidate.windowId === windowId) as IAuxiliaryEditorPart | undefined;
+    const asset = auxiliaryWindowConfiguration(part?.boxteamIdentity)?.background_asset_id;
+    if (!asset) return;
+    const url = this.userAssetUrl(asset);
+    if (this.unavailableImages.has(url)) return;
+    const status = this.windowImages.get(url);
+    if (status === 'ready') return { ...DEFAULT_BACKGROUND, image: url };
+    if (status) return;
+    this.windowImages.set(url, 'loading');
+    const signal = this.windowImagesLoad.signal;
+    const read = createAppearanceAssetReader(this.images, this.unavailableImages, signal);
+    void read(url, false, false).then(() => {
+      if (signal.aborted || this.windowImages.get(url) !== 'loading') return;
+      this.windowImages.set(url, 'ready');
+      for (const root of this.layout.containers) if (root !== this.layout.mainContainer) this.paint(root);
+    }, error => {
+      if (signal.aborted || this.windowImages.get(url) !== 'loading') return;
+      this.windowImages.set(url, 'unavailable');
+      this.log.warn(errorMessage(error));
+      this.notifications.warn(t('appearance.imageWarning', errorMessage(error)));
+    });
+  }
   override dispose(): void {
     this.load?.abort();
+    this.windowImagesLoad.abort();
     this.projection = undefined;
     for (const container of this.layout.containers) this.paint(container);
     super.dispose();

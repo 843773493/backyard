@@ -188,7 +188,8 @@
         },
         "package_version": {
           "type": "string",
-          "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]*$"
+          "pattern": "^(?:@bundled|[A-Za-z0-9][A-Za-z0-9._+-]*)$",
+          "description": "精确包版本，或 @bundled 跟随目标发行清单中的内置版本；固定版本须填精确版本。"
         },
         "enabled": {
           "type": "boolean"
@@ -463,6 +464,26 @@
         "logging"
       ],
       "properties": {
+        "auxiliary_windows": {
+          "type": "object",
+          "x-merge": "replace",
+          "description": "入口 Gateway 共享的扩展窗口名称与可选背景；窗口开关、布局和编辑器只保存在各客户端。",
+          "maxProperties": 64,
+          "propertyNames": { "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" },
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "\\S" },
+              "background_asset_id": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$",
+                "description": "入口 Gateway 已有 UI 图片的资源 ID；省略时继承本客户端外观。"
+              }
+            }
+          }
+        },
         "plugins": {
           "type": "object",
           "additionalProperties": false,
@@ -982,6 +1003,9 @@
           "type": "integer",
           "const": 6
         },
+        "auxiliary_windows": {
+          "$ref": "#/$defs/gatewaySettings/properties/auxiliary_windows"
+        },
         "plugins": {
           "$ref": "#/$defs/gatewaySettings/properties/plugins"
         },
@@ -1043,6 +1067,18 @@
   "$id": "https://boxteam.dev/schemas/gateway-config-v6.json",
   "x-boxteam-config-domain": "gateway",
   "x-boxteam-policy-manifest": [
+    {
+      "pattern": "/auxiliary_windows",
+      "policy": "immediate_read",
+      "activation_scope": "current",
+      "identity_key": null
+    },
+    {
+      "pattern": "/auxiliary_windows/**",
+      "policy": "immediate_read",
+      "activation_scope": "current",
+      "identity_key": null
+    },
     {
       "pattern": "/network",
       "policy": "immediate_read",

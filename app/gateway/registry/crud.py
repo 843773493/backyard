@@ -240,10 +240,12 @@ class RegistryCrudMixin:
                 return
             if target.connection_kind != "local" or not target.managed:
                 raise PermissionError("仅当前 Gateway 的本机托管工作区可设为默认")
-            owner = self.backend_owner(target.key)
-            if (owner is None or owner.process is None or not owner.process.is_alive()
-                    or not target.desired_running or target.connection_error or not self.has_runtime(target.key)):
+            if not target.desired_running or target.connection_error:
                 raise ValueError("工作区未就绪，不能设为默认")
+            try:
+                self.resolve_service_url(target.key, "workspace_api")
+            except (LookupError, RuntimeError) as error:
+                raise ValueError("工作区未就绪，不能设为默认") from error
             removable = current.removable or (current.owner == "system" and current.managed)
             staged = {**self._targets, current.key: replace(current, system_default=False, removable=removable),
                       target.key: replace(target, system_default=True)}

@@ -35,7 +35,7 @@ from dataclasses import dataclass
 from uuid import uuid4
 
 from app.abstractions.state_conflict import SessionArchiveConflictError
-from app.core.failures import report_failure
+from app.core.failures import public_failure_message, report_failure
 from app.core.phase_observer import observe_phase
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.core.session_catalog_store import (
@@ -698,6 +698,8 @@ class NavigationMutationExecutor:
                 detail += f", winerror={winerror}"
         elif isinstance(error, sqlite3.Error):
             detail += f", sqlite_errorcode={getattr(error, 'sqlite_errorcode', None)}"
+        if reason := public_failure_message(error):
+            detail += f", reason={reason}"
         detail = report_failure(error, detail=detail, diagnostic_logger=logger)
         with self._store.write_transaction() as connection:
             self._queue.require_owner_generation(

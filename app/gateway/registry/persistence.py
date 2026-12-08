@@ -48,7 +48,10 @@ class RegistryPersistenceMixin:
         else:
             with self._storage_path.open("r", encoding="utf-8") as file:
                 payload = json.load(file)
-            self._registry_revision = int(payload.get("registry_revision", 0))
+            self._registry_revision = (
+                self._state_store.get_registry_revision() if self._state_store is not None
+                else int(payload.get("registry_revision", 0))
+            )
         schema_version = payload.get("schema_version", 1)
         if not isinstance(schema_version, int) or schema_version < 1:
             raise ValueError(
@@ -150,7 +153,7 @@ class RegistryPersistenceMixin:
         self._order_customized = bool(payload.get("order_customized", False))
         if migrated_to_sqlite:
             cast("GatewayWorkspaceRegistry", self).validate_local_root_bindings(get_project_root())
-            if migrated_to_sqlite and self._storage_path.is_file():
+            if self._storage_path.is_file():
                 backup_path = self._storage_path.with_name(
                     f"{self._storage_path.name}.migrated.bak"
                 )
@@ -170,7 +173,13 @@ class RegistryPersistenceMixin:
         previous_state = getattr(self, "_last_committed_snapshot", None)
         selected_targets = targets if targets is not None else self._targets
         selected_active = self._active_workspace
-        if selected_active not in selected_targets:
+        previous_active = self._targets.get(selected_active) if selected_active is not None else None
+        next_active = selected_targets.get(selected_active) if selected_active is not None else None
+        stopped_active = (
+            previous_active is not None and previous_active.managed and previous_active.desired_running
+            and next_active is not None and not next_active.desired_running
+        )
+        if next_active is None or stopped_active:
             selected_active = next(
                 (target.key for target in selected_targets.values() if target.system_default),
                 next(iter(selected_targets), None),

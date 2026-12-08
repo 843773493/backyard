@@ -207,7 +207,6 @@ export function useSessionCatalogActions({
     let delegatedRemovalError: unknown;
     void (async () => {
       let groupRequest: GatewayRuntimeGroupRequest | undefined;
-      let impact = "";
       const displayed = gatewayWorkspaces.find((item) => gatewayWorkspaceKey(item) === workspaceId);
       if (displayed?.managed && displayed.connection_kind === "local") {
         const snapshot = await listGatewayWorkspaces(apiPort);
@@ -222,28 +221,19 @@ export function useSessionCatalogActions({
           groupRequest = {
             expected_backend_generation: target.backend_generation,
             expected_workspace_ids: members,
-            desired_workspace_ids: members.filter((id) => id !== target.workspace_id),
           };
-          const names = members.map((id) => {
-            const member = snapshot.items.find((item) => item.gateway_id === target.gateway_id && item.workspace_id === id);
-            if (!member) throw new Error(t('navigation.workspace.backendMemberMissing', id));
-            return `• ${member.name}（${id}）`;
-          });
-          impact = t('navigation.workspace.deleteGroupImpact', names.join("\n"), members.length === 1
-            ? t('navigation.workspace.deleteLastMember')
-            : t('navigation.workspace.deleteOtherMembers'));
         }
       }
       const confirmed = await confirm({
         title: t('navigation.workspace.delete'),
-        message: t('navigation.workspace.deleteDescription', workspaceName || workspaceId, impact),
+        message: t('navigation.workspace.deleteDescription', workspaceName || workspaceId),
         confirmText: t('navigation.workspace.removeConfirm'),
         danger: true,
       });
       if (!confirmed) return;
       try {
         try {
-          await removeGatewayWorkspace(workspaceId, groupRequest);
+          await removeGatewayWorkspace(workspaceId);
         } catch (error) {
           delegatedRemovalError = error;
           throw error;
@@ -261,21 +251,20 @@ export function useSessionCatalogActions({
           || !("gateway_id" in error.detail) || error.detail.gateway_id !== workspaceOwnerFromKey(workspaceId).gatewayId
           || !("backend_generation" in error.detail) || error.detail.backend_generation !== groupRequest.expected_backend_generation
           || !affectedWorkspaceIds
-          || affectedWorkspaceIds.length !== groupRequest.expected_workspace_ids.length
-          || new Set(affectedWorkspaceIds).size !== groupRequest.expected_workspace_ids.length
-          || groupRequest.expected_workspace_ids.some((id) => !affectedWorkspaceIds.includes(id))) {
+          || affectedWorkspaceIds.length !== 1
+          || affectedWorkspaceIds[0] !== workspaceOwnerFromKey(workspaceId).workspaceId) {
           throw new Error(t('navigation.workspace.deleteContractMismatch'));
         }
         const blockers = error.detail.blockers.map((blocker: unknown) => {
           if (typeof blocker !== "object" || blocker === null
-            || !("workspace_id" in blocker) || typeof blocker.workspace_id !== "string"
+            || !("workspace_id" in blocker) || blocker.workspace_id !== workspaceOwnerFromKey(workspaceId).workspaceId
             || !("resource_id" in blocker) || typeof blocker.resource_id !== "string"
             || !("detail" in blocker)) throw new Error(t('navigation.workspace.deleteBlockerMissing'));
           return `${blocker.workspace_id}：${typeof blocker.detail === "string" ? blocker.detail : blocker.resource_id}`;
         });
         const forceConfirmed = await confirm({
           title: t('navigation.workspace.forceDelete'),
-          message: t('navigation.workspace.forceDeleteDescription', blockers.join("\n"), impact),
+          message: t('navigation.workspace.forceDeleteDescription', blockers.join("\n")),
           confirmText: t('navigation.workspace.forceDeleteConfirm'),
           danger: true,
         });

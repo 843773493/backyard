@@ -34,14 +34,18 @@ class TerminalWorkingDirectories(Protocol):
 class TerminalRequestError(ResourceRequestError):
     """PTY 服务的 HTTP 失败；响应正文只供诊断，不能投影为业务错误。"""
 
-    def __init__(self, *, method: str, path: str, status: int, response_body: str) -> None:
+    def __init__(
+        self, *, method: str, path: str, status: int, response_body: str,
+        package_version: str | None = None,
+    ) -> None:
         self.method = method
         self.path = path
         self.status = status
         self.response_body = response_body
-        super().__init__(
-            f"终端管理器请求失败: method={method}, status={status}；请查看工作区终端服务日志"
-        )
+        message = f"终端管理器请求失败: method={method}, status={status}"
+        if package_version is not None:
+            message += f", package_version={package_version}"
+        super().__init__(message + "；请查看工作区终端服务日志")
 
 
 class TerminalTransport(ResourceTransport, Protocol):

@@ -31,16 +31,16 @@ export function createCodePreviewRenderer(instantiation: IInstantiationService):
     const resource = URI.from({ scheme: 'boxteam-preview', path: `/${generateUuid()}/${initial.path.split('/').at(-1)}` });
     const model = models.createModel(initial.content, languages.isRegisteredLanguageId(initial.language)
       ? languages.createById(initial.language) : languages.createByFilepathOrFirstLine(resource, initial.content.split('\n', 1)[0]), resource);
-    const options = () => ({ ...configuration.getValue<IEditorOptions>('editor'), readOnly: props.readOnly,
-      minimap: { enabled: false }, automaticLayout: false, scrollBeyondLastLine: false });
+    const options = (): IEditorOptions => ({ ...configuration.getValue<IEditorOptions>('editor'), readOnly: props.readOnly,
+      minimap: { enabled: false }, glyphMargin: false, showFoldingControls: 'never', lineNumbersMinChars: 1,
+      lineDecorationsWidth: 6, automaticLayout: false, scrollBeyondLastLine: false });
     const editor = instantiation.createInstance(CodeEditorWidget, element, options(), {});
     editor.setModel(model);
     disposables.add(editor.onDidChangeModelContent(() => {
       if (!props.readOnly) props.onChange(model.getValue());
     }));
-    disposables.add(editor.onMouseDown(() => { if (props.readOnly) props.onBeginEdit(); }));
     disposables.add(editor.onKeyDown(event => {
-      if ((event.ctrlKey || event.metaKey) && event.browserEvent.key.toLowerCase() === 's') {
+      if (!props.readOnly && (event.ctrlKey || event.metaKey) && event.browserEvent.key.toLowerCase() === 's') {
         event.preventDefault(); event.stopPropagation(); props.onSave();
       }
     }));

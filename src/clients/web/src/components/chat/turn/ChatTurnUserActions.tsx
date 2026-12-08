@@ -1,11 +1,11 @@
 import { failureSummary } from "../../../../../shared/core/failurePresentation";
 import { nodeAttributes } from "../../../state/timeline/transcriptNodes";
 import { turnUserNode } from "../transcriptItems";
-import { t } from "../../../../../shared/core/i18n/index.js";
+import { formatNumber, t } from "../../../../../shared/core/i18n/index.js";
 import React from "react";
 import type { AttachmentRef } from "../../../types/backend";
 import type { ConversationView } from "../../../types/frontend";
-import { copyItemAction, forkItemActions, useChatItemMenu } from "../itemContextMenu";
+import { copyItemAction, forkItemActions, useChatHover, useChatItemMenu, type ChatHoverRow } from "../itemContextMenu";
 import ChatTurnEditForm from "./ChatTurnEditForm";
 import MessageAttachments from "./MessageAttachments";
 import ProgressiveUserMessage from "./ProgressiveUserMessage";
@@ -13,6 +13,7 @@ import MessageSkillSnapshots from "./MessageSkillSnapshots";
 import type { ChatTurnActions } from "./useChatTurnActions";
 import type { ChatTurnHandlers } from "./types";
 import { errorMessage } from "../../../utils/errorMessage";
+import { formatDateTime } from "../../../utils/format";
 
 export function ChatTurnUserSection({
   apiPort,
@@ -122,17 +123,33 @@ export function ChatTurnUserSection({
     return menu;
   }, !actions.editing, () => itemTarget);
 
+  const timing: ChatHoverRow[] = [];
+  if (userMessage && !actions.editing && !actions.isInternalDisplayMessage) {
+    const sent = userMessage.created_at;
+    const started = conversation.turnStartedAt;
+    if (sent) timing.push({ label: t("chat.turn.messageSentAt"), value: formatDateTime(sent) });
+    if (started) timing.push({ label: t("chat.turn.executionStartedAt"), value: formatDateTime(started) });
+    const waitMs = sent && started ? Date.parse(started) - Date.parse(sent) : 0;
+    if (waitMs >= 1000) timing.push({
+      label: t("chat.turn.waitBeforeExecution"),
+      value: formatNumber(Math.round(waitMs / 1000), { style: "unit", unit: "second", unitDisplay: "short" }),
+    });
+  }
+  const timingHover = useChatHover(timing);
+
   if (!userMessage) return null;
   const userNode = turnUserNode(conversation);
 
   return (
     <div className={`chat-user-row${actions.isInternalDisplayMessage ? " is-internal" : ""}`}>
       <div
+        ref={timing.length ? timingHover : undefined}
         className={actions.editing ? "chat-user-editor"
           : `chat-user-bubble${actions.isInternalDisplayMessage ? " is-internal" : ""}${canInspectRawMessage ? " is-inspectable" : ""}`}
         {...nodeAttributes(userNode)}
         role="group"
         aria-label={canInspectRawMessage ? rawMessageAriaLabel : t("chat.itemMenu.user")}
+        aria-description={timing.length ? timing.map(({ label, value }) => `${label}: ${value}`).join("\n") : undefined}
         data-chat-item-id={messageItemId}
         {...itemMenu}
       >

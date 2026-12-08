@@ -14,6 +14,7 @@ import jsonschema
 
 from app.core.atomic_fs import fsync_directory
 from configs import WORKSPACE_CONFIG_VERSION
+from configs.plugin_versions import BUNDLED_PLUGIN_VERSION
 
 ConfigProfile = Literal["default", "development"]
 CONFIG_DOMAINS = ("gateway", "workspace")
@@ -151,16 +152,16 @@ def install_user_configuration(
                     "extends": f"builtin:{domain}", "settings": {},
                 }, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
             if config_target.name == "gateway.jsonc" and bundled_packages:
-                # 只初始化新来源；已有绑定和新工作区默认项不随普通启动更新。
-                versions = {entry["package_id"]: entry["package_version"] for entry in bundled_packages}
+                # 系统默认项记录跟随意图，已有来源不按推测重写。
+                bundled_ids = {entry["package_id"] for entry in bundled_packages}
                 config = commentjson.loads(content.decode())
                 builtin = _read_jsonc_object(resolve_config_resource_source(
                     "gateway_inline.jsonc", project_root=project_root,
                 ))["settings"]["gateway"]
                 entries = builtin.get("plugins", {}).get("workspace_defaults", {}).get("entries", [])
                 for entry in entries:
-                    if entry["package_id"] in versions:
-                        entry["package_version"] = versions[entry["package_id"]]
+                    if entry["package_id"] in bundled_ids:
+                        entry["package_version"] = BUNDLED_PLUGIN_VERSION
                 config["settings"].setdefault("gateway", {}).setdefault("plugins", {})["workspace_defaults"] = {"entries": entries}
                 content = (json.dumps(config, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
             atomic_write(config_target, content, 0o600)

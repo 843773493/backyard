@@ -9,6 +9,7 @@ import { gateway, type ThreadOwner } from '../workspace/agentApi.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { gatewayWorkspaceKey, requireGatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
+import { compareSessionMetadata } from '../../../web/src/state/session/sessions.js';
 import type { IResourceEditorInput } from '../../upstream/src/vs/platform/editor/common/editor.js';
 import type { GatewayWorkspace, Session, WebUiLayoutSettings } from '../../../web/src/types/backend.js';
 import type { TurnAttachmentDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
@@ -122,7 +123,6 @@ export class ThreadInput extends EditorInput {
     return threadAttention.has(this.resource.toString())
       ? `${this.getName()}, ${t('thread.attention.newReply')}` : this.getName();
   }
-  setTitle(title: string): void { if (this.owner.title !== title) { this.owner.title = title; this._onDidChangeLabel.fire(); } }
   get latestSession(): Session | undefined { return this.refreshedSession; }
   rememberPresentation(session: Session, gatewayId: string): void {
     this.refreshSession(session);
@@ -135,10 +135,16 @@ export class ThreadInput extends EditorInput {
     return { session: this.latestSession, workspaces, settings, browserViewScope: gatewayId };
   }
   refreshSession(session: Session): void {
-    if (this.refreshedSession && this.refreshedSession.updated_at >= session.updated_at) return;
+    if (this.rememberSession(session)) this.sessionUpdates.fire(session);
+  }
+  rememberSession(session: Session): boolean {
+    if (this.refreshedSession && compareSessionMetadata(this.refreshedSession, session) >= 0) return false;
     this.refreshedSession = session;
-    if (this.owner.threadId === session.thread_id) this.setTitle(session.title);
-    this.sessionUpdates.fire(session);
+    if (this.owner.threadId === session.thread_id && this.owner.title !== session.title) {
+      this.owner.title = session.title;
+      this._onDidChangeLabel.fire();
+    }
+    return true;
   }
   override getDescription(_verbosity?: Verbosity): string | undefined {
     return workspaceContext.getSnapshot().workspaces.find(workspace =>

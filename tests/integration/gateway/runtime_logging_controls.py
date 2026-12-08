@@ -37,20 +37,10 @@ def join_runtime_logging_workspaces(gateway_url: str, token: str, workspace_root
         secondary_id = read_workspace_id(secondary_root)
         secondary = next(item for item in added["items"]
                          if item["gateway_id"] == primary["gateway_id"] and item["workspace_id"] == secondary_id)
-        assert secondary["status"] == "ready" and secondary["backend_generation"] != primary["backend_generation"]
-        client.post(f"/api/gateway/workspaces/{secondary['workspace_id']}/runtime/stop").raise_for_status()
-        desired = [primary["workspace_id"], secondary["workspace_id"]]
-        joined = client.post(f"/api/gateway/workspaces/{primary['workspace_id']}/runtime/restart-safe", json={
-            "expected_backend_generation": primary["backend_generation"],
-            "expected_workspace_ids": primary["affected_workspace_ids"], "desired_workspace_ids": desired,
-        }).raise_for_status().json()["data"]
-        assert joined["status"] == "restarted", joined
-        assert set(joined["affected_workspace_ids"]) == set(desired)
-        members = joined["workspaces"]["items"]
-        assert len(members) == 2 and all(item["status"] == "ready" for item in members)
-        assert {item["backend_generation"] for item in members} == {joined["backend_generation"]}
-        assert len({item["services"]["workspace_api"]["local_url"] for item in members}) == 1
-    (artifacts / "runtime-logging-shared-backend.json").write_text(json.dumps(joined, indent=2) + "\n", encoding="utf-8")
+        assert secondary["status"] == "ready" and secondary["backend_generation"] == primary["backend_generation"]
+        assert set(secondary["affected_workspace_ids"]) == {primary["workspace_id"], secondary["workspace_id"]}
+        assert len({item["services"]["workspace_api"]["local_url"] for item in added["items"]}) == 1
+    (artifacts / "runtime-logging-shared-backend.json").write_text(json.dumps(added, indent=2) + "\n", encoding="utf-8")
 
 
 def verify_runtime_logging_reload(gateway_url: str, token: str, home: Path, *, artifacts: Path) -> None:

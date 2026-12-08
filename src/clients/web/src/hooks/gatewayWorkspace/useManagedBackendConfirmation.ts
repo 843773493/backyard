@@ -21,7 +21,7 @@ export function useManagedBackendConfirmation({
 }) {
   const confirm = useWarmConfirm();
   const execute = useCallback(async (
-    workspaceId: string, action: Action, selectedRequest?: GatewayRuntimeGroupRequest,
+    workspaceId: string, action: Action,
   ): Promise<void> => {
     try {
       const snapshot = await listGatewayWorkspaces(apiPort);
@@ -29,38 +29,28 @@ export function useManagedBackendConfirmation({
       if (!target?.managed) throw new Error(t("gateway.workspace.notManagedTarget"));
       const members = target.backend_generation ? target.affected_workspace_ids : [target.workspace_id];
       if (!members.length || !members.includes(target.workspace_id)) throw new Error(t("gateway.workspace.backendMemberContractMissing"));
-      if (selectedRequest && (
-        selectedRequest.expected_backend_generation !== target.backend_generation
-        || selectedRequest.expected_workspace_ids.length !== members.length
-        || selectedRequest.expected_workspace_ids.some((id) => !members.includes(id))
-      )) throw new Error(t("gateway.workspace.backendMembersChanged"));
-      const affected = [...new Set([...members, ...(selectedRequest?.desired_workspace_ids ?? [])])];
+      const affected = action === "stop" ? [target.workspace_id] : members;
       const names = affected.map((id) => {
         const member = snapshot.items.find((item) => item.gateway_id === target.gateway_id && item.workspace_id === id);
         if (!member) throw new Error(t("gateway.workspace.backendMemberNotRegistered", id));
         return t("gateway.workspace.backendMemberBullet", member.name, id);
       });
-      const exiting = selectedRequest?.desired_workspace_ids?.length === 0;
       const actionLabels = {
         start: t("gateway.workspace.startAction"),
         stop: t("gateway.workspace.stopAction"),
         "restart-safe": t("gateway.workspace.safeRestartAction"),
         "restart-force": t("gateway.workspace.forceRestartAction"),
       };
-      const label = exiting ? t("gateway.workspace.closeAndExit") : actionLabels[action];
-      if (members.length > 1 || action !== "start" || selectedRequest?.desired_workspace_ids !== undefined) {
+      const label = actionLabels[action];
+      if (members.length > 1 || action !== "start") {
         const detail = action === "restart-force"
-          ? exiting
-            ? t("gateway.workspace.forceRestartAndExitDetail")
-            : t("gateway.workspace.forceRestartDetail")
+          ? t("gateway.workspace.forceRestartDetail")
           : action === "stop"
             ? t("gateway.workspace.stopBackendDetail")
-            : exiting
-              ? t("gateway.workspace.drainAndExitDetail")
-              : t("gateway.workspace.startBackendDetail");
+            : t("gateway.workspace.startBackendDetail");
         const accepted = await confirm({
-          title: t("gateway.workspace.confirmActionTitle", label),
-          message: t("gateway.workspace.confirmActionMessage", label, names.join("\n"), detail),
+          title: action === "stop" ? t("gateway.workspace.stopWorkspaceTitle") : t("gateway.workspace.confirmActionTitle", label),
+          message: action === "stop" ? `${names[0]}\n\n${detail}` : t("gateway.workspace.confirmActionMessage", label, names.join("\n"), detail),
           confirmText: label,
           danger: action === "stop" || action === "restart-force",
         });
@@ -69,10 +59,9 @@ export function useManagedBackendConfirmation({
       const request = target.backend_generation ? {
         expected_backend_generation: target.backend_generation,
         expected_workspace_ids: members,
-        ...(selectedRequest?.desired_workspace_ids !== undefined ? { desired_workspace_ids: selectedRequest.desired_workspace_ids } : {}),
       } : undefined;
       if (action === "start") await onStart(workspaceId, request);
-      else if (action === "stop") await onStop(workspaceId, request);
+      else if (action === "stop") await onStop(workspaceId);
       else {
         const result = await (action === "restart-force" ? onForceRestart : onSafeRestart)(workspaceId, request);
         if (result.status === "blocked") throw new Error(result.blockers
@@ -86,7 +75,7 @@ export function useManagedBackendConfirmation({
   return {
     start: useCallback((id: string) => execute(id, "start"), [execute]),
     stop: useCallback((id: string) => execute(id, "stop"), [execute]),
-    safeRestart: useCallback((id: string, request?: GatewayRuntimeGroupRequest) => execute(id, "restart-safe", request), [execute]),
-    forceRestart: useCallback((id: string, request?: GatewayRuntimeGroupRequest) => execute(id, "restart-force", request), [execute]),
+    safeRestart: useCallback((id: string) => execute(id, "restart-safe"), [execute]),
+    forceRestart: useCallback((id: string) => execute(id, "restart-force"), [execute]),
   };
 }

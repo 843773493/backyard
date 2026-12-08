@@ -641,12 +641,13 @@ export async function reorderGatewayWorkspaces(
   );
 }
 
-export async function listGatewayUiAssets(port: number): Promise<GatewayUiAsset[]> {
+export async function listGatewayUiAssets(port: number, signal?: AbortSignal): Promise<GatewayUiAsset[]> {
   return normalizePageResult<GatewayUiAsset>(
     unwrapApiData(
       await requestJson<APIResponse<GatewayUiAssetList>>(
         port,
         "/api/gateway/ui-assets",
+        { signal },
       ),
     ),
     "Gateway UI 资源列表",

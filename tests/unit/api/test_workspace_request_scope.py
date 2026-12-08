@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -64,6 +65,22 @@ def workspace_roots(request: pytest.FixtureRequest) -> tuple[Path, Path]:
             template_items=(),
         )
     return roots
+
+
+def test_unmounted_workspace_lookup_does_not_wait_for_sibling_assembly(
+    workspace_roots: tuple[Path, Path],
+) -> None:
+    mount = MountedWorkspace(str(uuid4()), workspace_roots[0])
+    mounted = MountedWorkspaceRegistry([mount])
+    missing = str(uuid4())
+    # 在线装配会在另一线程持有这把锁；陈旧目标应立即返回，不阻塞事件循环。
+    with (
+        WorkspaceContainerRegistry(mounted_workspaces=mounted) as registry,
+        ThreadPoolExecutor() as executor,
+        registry._lock,
+        pytest.raises(KeyError, match=missing),
+    ):
+        executor.submit(registry.get, missing).result(timeout=2)
 
 
 @pytest.mark.asyncio

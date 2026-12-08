@@ -193,6 +193,7 @@ async def gateway_inbound_access(
 async def create_gateway_managed_workspace(
     payload: CreateGatewayManagedWorkspaceRequest,
     request: Request,
+    controller: Annotated[GatewayWorkspaceRuntimeController, Depends(get_workspace_runtime_controller)],
     _: str = Depends(verify_gateway_token),
     request_id: str = Depends(get_request_id),
     registry: GatewayWorkspaceRegistry = Depends(get_registry),
@@ -203,8 +204,8 @@ async def create_gateway_managed_workspace(
         if connection_id is None:
             await create_direct_managed_workspace(
                 registry=registry,
+                controller=controller,
                 project_root=get_project_root(),
-                log_dir=get_runtime_log_root(),
                 root_path=str(resolve_management_directory(request, payload.root_path)),
                 name=payload.name,
                 create_directory=payload.create_directory,
@@ -252,7 +253,7 @@ async def create_gateway_managed_workspace(
             request_id=request_id,
         )
     return APIResponse(
-        data=await _managed_workspace_list(registry),
+        data=await _managed_workspace_list(registry, check_health=False),
         request_id=request_id,
     )
 
@@ -328,7 +329,7 @@ async def remove_gateway_managed_workspace(
             request_id=request_id,
         )
     return APIResponse(
-        data=await _managed_workspace_list(registry),
+        data=await _managed_workspace_list(registry, check_health=False),
         request_id=request_id,
     )
 

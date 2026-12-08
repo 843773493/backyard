@@ -16,6 +16,15 @@ class RuntimeShutdownAccepted(RuntimeShutdownRequest):
     accepted: Literal[True]
 
 
+class RuntimeWorkspaceMountRequest(RuntimeShutdownRequest):
+    workspace_root: str = Field(min_length=1)
+
+
+class RuntimeWorkspaceMembership(RuntimeShutdownRequest):
+    mount_manifest_digest: str
+    workspace_ids: tuple[str, ...]
+
+
 class WorkspaceServiceShutdownRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 

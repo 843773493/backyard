@@ -1,11 +1,50 @@
 import { TranscriptTestView } from "../../../tests/fixtures/transcriptView";
 import { describe, expect, test } from "bun:test";
+import type { ContextType } from "react";
 import { act, create } from "react-test-renderer";
 import { renderToStaticMarkup } from "react-dom/server";
+import { ChatHoverContext } from "../itemContextMenu";
+import { formatDateTime } from "../../../utils/format";
 import OriginalChatTurn from "./ChatTurn";
 import { chatTurnProps, conversation } from "./chatTurnTestFixtures";
 
 describe("ChatTurn response 展示", () => {
+  test("气泡悬停使用发送、执行开始和最终输出的独立时间", async () => {
+    const value = conversation("queued");
+    const sent = value.userMessage!.created_at;
+    const started = "2026-07-16T00:00:04Z";
+    const replied = "2026-07-16T00:00:13Z";
+    const final = value.responseItems![0]!;
+    const hovers = new Map<string, () => readonly { label: string; value: string }[]>();
+    const show = (current: typeof value) => <ChatHoverContext.Provider value={bind}>
+      <ChatTurn {...chatTurnProps(current)} />
+    </ChatHoverContext.Provider>;
+    const bind: NonNullable<ContextType<typeof ChatHoverContext>> = (node, rows) => {
+      hovers.set(node.className, rows);
+      return () => { hovers.delete(node.className); };
+    };
+    let renderer!: ReturnType<typeof create>;
+    await act(async () => { renderer = create(show({ ...value, responseItems: [] }), {
+      createNodeMock: ({ props }) => props.className === "chat-user-bubble" || props.className === "chat-markdown chat-response-bubble"
+        ? { className: props.className } : null,
+    }); });
+    try {
+      expect(hovers.get("chat-user-bubble")?.()).toEqual([{ label: "发送时间", value: formatDateTime(sent) }]);
+      expect(hovers.has("chat-markdown chat-response-bubble")).toBe(false);
+      await act(async () => renderer.update(show({
+        ...value, status: "done", turnStatus: "completed", turnStartedAt: started,
+        responseItems: [{ ...final, source: { ...final.source, created_at: replied } }],
+      })));
+      const rows = hovers.get("chat-user-bubble")?.();
+      expect(rows?.slice(0, 2)).toEqual([
+        { label: "发送时间", value: formatDateTime(sent) },
+        { label: "本轮开始执行", value: formatDateTime(started) },
+      ]);
+      expect(rows?.[2]).toMatchObject({ label: "开始前等待", value: expect.stringContaining("4") });
+      expect(hovers.get("chat-markdown chat-response-bubble")?.()).toEqual([{ label: "回复时间", value: formatDateTime(replied) }]);
+    } finally { act(() => renderer.unmount()); }
+  });
+
   test("回退来源元数据不会在回读历史时重播操作回执", () => {
     const value = conversation("done");
     value.userMessage = { ...value.userMessage!, metadata: { replay_action: "edit_and_continue", replaced_message_id: "old" } };

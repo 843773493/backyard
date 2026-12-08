@@ -17,7 +17,6 @@ from fastapi import (
 
 from app.core.env import get_project_root
 from app.core.failures import failure_detail, public_failure_message
-from app.core.logging_layout import get_runtime_log_root
 from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.auth import (
     GatewayAuthContext,
@@ -212,6 +211,7 @@ async def federation_managed_workspaces(
 async def create_federation_managed_workspace(
     payload: CreateFederationManagedWorkspaceRequest,
     request: Request,
+    controller: Annotated[GatewayWorkspaceRuntimeController, Depends(get_workspace_runtime_controller)],
     _: None = Depends(require_managed_workspace_admin),
     request_id: str = Depends(get_request_id),
     registry: GatewayWorkspaceRegistry = Depends(get_registry),
@@ -219,8 +219,8 @@ async def create_federation_managed_workspace(
     try:
         await create_direct_managed_workspace(
             registry=registry,
+            controller=controller,
             project_root=get_project_root(),
-            log_dir=get_runtime_log_root(),
             root_path=str(resolve_management_directory(request, payload.root_path)),
             name=payload.name,
             create_directory=payload.create_directory,
@@ -231,10 +231,10 @@ async def create_federation_managed_workspace(
     except (FileNotFoundError, ValueError) as error:
         raise HTTPException(status_code=400, detail=public_failure_message(error)
             or failure_detail(error, stage="workspace_create", label="工作区创建失败")) from error
-    except (OSError, RuntimeError) as error:
+    except (OSError, RuntimeError, httpx.HTTPError) as error:
         raise HTTPException(status_code=502, detail=failure_detail(error, stage="workspace_create", label="工作区创建失败")) from error
     return APIResponse(
-        data=await _managed_workspace_list(registry),
+        data=await _managed_workspace_list(registry, check_health=False),
         request_id=request_id,
     )
 
@@ -266,7 +266,7 @@ async def remove_federation_managed_workspace(
     except (OSError, RuntimeError, httpx.HTTPError) as error:
         raise HTTPException(status_code=502, detail=failure_detail(error, stage="workspace_remove", label="工作区删除失败")) from error
     return APIResponse(
-        data=await _managed_workspace_list(registry),
+        data=await _managed_workspace_list(registry, check_health=False),
         request_id=request_id,
     )
 

@@ -317,6 +317,8 @@ def gateway_config_policy() -> ConfigPolicyRegistry:
         domain="gateway",
         default_policy="restart_gateway",
         rules=(
+            ConfigPolicyRule("/auxiliary_windows", "immediate_read", "current"),
+            ConfigPolicyRule("/auxiliary_windows/**", "immediate_read", "current"),
             ConfigPolicyRule("/network", "immediate_read", "current"),
             ConfigPolicyRule("/network/**", "immediate_read", "current"),
             ConfigPolicyRule("/resources", "immediate_read", "current"),

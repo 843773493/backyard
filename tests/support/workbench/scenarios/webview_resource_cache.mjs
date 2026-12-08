@@ -271,7 +271,7 @@ export async function runWebviewResourceCache({ run, launch }) {
             && item.workspace_id === fixture.workspaceId);
           // 保留原预览及文件 watcher，使用完整组强制停机主动结清它持有的流。
           body = { expected_backend_generation: target.backend_generation,
-            expected_workspace_ids: target.affected_workspace_ids, desired_workspace_ids: [] };
+            expected_workspace_ids: target.affected_workspace_ids };
         }
         const endpoint = action === 'stop' ? 'restart-force' : 'start';
         const response = await fetch(`/api/gateway/workspaces/${fixture.workspaceId}/runtime/${endpoint}`, {

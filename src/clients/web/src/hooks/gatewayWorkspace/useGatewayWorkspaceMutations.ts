@@ -246,10 +246,7 @@ export function useGatewayWorkspaceMutations({
 
   const removeGatewayWorkspace = useCallback(
     async (workspaceId: string, groupRequest?: GatewayRuntimeGroupRequest, force = false) => {
-      const resumeObservations = pauseWorkspaceObservations([
-        workspaceId, ...(groupRequest?.expected_workspace_ids ?? []).map(id => gatewayWorkspaceKey({ gatewayId: workspaceOwnerFromKey(workspaceId).gatewayId, workspaceId: id })),
-        ...(groupRequest?.desired_workspace_ids ?? []).map(id => gatewayWorkspaceKey({ gatewayId: workspaceOwnerFromKey(workspaceId).gatewayId, workspaceId: id })),
-      ]);
+      const resumeObservations = pauseWorkspaceObservations([workspaceId]);
       const resolvedApiPort = apiPort ?? DEFAULT_BACKEND_PORT;
       const removedActiveWorkspace = workspaceId === activeGatewayWorkspaceId;
       let workspaceRemoved = false;

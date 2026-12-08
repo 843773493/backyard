@@ -64,6 +64,7 @@ from app.schemas.gateway.service_plugin import (
     PluginInstanceView,
     ServicePluginManifest,
 )
+from app.schemas.gateway.service_plugin_workspace import WorkspacePluginCreation
 from app.services.infrastructure.config.plugin_private_inputs import (
     PluginPrivateInputStore,
     requires_private_delivery,
@@ -73,6 +74,7 @@ from configs.plugin_parameters import (
     PluginParameters,
     plugin_parameters,
 )
+from configs.plugin_versions import BUNDLED_PLUGIN_VERSION, resolve_plugin_version
 
 logger = logging.getLogger(__name__)
 Slot = tuple[str, str, str | None]
@@ -104,14 +106,14 @@ class _ProcessRecord(BaseModel):
     token: str
 
 
-def gateway_plugin_bindings(payload: dict[str, object]) -> list[PluginBinding]:
+def gateway_plugin_bindings(payload: dict[str, object], *, section: str = "runtime") -> list[PluginBinding]:
     plugins = payload.get("plugins", {})
     if not isinstance(plugins, dict):
         raise TypeError("plugins 必须是对象")
-    runtime = plugins.get("runtime", {})
+    runtime = plugins.get(section, {})
     if not isinstance(runtime, dict):
-        raise TypeError("plugins.runtime 必须是对象")
-    bindings = [PluginBinding.model_validate(entry) for entry in runtime.get("entries", [])]
+        raise TypeError(f"plugins.{section} 必须是对象")
+    bindings = [PluginBinding.model_validate(resolve_plugin_version(entry)) for entry in runtime.get("entries", [])]
     keys = [(binding.package_id, binding.plugin_id) for binding in bindings]
     if len(keys) != len(set(keys)) or any(binding.workspace_id is not None for binding in bindings):
         raise ValueError("Gateway 插件绑定必须唯一且不能包含 workspace_id")
@@ -120,13 +122,19 @@ def gateway_plugin_bindings(payload: dict[str, object]) -> list[PluginBinding]:
 
 def workspace_default_bindings(payload: dict[str, object]) -> list[PluginBinding]:
     """模板沿原配置数组替换，不充当当前工作区绑定。"""
-    plugins = payload.get("plugins", {})
-    if not isinstance(plugins, dict):
-        raise TypeError("plugins 必须是对象")
-    defaults = plugins.get("workspace_defaults", {})
-    if not isinstance(defaults, dict):
-        raise TypeError("plugins.workspace_defaults 必须是对象")
-    return gateway_plugin_bindings({"plugins": {"runtime": defaults}})
+    return gateway_plugin_bindings(payload, section="workspace_defaults")
+
+
+def freeze_workspace_plugin_defaults(
+    payload: dict[str, object], *, revision: str, intent_id: str,
+) -> WorkspacePluginCreation | None:
+    bindings = workspace_default_bindings(payload)
+    if not bindings:
+        return None
+    entries = payload["plugins"]["workspace_defaults"]["entries"]
+    return WorkspacePluginCreation(intent_id=intent_id, revision=revision, bindings=bindings,
+        follow_bundled=[f"{entry['package_id']}/{entry['plugin_id']}" for entry in entries
+                        if entry["package_version"] == BUNDLED_PLUGIN_VERSION])
 
 
 def _without_channel_account_entries(values: dict[str, JsonValue]) -> dict[str, JsonValue]:

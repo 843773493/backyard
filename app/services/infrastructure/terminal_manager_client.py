@@ -351,6 +351,7 @@ class TerminalManagerClient:
             )
             error = TerminalRequestError(
                 method=method, path=path, status=exc.response.status_code, response_body=detail,
+                package_version=binding.package_version,
             )
             if method == "POST" and path == "/api/terminals":
                 try:

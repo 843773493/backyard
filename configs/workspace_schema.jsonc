@@ -620,7 +620,8 @@
               "package_version": {
                 "type": "string",
                 "minLength": 1,
-                "pattern": "^[A-Za-z0-9][A-Za-z0-9.+_-]*$"
+                "pattern": "^(?:@bundled|[A-Za-z0-9][A-Za-z0-9.+_-]*)$",
+                "description": "精确包版本，或 @bundled 跟随目标发行清单中的内置版本；固定版本须填精确版本。"
               },
               "enabled": {
                 "type": "boolean"

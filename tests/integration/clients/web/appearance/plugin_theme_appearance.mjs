@@ -116,6 +116,35 @@ function contrast({ color, backgrounds }) {
   const [low, high] = [luminance(foreground), luminance(mixture)].sort((a, b) => a - b);
   return (high + 0.05) / (low + 0.05);
 }
+const captureEditorColors = async () => {
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.quickOpen', 'test.md'));
+  const quick = page.locator('.quick-input-list');
+  await quick.locator('[data-quick-input-id^="boxteam-file:"]').filter({ hasText: 'test.md' }).click();
+  const editor = page.locator('.editor-instance .monaco-editor:visible');
+  const background = editor.locator('.monaco-editor-background').first();
+  await expect(editor.locator('.view-lines')).toContainText('统一测试工作区');
+  await expect(background).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  const file = page.locator('.breadcrumbs-control:visible .monaco-breadcrumb-item').filter({ hasText: 'test.md' });
+  await file.click();
+  const picker = page.locator('.monaco-breadcrumbs-picker:visible');
+  await expect(picker.locator('.monaco-list')).toBeVisible();
+  const ordinary = picker.locator('.monaco-list-row:not(.focused, .selected) .label-name').first();
+  const focused = picker.locator('.monaco-list-row.focused .label-name');
+  await expect(ordinary).toBeVisible();
+  await expect(focused).toBeVisible();
+  result.editorColors = { ordinary: await colorsAt(ordinary), focused: await colorsAt(focused) };
+  for (const sample of Object.values(result.editorColors)) {
+    sample.contrast = contrast(sample);
+    assert(sample.contrast >= 4.5, `面包屑 ${sample.text} 对比度 ${sample.contrast.toFixed(2)}:1`);
+  }
+  await expect(picker.locator('.monaco-list-rows')).toHaveCSS('background-color', 'rgb(18, 55, 71)');
+  await page.keyboard.press('Escape');
+  await expect(picker).toBeHidden();
+  await selectBaseTheme('Dark Modern', 'vs-dark');
+  await expect(background).toHaveCSS('background-color', 'rgb(31, 31, 31)');
+  await selectBaseTheme('Light Modern', 'vs');
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.closeActiveEditor'));
+};
 const capturePluginSurfaces = async () => {
   await selectBaseTheme('Light Modern', 'vs');
   const first = await choose(true);
@@ -134,6 +163,7 @@ const capturePluginSurfaces = async () => {
       sample.contrast = contrast(sample);
       assert(sample.contrast >= 4.5, `${sample.text} 对比度 ${sample.contrast.toFixed(2)}:1`);
     }
+    await captureEditorColors();
   }
   await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.view.extensions'));
   const plugins = page.locator('.service-plugin-packages-view');

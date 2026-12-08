@@ -1,26 +1,7 @@
-import { t } from '../../../shared/core/i18n/index.js';
-import { Codicon } from '../../upstream/src/vs/base/common/codicons.js';
+import './auxiliaryWindowMenu.js';
 import { Disposable } from '../../upstream/src/vs/base/common/lifecycle.js';
-import { MenuId, MenuRegistry } from '../../upstream/src/vs/platform/actions/common/actions.js';
-import { NEW_EMPTY_EDITOR_WINDOW_COMMAND_ID } from '../../upstream/src/vs/workbench/browser/parts/editor/editorCommands.js';
-import { IsAuxiliaryWindowContext } from '../../upstream/src/vs/workbench/common/contextkeys.js';
 import { IWorkbenchLayoutService, Parts } from '../../upstream/src/vs/workbench/services/layout/browser/layoutService.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../upstream/src/vs/workbench/common/contributions.js';
-
-const newAuxiliaryWindow = {
-  id: NEW_EMPTY_EDITOR_WINDOW_COMMAND_ID,
-  title: t('workbench.newAuxiliaryWindow'),
-};
-MenuRegistry.appendMenuItem(MenuId.TitleBarAdjacentCenter, {
-  command: { ...newAuxiliaryWindow, icon: Codicon.multipleWindows },
-  when: IsAuxiliaryWindowContext.negate(),
-});
-// 标题栏空间不足时会收起图标，原生「查看」菜单仍可打开同一个窗口。
-MenuRegistry.appendMenuItem(MenuId.MenubarViewMenu, {
-  command: newAuxiliaryWindow,
-  group: '2_appearance',
-  order: 3,
-});
 
 /** 小窗口沿原版侧栏显隐和尺寸记忆操作，不再把编辑器挤到不可用宽度。 */
 class CompactWorkbench extends Disposable {

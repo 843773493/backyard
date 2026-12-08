@@ -24,7 +24,7 @@ export interface PluginConfigurationTarget extends PluginTarget {
 }
 type ConfigDocument = SourceDocument;
 type ConfigurationBinding = Omit<PluginBinding, 'workspace_id'>;
-type BindingEdit = ConfigurationBinding & { fromVersion?: string };
+type BindingEdit = ConfigurationBinding & { fromVersion?: string; followBundled?: boolean };
 type Source = Awaited<ReturnType<ConfigurationSourceOwner['list']>>['sources'][number];
 type PrivateParameter = { pointer: string; schema: Record<string, unknown> };
 
@@ -45,7 +45,7 @@ function sourceBindings(document: ConfigDocument, path: string[]): PluginBinding
 }
 
 function bindingJsonc(document: ConfigDocument, path: string[], edit: BindingEdit, enabled: boolean | null | 'preserve'): string {
-  const { fromVersion, ...binding } = edit;
+  const { fromVersion, followBundled, ...binding } = edit;
   const updated = sourceBindings(document, path).slice();
   const index = updated.findIndex(item => sameBinding(item, binding));
   const current = bindingsAt(document.source_effective, path).find(item => sameBinding(item, binding));
@@ -57,15 +57,21 @@ function bindingJsonc(document: ConfigDocument, path: string[], edit: BindingEdi
     }
     if (fromVersion !== undefined && current.pinned) throw new Error(t('plugins.versionPinned'));
     const location = [...sourceDocumentPath(document, path), index];
-    if (binding.pinned !== undefined) return updateJsonc(document.jsonc, [...location, 'pinned'], binding.pinned || undefined);
-    return updateJsonc(document.jsonc, [...location, 'package_version'], binding.package_version);
+    if (binding.pinned !== undefined) {
+      const text = binding.pinned && updated[index].package_version === '@bundled'
+        ? updateJsonc(document.jsonc, [...location, 'package_version'], current.package_version)
+        : document.jsonc;
+      return updateJsonc(text, [...location, 'pinned'], binding.pinned || undefined);
+    }
+    return updateJsonc(document.jsonc, [...location, 'package_version'], followBundled ? '@bundled' : binding.package_version);
   } else if (current && current.package_version !== binding.package_version) {
     throw new Error(t('plugins.bindingVersionChanged', binding.package_id, binding.plugin_id, current.package_version, binding.package_version));
   }
   if (enabled === null) { if (index >= 0) updated.splice(index, 1); }
   else {
     const pinned = binding.pinned ?? current?.pinned;
-    const next = { ...binding, enabled, ...(pinned === undefined ? {} : { pinned }) };
+    const package_version = index >= 0 && updated[index].package_version === '@bundled' ? '@bundled' : binding.package_version;
+    const next = { ...binding, package_version, enabled, ...(pinned === undefined ? {} : { pinned }) };
     if (index < 0) updated.push(next);
     else updated[index] = next;
   }
@@ -241,7 +247,7 @@ export async function setPluginBindings(scope: Scope, target: PluginTarget, work
 }
 
 export async function manageConfig(scope: Scope, gatewayTarget: PluginTarget, workspaceTarget: GatewayWorkspaceRequestTarget | undefined,
-  quickInput: IQuickInputService, notification: INotificationService, binding: ConfigurationBinding, enabled: boolean | null | 'preserve',
+  quickInput: IQuickInputService, notification: INotificationService, binding: BindingEdit, enabled: boolean | null | 'preserve',
   editParameters: boolean, privateParameter: PrivateParameter | undefined, check: () => void, token: CancellationToken, signal: AbortSignal): Promise<void> {
   check();
   const path = scope === 'defaults' ? ['plugins', 'workspace_defaults', 'entries'] : ['plugins', 'runtime', 'entries'];
@@ -249,7 +255,7 @@ export async function manageConfig(scope: Scope, gatewayTarget: PluginTarget, wo
   const owner = new ConfigurationSourceOwner(scope === 'workspace' ? workspaceTarget! : gatewayTarget);
   const listed = await owner.list(signal);
   check();
-  const selected = binding.pinned !== undefined && enabled === 'preserve'
+  const selected = (binding.pinned !== undefined || binding.followBundled) && enabled === 'preserve'
     ? await chooseBindingSource(owner, listed.sources, scope, path, enabled, quickInput, token, signal)
     : await chooseSource(quickInput, listed.sources, scope, owner.target,
       scope === 'workspace' ? t('plugins.chooseWorkspaceSource') : t('plugins.chooseGatewaySource'), token);
@@ -356,6 +362,7 @@ export async function manageConfig(scope: Scope, gatewayTarget: PluginTarget, wo
   if (!privateInputConfirmed) check();
   const intent = owner.intent(source.source_key!, jsonc, sourceBaseline(document));
   const change = privateParameter ? t('plugins.changeSecret') : editParameters ? t('plugins.changeParameters')
+    : binding.followBundled ? t('plugins.followBundled')
     : binding.pinned !== undefined ? t(binding.pinned ? 'plugins.pinVersion' : 'plugins.unpinVersion') : scope === 'defaults'
     ? enabled === 'preserve' ? t('plugins.switchDefaultVersion', binding.package_version)
       : enabled === null ? t('plugins.unbindDefaultTemplate') : enabled ? t('plugins.enableDefaultTemplate') : t('plugins.disableDefaultTemplate')

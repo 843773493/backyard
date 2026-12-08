@@ -91,7 +91,7 @@ async def test_unregistered_directory_browser_edit_and_shortcut_reopen(communica
     case = communication_case
     external = case.workspace.parent / "未注册 目录%"
     external.mkdir(exist_ok=True)
-    original, edited = "原生目录正文 Ω\n", "浏览器实际编辑 Ω\n"
+    original, quick_edit, edited = "原生目录正文 Ω\n", "右栏轻量编辑 Ω\n", "原生编辑器修改 Ω\n"
     file = external / "原生 文件%.txt"
     file.write_text(original, encoding="utf-8")
     title = "未注册目录浏览与编辑"
@@ -100,7 +100,8 @@ async def test_unregistered_directory_browser_edit_and_shortcut_reopen(communica
     initial_state = _workspace_state(before)
     initial_registry = _registry(case.workspace)
     fixture = {"session_id": session_id, "session_title": title, "directory": str(external),
-               "file_name": file.name, "original": original, "edited": edited, "persist_files": True}
+               "file_name": file.name, "original": original, "quick_edit": quick_edit, "edited": edited,
+               "persist_files": True}
     artifacts = case.artifacts / f"run-{os.getpid()}"
     result = await _browse(case, fixture, artifacts / "edit-and-reload")
     uri = result["shortcut_uri"]

@@ -1,7 +1,7 @@
 import { t } from '../../../../shared/core/i18n/index.js';
 import { gatewayWorkspaceKey, localDefaultWorkspaceKey, nullableGatewayWorkspaceKey } from "../../../../web/src/api/workspaceIdentity.js";
 import { browserGatewayId, getBrowserUiSettings } from "../../../../web/src/hooks/settings/browserUiSettings.js";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { getSession } from '../../../../web/src/api.js';
 import { listGatewayWorkspaces, watchGatewayManagementTargets } from '../../../../web/src/gatewayApi.js';
 import { INITIAL_APP_STATE } from '../../../../web/src/hooks/app/appStateSeed.js';
@@ -49,6 +49,10 @@ export function useNavigationRuntime(
   const selectionIntentRef = useRef(0), gatewayListRequestRef = useRef(0);
   const [queue] = useState(createSerialTaskQueue);
   const [catalog] = useState(() => createSessionCatalogOutboxRuntime({ apiPort: 0, onError: reportError, refreshSessionOwner }));
+  useLayoutEffect(() => {
+    catalog.setObservableWorkspaces(new Set(state.gatewayWorkspaces
+      .filter(workspace => workspace.status === 'ready').map(gatewayWorkspaceKey)));
+  }, [catalog, state.gatewayWorkspaces]);
   useEffect(() => () => catalog.dispose(), [catalog]);
   const catalogSnapshot = useSyncExternalStore(catalog.subscribe, catalog.getSnapshot, catalog.getSnapshot);
   const invalidateWorkspaceRefreshes = useCallback(() => { gatewayListRequestRef.current += 1; }, []);

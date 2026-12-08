@@ -310,6 +310,8 @@ export interface MarkdownContentProps {
   renderMode?: MarkdownRenderMode;
   responseSources?: string;
   contextMenu?: ChatItemMenuHandlers;
+  rootRef?: React.Ref<HTMLDivElement>;
+  description?: string;
 }
 
 function MarkdownContent({
@@ -320,6 +322,8 @@ function MarkdownContent({
   renderMode = "progressive",
   responseSources,
   contextMenu,
+  rootRef,
+  description,
 }: MarkdownContentProps): React.ReactNode {
   const renderedValue = useStreamingMarkdownValue(value, streaming);
   const [expanded, setExpanded] = useState(false);
@@ -337,10 +341,12 @@ function MarkdownContent({
     : <div className="chat-markdown-lightweight">{displayValue}</div>;
   return (
     <div
+      ref={rootRef}
       className={`chat-markdown ${className}`.trim()}
       data-response-sources={responseSources}
       data-markdown-rendering={renderMarkdown ? "enhanced" : "lightweight"}
       aria-busy={!renderMarkdown}
+      aria-description={description}
       {...contextMenu}
     >
       {large ? (
@@ -375,5 +381,7 @@ export default React.memo(MarkdownContent, (previous, next) =>
   && previous.preview === next.preview
   && previous.renderMode === next.renderMode
   && previous.responseSources === next.responseSources
+  && previous.rootRef === next.rootRef
+  && previous.description === next.description
   && previous.contextMenu === next.contextMenu,
 );

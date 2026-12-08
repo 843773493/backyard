@@ -14,29 +14,23 @@ from app.gateway.registry import (
     WorkspaceTarget,
 )
 from app.gateway.runtime.controller import GatewayWorkspaceRuntimeController
-from app.gateway.runtime.managed_backend import (
-    ManagedBackendContract,
-    ManagedBackendMember,
-    ManagedBackendOwner,
-)
 from app.gateway.runtime.service_plugins.runtime import (
     GatewayPluginRuntime,
-    workspace_default_bindings,
+    freeze_workspace_plugin_defaults,
 )
 from app.schemas.gateway.lifecycle import (
     GatewayRuntimeGroupRequest,
     GatewayRuntimeRestartResultDTO,
 )
-from app.schemas.gateway.service_plugin_workspace import WorkspacePluginCreation
 from app.schemas.gateway.workspaces import GatewayManagedWorkspaceDTO
 
 
 async def list_direct_managed_workspaces(
-    registry: GatewayWorkspaceRegistry,
+    registry: GatewayWorkspaceRegistry, *, check_health: bool = True,
 ) -> list[GatewayManagedWorkspaceDTO]:
     managed_workspaces = [
         workspace
-        for workspace in await registry.list_dtos()
+        for workspace in await registry.list_dtos(check_health=check_health)
         if workspace.connection_kind == "local" and workspace.managed
     ]
     return [
@@ -59,8 +53,8 @@ async def list_direct_managed_workspaces(
 async def create_direct_managed_workspace(
     *,
     registry: GatewayWorkspaceRegistry,
+    controller: GatewayWorkspaceRuntimeController,
     project_root: Path,
-    log_dir: Path,
     root_path: str,
     name: str | None,
     create_directory: bool,
@@ -81,10 +75,9 @@ async def create_direct_managed_workspace(
     async with config.mutation_guard():
         frozen = None
         if new_directory:
-            entries = workspace_default_bindings(config.config.payload)
             plugins.validate_defaults(config.config.payload)
-            frozen = WorkspacePluginCreation(intent_id=f"workspace-create-{create_uuid_hex()}",
-                revision=config.config.revision, bindings=entries)
+            frozen = freeze_workspace_plugin_defaults(config.config.payload,
+                intent_id=f"workspace-create-{create_uuid_hex()}", revision=config.config.revision)
 
         async def register() -> WorkspaceTarget:
             workspace_id = await asyncio.to_thread(
@@ -96,18 +89,13 @@ async def create_direct_managed_workspace(
                     ValueError("所选工作区已经由当前 Gateway 托管"),
                     "所选工作区已添加，请从资源管理器打开已有工作区。",
                 )
-            owner = ManagedBackendOwner(ManagedBackendContract(
-                gateway_id=registry.gateway_id, owner_id=f"backend_owner_{create_uuid_hex()}",
-                generation=f"backend_generation_{create_uuid_hex()}",
-                members=(ManagedBackendMember(workspace_id),), backend_url="",
-            ))
             return registry.upsert(WorkspaceTarget(
                 gateway_id=registry.gateway_id, workspace_id=workspace_id,
                 name=name or workspace_root.name or "workspace", name_customized=bool(name),
                 root_path=str(workspace_root), backend_url="", connection_kind="local",
                 owner="manual", managed=True,
                 plugin_creation=frozen.model_dump(mode="json") if frozen is not None else None,
-            ), activate=False, initial_owner=owner)
+            ), activate=False)
 
         # 身份 CLI 已可能创建目录；取消也须完成登记，保留冻结输入供原生命周期重试／删除。
         registration = asyncio.create_task(register())
@@ -120,9 +108,6 @@ async def create_direct_managed_workspace(
             await run_cleanup_shielded(settle)
             raise
         workspace_id = target.workspace_id
-    controller = GatewayWorkspaceRuntimeController(
-        registry=registry, project_root=project_root, log_dir=log_dir,
-    )
     await controller.start_managed_backend(workspace_id, request_id=request_id)
     return registry.resolve(workspace_id)
 

@@ -24,6 +24,7 @@ from configs.boxteam import (
     install_user_configuration,
 )
 from configs.installer import install_bundled_plugins, validate_config_resource_pair
+from configs.plugin_versions import BUNDLED_PLUGIN_VERSION, resolve_plugin_version
 
 
 def _load_jsonc_object(path: Path) -> dict[str, object]:
@@ -87,19 +88,36 @@ def test_development_restart_preserves_plugin_choices_and_environment(tmp_path: 
     assert (config_root / ".env").read_text() == "USER_VALUE=2\n"
 
 
-def test_first_install_uses_bundled_version_without_rewriting_existing_defaults(tmp_path: Path) -> None:
+def test_first_install_follows_bundled_version_without_rewriting_existing_defaults(tmp_path: Path) -> None:
     config_root = tmp_path / "home/config"
     bundled = [{"package_id": "boxteam.developer-tools", "package_version": "0.1.0-dev.actual-content"}]
     install_user_configuration(config_root=config_root, profile="default", bundled_packages=bundled)
     document = _load_jsonc_object(config_root / "gateway.jsonc")
     entries = document["settings"]["gateway"]["plugins"]["workspace_defaults"]["entries"]
-    assert entries and all(entry["package_version"] == bundled[0]["package_version"] for entry in entries)
+    assert entries and all(entry["package_version"] == BUNDLED_PLUGIN_VERSION for entry in entries)
     entries[0]["enabled"] = False
+    entries[1]["package_version"] = bundled[0]["package_version"]
     saved = json.dumps(document)
     (config_root / "gateway.jsonc").write_text(saved)
     bundled[0]["package_version"] = "0.1.0-dev.other-content"
     install_user_configuration(config_root=config_root, profile="default", bundled_packages=bundled)
     assert (config_root / "gateway.jsonc").read_text() == saved
+
+
+def test_bundled_selector_does_not_guess_or_replace_exact_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    entry = {"package_id": "boxteam.developer-tools", "plugin_id": "terminal", "package_version": BUNDLED_PLUGIN_VERSION}
+    monkeypatch.delenv("BOXTEAM_RUNTIME_MANIFEST", raising=False)
+    with pytest.raises(ValueError, match="未提供内置插件"):
+        resolve_plugin_version(entry)
+    with pytest.raises(ValueError, match="固定插件"):
+        resolve_plugin_version({**entry, "pinned": True})
+    for version in ("0.1.1+bundle.old", "0.1.1+bundle.new"):
+        manifest = tmp_path / version
+        manifest.write_text(json.dumps({"bundled_plugins": [{"package_id": entry["package_id"], "package_version": version}]}))
+        monkeypatch.setenv("BOXTEAM_RUNTIME_MANIFEST", str(manifest))
+        assert resolve_plugin_version(entry)["package_version"] == version
+        exact = {**entry, "package_version": "0.1.1+bundle.old"}
+        assert resolve_plugin_version(exact) is exact
 
 
 def _default_custom_tool_names(config: dict[str, object]) -> set[str]:

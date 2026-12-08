@@ -1,7 +1,7 @@
 import { gatewayWorkspaceKey } from "../../../api/workspaceIdentity";
 import { t } from "../../../../../shared/core/i18n/index.js";
 import { useContext, useMemo, useState } from "react";
-import type { GatewayRuntimeGroupRequest, GatewayWorkspace } from "../../../types/backend";
+import type { GatewayWorkspace } from "../../../types/backend";
 import { errorDiagnostic, errorMessage } from "../../../utils/errorMessage";
 import { failureSummary } from "../../../../../shared/core/failurePresentation";
 import { ComposerDiagnosticsContext } from "../../composer/ComposerDiagnosticsContext";
@@ -11,19 +11,14 @@ import { copyTextToClipboard } from "../../../utils/clipboard";
 export interface GatewayBackendRuntimeActions {
   onStart: (id: string) => Promise<void>;
   onStop: (id: string) => Promise<void>;
-  onSafeRestart: (id: string, request?: GatewayRuntimeGroupRequest) => Promise<void>;
-  onForceRestart: (id: string, request?: GatewayRuntimeGroupRequest) => Promise<void>;
+  onSafeRestart: (id: string) => Promise<void>;
+  onForceRestart: (id: string) => Promise<void>;
 }
 
 export default function GatewayBackendRuntimePanel({
   workspaces, workspaceKey, onStart, onStop, onSafeRestart, onForceRestart,
 }: GatewayBackendRuntimeActions & { workspaces: GatewayWorkspace[]; workspaceKey?: string }) {
   const diagnostics = useContext(ComposerDiagnosticsContext);
-  const [memberSelection, setMemberSelection] = useState<{
-    backendGeneration: string;
-    targetWorkspaceId: string;
-    desiredWorkspaceIds: string[];
-  } | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [copiedGroup, setCopiedGroup] = useState<string>();
@@ -51,22 +46,13 @@ export default function GatewayBackendRuntimePanel({
       const memberWorkspaceIds = groupTarget.backend_generation
         ? groupTarget.affected_workspace_ids
         : [groupTarget.workspace_id];
-      const memberWorkspaceIdSet = new Set(memberWorkspaceIds);
       const memberWorkspaces = memberWorkspaceIds.map((workspaceId) => workspaceById.get(gatewayWorkspaceKey({ gateway_id: groupTarget.gateway_id, workspace_id: workspaceId })));
-      const candidateWorkspaces = managedWorkspaces.filter((workspace) =>
-        workspace.gateway_id === groupTarget.gateway_id && (memberWorkspaceIdSet.has(workspace.workspace_id)
-        || (workspace.status === "offline" && workspace.affected_workspace_ids.length <= 1)),
-      );
       return {
         groupKey,
         groupTarget,
         memberWorkspaceIds,
         memberWorkspaces,
         allMembersReady: groupMembers.every((workspace) => workspace.status === "ready"),
-        hasProtectedMember: memberWorkspaces.some(
-          (workspace) => workspace?.system_default || workspace?.removable === false,
-        ),
-        candidateWorkspaces,
       };
     });
   }, [managedWorkspaces, workspaceById]);
@@ -75,7 +61,7 @@ export default function GatewayBackendRuntimePanel({
   const runRuntimeAction = async (target: GatewayWorkspace, runtimeAction: () => Promise<void>) => {
     setActionBusy(true);
     setActionError(null);
-    try { await runtimeAction(); setMemberSelection(null); }
+    try { await runtimeAction(); }
     catch (failure) {
       setActionError(errorMessage(failure));
       diagnostics(`Gateway=${target.gateway_id} workspace=${target.workspace_id}\n${errorDiagnostic(failure)}`);
@@ -91,19 +77,8 @@ export default function GatewayBackendRuntimePanel({
         memberWorkspaceIds,
         memberWorkspaces,
         allMembersReady,
-        hasProtectedMember,
-        candidateWorkspaces,
       } = runtimeGroup;
-      const isMemberSelectionOpen = memberSelection?.backendGeneration === groupTarget.backend_generation
-        && memberSelection?.targetWorkspaceId === gatewayWorkspaceKey(groupTarget);
-      const desiredWorkspaceIds = isMemberSelectionOpen && memberSelection
-        ? memberSelection.desiredWorkspaceIds
-        : memberWorkspaceIds;
-      const groupRestartRequest = groupTarget.backend_generation ? {
-        expected_backend_generation: groupTarget.backend_generation,
-        expected_workspace_ids: memberWorkspaceIds,
-        desired_workspace_ids: desiredWorkspaceIds,
-      } : undefined;
+      const selected = (workspaceKey && workspaceById.get(workspaceKey)) || groupTarget;
       const copied = copiedGroup === groupKey;
       const copyLabel = t(copied ? "gateway.connection.copied" : "gateway.runtime.copyDiagnostic");
       return <article className="gateway-connection-section gateway-runtime-summary" key={groupKey}>
@@ -130,35 +105,14 @@ export default function GatewayBackendRuntimePanel({
           </li>)}
         </ul> : null}
         <div className="gateway-control-actions">
-          <button type="button" disabled={actionBusy || allMembersReady} onClick={() => void runRuntimeAction(groupTarget, () => onStart(gatewayWorkspaceKey(groupTarget)))}>{t("gateway.runtime.startGroup")}</button>
-          <button type="button" disabled={actionBusy || !allMembersReady || hasProtectedMember} onClick={() => void runRuntimeAction(groupTarget, () => onStop(gatewayWorkspaceKey(groupTarget)))}>{t("gateway.runtime.stopGroup")}</button>
+          <button type="button" disabled={actionBusy || allMembersReady} onClick={() => void runRuntimeAction(groupTarget, () => onStart(gatewayWorkspaceKey(groupTarget)))}>
+            {t(groupTarget.backend_generation && memberWorkspaceIds.length > 1 ? "gateway.runtime.startGroup" : "gateway.workspace.startAction")}
+          </button>
+          <button type="button" disabled={actionBusy || selected.status !== "ready" || selected.system_default || !selected.removable}
+            onClick={() => void runRuntimeAction(selected, () => onStop(gatewayWorkspaceKey(selected)))}>{t("gateway.workspace.stopAction")}</button>
           <button type="button" disabled={actionBusy || !groupTarget.backend_generation} onClick={() => void runRuntimeAction(groupTarget, () => onSafeRestart(gatewayWorkspaceKey(groupTarget)))}>{t("gateway.runtime.safeRestart")}</button>
           <button type="button" className="danger-soft" disabled={actionBusy || !groupTarget.backend_generation} onClick={() => void runRuntimeAction(groupTarget, () => onForceRestart(gatewayWorkspaceKey(groupTarget)))}>{t("gateway.runtime.forceRestart")}</button>
-          <button type="button" disabled={actionBusy || !groupTarget.backend_generation} onClick={() => setMemberSelection(
-            isMemberSelectionOpen ? null : {
-              backendGeneration: groupTarget.backend_generation!,
-              targetWorkspaceId: gatewayWorkspaceKey(groupTarget),
-              desiredWorkspaceIds: memberWorkspaceIds,
-            },
-          )}>{t("gateway.runtime.adjustMembers")}</button>
         </div>
-        {isMemberSelectionOpen ? <fieldset disabled={actionBusy}>
-          <legend>{t("gateway.runtime.membersAfterRestart")}</legend>
-          {candidateWorkspaces.map((workspace) => <label key={gatewayWorkspaceKey(workspace)} style={{ display: "block" }}>
-            <input type="checkbox" checked={desiredWorkspaceIds.includes(workspace.workspace_id)}
-              disabled={workspace.system_default || !workspace.removable}
-              onChange={(event) => setMemberSelection({
-                backendGeneration: groupTarget.backend_generation!,
-                targetWorkspaceId: gatewayWorkspaceKey(groupTarget),
-                desiredWorkspaceIds: event.target.checked
-                  ? [...desiredWorkspaceIds, workspace.workspace_id]
-                  : desiredWorkspaceIds.filter((workspaceId) => workspaceId !== workspace.workspace_id),
-            })} /> {workspace.name}{workspace.system_default ? t("gateway.runtime.defaultWorkspaceSuffix") : ""}
-          </label>)}
-          <p>{t("gateway.runtime.memberChangeDetail")}</p>
-          <button type="button" onClick={() => void runRuntimeAction(groupTarget, () => onSafeRestart(gatewayWorkspaceKey(groupTarget), groupRestartRequest))}>{desiredWorkspaceIds.length ? t("gateway.runtime.confirmMembersSafeRestart") : t("gateway.runtime.drainAndExitAll")}</button>
-          <button type="button" className="danger-soft" onClick={() => void runRuntimeAction(groupTarget, () => onForceRestart(gatewayWorkspaceKey(groupTarget), groupRestartRequest))}>{desiredWorkspaceIds.length ? t("gateway.runtime.confirmMembersForceRestart") : t("gateway.runtime.interruptAndExitAll")}</button>
-        </fieldset> : null}
       </article>;
     })}
     {visibleGroups.length === 0 ? <p>{t("gateway.runtime.noManagedWorkspaces")}</p> : null}

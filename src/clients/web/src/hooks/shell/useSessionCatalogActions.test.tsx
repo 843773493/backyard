@@ -824,7 +824,7 @@ describe("上下文分支候选与冻结重试", () => {
 });
 
 
-describe("托管工作区删除的完整组确认", () => {
+describe("托管工作区目标级删除", () => {
   const members = [
     workspace({ workspace_id: "ws-a", name: "A", managed: true, connection_kind: "local", backend_generation: "generation-1", affected_workspace_ids: ["ws-a", "ws-b"] }),
     workspace({ workspace_id: "ws-b", name: "B", managed: true, connection_kind: "local", backend_generation: "generation-1", affected_workspace_ids: ["ws-a", "ws-b"] }),
@@ -835,18 +835,16 @@ describe("托管工作区删除的完整组确认", () => {
     return spy;
   }
   const blocked = () => new HttpRequestError(409, "删除被阻塞", {
-    gateway_id: "gateway-test", workspace_id: "ws-a", status: "blocked", backend_generation: "generation-1", affected_workspace_ids: ["ws-a", "ws-b"],
-    blockers: [{ gateway_id: "gateway-test", workspace_id: "ws-b", kind: "job", resource_id: "job-b", detail: "Job 正在执行" }],
+    gateway_id: "gateway-test", workspace_id: "ws-a", status: "blocked", backend_generation: "generation-1", affected_workspace_ids: ["ws-a"],
+    blockers: [{ gateway_id: "gateway-test", workspace_id: "ws-a", kind: "job", resource_id: "job-a", detail: "Job 正在执行" }],
   }, "/api/gateway/workspaces/ws-a", null);
-  test("完整确认后 safe 请求移除发起成员，并保留其余成员", async () => {
+  test("safe 只请求移除目标，不发送整组确认", async () => {
     snapshot();
     const mounted = mountHook({ gatewayWorkspaces: members });
     await mounted.mount();
     await act(async () => { mounted.hook().removeWorkspace(workspaceKey("ws-a"), "A"); });
-    expect(mounted.removalRequests).toEqual([[workspaceKey("ws-a"), {
-      expected_backend_generation: "generation-1", expected_workspace_ids: ["ws-a", "ws-b"], desired_workspace_ids: ["ws-b"],
-    }, undefined]]);
-    expect(mounted.confirmations[0]?.message).toContain("ws-b");
+    expect(mounted.removalRequests).toEqual([[workspaceKey("ws-a"), undefined, undefined]]);
+    expect(mounted.confirmations[0]?.message).not.toContain("ws-b");
   });
   test("safe 阻塞后单独确认 force，并原样保留已确认合同", async () => {
     const listed = snapshot();
@@ -855,10 +853,13 @@ describe("托管工作区删除的完整组确认", () => {
     await act(async () => { mounted.hook().removeWorkspace(workspaceKey("ws-a"), "A"); });
     expect(listed).toHaveBeenCalledTimes(1);
     expect(mounted.removalRequests.length).toBe(2);
-    expect(mounted.removalRequests[1]?.[1]).toBe(mounted.removalRequests[0]?.[1]);
+    expect(mounted.removalRequests[0]?.[1]).toBeUndefined();
+    expect(mounted.removalRequests[1]?.[1]).toEqual({
+      expected_backend_generation: "generation-1", expected_workspace_ids: ["ws-a", "ws-b"],
+    });
     expect(mounted.removalRequests[1]?.[2]).toBe(true);
     expect(mounted.confirmations[1]?.message).toContain("Job 正在执行");
-    expect(mounted.confirmations[1]?.message).toContain("活动任务将记为已中断");
+    expect(mounted.confirmations[1]?.message).toContain("仅中断目标工作区的活动任务");
   });
   test("force 删除失败时由 owner 保持错误归属，caller 不二写通用失败状态", async () => {
     snapshot();
@@ -881,7 +882,7 @@ describe("托管工作区删除的完整组确认", () => {
       status: "blocked",
       backend_generation: "generation-1",
       affected_workspace_ids: ["ws-a", "ws-a"],
-      blockers: [{ gateway_id: "gateway-test", workspace_id: "ws-b", kind: "job", resource_id: "job-b", detail: "Job 正在执行" }],
+      blockers: [{ gateway_id: "gateway-test", workspace_id: "ws-a", kind: "job", resource_id: "job-a", detail: "Job 正在执行" }],
     }, "/api/gateway/workspaces/ws-a", null);
     const mounted = mountHook({
       gatewayWorkspaces: members,

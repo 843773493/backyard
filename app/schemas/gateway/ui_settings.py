@@ -192,6 +192,16 @@ class GatewayUIAssetListDTO(BaseModel):
     items: list[GatewayUIAssetDTO] = Field(default_factory=list)
 
 
+class GatewayAuxiliaryWindowDTO(BaseModel):
+    name: str
+    background_asset_id: str | None = None
+
+
+class GatewayAuxiliaryWindowsDTO(BaseModel):
+    gateway_id: str
+    windows: dict[str, GatewayAuxiliaryWindowDTO]
+
+
 class WebUISettingsDTO(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

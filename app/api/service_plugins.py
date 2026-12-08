@@ -13,7 +13,7 @@ from boxteam_plugin_sdk.http import (
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import Secret
 
-from app.api.deps import get_workspace_container
+from app.api.deps import workspace_control_scope
 from app.container import AppContainer
 from app.core.trace_middleware import require_current_gateway_id
 from app.schemas.gateway.plugin_private_inputs import (
@@ -34,6 +34,7 @@ from app.services.infrastructure.config.source_document import (
     set_source_value,
 )
 from configs.plugin_parameters import plugin_parameters
+from configs.plugin_versions import BUNDLED_PLUGIN_VERSION, resolve_plugin_version
 
 router = APIRouter(
     prefix="/api/internal/service-plugins",
@@ -47,7 +48,7 @@ async def workspace_plugin_parameters(
     payload: PluginParameterDeliveryRequest,
     response: Response,
     request_id: Annotated[str, Depends(get_request_id)],
-    container: Annotated[AppContainer, Depends(get_workspace_container)],
+    container: Annotated[AppContainer, Depends(workspace_control_scope)],
 ) -> APIResponse[PluginParameterDelivery]:
     gateway_id = require_current_gateway_id("Workspace 插件启动参数交付")
     service = container.config_service
@@ -74,7 +75,7 @@ async def workspace_plugin_parameters(
 async def workspace_plugin_bindings(
     request: Request,
     request_id: Annotated[str, Depends(get_request_id)],
-    container: Annotated[AppContainer, Depends(get_workspace_container)],
+    container: Annotated[AppContainer, Depends(workspace_control_scope)],
 ) -> APIResponse[WorkspacePluginSnapshot]:
     require_current_gateway_id("Workspace 插件绑定交付")
     backend_id = getattr(request.app.state, "backend_id", None)
@@ -101,7 +102,7 @@ async def workspace_plugin_bindings(
 async def initialize_workspace_plugins(
     payload: WorkspacePluginCreation,
     request_id: Annotated[str, Depends(get_request_id)],
-    container: Annotated[AppContainer, Depends(get_workspace_container)],
+    container: Annotated[AppContainer, Depends(workspace_control_scope)],
 ) -> APIResponse[bool]:
     """只在创建交接中初始化；同一 intent 复用原候选链，绝不覆盖后续编辑。"""
     gateway_id = require_current_gateway_id("Workspace 创建默认插件")
@@ -124,6 +125,12 @@ async def initialize_workspace_plugins(
         if "entries" in plugins.get("runtime", {}):
             return APIResponse(data=True, request_id=request_id)
         entries = [binding.model_dump(mode="json", exclude={"workspace_id"}) for binding in payload.bindings]
+        for entry in entries:
+            if f"{entry['package_id']}/{entry['plugin_id']}" in payload.follow_bundled:
+                version = entry["package_version"]
+                entry["package_version"] = BUNDLED_PLUGIN_VERSION
+                if resolve_plugin_version(entry)["package_version"] != version:
+                    raise HTTPException(409, "发行版本已变更，不能用新版替代未结清创建中的冻结插件版本")
         text = set_source_value(document.jsonc, ("config_version",), service.get_snapshot().to_dict()["config_version"])
         text = set_source_value(text, ("settings", "workspace", "plugins", "runtime", "entries"), entries)
         saved = await service.save_source_edit(source_key=source_key, gateway_id=gateway_id,

@@ -173,7 +173,6 @@ class WorkspaceRuntimeControllerCase:
 def process_boundary(monkeypatch: pytest.MonkeyPatch) -> ProcessBoundary:
     boundary = ProcessBoundary(backend_id=load_or_create_backend_id(get_boxteam_home()))
     monkeypatch.setattr(local_workspace, "resolve_backend_workspace_id", lambda _project, root, **_: boundary.identities[root.resolve()])
-    monkeypatch.setattr("app.gateway.runtime.group_actions.resolve_backend_workspace_id", lambda _project, root, **_: boundary.identities[root.resolve()])
     monkeypatch.setattr(local_workspace, "allocate_local_port", boundary.allocate)
     monkeypatch.setattr(local_workspace, "is_local_port_available", lambda _port: True)
     monkeypatch.setattr(local_workspace, "start_local_backend_process", boundary.start_backend)
@@ -263,7 +262,7 @@ def workspace_runtime_controller_case(tmp_path: Path, managed_backend_factory, p
     async def pending(*_: object, **__: object) -> None:
         return None
 
-    async def listed() -> list[object]:
+    async def listed(*, check_health=True) -> list[object]:
         return []
 
     monkeypatch.setattr(controller, "_runtime_action", runtime_action)
@@ -317,7 +316,7 @@ async def test_reconnect_managed_local_workspace_keeps_stable_id(tmp_path: Path,
     registry.upsert(target)
     single_workspace_graph.publish(registry)
     single_workspace_graph.owner.close()
-    async def listed():
+    async def listed(*, check_health=True):
         return []
     monkeypatch.setattr(registry, "list_dtos", listed)
     await reconnect_gateway_workspace(
@@ -947,8 +946,12 @@ async def test_backend_restart_failure_keeps_old_generation(single_workspace_gra
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mismatch", [None, "backend_id", "missing-backend-id", "generation", "manifest", "pid"])
-async def test_gateway_adopts_matching_workspace_backend(workspace_runtime_controller_case, local_http, mismatch, tmp_path, monkeypatch, windows_process_tree_stub) -> None:
+@pytest.mark.parametrize(("mismatch", "for_shutdown"), [
+    (None, False), ("backend_id", False), ("missing-backend-id", False),
+    ("generation", False), ("manifest", False), ("pid", False),
+    ("unpublished", True), ("generation", True),
+])
+async def test_gateway_adopts_matching_workspace_backend(workspace_runtime_controller_case, local_http, mismatch, tmp_path, monkeypatch, windows_process_tree_stub, for_shutdown) -> None:
     registry = workspace_runtime_controller_case.registry
     graph = workspace_runtime_controller_case.graph
     contract = graph.owner.contract
@@ -972,6 +975,8 @@ async def test_gateway_adopts_matching_workspace_backend(workspace_runtime_contr
             return httpx.Response(200, json={"data": logging_state})
         identity = request.headers["X-BoxTeam-Workspace-Id"]
         requests.append(identity)
+        if mismatch == "unpublished" and identity == UUID_A:
+            return httpx.Response(404)
         payload = {"workspace_id": identity, "status": "ok", "process_id": 43212,
                    "backend_id": read_backend_id(get_boxteam_home()),
                    "backend_generation": contract.generation, "mount_manifest_digest": mounted_workspace_manifest_digest(registry.resolve_backend_mounts(contract))}
@@ -981,20 +986,20 @@ async def test_gateway_adopts_matching_workspace_backend(workspace_runtime_contr
             payload.pop("backend_id")
         elif mismatch == "generation":
             payload["backend_generation"] = "stale"
-        elif mismatch == "manifest":
+        elif mismatch in {"manifest", "unpublished"}:
             payload["mount_manifest_digest"] = "wrong"
         elif mismatch == "pid" and identity == UUID_B:
             payload["process_id"] = 43213
         return httpx.Response(200, json=payload)
     local_http(response)
-    if mismatch is None:
-        adopted = await _adopt_workspace_backend(contract=contract, mounts=registry.resolve_backend_mounts(contract), log_dir=tmp_path / "logs")
+    if mismatch in {None, "unpublished"}:
+        adopted = await _adopt_workspace_backend(contract=contract, mounts=registry.resolve_backend_mounts(contract), log_dir=tmp_path / "logs", for_shutdown=for_shutdown)
         assert adopted.pid == 43212 and requests == [UUID_A, UUID_B]
         assert adopted.log_ownership is ownership
         assert adopted_logs == [logging_state]
     else:
         with pytest.raises(RuntimeError, match="完整组"):
-            await _adopt_workspace_backend(contract=contract, mounts=registry.resolve_backend_mounts(contract), log_dir=tmp_path / "logs")
+            await _adopt_workspace_backend(contract=contract, mounts=registry.resolve_backend_mounts(contract), log_dir=tmp_path / "logs", for_shutdown=for_shutdown)
         assert not adopted_logs
 
 
@@ -1017,6 +1022,20 @@ async def test_managed_runtime_adopts_or_reclaims_persisted_backend_once(single_
     assert single_workspace_graph.owner.adopted is adopt_backend
     if adopt_backend:
         assert single_workspace_graph.owner.contract == previous
+
+
+@pytest.mark.asyncio
+async def test_target_start_recovers_dead_backend_after_unsettled_unmount(workspace_runtime_controller_case) -> None:
+    case = workspace_runtime_controller_case
+    owner = case.graph.owner
+    old = owner.process
+    assert old is not None
+    old.close()
+    owner.sealed_member = UUID_B
+    started = await case.controller.start_managed_backend(UUID_A, request_id="recover-dead-owner")
+    assert started.status == "started" and set(started.affected_workspace_ids) == {UUID_A, UUID_B}
+    assert owner.sealed_member is None and owner.process is not old
+    assert case.runtime_actions == []
 
 
 @pytest.mark.asyncio
@@ -1215,220 +1234,6 @@ async def test_auxiliary_stop_failure_keeps_failed_handle_and_whole_group_intent
     assert set(runtime.processes) == {"auxiliary"}
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("forced", [False, True])
-async def test_empty_desired_releases_owner_once_without_empty_backend(workspace_runtime_controller_case, process_boundary, forced) -> None:
-    registry = workspace_runtime_controller_case.registry
-    graph = workspace_runtime_controller_case.graph
-    controller = workspace_runtime_controller_case.controller
-    runtime_actions = workspace_runtime_controller_case.runtime_actions
-    blockers_by_workspace = workspace_runtime_controller_case.blockers_by_workspace
-    old = graph.owner.process
-    auxiliaries = [handle for runtime in graph.runtimes.values() for handle in runtime.processes.values()]
-    if forced:
-        blockers_by_workspace["00000000-0000-4000-8000-000000000002"] = [{"kind": "job", "resource_id": "job-b", "session_id": "session-b", "status": "running"}]
-    request = graph.group_request.model_copy(update={"desired_workspace_ids": []})
-    method = controller.force_restart_managed_backend if forced else controller.safe_restart_managed_backend
-    result = await method("00000000-0000-4000-8000-000000000001", request_id="empty", group_request=request)
-    assert result.status == "stopped" and result.forced is forced
-    assert set(result.affected_workspace_ids) == {"00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"}
-    assert old.events.count("close:old") == 1 and old.closed
-    assert all(handle.closed for handle in auxiliaries)
-    assert not registry.backend_owners() and not process_boundary.starts
-    assert not graph.owner.unpublished_runtimes
-    for identity in ("00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"):
-        target = registry.resolve(identity)
-        assert not target.desired_running and not target.local_service_urls and not target.backend_url
-        assert not registry.has_runtime(identity) and registry.backend_owner(identity) is None
-    persisted = GatewayWorkspaceRegistry(gateway_id=GATEWAY_ID, storage_path=registry._storage_path)
-    assert not persisted.backend_owners()
-    if forced:
-        assert {identity for identity, path in runtime_actions if path.endswith("/force")} == {"00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"}
-
-
-@pytest.mark.asyncio
-async def test_initiator_can_exit_while_sibling_keeps_unique_owner(workspace_runtime_controller_case, process_boundary) -> None:
-    registry = workspace_runtime_controller_case.registry
-    graph = workspace_runtime_controller_case.graph
-    controller = workspace_runtime_controller_case.controller
-    old = graph.owner.process
-    exiting = list(graph.runtimes["00000000-0000-4000-8000-000000000001"].processes.values())
-    kept = dict(graph.runtimes["00000000-0000-4000-8000-000000000002"].processes)
-    request = graph.group_request.model_copy(update={"desired_workspace_ids": ["00000000-0000-4000-8000-000000000002"]})
-    result = await controller.safe_restart_managed_backend("00000000-0000-4000-8000-000000000001", request_id="exit-initiator", group_request=request)
-    assert result.status == "restarted" and old.closed and len(process_boundary.starts) == 1
-    assert graph.owner.contract.workspace_ids == ("00000000-0000-4000-8000-000000000002",)
-    assert registry.backend_owner("00000000-0000-4000-8000-000000000001") is None
-    assert registry.backend_owner("00000000-0000-4000-8000-000000000002") is graph.owner
-    assert all(handle.closed for handle in exiting)
-    assert graph.runtimes["00000000-0000-4000-8000-000000000002"].processes == kept and all(not handle.closed for handle in kept.values())
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["job", "tool", "background_task"])
-async def test_safe_exit_blockers_preserve_complete_contract_intents_and_auxiliary_services(workspace_runtime_controller_case, process_boundary, kind) -> None:
-    registry = workspace_runtime_controller_case.registry
-    graph = workspace_runtime_controller_case.graph
-    controller = workspace_runtime_controller_case.controller
-    runtime_actions = workspace_runtime_controller_case.runtime_actions
-    lifecycle_states = workspace_runtime_controller_case.lifecycle_states
-    blockers_by_workspace = workspace_runtime_controller_case.blockers_by_workspace
-    contract = graph.owner.contract
-    process = graph.owner.process
-    runtimes = dict(graph.runtimes)
-    auxiliaries = [handle for runtime in runtimes.values() for handle in runtime.processes.values()]
-    blockers_by_workspace["00000000-0000-4000-8000-000000000002"] = [{"kind": kind, "resource_id": "active", "session_id": "session-b", "status": "running"}]
-    result = await controller.safe_restart_managed_backend(
-        "00000000-0000-4000-8000-000000000001", request_id="blocked-exit", group_request=graph.group_request.model_copy(update={"desired_workspace_ids": []}),
-    )
-    assert result.status == "blocked" and result.blockers[0].workspace_id == "00000000-0000-4000-8000-000000000002"
-    assert graph.owner.contract is contract and graph.owner.process is process
-    assert not process.closed and not process_boundary.starts
-    assert all(not handle.closed for handle in auxiliaries)
-    assert all(registry.resolve(identity).desired_running and registry.managed_runtime(identity) is runtime for identity, runtime in runtimes.items())
-    assert set(lifecycle_states.values()) == {"ready"}
-    assert {identity for identity, path in runtime_actions if path.endswith("/cancel")} == {"00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"}
-
-
-@pytest.mark.asyncio
-async def test_default_exit_and_duplicate_mount_identity_reject_before_drain(workspace_runtime_controller_case, process_boundary) -> None:
-    registry = workspace_runtime_controller_case.registry
-    graph = workspace_runtime_controller_case.graph
-    controller = workspace_runtime_controller_case.controller
-    runtime_actions = workspace_runtime_controller_case.runtime_actions
-    registry.resolve("00000000-0000-4000-8000-000000000002").system_default = True
-    with pytest.raises(PermissionError, match="请先将其他工作区设为默认"):
-        await controller.safe_restart_managed_backend(
-            "00000000-0000-4000-8000-000000000001", request_id="default-exit", group_request=graph.group_request.model_copy(update={"desired_workspace_ids": []}),
-        )
-    registry.resolve("00000000-0000-4000-8000-000000000002").system_default = False
-    with pytest.raises(ValueError, match="重复身份"):
-        await controller.safe_restart_managed_backend(
-            "00000000-0000-4000-8000-000000000001", request_id="duplicate", group_request=graph.group_request.model_copy(update={"desired_workspace_ids": [UUID_A, UUID_A]}),
-        )
-    assert not runtime_actions and not process_boundary.starts and not graph.owner.process.closed
-
-
-@pytest.mark.asyncio
-async def test_controlled_delete_requires_group_confirmation_and_preserves_blocked_member(workspace_runtime_controller_case, process_boundary) -> None:
-    registry = workspace_runtime_controller_case.registry
-    graph = workspace_runtime_controller_case.graph
-    controller = workspace_runtime_controller_case.controller
-    runtime_actions = workspace_runtime_controller_case.runtime_actions
-    blockers_by_workspace = workspace_runtime_controller_case.blockers_by_workspace
-    blocked = await controller.remove_managed_workspace("00000000-0000-4000-8000-000000000001", request_id="missing-contract")
-    assert blocked.status == "blocked" and blocked.blockers[0].kind == "backend_group"
-    assert not runtime_actions and not graph.owner.process.closed
-    blockers_by_workspace["00000000-0000-4000-8000-000000000002"] = [{"kind": "job", "resource_id": "job-b", "session_id": "session-b", "status": "running"}]
-    request = graph.group_request.model_copy(update={"desired_workspace_ids": ["00000000-0000-4000-8000-000000000002"]})
-    blocked = await controller.remove_managed_workspace("00000000-0000-4000-8000-000000000001", request_id="safe-delete", group_request=request)
-    assert blocked.status == "blocked" and registry.resolve("00000000-0000-4000-8000-000000000001").desired_running
-    blockers_by_workspace["00000000-0000-4000-8000-000000000002"] = []
-    result = await controller.remove_managed_workspace("00000000-0000-4000-8000-000000000001", request_id="delete", group_request=request)
-    assert result.status == "restarted" and graph.owner.contract.workspace_ids == ("00000000-0000-4000-8000-000000000002",)
-    with pytest.raises(LookupError):
-        registry.resolve("00000000-0000-4000-8000-000000000001")
-    assert len(process_boundary.starts) == 1
-
-
-@pytest.mark.asyncio
-async def test_force_exit_failed_durable_ack_never_closes_owner(workspace_runtime_controller_case, process_boundary, monkeypatch) -> None:
-    graph = workspace_runtime_controller_case.graph
-    controller = workspace_runtime_controller_case.controller
-    runtime_actions = workspace_runtime_controller_case.runtime_actions
-    old = graph.owner.process
-    action = controller._runtime_action
-    async def fail_second(target, path, **kwargs):
-        if target.workspace_id == "00000000-0000-4000-8000-000000000002" and path.endswith("/force"):
-            runtime_actions.append((target.workspace_id, path))
-            raise RuntimeError("00000000-0000-4000-8000-000000000002 durable interrupted 提交失败")
-        return await action(target, path, **kwargs)
-    monkeypatch.setattr(controller, "_runtime_action", fail_second)
-    with pytest.raises(RuntimeError, match="durable interrupted"):
-        await controller.force_restart_managed_backend(
-            "00000000-0000-4000-8000-000000000001", request_id="failed-ack", group_request=graph.group_request.model_copy(update={"desired_workspace_ids": []}),
-        )
-    assert graph.owner.process is old and not old.closed and not process_boundary.starts
-    assert {identity for identity, path in runtime_actions if path.endswith("/force")} == {"00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"}
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["auxiliary", "publication"])
-async def test_exit_failure_recovers_complete_old_group(workspace_runtime_controller_case, process_boundary, monkeypatch, failure) -> None:
-    registry = workspace_runtime_controller_case.registry
-    graph = workspace_runtime_controller_case.graph
-    controller = workspace_runtime_controller_case.controller
-    old_contract = graph.owner.contract
-    auxiliaries = {identity: graph.runtimes[identity].processes["auxiliary"] for identity in old_contract.workspace_ids}
-    if failure == "auxiliary":
-        handle = auxiliaries[UUID_B]
-        original = handle.close
-        attempts = 0
-        def close_once(**kwargs):
-            nonlocal attempts
-            attempts += 1
-            if attempts == 1:
-                raise RuntimeError("auxiliary exit 失败")
-            original(**kwargs)
-        monkeypatch.setattr(handle, "close", close_once)
-    else:
-        original = registry._save
-        def fail_exit(**kwargs):
-            if kwargs.get("backend_contracts") == ():
-                raise RuntimeError("exit publication CAS 失败")
-            return original(**kwargs)
-        monkeypatch.setattr(registry, "_save", fail_exit)
-    with pytest.raises(RuntimeError, match="exit"):
-        await controller.safe_restart_managed_backend(
-            "00000000-0000-4000-8000-000000000001", request_id="recover-exit", group_request=graph.group_request.model_copy(update={"desired_workspace_ids": []}),
-        )
-    assert graph.owner.contract == old_contract and graph.owner.error is None
-    assert len(process_boundary.starts) == 1 and graph.owner.process is process_boundary.handles[-1]
-    assert all(registry.backend_owner(identity) is graph.owner and registry.resolve(identity).desired_running for identity in old_contract.workspace_ids)
-    for identity, auxiliary in auxiliaries.items():
-        assert registry.resolve_service_url(identity, "workspace_api") == old_contract.backend_url
-        expected_processes = {} if auxiliary.closed else {"auxiliary": auxiliary}
-        assert registry.managed_runtime(identity).processes == expected_processes
-    if failure == "auxiliary":
-        assert attempts == 1 and not auxiliaries[UUID_B].closed
-    else:
-        assert all(auxiliary.closed for auxiliary in auxiliaries.values())
-    assert GatewayWorkspaceRegistry(gateway_id=GATEWAY_ID, storage_path=registry._storage_path).backend_owner("00000000-0000-4000-8000-000000000001").contract == old_contract
-
-
-@pytest.mark.asyncio
-async def test_exit_after_stop_releases_contract_without_backend_start(workspace_runtime_controller_case, process_boundary) -> None:
-    registry = workspace_runtime_controller_case.registry
-    graph = workspace_runtime_controller_case.graph
-    controller = workspace_runtime_controller_case.controller
-    await controller.stop_managed_backend("00000000-0000-4000-8000-000000000001", request_id="stop", group_request=graph.group_request)
-    result = await controller.safe_restart_managed_backend(
-        "00000000-0000-4000-8000-000000000001", request_id="exit-stopped", group_request=graph.group_request.model_copy(update={"desired_workspace_ids": []}),
-    )
-    assert result.status == "stopped" and not registry.backend_owners() and not process_boundary.starts
-
-
-@pytest.mark.asyncio
-async def test_exit_commit_observer_error_cannot_restore_released_owner(workspace_runtime_controller_case, process_boundary) -> None:
-    registry = workspace_runtime_controller_case.registry
-    graph = workspace_runtime_controller_case.graph
-    controller = workspace_runtime_controller_case.controller
-    failure = RuntimeError("exit observer 失败")
-    def observer():
-        raise failure
-    registry.add_commit_observer(observer)
-    try:
-        with pytest.raises(RuntimeError) as raised:
-            await controller.safe_restart_managed_backend(
-                "00000000-0000-4000-8000-000000000001", request_id="exit-observer", group_request=graph.group_request.model_copy(update={"desired_workspace_ids": []}),
-            )
-        assert raised.value is failure and not registry.backend_owners() and not process_boundary.starts
-        assert graph.owner.process is None and not graph.owner.unpublished_runtimes
-        assert not GatewayWorkspaceRegistry(gateway_id=GATEWAY_ID, storage_path=registry._storage_path).backend_owners()
-    finally:
-        registry.remove_commit_observer(observer)
-
-
 def test_registry_cannot_bypass_controlled_managed_exit(workspace_runtime_controller_case) -> None:
     registry = workspace_runtime_controller_case.registry
     graph = workspace_runtime_controller_case.graph
@@ -1477,23 +1282,30 @@ def deletion_http_application(workspace_runtime_controller_case, tmp_path, monke
     "/api/gateway/federation/managed-workspaces",
 ])
 async def test_all_delete_http_callers_preserve_typed_blockers_and_consume_force_result(
-    workspace_runtime_controller_case, deletion_http_application, process_boundary, prefix,
+    workspace_runtime_controller_case, deletion_http_application, process_boundary, prefix, monkeypatch,
 ) -> None:
     registry = workspace_runtime_controller_case.registry
     graph = workspace_runtime_controller_case.graph
     runtime_actions = workspace_runtime_controller_case.runtime_actions
     blockers_by_workspace = workspace_runtime_controller_case.blockers_by_workspace
-    request = graph.group_request.model_copy(update={"desired_workspace_ids": ["00000000-0000-4000-8000-000000000002"]}).model_dump(mode="json")
-    blockers_by_workspace["00000000-0000-4000-8000-000000000002"] = [{"kind": "job", "resource_id": "job-b", "session_id": "session-b", "status": "running"}]
+    request = graph.group_request.model_dump(mode="json")
+    blockers_by_workspace[UUID_A] = [{"kind": "job", "resource_id": "job-a", "session_id": "session-a", "status": "running"}]
+    controller = workspace_runtime_controller_case.controller
+    requests = []
+    async def membership(owner, contract, workspace_id, *, adding, request_id):
+        assert owner is graph.owner and not adding
+        assert contract.workspace_ids == (UUID_B,)
+        requests.append((workspace_id, request_id))
+    monkeypatch.setattr(controller, "_request_membership", membership)
     before = graph.owner.contract
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=deletion_http_application), base_url="http://gateway") as client:
-        response = await client.request("DELETE", f"{prefix}/00000000-0000-4000-8000-000000000001", json=request, headers={"X-Request-ID": "delete-blocked"})
+        response = await client.request("DELETE", f"{prefix}/00000000-0000-4000-8000-000000000001", headers={"X-Request-ID": "delete-blocked"})
         assert response.status_code == 409, response.text
         detail = response.json()["detail"]
         assert detail["status"] == "blocked" and detail["backend_generation"] == before.generation
-        assert set(detail["affected_workspace_ids"]) == {"00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"}
-        assert detail["blockers"][0]["workspace_id"] == "00000000-0000-4000-8000-000000000002"
-        assert detail["blockers"][0]["resource_id"] == "job-b"
+        assert detail["affected_workspace_ids"] == [UUID_A]
+        assert detail["blockers"][0]["workspace_id"] == UUID_A
+        assert detail["blockers"][0]["resource_id"] == "job-a"
         assert {item["workspace_id"] for item in detail["workspaces"]["items"]} == {"00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"}
         assert response.headers["X-Request-ID"] == "delete-blocked"
         assert registry.backend_owner("00000000-0000-4000-8000-000000000001") is graph.owner and graph.owner.contract is before
@@ -1503,8 +1315,9 @@ async def test_all_delete_http_callers_preserve_typed_blockers_and_consume_force
         result = response.json()
         assert response.headers["X-Request-ID"] == result["request_id"] == "delete-forced"
         assert [item["workspace_id"] for item in result["data"]["items"]] == ["00000000-0000-4000-8000-000000000002"]
-    assert graph.owner.contract.workspace_ids == ("00000000-0000-4000-8000-000000000002",) and len(process_boundary.starts) == 1
-    assert {identity for identity, path in runtime_actions if path.endswith("/force")} == {"00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"}
+    assert graph.owner.contract.workspace_ids == ("00000000-0000-4000-8000-000000000002",) and not process_boundary.starts
+    assert {identity for identity, _ in runtime_actions} == {UUID_A}
+    assert requests == [(UUID_A, "delete-forced")]
     reopened = GatewayWorkspaceRegistry(gateway_id=GATEWAY_ID, storage_path=registry._storage_path, state_store=registry._state_store)
     assert reopened.active_workspace == (GATEWAY_ID, UUID_B) and reopened.backend_owner("00000000-0000-4000-8000-000000000002").contract == graph.owner.contract
     assert {item["workspace_id"] for item in registry._state_store.load_workspace_registry()["targets"]} == {"00000000-0000-4000-8000-000000000002"}
@@ -1515,7 +1328,7 @@ async def test_all_delete_http_callers_preserve_typed_blockers_and_consume_force
 
 
 @pytest.mark.asyncio
-async def test_delete_rejects_unrelated_desired_set_before_any_drain(workspace_runtime_controller_case, deletion_http_application) -> None:
+async def test_delete_rejects_retired_desired_set_before_any_drain(workspace_runtime_controller_case, deletion_http_application) -> None:
     registry = workspace_runtime_controller_case.registry
     graph = workspace_runtime_controller_case.graph
     runtime_actions = workspace_runtime_controller_case.runtime_actions
@@ -1525,7 +1338,7 @@ async def test_delete_rejects_unrelated_desired_set_before_any_drain(workspace_r
     assert response.status_code == 409
     assert response.json()["detail"] == (
         "工作区删除失败: stage=workspace_remove, error=ValueError, "
-        "reason=删除成员的 desired_workspace_ids 必须精确等于其余完整成员"
+        "reason=不再支持整组变更成员，请通过逐工作区启动或停止操作"
     )
     assert not runtime_actions and not graph.owner.process.closed and registry.resolve("00000000-0000-4000-8000-000000000001").desired_running
 
@@ -1543,11 +1356,11 @@ async def test_delete_force_failed_backend_ack_reports_detail_and_keeps_unique_p
     graph = workspace_runtime_controller_case.graph
     controller = workspace_runtime_controller_case.controller
     old = graph.owner.process
-    request = graph.group_request.model_copy(update={"desired_workspace_ids": ["00000000-0000-4000-8000-000000000002"]}).model_dump(mode="json")
+    request = graph.group_request.model_dump(mode="json")
     action = controller._runtime_action
     async def failed_ack(target, path, **kwargs):
-        if target.workspace_id == "00000000-0000-4000-8000-000000000002" and path.endswith("/force"):
-            raise httpx.ConnectError("00000000-0000-4000-8000-000000000002 durable ack 连接断开")
+        if target.workspace_id == UUID_A and path.endswith("/force"):
+            raise httpx.ConnectError("00000000-0000-4000-8000-000000000001 durable ack 连接断开")
         return await action(target, path, **kwargs)
     monkeypatch.setattr(controller, "_runtime_action", failed_ack)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=deletion_http_application), base_url="http://gateway") as client:
@@ -1555,7 +1368,7 @@ async def test_delete_force_failed_backend_ack_reports_detail_and_keeps_unique_p
     assert response.status_code == 502, response.text
     assert response.json()["detail"] == (
         "工作区删除失败: stage=workspace_remove, error=ConnectError, "
-        "reason=00000000-0000-4000-8000-000000000002 durable ack 连接断开"
+        "reason=00000000-0000-4000-8000-000000000001 durable ack 连接断开"
     )
     assert graph.owner.process is old and not old.closed and not process_boundary.starts
     assert registry.backend_owner("00000000-0000-4000-8000-000000000001") is graph.owner and registry.resolve("00000000-0000-4000-8000-000000000001").desired_running
@@ -1591,7 +1404,7 @@ async def test_stopped_delete_http_preserves_offline_contract_then_starts_only_r
     runtime_actions = stopped_workspace_runtime_controller_case.runtime_actions
     previous = graph.owner.contract
     stale = graph.group_request
-    request = stale.model_copy(update={"desired_workspace_ids": ["00000000-0000-4000-8000-000000000002"]}).model_dump(mode="json")
+    request = stale.model_dump(mode="json")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=deletion_http_application), base_url="http://gateway") as client:
         response = await client.request("DELETE", f"{prefix}/00000000-0000-4000-8000-000000000001?force={str(forced).lower()}", json=request)
     assert response.status_code == 200, response.text
@@ -1629,41 +1442,6 @@ async def test_stopped_delete_http_preserves_offline_contract_then_starts_only_r
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("controller_registry_store", [True], indirect=True)
-async def test_stopped_member_exit_keeps_registration_without_restarting_backend(stopped_workspace_runtime_controller_case, process_boundary) -> None:
-    registry = stopped_workspace_runtime_controller_case.registry
-    graph = stopped_workspace_runtime_controller_case.graph
-    controller = stopped_workspace_runtime_controller_case.controller
-    runtime_actions = stopped_workspace_runtime_controller_case.runtime_actions
-    previous = graph.owner.contract
-    result = await controller.safe_restart_managed_backend(
-        "00000000-0000-4000-8000-000000000001", request_id="offline-exit", group_request=graph.group_request.model_copy(update={"desired_workspace_ids": ["00000000-0000-4000-8000-000000000002"]}),
-    )
-    assert result.status == "stopped" and result.affected_workspace_ids == ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"]
-    assert graph.owner.contract.generation != previous.generation and graph.owner.contract.members == (previous.members[1],)
-    assert registry.backend_owner("00000000-0000-4000-8000-000000000001") is None and registry.backend_owner("00000000-0000-4000-8000-000000000002") is graph.owner
-    assert registry.resolve("00000000-0000-4000-8000-000000000001").backend_url == "" and not registry.resolve("00000000-0000-4000-8000-000000000001").local_service_urls
-    assert all(not registry.resolve(identity).desired_running and registry.resolve(identity).runtime_lease_id is None for identity in previous.workspace_ids)
-    assert all(item.status == "offline" for item in await GatewayWorkspaceRegistry.list_dtos(registry, check_health=False))
-    assert not process_boundary.starts and not runtime_actions
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("controller_registry_store", [True], indirect=True)
-async def test_stopped_same_member_set_preserves_generation(stopped_workspace_runtime_controller_case, process_boundary) -> None:
-    graph = stopped_workspace_runtime_controller_case.graph
-    controller = stopped_workspace_runtime_controller_case.controller
-    runtime_actions = stopped_workspace_runtime_controller_case.runtime_actions
-    previous = graph.owner.contract
-    result = await controller.safe_restart_managed_backend(
-        "00000000-0000-4000-8000-000000000001", request_id="same-offline-set", group_request=graph.group_request.model_copy(update={"desired_workspace_ids": ["00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000001"]}),
-    )
-    assert result.status == "stopped" and graph.owner.contract == previous
-    assert graph.owner.contract.generation == previous.generation and graph.owner.process is None
-    assert not process_boundary.starts and not runtime_actions
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("controller_registry_store", [True], indirect=True)
 @pytest.mark.parametrize("invalid", ["generation", "current", "desired", "default", "attached", "uuid", "root"])
 async def test_stopped_delete_preflight_keeps_complete_old_contract(
     stopped_workspace_runtime_controller_case, process_boundary, monkeypatch, invalid,
@@ -1674,7 +1452,7 @@ async def test_stopped_delete_preflight_keeps_complete_old_contract(
     runtime_actions = stopped_workspace_runtime_controller_case.runtime_actions
     previous = graph.owner.contract
     target = registry.resolve("00000000-0000-4000-8000-000000000001")
-    request = graph.group_request.model_copy(update={"desired_workspace_ids": ["00000000-0000-4000-8000-000000000002"]})
+    request = graph.group_request
     exception, message = ValueError, "陈旧"
     if invalid == "generation":
         request = request.model_copy(update={"expected_backend_generation": "stale"})
@@ -1683,7 +1461,7 @@ async def test_stopped_delete_preflight_keeps_complete_old_contract(
         message = "精确匹配"
     elif invalid == "desired":
         request = request.model_copy(update={"desired_workspace_ids": []})
-        message = "其余完整成员"
+        message = "不再支持整组变更成员"
     elif invalid == "default":
         monkeypatch.setattr(target, "system_default", True)
         exception, message = PermissionError, "请先将其他工作区设为默认"
@@ -1705,7 +1483,7 @@ async def test_stopped_delete_preflight_keeps_complete_old_contract(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("controller_registry_store", [True], indirect=True)
-async def test_stopped_delete_safe_blocks_route_references_and_force_waits_for_full_union(
+async def test_stopped_delete_safe_blocks_target_routes_and_force_waits_for_release(
     stopped_workspace_runtime_controller_case, process_boundary,
 ) -> None:
     registry = stopped_workspace_runtime_controller_case.registry
@@ -1713,24 +1491,24 @@ async def test_stopped_delete_safe_blocks_route_references_and_force_waits_for_f
     controller = stopped_workspace_runtime_controller_case.controller
     runtime_actions = stopped_workspace_runtime_controller_case.runtime_actions
     previous = graph.owner.contract
-    request = graph.group_request.model_copy(update={"desired_workspace_ids": ["00000000-0000-4000-8000-000000000002"]})
+    request = graph.group_request
     streams = {"00000000-0000-4000-8000-000000000001": False, "00000000-0000-4000-8000-000000000002": True}
     leases = {identity: registry.acquire_route_reference(identity, streaming=streaming) for identity, streaming in streams.items()}
     async def release_invalidated() -> None:
-        await asyncio.gather(*(lease.invalidated.wait() for lease in leases.values()))
+        await leases[UUID_A].invalidated.wait()
         assert graph.owner.contract is previous and not runtime_actions and not process_boundary.starts
-        for identity, streaming in streams.items():
-            registry.release_route_reference(leases[identity], streaming=streaming)
+        registry.release_route_reference(leases[UUID_A], streaming=False)
     release = None
     try:
         blocked = await controller.remove_managed_workspace("00000000-0000-4000-8000-000000000001", request_id="offline-blocked", group_request=request)
-        assert blocked.status == "blocked" and {(item.workspace_id, item.kind) for item in blocked.blockers} == {("00000000-0000-4000-8000-000000000001", "proxy_request"), ("00000000-0000-4000-8000-000000000002", "proxy_stream")}
+        assert blocked.status == "blocked" and {(item.workspace_id, item.kind) for item in blocked.blockers} == {(UUID_A, "proxy_request")}
         assert graph.owner.contract is previous and not any(lease.invalidated.is_set() for lease in leases.values())
         release = asyncio.create_task(release_invalidated())
         result = await controller.remove_managed_workspace("00000000-0000-4000-8000-000000000001", request_id="offline-force", force=True, group_request=request)
         await release
         assert result.status == "stopped" and result.forced
-        assert {item.workspace_id for item in result.blockers} == set(streams)
+        assert {item.workspace_id for item in result.blockers} == {UUID_A}
+        assert not leases[UUID_B].invalidated.is_set()
         assert graph.owner.contract.workspace_ids == ("00000000-0000-4000-8000-000000000002",) and graph.owner.process is None
         assert not process_boundary.starts and not runtime_actions
     finally:
@@ -1751,12 +1529,12 @@ async def test_stopped_force_unreleased_route_keeps_old_generation_and_registrat
     runtime_actions = stopped_workspace_runtime_controller_case.runtime_actions
     controller._connection_drain_timeout_seconds = 0.005
     previous = graph.owner.contract
-    lease = registry.acquire_route_reference("00000000-0000-4000-8000-000000000002", streaming=True)
+    lease = registry.acquire_route_reference(UUID_A, streaming=True)
     try:
         with pytest.raises(RuntimeError, match="旧路由引用未释放"):
             await controller.remove_managed_workspace(
                 "00000000-0000-4000-8000-000000000001", request_id="offline-route-timeout", force=True,
-                group_request=graph.group_request.model_copy(update={"desired_workspace_ids": ["00000000-0000-4000-8000-000000000002"]}),
+                group_request=graph.group_request,
             )
         assert lease.invalidated.is_set() and graph.owner.contract is previous
         assert registry.resolve("00000000-0000-4000-8000-000000000001").connection_error and not registry.resolve("00000000-0000-4000-8000-000000000001").desired_running
@@ -1768,7 +1546,7 @@ async def test_stopped_force_unreleased_route_keeps_old_generation_and_registrat
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("controller_registry_store", [True], indirect=True)
-@pytest.mark.parametrize("failure_kind", ["remaining_auxiliary", "unpublished", "cas"])
+@pytest.mark.parametrize("failure_kind", ["exiting_auxiliary", "unpublished", "cas"])
 async def test_stopped_delete_cleanup_or_cas_failure_preserves_old_contract_then_retries(
     workspace_runtime_controller_case, process_boundary, monkeypatch, failure_kind,
 ) -> None:
@@ -1779,8 +1557,8 @@ async def test_stopped_delete_cleanup_or_cas_failure_preserves_old_contract_then
     previous = graph.owner.contract
     failure = RuntimeError(f"offline-{failure_kind}-failure")
     failed_handle = None
-    if failure_kind == "remaining_auxiliary":
-        failed_handle = graph.runtimes["00000000-0000-4000-8000-000000000002"].processes["auxiliary"]
+    if failure_kind == "exiting_auxiliary":
+        failed_handle = graph.runtimes[UUID_A].processes["auxiliary"]
         failed_handle.failure = failure
         with pytest.raises(RuntimeError, match="成员辅助服务关闭失败"):
             await controller.stop_managed_backend("00000000-0000-4000-8000-000000000001", request_id="partial-stop", group_request=graph.group_request)
@@ -1800,15 +1578,15 @@ async def test_stopped_delete_cleanup_or_cas_failure_preserves_old_contract_then
         monkeypatch.setattr(registry, "_save", fail_candidate)
     targets = {identity: registry.resolve(identity) for identity in previous.workspace_ids}
     leases = {identity: target.runtime_lease_id for identity, target in targets.items()}
-    request = graph.group_request.model_copy(update={"desired_workspace_ids": ["00000000-0000-4000-8000-000000000002"]})
+    request = graph.group_request
     try:
         with pytest.raises(RuntimeError, match=f"offline-{failure_kind}-failure"):
             await controller.remove_managed_workspace("00000000-0000-4000-8000-000000000001", request_id="offline-failed", group_request=request)
         assert graph.owner.contract is previous and graph.owner.process is None
         assert all(registry.resolve(identity) is target and not target.desired_running and target.runtime_lease_id == leases[identity] for identity, target in targets.items())
         assert GatewayWorkspaceRegistry(gateway_id=GATEWAY_ID, storage_path=registry._storage_path, state_store=registry._state_store).backend_owner("00000000-0000-4000-8000-000000000001").contract == previous
-        if failure_kind == "remaining_auxiliary":
-            assert registry.managed_runtime("00000000-0000-4000-8000-000000000002") is graph.runtimes["00000000-0000-4000-8000-000000000002"] and not failed_handle.closed
+        if failure_kind == "exiting_auxiliary":
+            assert registry.managed_runtime(UUID_A) is graph.runtimes[UUID_A] and not failed_handle.closed
         if failure_kind == "unpublished":
             assert graph.owner.unpublished_runtimes["00000000-0000-4000-8000-000000000001"].processes["auxiliary"] is failed_handle
         assert not process_boundary.starts and not runtime_actions
@@ -1863,8 +1641,6 @@ async def test_group_failure_facts_reach_http_sqlite_and_original_retry(
         elif fault == "stop":
             failed_handle.failure = primary
         else:
-            request["desired_workspace_ids"] = ["00000000-0000-4000-8000-000000000002"]
-
             def reject_candidate(**options):
                 contracts = options.get("backend_contracts")
                 if contracts is not None and any(contract.workspace_ids == ("00000000-0000-4000-8000-000000000002",) for contract in contracts):
@@ -1890,12 +1666,16 @@ async def test_group_failure_facts_reach_http_sqlite_and_original_retry(
         assert "error=RuntimeError" in response.json()["detail"]
         assert ("diagnostic_sink_error=OSError" in response.json()["detail"]) is sink_fails
         assert graph.owner.contract is previous and graph.owner.process is None
-        assert graph.owner.error and str(primary) in graph.owner.error
-        assert all(registry.resolve(member_id).connection_error == graph.owner.error for member_id in previous.workspace_ids)
+        recorded = registry.resolve(UUID_A).connection_error
+        assert recorded and str(primary) in recorded
+        if fault == "offline-exit":
+            assert graph.owner.error is None and registry.resolve(UUID_B).connection_error is None
+        else:
+            assert all(registry.resolve(member_id).connection_error == graph.owner.error for member_id in previous.workspace_ids)
         if fault == "start":
             assert "stage=backend_start" in graph.owner.error
         elif fault == "offline-exit":
-            assert "stage=backend_stopped_exit" in graph.owner.error
+            assert "stage=backend_stopped_exit" in recorded
         else:
             assert "stage=backend_group_action" in graph.owner.error
         if not sink_fails:
@@ -1916,11 +1696,12 @@ async def test_group_failure_facts_reach_http_sqlite_and_original_retry(
         assert stored_failure is not None
         stored_targets = stored_failure["targets"]
         assert isinstance(stored_targets, list)
-        assert all(target["connection_error"] == graph.owner.error for target in stored_targets)
+        assert {target["workspace_id"]: target["connection_error"] for target in stored_targets} == {UUID_A: recorded, UUID_B: graph.owner.error}
         cold = GatewayWorkspaceRegistry(gateway_id=GATEWAY_ID, storage_path=registry._storage_path, state_store=controller_registry_store)
         cold_owner = cold.backend_owner("00000000-0000-4000-8000-000000000001")
         assert cold_owner is not None and cold_owner.contract == previous
-        assert all(cold.resolve(member_id).connection_error == graph.owner.error for member_id in previous.workspace_ids)
+        assert cold.resolve(UUID_A).connection_error == recorded
+        assert cold.resolve(UUID_B).connection_error == graph.owner.error
         assert len(process_boundary.starts) == (2 if fault == "restart" else 1 if fault == "start" else 0)
         assert all(handle.closed for handle in process_boundary.handles)
         # 修复原边界，再从原公开入口重试，不能手工清掉owner.error或写入成功状态。
@@ -2045,7 +1826,7 @@ async def test_stopped_delete_commit_observer_error_keeps_new_offline_authority(
         with pytest.raises(RuntimeError) as raised:
             await controller.remove_managed_workspace(
                 "00000000-0000-4000-8000-000000000001", request_id="offline-observer",
-                group_request=graph.group_request.model_copy(update={"desired_workspace_ids": ["00000000-0000-4000-8000-000000000002"]}),
+                group_request=graph.group_request,
             )
         assert raised.value is failure and graph.owner.contract.generation != previous.generation
         assert graph.owner.contract.members == (previous.members[1],) and graph.owner.process is None and graph.owner.error is None
@@ -2138,7 +1919,7 @@ async def test_stopped_delete_sqlite_atomically_detaches_other_owner_child_witho
     previous_other = registry.resolve(other.workspace_id)
     result = await controller.remove_managed_workspace(
         "00000000-0000-4000-8000-000000000001", request_id="sqlite-exact-delete",
-        group_request=graph.group_request.model_copy(update={"desired_workspace_ids": ["00000000-0000-4000-8000-000000000002"]}),
+        group_request=graph.group_request,
     )
     assert result.status == "stopped" and graph.owner.contract.workspace_ids == ("00000000-0000-4000-8000-000000000002",)
     assert registry.resolve(other.workspace_id) == replace(previous_other, parent_workspace=None)
@@ -2175,7 +1956,7 @@ async def test_stopped_delete_sqlite_real_cas_failure_preserves_complete_old_aut
     with pytest.raises(RuntimeError, match="CAS") as raised:
         await controller.remove_managed_workspace(
             "00000000-0000-4000-8000-000000000001", request_id="sqlite-real-cas",
-            group_request=graph.group_request.model_copy(update={"desired_workspace_ids": ["00000000-0000-4000-8000-000000000002"]}),
+            group_request=graph.group_request,
         )
     assert graph.owner.contract is previous and graph.owner.process is None
     assert registry._state_store.load_workspace_registry() == committed
@@ -2255,16 +2036,21 @@ async def test_admin_revocation_is_checked_before_delete_side_effects(
     graph = workspace_runtime_controller_case.graph
     runtime_actions = workspace_runtime_controller_case.runtime_actions
     app, headers = paired_deletion_http_application
+    workspace_runtime_controller_case.blockers_by_workspace[UUID_A] = [
+        {"kind": "job", "resource_id": "busy", "session_id": "session-a", "status": "running"},
+    ]
     policy = app.state.federation_policy_store
     policy.publish({"rules": [{"capability": "managed_workspace_admin", "effect": "allow", "principal_ref": principal_ref_for_gateway("peer")}]})
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://target") as client:
         blocked = await client.delete("/api/gateway/federation/managed-workspaces/00000000-0000-4000-8000-000000000001", headers=headers)
         assert blocked.status_code == 409
+        assert blocked.json()["detail"]["blockers"][0]["resource_id"] == "busy"
         before = registry._storage_path.read_bytes()
+        actions_before = list(runtime_actions)
         policy.publish({"rules": []})
         denied = await client.delete("/api/gateway/federation/managed-workspaces/00000000-0000-4000-8000-000000000001", headers=headers)
     assert denied.status_code == 403 and registry._storage_path.read_bytes() == before
-    assert not runtime_actions and not graph.owner.process.closed and not process_boundary.starts
+    assert runtime_actions == actions_before and not graph.owner.process.closed and not process_boundary.starts
 
 
 @pytest.mark.parametrize("action", ["restart-safe", "restart-force"])

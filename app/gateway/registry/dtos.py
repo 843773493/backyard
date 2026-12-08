@@ -9,7 +9,6 @@ from urllib.parse import urlparse
 import httpx
 
 from app.core.failures import failure_detail
-from app.core.mounted_workspaces import mounted_workspace_manifest_digest
 from app.gateway.runtime.local_workspace import validate_workspace_health_identity
 from app.schemas.gateway.config import GatewayConfigReloadStatusDTO
 from app.schemas.gateway.search import GatewaySearchWorkspaceOwnerDTO
@@ -23,8 +22,6 @@ from app.schemas.gateway.workspaces import (
 from .core import WorkspaceKey, WorkspaceTarget
 
 if TYPE_CHECKING:
-    from app.gateway.runtime.managed_backend import ManagedBackendContract
-
     from . import GatewayWorkspaceRegistry
 
 
@@ -48,20 +45,7 @@ class RegistryDtosMixin:
             for owner, contract in backend_owners
             for workspace_id in contract.workspace_ids
         }
-        backend_mount_digests: dict[str, str] = {}
         workspace_health_rejected: set[WorkspaceKey] = set()
-
-        def expected_backend_mount_digest(
-            contract: ManagedBackendContract,
-        ) -> str:
-            digest = backend_mount_digests.get(contract.owner_id)
-            if digest is None:
-                mounts = cast("GatewayWorkspaceRegistry", self).resolve_backend_mounts(
-                    contract
-                )
-                digest = mounted_workspace_manifest_digest(mounts)
-                backend_mount_digests[contract.owner_id] = digest
-            return digest
 
         # 纯登记读取不创建 HTTP/TLS 客户端；健康检查的同步 TLS 初始化也不阻塞事件循环。
         async with (
@@ -101,7 +85,12 @@ class RegistryDtosMixin:
                     or f"工作区运行时尚未连接: {target.workspace_id}"
                 )
                 backend_url: str | None = None
-                if backend_owner is not None and not check_health:
+                if backend_owner is not None and backend_owner.sealed_member == target.workspace_id:
+                    status = "offline"
+                    workspace_service_status = "unavailable"
+                    workspace_service_error = "工作区正在卸载，尚未结算"
+                    backend_url = None
+                if backend_owner is not None and (not check_health or backend_owner.editing_member is not None):
                     try:
                         backend_owner.assert_healthy()
                     except RuntimeError as error:
@@ -111,7 +100,11 @@ class RegistryDtosMixin:
                             error, stage="backend_runtime_health",
                             label=f"Backend 运行检查失败: owner={backend_contract.owner_id}",
                         )
-                if client is not None:
+                if client is not None and (
+                    backend_owner is None or (
+                        backend_owner.editing_member is None and backend_owner.sealed_member != target.workspace_id
+                    )
+                ):
                     try:
                         if backend_owner is not None:
                             backend_owner.assert_healthy()
@@ -130,15 +123,15 @@ class RegistryDtosMixin:
                             health_payload = validate_workspace_health_identity(
                                 response.json(), target.workspace_id,
                             )
-                            if backend_owner is not None and (
+                            # 完整集合证明只在原 owner 的变更回执和进程切换中校验。
+                            # 普通健康响应可能采到已撤销、未发布的成员。
+                            if backend_contract is not None and (
                                 health_payload.get("backend_generation")
                                 != backend_contract.generation
-                                or health_payload.get("mount_manifest_digest")
-                                != expected_backend_mount_digest(backend_contract)
                                 or health_payload.get("status") != "ok"
                             ):
                                 raise RuntimeError(
-                                    "managed Backend 完整组健康证明不匹配"
+                                    "managed Backend 健康状态或 generation 不匹配"
                                 )
                             status = "ready"
                             workspace_service_status = "ready"
@@ -166,11 +159,7 @@ class RegistryDtosMixin:
                             label=f"工作区健康检查失败: workspace_id={target.workspace_id}",
                         )
                 config_reload = GatewayConfigReloadStatusDTO()
-                if client is not None and workspace_service_status == "ready":
-                    if backend_url is None:
-                        raise RuntimeError(
-                            f"工作区健康检查已通过但缺少后端地址: {target.workspace_id}"
-                        )
+                if client is not None and backend_url is not None and workspace_service_status == "ready":
                     try:
                         config_response = await client.get(
                             f"{backend_url.rstrip('/')}/api/v1/config/reload-status",
@@ -299,6 +288,7 @@ class RegistryDtosMixin:
                     # 切换期间的探针失败只作为本次响应事实；旧快照也不能污染新合同。
                     if (
                         owner.contract is contract and not owner.lock.locked()
+                        and owner.sealed_member is None and owner.unsettled_mount is None
                         and owner.process is not None and owner.error != error
                     ):
                         self.mark_backend_error(owner, error)

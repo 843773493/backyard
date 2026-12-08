@@ -307,6 +307,58 @@ async def test_ndjson_invalidation_interrupts_pending_write_and_releases_lease(
 
 
 @pytest.mark.asyncio
+async def test_realtime_cancel_waits_for_upstream_read_cleanup_before_releasing_lease(
+    registry: GatewayWorkspaceRegistry,
+) -> None:
+    read_pending, closing, finish, closed = (asyncio.Event() for _ in range(4))
+
+    class PendingStream(_StreamingResponse):
+        async def aiter_bytes(self) -> AsyncIterator[bytes]:
+            yield b'{"type":"heartbeat"}\n'
+            read_pending.set()
+            try:
+                await asyncio.Future()
+            finally:
+                closing.set()
+                await finish.wait()
+                closed.set()
+
+    upstream = PendingStream()
+    upstream.headers["content-type"] = "application/x-ndjson"
+    lease = registry.acquire_route_reference(WORKSPACE_ID, streaming=True)
+    response = ProxyStreamingResponse(
+        _stream_proxy_response(cast(httpx.Response, upstream), lease,
+                               lambda: registry.release_route_reference(lease, streaming=True)),
+        media_type="application/x-ndjson",
+    )
+
+    async def receive():
+        await asyncio.Future()
+
+    async def send(_message):
+        return None
+
+    serving = asyncio.create_task(response({"type": "http", "asgi": {"spec_version": "2.3"}}, receive, send))
+    try:
+        async with asyncio.timeout(2):
+            await read_pending.wait()
+            serving.cancel()
+            await closing.wait()
+            # 实时 unsubscribe 后可能同时关闭 WebSocket；两个取消不能中断上游的关闭。
+            serving.cancel()
+            await asyncio.sleep(0)
+            assert registry.route_reference_counts(WORKSPACE_ID) == (0, 1)
+            finish.set()
+            with pytest.raises(asyncio.CancelledError):
+                await serving
+    finally:
+        finish.set()
+        await asyncio.gather(serving, return_exceptions=True)
+    assert closed.is_set() and upstream.closed
+    assert registry.route_reference_counts(WORKSPACE_ID) == (0, 0)
+
+
+@pytest.mark.asyncio
 async def test_binary_proxy_forwards_chunks_and_closes_upstream() -> None:
     response = _StreamingResponse()
     stream = UpstreamResponseBody(cast(httpx.Response, response))

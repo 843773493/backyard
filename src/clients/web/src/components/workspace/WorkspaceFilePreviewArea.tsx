@@ -13,6 +13,7 @@ import NodeDebugBreakpointGutter, {
 } from "../nodeDebug/NodeDebugBreakpointGutter";
 import WorkspaceMarkdownPreview from "./preview/WorkspaceMarkdownPreview";
 import WorkspaceCodePreview from "./preview/WorkspaceCodePreview";
+import TooltipButton from "../overlays/TooltipButton";
 import { useResourceAppearance } from "../../hooks/workspace/useResourceAppearance";
 import { useTerminalFrameObservation } from "../../hooks/workspace/useTerminalFrameObservation";
 
@@ -74,6 +75,7 @@ interface WorkspaceFilePreviewAreaProps {
   onCancelEdit: () => void;
   onSaveEdit: () => Promise<void>;
   onOpenWorkspacePath: (path: string, fragment?: string) => Promise<void>;
+  onOpenInEditor?: (path: string, selection: WorkspaceFileSelection | null) => void;
   onClose?: () => void;
   debugMode?: boolean;
   debugExecutionPath?: string | null;
@@ -165,6 +167,7 @@ export default function WorkspaceFilePreviewArea({
   onCancelEdit,
   onSaveEdit,
   onOpenWorkspacePath,
+  onOpenInEditor,
   onClose,
   debugMode = false,
   debugExecutionPath = null,
@@ -208,6 +211,8 @@ export default function WorkspaceFilePreviewArea({
     (!activeTab || activeTab.previewType === "file-placeholder");
   const editingActiveFile = activeTab?.previewType === "file" &&
     editingPath === activeTab.path;
+  const editorBlocked = (editingActiveFile && hasUnsavedEdit) ||
+    (savingPath !== null && savingPath === activeTab?.path);
   const activeEditorContent = activeTab?.previewType === "file"
     ? editingActiveFile ? draftContent : activeTab.content
     : "";
@@ -320,6 +325,16 @@ export default function WorkspaceFilePreviewArea({
                   </button>
                 </>
               ) : null}
+              {onOpenInEditor ? (
+                <TooltipButton type="button"
+                  aria-label={t("workspace.preview.openInEditor")}
+                  aria-disabled={editorBlocked}
+                  tooltip={t(editorBlocked ? "workspace.preview.finishEditBeforeOpening" : "workspace.preview.openInEditor")}
+                  onClick={() => { if (!editorBlocked) onOpenInEditor(activeTab.path, activeTab.selection); }}
+                >
+                  <span className="codicon codicon-split-horizontal" aria-hidden="true" />
+                </TooltipButton>
+              ) : null}
             </div>
           </div>
         ) : null}
@@ -378,7 +393,6 @@ export default function WorkspaceFilePreviewArea({
               language={activeTab.language}
               readOnly={!editingActiveFile}
               selection={activeTab.selection}
-              onBeginEdit={() => onBeginEdit(activeTab.path)}
               onChange={onDraftChange}
               onSave={() => {
                 if (hasUnsavedEdit && savingPath !== activeTab.path) void onSaveEdit();

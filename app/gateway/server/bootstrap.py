@@ -32,6 +32,7 @@ from app.gateway.remote_gateway import (
     reconnect_remote_gateway,
 )
 from app.gateway.runtime.local_workspace import (
+    settle_backend_before_consolidation,
     start_managed_backend_runtime,
     wait_for_workspace_health,
 )
@@ -40,8 +41,7 @@ from app.gateway.runtime.managed_backend import (
     ManagedBackendMember,
     ManagedBackendOwner,
 )
-from app.gateway.runtime.service_plugins.runtime import workspace_default_bindings
-from app.schemas.gateway.service_plugin_workspace import WorkspacePluginCreation
+from app.gateway.runtime.service_plugins.runtime import freeze_workspace_plugin_defaults
 
 logger = logging.getLogger(__name__)
 
@@ -149,10 +149,23 @@ async def _restore_managed_local_runtimes(
             contract: ManagedBackendContract | None = None
             try:
                 await run_sync_shielded(owner.close)
+                unavailable = {}
+                if not preserve_existing_managed_runtimes:
+                    for member_id in ids:
+                        root = registry.local_workspace_root(member_id)
+                        try:
+                            await asyncio.to_thread(root.stat)
+                        except FileNotFoundError as error:
+                            unavailable[member_id] = failure_detail(
+                                error, stage="backend_restore", label=f"工作区根目录不存在: {root}",
+                            )
+                restoring = replace(owner.contract, members=tuple(
+                    member for member in owner.contract.members if member.workspace_id not in unavailable
+                )) if unavailable.keys() < ids else owner.contract
                 reusable = {member_id: registry.managed_runtime(member_id) for member_id in ids if registry.has_runtime(member_id)}
                 contract, runtimes = await start_managed_backend_runtime(
                     owner=owner, registry=registry, project_root=get_project_root(), log_dir=get_runtime_log_root(),
-                    reusable_runtimes=reusable,
+                    reusable_runtimes=reusable, mount_contract=restoring,
                     preferred_backend_port=_default_backend_port() if bootstrap_id in ids else None,
                     adopt_existing_backend=preserve_existing_managed_runtimes,
                     health_request_timeout_seconds=resolved.gateway_process_health_request_timeout_seconds,
@@ -161,7 +174,7 @@ async def _restore_managed_local_runtimes(
                     default_skill_groups=resolved.default_workspace_skill_groups,
                     preserve_adopted_processes_on_failure=preserve_existing_managed_runtimes,
                 )
-                registry.publish_backend_runtime(owner, contract, runtimes)
+                registry.publish_backend_runtime(owner, contract, runtimes, unavailable_members=unavailable)
             except Exception as error:
                 if contract is not None and owner.contract is contract:
                     raise
@@ -208,14 +221,14 @@ async def create_registry(
         missing = await asyncio.to_thread(
             registry.validate_local_root_bindings, get_project_root(), allow_missing=True,
         )
-        marked_owners: set[str] = set()
+        if len(registry.backend_owners()) > 1:
+            if preserve_existing_managed_runtimes:
+                raise RuntimeError("旧独立 Backend 需完整停机后再合并，不能在线接管半组")
+            for owner in registry.backend_owners():
+                await settle_backend_before_consolidation(owner, registry=registry, log_dir=get_runtime_log_root())
+            registry.consolidate_stopped_backend_owners()
         for workspace_id, error in missing.items():
-            owner = registry.backend_owner(workspace_id)
-            if owner is not None:
-                if owner.contract.owner_id in marked_owners:
-                    continue
-                marked_owners.add(owner.contract.owner_id)
-            registry.mark_connection_error(workspace_id, error)
+            registry.mark_workspace_connection_error(workspace_id, error)
 
         if persisted_default is None:
             persisted_default = await _register_initial_workspace(registry, resolved_gateway_config)
@@ -260,10 +273,9 @@ async def _register_initial_workspace(
         registry.resolve_local_workspace_identity, get_project_root(), root, create_directory=True,
     )
     external_url = _external_default_backend_url()
-    defaults = workspace_default_bindings(gateway_config.payload)
-    plugin_creation = WorkspacePluginCreation(
-        intent_id=f"workspace-create-{uuid4().hex}", revision=gateway_config.revision, bindings=defaults,
-    ).model_dump(mode="json") if external_url is None and defaults else None
+    plugin_creation = freeze_workspace_plugin_defaults(gateway_config.payload,
+        intent_id=f"workspace-create-{uuid4().hex}", revision=gateway_config.revision,
+    ) if external_url is None else None
     owner = ManagedBackendOwner(ManagedBackendContract(
         gateway_id=registry.gateway_id, owner_id=f"backend_owner_{uuid4().hex}",
         generation=f"backend_generation_{uuid4().hex}", members=(ManagedBackendMember(workspace_id=workspace_id),),
@@ -274,7 +286,8 @@ async def _register_initial_workspace(
         name=os.environ.get("BOXTEAM_DEFAULT_WORKSPACE_NAME") or "home",
         root_path=str(root), backend_url=external_url or "", connection_kind="local",
         owner="system", managed=external_url is None, removable=external_url is None,
-        system_default=True, desired_running=external_url is None, plugin_creation=plugin_creation,
+        system_default=True, desired_running=external_url is None,
+        plugin_creation=plugin_creation.model_dump(mode="json") if plugin_creation is not None else None,
     ), activate=registry.active_workspace is None, initial_owner=owner)
 
 

@@ -180,6 +180,7 @@ async def list_ssh_connections(
 async def add_local_workspace(
     payload: AddLocalWorkspaceRequest,
     request: Request,
+    controller: Annotated[GatewayWorkspaceRuntimeController, Depends(get_workspace_runtime_controller)],
     _: str = Depends(verify_gateway_token),
     request_id: str = Depends(get_request_id),
     registry: GatewayWorkspaceRegistry = Depends(get_registry),
@@ -198,8 +199,8 @@ async def add_local_workspace(
         if payload.backend_url is None:
             await create_direct_managed_workspace(
                 registry=registry,
+                controller=controller,
                 project_root=get_project_root(),
-                log_dir=get_runtime_log_root(),
                 root_path=str(workspace_root),
                 name=payload.name,
                 create_directory=False,
@@ -246,10 +247,12 @@ async def add_local_workspace(
             )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=failure_detail(error, stage="workspace_create", label="工作区创建失败")) from error
+    except (OSError, RuntimeError, httpx.HTTPError) as error:
+        raise HTTPException(status_code=502, detail=failure_detail(error, stage="workspace_create", label="工作区挂载失败")) from error
     return APIResponse(
         data=GatewayWorkspaceListDTO(
             active_workspace=registry.active_workspace_dto,
-            items=await registry.list_dtos(),
+            items=await registry.list_dtos(check_health=False),
         ),
         request_id=request_id,
     )

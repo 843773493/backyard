@@ -24,7 +24,10 @@ from app.api.browser_preview import router as browser_preview_router
 from app.api.compaction_policy import router as compaction_policy_router
 from app.api.config import router as config_router
 from app.api.context import router as context_router
-from app.api.deps import get_workspace_container, workspace_container_scope
+from app.api.deps import (
+    get_workspace_container,
+    workspace_container_scope,
+)
 from app.api.derived_executions import router as derived_executions_router
 from app.api.errors import client_error_message
 from app.api.jobs import router as jobs_router
@@ -40,8 +43,10 @@ from app.api.search import router as search_router
 from app.api.service_plugins import router as service_plugins_router
 from app.api.session_activity import router as session_activity_router
 from app.api.session_navigation import (
-    workspace_copy_router,
     router as session_navigation_router,
+)
+from app.api.session_navigation import (
+    workspace_copy_router,
 )
 from app.api.session_turns import router as session_turns_router
 from app.api.sessions import router as sessions_router
@@ -56,18 +61,13 @@ from app.core.env import load_boxteam_env
 from app.core.exceptions import BaseAPIException
 from app.core.http_cache import NoStoreErrorsMiddleware
 from app.core.mounted_workspaces import MountedWorkspaceRegistry
-from app.core.path_utils import (
-    catalog_provider_scope,
-    get_boxteam_home,
-    initialize_directories,
-)
+from app.core.path_utils import get_boxteam_home
+from app.core.shielded_cleanup import run_sync_shielded
 from app.core.trace_middleware import TraceMiddleware, http_failure_headers
 from app.protocol.codecs.http_validation import request_validation_error_response
 from app.runtime.model_stream import configure_model_stream_from_environment
 from app.runtime.runtime_ports import DEFAULT_RUNTIME_CLOCK_PORTS
 from app.schemas.internal_v2.sse import install_sse_openapi_components
-from app.workspace_lifecycle import WorkspaceLifespan
-from configs.installer import install_workspace_configuration
 
 configure_application_logging(service="backend")
 load_boxteam_env()
@@ -92,14 +92,14 @@ async def lifespan(application: FastAPI):
     error: BaseException | None = None
     try:
         # 业务初始化前取得全部共享锁，只有原writer全部排空后才归还。
-        mounted = MountedWorkspaceRegistry.from_environment()
+        mounted = await asyncio.to_thread(MountedWorkspaceRegistry.from_environment)
         application.state.backend_id = await asyncio.to_thread(load_or_create_backend_id, get_boxteam_home())
         registry = WorkspaceContainerRegistry(
             mounted_workspaces=mounted, project_root=Path.cwd(), clock_ports=application.state.clock_ports,
             backend_id=application.state.backend_id,
         )
         lifecycle.registry = registry
-        lifecycle.acquire_access()
+        await run_sync_shielded(lifecycle.acquire_access)
         application.state.workspace_container_registry = registry
         logger.info("Backend 启动阶段 end: stage=workspace_registry workspace_ids=%s elapsed=%.3fs",
                     registry.workspace_ids, time.monotonic() - startup_started)
@@ -107,16 +107,9 @@ async def lifespan(application: FastAPI):
             mount = mounted.resolve(workspace_id)
             mount_started = time.monotonic()
             logger.info("Workspace 挂载 begin: workspace_id=%s", workspace_id)
-            with catalog_provider_scope(registry):
-                install_workspace_configuration(workspace_root=mount.workspace_root)
-                initialize_directories(mount.workspace_id, mount.workspace_root)
-                container = registry.get(workspace_id)
-            # 先登记已构造容器，再检查配置；校验失败不能遗留资源。
-            workspace = WorkspaceLifespan(container)
-            lifecycle.workspaces.append(workspace)
-            if os.environ.get("BOXTEAM_BACKEND_START_DRAINED") == "1":
-                container.runtime_service.hold_startup_execution()
-            await workspace.start()
+            await lifecycle.prepare_workspace(
+                mount, start_drained=os.environ.get("BOXTEAM_BACKEND_START_DRAINED") == "1",
+            )
             logger.info("Workspace 挂载 ready: workspace_id=%s elapsed=%.3fs",
                         workspace_id, time.monotonic() - mount_started)
         logger.info("已启动全部挂载工作区: workspace_ids=%s elapsed=%.3fs",

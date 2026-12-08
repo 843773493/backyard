@@ -271,11 +271,13 @@ async def _stream_proxy_response(
                     yield b": gateway-route-invalidated\n\n"
                     return
             try:
+                # 下游取消只中断等待；读取任务由 finally 取消一次并等待其关闭 socket，
+                # 避免 ASGI 的重复取消打断 HTTPX 收尾后却先归还工作区租约。
                 if ndjson:
                     async with asyncio.timeout(REALTIME_STALL_SECONDS):
-                        chunk = await next_chunk
+                        chunk = await asyncio.shield(next_chunk)
                 else:
-                    chunk = await next_chunk
+                    chunk = await asyncio.shield(next_chunk)
             except StopAsyncIteration:
                 if lines is not None:
                     lines.finish()

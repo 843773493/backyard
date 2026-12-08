@@ -19,7 +19,7 @@ import { changeFileUri } from '../resources/readonlyDocuments.js';
 import { ThreadInput } from './threadInput.js';
 import type { AttachmentRef, InternalDisplayProvenance } from '../../../web/src/types/backend.js';
 import type { ChildThreadForkPoint } from '../../../web/src/components/panels/sessionPanels/ChildThreadConversation.js';
-import type { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
+import { SIDE_GROUP, type IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import type { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
 import { resourceActionCommand } from '../resources/runtimeActions.js';
 import { TaskView } from './taskView.js';
@@ -175,6 +175,15 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
       onOpenWorkspacePath={async (path, fragment) => {
         if (fragment) setMarkdownSource(false);
         await filePreview.openWorkspaceFilePath(path, fragment);
+      }}
+      onOpenInEditor={(path, selection) => {
+        const root = resourceFileRootUri(path);
+        if (!root) { onError(t('workbench.fileMenu.rootMissing')); return; }
+        void editors.openEditor({ resource: workspaceFileUri(owner, path, root), options: {
+          pinned: true, sourceGroup: groupId, sideBySideDirection: 'right',
+          selection: selection ? { startLineNumber: selection.startLine, startColumn: selection.startColumn ?? 1,
+            endLineNumber: selection.endLine } : undefined,
+        } }, SIDE_GROUP).catch((cause: unknown) => onError(String(cause)));
       }}
       onClose={() => { if (filePreview.activePath) void filePreview.closeWorkspaceFilePreview(filePreview.activePath); }} /> : null}
     <WorkspaceAuxiliaryPanel visible={input.resourcesVisible} flexRatio={1} tab={tab} apiPort={0} workspaceId={owner.workspaceKey}

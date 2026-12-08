@@ -1,5 +1,6 @@
 import { createSnapshotReadCoordinator, assertMinimumVersion } from "../../../../shared/core/syncState";
 import { observeSessionCatalogChanges } from "../sessionEventStream/sessionCatalogObservation";
+import { readWorkspaceObservationState, subscribeWorkspaceObservation } from "../workspace/workspaceObservationLifecycle";
 import { gatewayWorkspaceKey, gatewayWorkspaceOwner } from "../../api/workspaceIdentity";
 import { HttpRequestError } from "../../api/http";
 import {
@@ -110,8 +111,9 @@ const DISPATCH_RETRY_INTERVAL_MS = 750;
 interface RuntimeDriver extends SessionCatalogOutboxHandle {
   principal: string;
   opening: Promise<void>;
-  activeRequests: Set<AbortController>;
-  observation: AbortController;
+  lifetime: AbortController;
+  observation: AbortController | null;
+  unsubscribeObservation: (() => void) | null;
   navigationEventSequence: number | null;
   reads: ReturnType<typeof createSnapshotReadCoordinator>;
   confirmedCatalogRevision: number | null;
@@ -132,7 +134,10 @@ export function sessionCatalogOutboxScopeKey(gatewayWorkspaceId: string): string
 
 export function createSessionCatalogOutboxRuntime(
   options: SessionCatalogOutboxRuntimeOptions,
-): SessionCatalogOutboxRuntime {
+): SessionCatalogOutboxRuntime & {
+  /** 宿主镜像中的可用目标；只约束目录观察，不改变操作队列或其归属。 */
+  setObservableWorkspaces: (workspaceIds: ReadonlySet<string>) => void;
+} {
   const driversByScope = new Map<string, RuntimeDriver>();
   const openingsByScope = new Map<string, Promise<RuntimeDriver>>();
   const driversByPartition = new Map<string, RuntimeDriver>();
@@ -145,6 +150,7 @@ export function createSessionCatalogOutboxRuntime(
   let broadcast: ReturnType<typeof createCatalogOutboxBroadcaster> | null = null;
   let unsubscribeBroadcast: (() => void) | null = null;
   let disposed = false;
+  let observableWorkspaces: ReadonlySet<string> | null = null;
 
   const reportError = (message: string): void => {
     if (disposed) return;
@@ -168,10 +174,11 @@ export function createSessionCatalogOutboxRuntime(
 
   const deactivateDriver = (runtimeDriver: RuntimeDriver): void => {
     if (runtimeDriver.dispatchRetryTimer !== null) clearTimeout(runtimeDriver.dispatchRetryTimer);
-    runtimeDriver.observation.abort();
+    runtimeDriver.unsubscribeObservation?.();
+    runtimeDriver.observation?.abort();
+    runtimeDriver.lifetime.abort();
     runtimeDriver.driver.deactivate();
     runtimeDriver.reads.dispose();
-    for (const controller of runtimeDriver.activeRequests) controller.abort();
   };
 
   const publish = (entry: SessionCatalogOutboxEntry): void => {
@@ -204,105 +211,105 @@ export function createSessionCatalogOutboxRuntime(
     });
   };
 
-  const reconcileWorkspace = async (runtimeDriver: RuntimeDriver, notified: SessionCatalogSnapshot): Promise<void> => {
+  const reconcileWorkspace = async (
+    runtimeDriver: RuntimeDriver, notified: SessionCatalogSnapshot, signal: AbortSignal,
+  ): Promise<void> => {
     await runtimeDriver.opening;
+    signal.throwIfAborted();
     assertCurrentDriver(runtimeDriver);
     const owners = [...failureOwners];
     if (owners.length === 0 && !options.refreshSessionOwner) {
       await runtimeDriver.driver.reconcile({ afterInFlight: true });
       return;
     }
-    const controller = new AbortController();
-    runtimeDriver.activeRequests.add(controller);
-    const signal = controller.signal;
-    try {
-      const initial = runtimeDriver.navigationEventSequence === null;
-      let sequence = runtimeDriver.navigationEventSequence ?? 0;
-      let changed = initial;
-      let cursor: string | null = null;
-      if (!initial) {
-        for (;;) {
-          const page = await listSessionCatalogNavigationEvents(
-            options.apiPort, runtimeDriver.workspaceTarget, { after: sequence, cursor, signal },
-          );
-          assertCurrentDriver(runtimeDriver);
-          if (page.workspace_id !== runtimeDriver.partition.workspaceId) {
-            throw new Error("navigation 事件 workspace 与当前 outbox 分区不一致");
-          }
-          if (page.cursor_gone) {
-            changed = true;
-            break;
-          }
-          const identities = new Map<number, string>();
-          for (const event of page.items) {
-            const previousId = identities.get(event.event_seq);
-            if (previousId && previousId !== event.operation_id) {
-              throw new Error("navigation 同 event_seq 的 operation identity 冲突");
-            }
-            identities.set(event.event_seq, event.operation_id);
-          }
-          const events = [...page.items].sort((left, right) => left.event_seq - right.event_seq);
-          let gap = false;
-          for (const event of events) {
-            if (event.workspace_id !== page.workspace_id) throw new Error("navigation 事件页含其它工作区");
-            if (event.event_seq <= sequence) continue;
-            if (event.event_seq !== sequence + 1) {
-              gap = true;
-              break;
-            }
-            sequence = event.event_seq;
-            changed = true;
-          }
-          if (gap || (!page.has_more && page.event_seq_watermark > sequence)) {
-            changed = true;
-            break;
-          }
-          if (!page.has_more) break;
-          if (!page.next_cursor || page.next_cursor === cursor || events.length === 0) {
-            throw new Error("navigation 事件分页没有推进 cursor");
-          }
-          cursor = page.next_cursor;
-        }
-      }
-      await runtimeDriver.driver.reconcile({ afterInFlight: true });
-      assertCurrentDriver(runtimeDriver);
-      // physical settlement 不新增 navigation 事件；原对账也核对标量 catalog 版本。
-      // 仅当分页已读到通知之后的新事件时补读，在线空闲不再定时查询 snapshot。
-      const catalog = notified.event_seq_watermark < sequence
-        || notified.catalog_revision < (runtimeDriver.confirmedCatalogRevision ?? 0)
-        ? await fetchSessionCatalogSnapshot(options.apiPort, runtimeDriver.workspaceTarget, { signal, minimumCatalogRevision: runtimeDriver.confirmedCatalogRevision ?? 0 }) : notified;
-      assertCurrentDriver(runtimeDriver);
-      if (catalog.workspace_id !== runtimeDriver.partition.workspaceId
-        || catalog.event_seq_watermark < sequence
-        || catalog.catalog_revision < (runtimeDriver.confirmedCatalogRevision ?? 0)) {
-        throw new Error("navigation 权威 snapshot 落后于已消费目录或事件");
-      }
-      changed ||= catalog.catalog_revision !== runtimeDriver.confirmedCatalogRevision
-        || (catalog.projection_revision ?? null) !== runtimeDriver.confirmedProjectionRevision
-        || runtimeDriver.driver.current().operations.some((operation) =>
-          operation.state === "committed" && operation.settlement !== "pending"
-          && operation.settlement !== "repair_required");
-      if (changed) {
-        // 事件只使既有镜像失效；状态与目录仍从同 ID 回执和最新 snapshot 取得。
-        await Promise.all([
-          ...owners.map((owner) => owner.refresh(
-            runtimeDriver.workspaceTarget, runtimeDriver.driver.current(), catalog.catalog_revision, signal,
-          )),
-          options.refreshSessionOwner?.(runtimeDriver.workspaceTarget, signal),
-        ]);
-        await Promise.all(owners.map((owner) => owner.waitForProjection(signal)));
+    const initial = runtimeDriver.navigationEventSequence === null;
+    let sequence = runtimeDriver.navigationEventSequence ?? 0;
+    let changed = initial;
+    let cursor: string | null = null;
+    if (!initial) {
+      for (;;) {
+        const page = await listSessionCatalogNavigationEvents(
+          options.apiPort, runtimeDriver.workspaceTarget, { after: sequence, cursor, signal },
+        );
+        signal.throwIfAborted();
         assertCurrentDriver(runtimeDriver);
-        if (owners.some((owner) => !failureOwners.has(owner))) {
-          throw new Error("navigation confirmed owner 已离开，保留原 cursor 等待恢复");
+        if (page.workspace_id !== runtimeDriver.partition.workspaceId) {
+          throw new Error("navigation 事件 workspace 与当前 outbox 分区不一致");
         }
-        sequence = catalog.event_seq_watermark;
-        runtimeDriver.confirmedCatalogRevision = catalog.catalog_revision;
-        runtimeDriver.confirmedProjectionRevision = catalog.projection_revision ?? null;
+        if (page.cursor_gone) {
+          changed = true;
+          break;
+        }
+        const identities = new Map<number, string>();
+        for (const event of page.items) {
+          const previousId = identities.get(event.event_seq);
+          if (previousId && previousId !== event.operation_id) {
+            throw new Error("navigation 同 event_seq 的 operation identity 冲突");
+          }
+          identities.set(event.event_seq, event.operation_id);
+        }
+        const events = [...page.items].sort((left, right) => left.event_seq - right.event_seq);
+        let gap = false;
+        for (const event of events) {
+          if (event.workspace_id !== page.workspace_id) throw new Error("navigation 事件页含其它工作区");
+          if (event.event_seq <= sequence) continue;
+          if (event.event_seq !== sequence + 1) {
+            gap = true;
+            break;
+          }
+          sequence = event.event_seq;
+          changed = true;
+        }
+        if (gap || (!page.has_more && page.event_seq_watermark > sequence)) {
+          changed = true;
+          break;
+        }
+        if (!page.has_more) break;
+        if (!page.next_cursor || page.next_cursor === cursor || events.length === 0) {
+          throw new Error("navigation 事件分页没有推进 cursor");
+        }
+        cursor = page.next_cursor;
       }
-      runtimeDriver.navigationEventSequence = sequence;
-    } finally {
-      runtimeDriver.activeRequests.delete(controller);
     }
+    await runtimeDriver.driver.reconcile({ afterInFlight: true });
+    signal.throwIfAborted();
+    assertCurrentDriver(runtimeDriver);
+    // physical settlement 不新增 navigation 事件；原对账也核对标量 catalog 版本。
+    // 仅当分页已读到通知之后的新事件时补读，在线空闲不再定时查询 snapshot。
+    const catalog = notified.event_seq_watermark < sequence
+      || notified.catalog_revision < (runtimeDriver.confirmedCatalogRevision ?? 0)
+      ? await fetchSessionCatalogSnapshot(options.apiPort, runtimeDriver.workspaceTarget, { signal, minimumCatalogRevision: runtimeDriver.confirmedCatalogRevision ?? 0 }) : notified;
+    signal.throwIfAborted();
+    assertCurrentDriver(runtimeDriver);
+    if (catalog.workspace_id !== runtimeDriver.partition.workspaceId
+      || catalog.event_seq_watermark < sequence
+      || catalog.catalog_revision < (runtimeDriver.confirmedCatalogRevision ?? 0)) {
+      throw new Error("navigation 权威 snapshot 落后于已消费目录或事件");
+    }
+    changed ||= catalog.catalog_revision !== runtimeDriver.confirmedCatalogRevision
+      || (catalog.projection_revision ?? null) !== runtimeDriver.confirmedProjectionRevision
+      || runtimeDriver.driver.current().operations.some((operation) =>
+        operation.state === "committed" && operation.settlement !== "pending"
+        && operation.settlement !== "repair_required");
+    if (changed) {
+      // 事件只使既有镜像失效；状态与目录仍从同 ID 回执和最新 snapshot 取得。
+      await Promise.all([
+        ...owners.map((owner) => owner.refresh(
+          runtimeDriver.workspaceTarget, runtimeDriver.driver.current(), catalog.catalog_revision, signal,
+        )),
+        options.refreshSessionOwner?.(runtimeDriver.workspaceTarget, signal),
+      ]);
+      await Promise.all(owners.map((owner) => owner.waitForProjection(signal)));
+      signal.throwIfAborted();
+      assertCurrentDriver(runtimeDriver);
+      if (owners.some((owner) => !failureOwners.has(owner))) {
+        throw new Error("navigation confirmed owner 已离开，保留原 cursor 等待恢复");
+      }
+      sequence = catalog.event_seq_watermark;
+      runtimeDriver.confirmedCatalogRevision = catalog.catalog_revision;
+      runtimeDriver.confirmedProjectionRevision = catalog.projection_revision ?? null;
+    }
+    runtimeDriver.navigationEventSequence = sequence;
   };
 
   const reportReconciliationError = (runtimeDriver: RuntimeDriver, error: unknown): void => {
@@ -334,23 +341,43 @@ export function createSessionCatalogOutboxRuntime(
     runtimeDriver.dispatchRetryTimer = timer;
   };
 
-  const startObservation = (runtimeDriver: RuntimeDriver): void => {
-    const controller = runtimeDriver.observation;
+  const syncObservation = (runtimeDriver: RuntimeDriver): void => {
+    const { gatewayWorkspaceId } = runtimeDriver;
+    if (readWorkspaceObservationState(gatewayWorkspaceId).paused
+      || (observableWorkspaces !== null && !observableWorkspaces.has(gatewayWorkspaceId))) {
+      const previous = runtimeDriver.observation;
+      runtimeDriver.observation = null;
+      previous?.abort();
+      return;
+    }
+    if (runtimeDriver.observation) return;
+    const controller = new AbortController();
+    runtimeDriver.observation = controller;
+    const { signal } = controller;
     const onError = (error: unknown) => {
-      reportReconciliationError(runtimeDriver, error);
+      if (signal.aborted) return;
       controller.abort(error);
+      reportReconciliationError(runtimeDriver, error);
+      for (const listener of listeners) listener();
     };
     void (options.observeChanges ?? observeSessionCatalogChanges)(options.apiPort, runtimeDriver.workspaceTarget, {
-      signal: controller.signal,
+      signal,
       async onSnapshot(snapshot) {
         try {
-          await reconcileWorkspace(runtimeDriver, snapshot);
+          await reconcileWorkspace(runtimeDriver, snapshot, signal);
         } catch (error: unknown) {
-          if (!(error instanceof CatalogReadSupersededError)) throw error;
+          if (!signal.aborted && !(error instanceof CatalogReadSupersededError)) throw error;
         }
       },
       onError,
     }).catch(onError);
+  };
+
+  const setObservableWorkspaces = (workspaceIds: ReadonlySet<string>): void => {
+    observableWorkspaces = workspaceIds;
+    for (const runtimeDriver of driversByScope.values()) {
+      if (runtimeDriver.unsubscribeObservation) syncObservation(runtimeDriver);
+    }
   };
 
   const getPersistence = (): Promise<CatalogOutboxPersistencePort> => {
@@ -448,8 +475,9 @@ export function createSessionCatalogOutboxRuntime(
         driver,
         principal,
         opening: Promise.resolve(),
-        activeRequests: new Set(),
-        observation: new AbortController(),
+        lifetime: new AbortController(),
+        observation: null,
+        unsubscribeObservation: null,
         navigationEventSequence: null,
         reads: createSnapshotReadCoordinator(),
         confirmedCatalogRevision: null,
@@ -470,9 +498,8 @@ export function createSessionCatalogOutboxRuntime(
         }
         throw error;
       }
-      // TODO：目录观察流目前持有到整个 runtime dispose；切走或折叠工作区仍保留 SSE，
-      // 会使该工作区的安全注销返回 proxy_stream 阻塞。需由目录 owner 补逐工作区释放；当前须刷新后注销。
-      startObservation(runtimeDriver);
+      runtimeDriver.unsubscribeObservation = subscribeWorkspaceObservation(gatewayWorkspaceId, () => syncObservation(runtimeDriver));
+      syncObservation(runtimeDriver);
       // 恢复只取回本地 pending；对账错误保持可见，不丢命令，也不阻止目录显示。
       void driver.reconcile().catch((error: unknown) => {
         if (isCurrentDriver(runtimeDriver)) {
@@ -507,7 +534,7 @@ export function createSessionCatalogOutboxRuntime(
       );
     }
     const terminalKey = `${handle.partitionKey}\u0000${operationId}`;
-    const signal = runtimeDriver.observation.signal;
+    const signal = runtimeDriver.lifetime.signal;
     for (;;) {
       assertCurrentDriver(runtimeDriver);
       const terminal = terminalOperations.get(terminalKey)
@@ -544,6 +571,7 @@ export function createSessionCatalogOutboxRuntime(
         throw new Error(`会话目录操作已从 outbox 消失，缺少 terminal receipt: ${operationId}`);
       }
       signal.throwIfAborted();
+      runtimeDriver.observation?.signal.throwIfAborted();
       // 受理后的回执跟随原目录推送；本地 outbox 更新也唤醒等待者。
       await new Promise<void>(resolve => {
         const wake = () => {
@@ -629,15 +657,19 @@ export function createSessionCatalogOutboxRuntime(
     failureOwners.add(owner);
     // owner 晚于首帧或恢复就绪时，沿同一 snapshot/范围对账接缝恢复，不另监听 outbox 摘要。
     for (const runtimeDriver of driversByScope.values()) {
-      if (!isCurrentDriver(runtimeDriver)) continue;
+      const signal = runtimeDriver.observation?.signal;
+      if (!isCurrentDriver(runtimeDriver) || !signal || signal.aborted) continue;
       void runtimeDriver.driver.reconcile().then(async () => {
+        signal.throwIfAborted();
         assertCurrentDriver(runtimeDriver);
         const minimum = Math.max(runtimeDriver.confirmedCatalogRevision ?? 0,
           ...runtimeDriver.driver.current().operations.map((operation) => operation.committed_catalog_revision ?? 0));
-        const catalog = await runtimeDriver.reads.read(`snapshot:${minimum}`, (signal) =>
-          fetchSessionCatalogSnapshot(options.apiPort, runtimeDriver.workspaceTarget, { signal, minimumCatalogRevision: minimum }));
-        await reconcileWorkspace(runtimeDriver, catalog);
-      }).catch((error: unknown) => reportReconciliationError(runtimeDriver, error));
+        const catalog = await fetchSessionCatalogSnapshot(options.apiPort, runtimeDriver.workspaceTarget,
+          { signal, minimumCatalogRevision: minimum });
+        await reconcileWorkspace(runtimeDriver, catalog, signal);
+      }).catch((error: unknown) => {
+        if (!signal.aborted) reportReconciliationError(runtimeDriver, error);
+      });
     }
     return () => {
       failureOwners.delete(owner);
@@ -660,6 +692,7 @@ export function createSessionCatalogOutboxRuntime(
 
   return {
     registerFailureOwner,
+    setObservableWorkspaces,
     getSnapshot: () => snapshot,
     subscribe(listener) {
       listeners.add(listener);

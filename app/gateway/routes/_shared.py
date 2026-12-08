@@ -245,13 +245,13 @@ async def _directory_listing(
 
 
 async def _managed_workspace_list(
-    registry: GatewayWorkspaceRegistry,
+    registry: GatewayWorkspaceRegistry, *, check_health: bool = True,
 ) -> GatewayManagedWorkspaceListDTO:
     return GatewayManagedWorkspaceListDTO(
         gateway_id=load_or_create_gateway_id(_gateway_root() / "identity.json"),
         gateway_name="本机 Gateway",
         connection_kind="local",
-        items=await list_direct_managed_workspaces(registry),
+        items=await list_direct_managed_workspaces(registry, check_health=check_health),
     )
 
 

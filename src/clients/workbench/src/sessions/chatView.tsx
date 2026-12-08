@@ -1,6 +1,6 @@
 import { ForkOriginActions, OpenForkSourceContext } from "../../../web/src/components/chat/ForkOriginActions.js";
 import { TranscriptVisibilityContext } from "../../../web/src/components/chat/TranscriptViewContext.js";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { t } from '../../../shared/core/i18n/index.js';
 import { useTraceNavigation } from '../../../web/src/hooks/runtime/useTraceNavigation.js';
 import { useRequestLogNavigation } from '../../../web/src/hooks/runtime/useRequestLogNavigation.js';
@@ -145,6 +145,10 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, o
     return () => subscription.dispose();
   }, [input, acceptSession]);
   const { timeline, history, actions, state, content } = runtime;
+  useEffect(() => {
+    // 自动命名等运行时回执已进入会话镜像，只更新宿主标签，不回送给同一运行时。
+    if (state.currentSession) input.rememberSession(state.currentSession);
+  }, [input, state.currentSession]);
   const [replayFeedback, setReplayFeedback] = useState<{ owner: typeof owner; notice: ThreadSystemNotice }>();
   const replay = actions.replayTurn;
   const replayWithFeedback = useCallback(async (...args: Parameters<typeof replay>) => {
@@ -362,6 +366,11 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, o
 function ChatView({ input, initialSession, initialWorkspaces, presentation, active, editors, groupId, commands, onPickModel, onUpdate, onFileOpenMenu, onError, onChooseThread, navigation, onViewportReady, onDraftReady, onPositionChange, onCloseNavigation, onLocateSystemNotice }: { input: ThreadInput; initialSession?: Session; initialWorkspaces: GatewayWorkspace[]; presentation: ReturnType<ThreadInput['getPresentation']>; active: boolean; editors: IEditorService; groupId: number; commands: ICommandService; onPickModel(request: ModelPickerRequest): Promise<void>; onUpdate: () => void; onFileOpenMenu: FileOpenMenuHandler; onError: (message: string) => void; onChooseThread: (anchor: HTMLElement, browse: () => void) => void; navigation?: SearchNavigation; onViewportReady: (controller: ThreadViewportController | undefined) => void; onDraftReady: (controller: ComposerDraftController | undefined) => void; onPositionChange: (position: TranscriptViewportPosition, reason: TranscriptViewportChangeReason) => void; onCloseNavigation: () => void; onLocateSystemNotice: (key: TranscriptNodeKey) => void }) {
   const owner = input.owner;
   const { gatewayId, workspaceId, sessionId, threadId, workspaceKey } = owner;
+  const subscribeLabel = useCallback((notify: () => void) => {
+    const subscription = input.onDidChangeLabel(notify);
+    return () => subscription.dispose();
+  }, [input]);
+  const title = useSyncExternalStore(subscribeLabel, () => input.getName());
   const [seed, setSeed] = useState<ThreadSessionSeed | null>(() => presentation ? {
     ...presentation,
     history: threadHistoryCache.readLoadedWindow({ gatewayId, workspaceId, sessionId, threadId },
@@ -424,12 +433,12 @@ function ChatView({ input, initialSession, initialWorkspaces, presentation, acti
   const retry = () => setAttempt(value => value + 1);
   const toolbar = (archived = Boolean(seed?.session.archived_at)) => <header className="native-thread-toolbar" role="toolbar" aria-label={t('thread.host.toolbar')}>
     <button type="button" className="native-thread-picker button-with-icon" data-compact-label=""
-      title={archived ? `${input.getName()} · ${t('thread.archive.archived')}` : t('thread.host.selectThread')}
+      title={archived ? `${title} · ${t('thread.archive.archived')}` : t('thread.host.selectThread')}
       aria-label={t('thread.host.selectThread')} aria-description={archived ? t('thread.archive.archived') : undefined}
       aria-haspopup="listbox" onClick={event => onChooseThread(event.currentTarget, () => {
         input.resourcesVisible = true; input.resourceTab = 'threads'; onUpdate();
       })}>
-      <span className="codicon codicon-comment-discussion" aria-hidden="true" /><span className="button-label">{input.getName()}</span>
+      <span className="codicon codicon-comment-discussion" aria-hidden="true" /><span className="button-label">{title}</span>
       {archived ? <span className="codicon codicon-archive" aria-hidden="true" /> : null}
       <span className="codicon codicon-chevron-down" aria-hidden="true" />
     </button>
